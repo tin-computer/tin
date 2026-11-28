@@ -1,6 +1,6 @@
 """How AI assistants answer buyer questions, measured through DataForSEO and cloro.
 
-One call asks a bounded prompt panel on up to ten answer engines and returns one row per
+One call asks a bounded prompt panel on up to eleven answer engines and returns one row per
 prompt and engine: the trimmed answer, the URLs it cites, whether the brand is mentioned,
 cited or recommended first, and what the call cost.
 
@@ -10,8 +10,8 @@ Two kinds of measurement are kept apart on every row:
   collects ChatGPT and Gemini from their consumer interfaces; its SERP API collects Google
   AI Mode and the AI Overview on a Google results page. cloro's monitor API is a second
   source for ChatGPT, Gemini and Google AI Mode, as the engines ``chatgpt_cloro``,
-  ``gemini_cloro`` and ``google_ai_mode_cloro``. Bing AI Mode has only a cloro source,
-  ``bing_ai_mode_cloro``.
+  ``gemini_cloro`` and ``google_ai_mode_cloro``. Bing AI Mode and Meta AI have only a cloro
+  source, ``bing_ai_mode_cloro`` and ``meta_ai_cloro``.
 - ``api_model_answer``: what the vendor's API model says. DataForSEO's LLM Responses API
   asks Claude and Perplexity Sonar models, with web search on. claude.ai and
   perplexity.ai are not measured.
@@ -26,6 +26,7 @@ https://cloro.dev/docs/api-reference/endpoint/monitor-chatgpt?utm_source=tin&utm
 https://cloro.dev/docs/api-reference/endpoint/monitor-gemini?utm_source=tin&utm_medium=byok
 https://cloro.dev/docs/api-reference/endpoint/monitor-aimode?utm_source=tin&utm_medium=byok
 https://cloro.dev/docs/api-reference/endpoint/monitor-bing-aimode?utm_source=tin&utm_medium=byok
+https://cloro.dev/docs/api-reference/endpoint/monitor-meta-ai
 
 Paid requests are never retried automatically. A caller-supplied ledger makes each paid
 request at most once per run; an attempt whose outcome is unknown is reported, not repeated.
@@ -199,6 +200,15 @@ ENGINES: dict[str, Engine] = {
         surface="Bing AI Mode (cloro)",
         mode="live",
         post="v1/monitor/bing/aimode",
+        provider="cloro",
+        price={"standard": 6 * CLORO_USD_PER_CREDIT, "high": 6 * CLORO_USD_PER_CREDIT},
+    ),
+    "meta_ai_cloro": Engine(
+        key="meta_ai_cloro",
+        measurement=CONSUMER_APP_ANSWER,
+        surface="Meta AI (cloro)",
+        mode="live",
+        post="v1/monitor/meta-ai",
         provider="cloro",
         price={"standard": 6 * CLORO_USD_PER_CREDIT, "high": 6 * CLORO_USD_PER_CREDIT},
     ),
@@ -827,7 +837,8 @@ def task_request(request: AIAnswersRequest, engine: str, index: int, tag: str) -
             "device": "desktop",
             "include": {"markdown": True},
         }
-    if engine == "bing_ai_mode_cloro":  # Bing AI Mode has no language field.
+    # Bing AI Mode and Meta AI have no language field.
+    if engine in {"bing_ai_mode_cloro", "meta_ai_cloro"}:
         return {"prompt": prompt, "country": request.market, "include": {"markdown": True}}
     raise ValueError("Unknown answer engine.")
 
