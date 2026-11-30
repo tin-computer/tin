@@ -31,6 +31,7 @@ from tin_lite.agent_api_relay import router as agent_api_router
 from tin_lite.ai_visibility import AIVisibilityStore
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.billing_contracts import BillingError
+from tin_lite.blog_announce_api import router as blog_announce_router
 from tin_lite.campaign_revisions import request_email_campaign_revision
 from tin_lite.capture_revisions import ProposalFile
 from tin_lite.codex_api_relay import router as codex_api_router
@@ -186,6 +187,7 @@ router.include_router(public_catalog_router)
 router.include_router(website_change_router)
 router.include_router(film_router)
 router.include_router(file_upload_router)
+router.include_router(blog_announce_router)
 router.include_router(protected_paths_router)
 router.include_router(official_profiles_router)
 logger = logging.getLogger(__name__)

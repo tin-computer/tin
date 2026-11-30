@@ -82,7 +82,10 @@ MAX_STREAM_BYTES = 64 * 1024 * 1024
 PARALLEL_WAIT_SECONDS = 170
 PARALLEL_WAIT_STEP_SECONDS = 1.0
 # Spending refusals that requests in flight can cause by holding their reservations.
-HELD_ROOM_CODES = frozenset({"run_limit", "project_limit", "insufficient_funds"})
+# `usage_pending` is the session budget's own word for it: the run's remaining authority is
+# held by a request that has not settled. A subagent refused for it waits like the others; it
+# is not the run's cause (a blog post run finished its work and still failed on four of these).
+HELD_ROOM_CODES = frozenset({"run_limit", "project_limit", "insufficient_funds", "usage_pending"})
 
 
 def request_tokens(contract):
@@ -490,12 +493,28 @@ class CodexAPIRelay:
             if is_session_contract(contract):
                 if not enrolled or billing is None or not session_funded(budget):
                     raise HTTPException(403, "This session requires its funded spending budget")
+                # An agent harness runs subagents beside its lead, so each of its requests
+                # holds its own maximum; a Codex session stays one request at a time and
+                # holds the whole remainder. A refusal for room that requests in flight hold
+                # is temporary: only this request waits, and it is not the run's cause.
+                own = None
+                if is_agent_contract(contract):
+                    from tin_lite.agent_harness import request_maximum as agent_request_maximum
+
+                    own = agent_request_maximum(contract)
+                in_flight = await conn.fetchval(
+                    "SELECT count(*) FROM billing_operations "
+                    "WHERE root_run_id=$1 AND status='pending'",
+                    run_id,
+                )
                 try:
                     await billing.begin_operation(
-                        conn, run_id=run_id, operation_id=key, kind="codex_api", maximum=None
+                        conn, run_id=run_id, operation_id=key, kind="codex_api", maximum=own
                     )
                 except BillingError as exc:
-                    raise stopped(exc) from None
+                    if own is None:
+                        raise stopped(exc) from None
+                    raise reservation_refusal(exc, in_flight, stopped) from None
             else:
                 rows = await conn.fetch(
                     """SELECT status, result FROM effect_receipts

@@ -1,0 +1,117 @@
+---
+name: blog-post
+description: Where the day's news, the client's rules, the website repository, the browser, X search and the finishing fields are in this sandbox when writing the client's blog post.
+---
+
+# Blog post: where things are
+
+This file says where things are and how to reach them. How you research and write is yours.
+
+## The day's news
+
+The news is in the project's files, written each morning by Tin's market analyst:
+
+- `intel/reports/<day>/report.md`: the client's market for that day, in detail: what happened,
+  who said it, how much attention it got, with links to every source. Read today's in full. If
+  today's is not there yet, read the newest one, and say so in your notes.
+- `intel/reports/<day>/brief.md`: the short version the client's team reads.
+- `intel/reports/<day>/sources.json`: which sources were read that day and which failed.
+- `intel/world/<day>/STORIES.md`, where it exists: the day's general technology and AI stories.
+- The two or three days before, for a story that is still developing.
+
+List `intel/reports/` to see which days exist. The report was written for the client's team, so
+it may suggest content ideas; treat them as one input, and choose the subject yourself.
+
+If the folder is missing or empty, the project has no newsfeed yet. Find the day's news
+yourself: the Hacker News front page, X, and a web search of the client's market.
+
+## The client's rules
+
+All in the project's files:
+
+- `company.md` (some projects keep it as `context/company.md`). Section 7 holds the hard rules.
+- `blog.md`, next to it. If it is missing, take the conventions from the newest posts in the
+  repository and say in your notes that the project has no `blog.md`.
+- The writing style: `.agents/skills/writing-style/SKILL.md`, and a named author's file such as
+  `.agents/skills/writing-style-<name>/SKILL.md` when `blog.md` names that author in the byline.
+- `brand/BRAND.md` and `DESIGN.md`, where they exist.
+
+## The website repository
+
+It is checked out as your working directory. Edit files in place and leave them uncommitted;
+Tin opens the pull request from what you changed. Images and other binary files are fine.
+Installing the site's dependencies and running it there is fine too: when you finish, Tin
+removes whatever the repository's `.gitignore` ignores (`node_modules`, build output) before it
+reads your changes. Don't leave symbolic links or anything else outside the post in the
+checkout.
+
+## The web, Hacker News, the Wayback Machine
+
+You can reach any public site. Some things that work well:
+
+- Hacker News: `https://hn.algolia.com/api/v1/search?query=...&tags=story` to find threads with
+  their points and comment counts, and `https://hn.algolia.com/api/v1/items/<id>` for a whole
+  thread with every comment.
+- The Wayback Machine, to date a change to a page:
+  `https://web.archive.org/cdx/search/cdx?url=<url>&output=json&from=<yyyymmdd>` lists the
+  snapshots, and `https://web.archive.org/web/<timestamp>/<url>` is the page as it was then.
+- Many documentation sites serve a plain-text version of a page; try adding `.md` or `.md.txt`.
+- `curl` and `git` go through the sandbox's proxy on their own. Node's built-in `fetch` does
+  not, so fetch pages with `curl` or Python, not from a Node script.
+- `npm` needs the proxy named: `npm ci --https-proxy="$HTTPS_PROXY" --proxy="$HTTPS_PROXY"`.
+  Installing a site's dependencies takes several minutes, so start it in the background as
+  soon as you have read `blog.md`, and carry on with the research while it runs.
+
+## X
+
+If the `tin-run` tools include `search_x`, use it to read what people in the client's market
+are saying: `search_x(query, max_results)` takes X search syntax and returns public posts from
+about the last seven days with their authors and engagement counts. If the tool is not there,
+this run has no X search; use the web.
+
+## The browser
+
+Chromium and Playwright are installed. Use them from a Node script:
+
+```js
+// save as /home/tin-work/scratch/shot.mjs and run:  node /home/tin-work/scratch/shot.mjs
+process.env.PLAYWRIGHT_BROWSERS_PATH = "/opt/tin-lite/diagram/browsers";
+const { chromium } = await import("/opt/tin-lite/diagram/node_modules/playwright/index.mjs");
+const browser = await chromium.launch({ headless: true });
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+await page.goto("http://localhost:3000/blog/<slug>", { waitUntil: "load" });
+console.log(await page.evaluate(() => document.documentElement.scrollWidth));
+await page.screenshot({ path: "/home/tin-work/scratch/phone-top.png" });
+await browser.close();
+```
+
+Open the PNG files you save and look at them. A full-page screenshot of a long post is too
+tall to read; take one screenshot per screen, or scroll to a section and take that.
+
+To see a header image as the page shows it, load a small HTML file that draws it the same way
+the site does (for a one-colour mask: a block with the ink colour as background and the SVG as
+its mask) and screenshot that at the sizes you want.
+
+When the page is finished, save the screenshots you want the client's team to see in
+`/home/tin-work/scratch/screenshots/` as PNG files: the top of the page on a phone and on a
+desktop, and one or two more if they show something worth seeing. Tin shows them, in name
+order, with the note it posts about the post. Give each a plain lowercase name that says what
+it shows, such as `1-phone-top.png` or `2-desktop-top.png`. One screen each, not a full page.
+
+The dev server and the browser share the sandbox's memory. Start the dev server in the
+background, wait until the page answers, and stop it when you have finished looking.
+
+## Finishing
+
+Your final reply has four fields:
+
+- `title`: the pull request's title, which is the post's title.
+- `body`: the pull request's description. A short summary of the post and what a reviewer
+  should look at first. The repository may be public, so nothing private goes here.
+- `summary`: the post's introduction paragraph, word for word. Tin shows it under the title
+  when it tells the client's team the post is drafted.
+- `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
+  files. Open with one short paragraph, two or three plain sentences, on why you chose this
+  subject over the day's other stories: Tin shows that paragraph to the client's team with
+  the title. Then what you found that the coverage got wrong or left out; your sources;
+  anything you are unsure of; and which checks you ran and what they showed.

@@ -1,0 +1,59 @@
+# Write today's blog post
+
+`content.blog_post` writes one blog post a day from the news and delivers it as a pull request
+on the client's website repository. It runs for any client; the client's own rules live in one
+project file, `blog.md`.
+
+## How a run goes
+
+An Antigravity agent on Gemini 4 Neon (see [agent harnesses](agent-harnesses.md)) gets the job,
+the inputs and where things are, and chooses its own method:
+
+1. It reads the day's news from the project's files: `intel/reports/<day>/report.md` and its
+   brief, written by [daily intelligence](daily-intelligence.md), and the world stories where
+   the project holds them. Then `company.md`, `blog.md`, the writing-style files and the
+   earlier posts in the repository.
+2. It picks the subject and angle. Every run ends with a post.
+3. It writes down what the post has to establish and hands the research to subagents: the
+   primary source, every practical option, what people said, when things changed.
+4. It writes the post in the site's own code, the way the newest posts are built, and draws
+   the header where the client's posts have one.
+5. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
+   width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
+6. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
+   agent's notes on the run (subject and why, sources, what it is unsure of, checks it ran).
+
+Tin reruns nothing on the agent's behalf: the definition declares no verification commands,
+so a check never fails a run that already wrote its post. The pull request's own CI is the
+site's check.
+
+## `blog.md`
+
+`blog.md` sits at the root of the project's files, next to `company.md`, where a client's own
+agent can read and edit it over MCP. It holds what is specific to this client's blog: readers,
+subjects, the shape of a post, calls to action, where posts live in the repository, how to run
+the site locally, header art, and corrections people have made to earlier posts. The workflow
+works without it and then follows the newest posts in the repository. Facts and banned words
+stay in `company.md`; voice stays in the writing-style files.
+
+## X search
+
+A client need not connect X. A procedure that declares `"x_search": {"max_searches": n}` gets
+the `search_x` tool on its `tin-run` server: public posts from about the last seven days,
+read through the X connection of the operator's host project
+(`TIN_LITE_INTEL_HOST_PROJECT_ID`), the same connection that reads clients' X Lists. Tin pays
+X for these reads; they are counted on the run and not charged to it. The count is a runaway
+guard. Without a host project the tool refuses in a sentence and the agent uses the web. The
+grant is the run's one run-tool grant, so such a procedure declares no services.
+
+## Files in the pull request
+
+A pull request from a procedure may carry binary files (an image, a font): the sandbox sends
+them as base64 and Tin commits their bytes. The file and size limits (60 files, 10 MB) are
+runaway guards, not a budget.
+
+## Not built yet
+
+- Merging the pull request for clients who want no review. Today the post is always an
+  unmerged pull request.
+- Reading the client's delivery setting.

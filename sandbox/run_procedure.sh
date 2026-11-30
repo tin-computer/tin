@@ -404,11 +404,17 @@ for value in paths:
     ):
         raise SystemExit("Codex changed a protected repository path")
     try:
-        content = (workspace / path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        raw = (workspace / path).read_bytes()
+    except OSError as exc:
         raise SystemExit("Codex produced an unreadable repository file") from exc
-    total += len(content.encode("utf-8"))
-    files.append({"path": value, "content": content})
+    total += len(raw)
+    try:
+        files.append({"path": value, "content": raw.decode("utf-8")})
+    except UnicodeDecodeError:
+        # A binary file (an image, a font) travels as base64.
+        files.append(
+            {"path": value, "content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"}
+        )
 if total > output["max_bytes"]:
     raise SystemExit("Codex repository changes exceed the byte limit")
 title = result.get("title")
@@ -426,6 +432,32 @@ manifest = {
     "files": files,
     "verification": context.get("verification", {}).get("commands", []),
 }
+# Screenshots the agent took of its finished work, for the note Tin posts about it. Only
+# small PNGs with plain names; anything else is left behind, never a reason to stop.
+shots = []
+try:
+    import re as _re
+
+    kept_bytes = 0
+    for shot in sorted(Path("/home/user/.tin-lite/screenshots").glob("*.png"))[:12]:
+        raw = shot.read_bytes()
+        # Runaway guards: 5 MB a screenshot, 12 MB together.
+        if (
+            _re.fullmatch(r"[a-z0-9][a-z0-9-]{0,48}\.png", shot.name)
+            and raw.startswith(b"\x89PNG\r\n\x1a\n")
+            and len(raw) <= 5_000_000
+            and kept_bytes + len(raw) <= 12_000_000
+        ):
+            kept_bytes += len(raw)
+            shots.append({"name": shot.name, "content": base64.b64encode(raw).decode("ascii")})
+except OSError:
+    shots = []
+if shots:
+    manifest["screenshots"] = shots
+notes = result.get("message")
+if isinstance(notes, str) and notes.strip():
+    # The agent's own account of the run, for the receipt in the project's files.
+    manifest["notes"] = notes.strip()[:32000]
 if output.get("repair_policy"):
     manifest.update({"outcome": result.get("outcome"), "reason": result.get("reason")})
 elif output.get("allow_no_change"):

@@ -798,7 +798,7 @@ def test_github_writes_fit_a_page_with_its_figures():
     from tin_lite.integrations import PULL_REQUEST_MAX_BYTES, PULL_REQUEST_MAX_FILES
     from tin_lite.procedures import DEFAULT_PULL_REQUEST_BYTES, GitHubPullRequestProcedure
 
-    assert (PULL_REQUEST_MAX_FILES, PULL_REQUEST_MAX_BYTES) == (30, 2_000_000)
+    assert (PULL_REQUEST_MAX_FILES, PULL_REQUEST_MAX_BYTES) == (60, 10_000_000)
     # Procedures that declare nothing keep their existing 512 KB contract.
     assert GitHubPullRequestProcedure("r/{run_id}.md", ()).max_bytes == DEFAULT_PULL_REQUEST_BYTES
     # website.change puts an approved page and its figures on the site.

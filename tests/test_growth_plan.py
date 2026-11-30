@@ -1099,6 +1099,8 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
     hidden.update({"intel.daily", "intel.client_judge"})
     # A seed post starts from material the founder's agent supplies, so the plan can't schedule it.
     hidden.add("content.seed_post")
+    # The daily news post needs company.md and a newsfeed, which managed clients have.
+    hidden.add("content.blog_post")
     assert titles == {
         key: title
         for key, title in (

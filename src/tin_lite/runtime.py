@@ -682,6 +682,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         activity_instance.resolve_codex_project,
         activity_instance.persist_codex_procedure_artifact,
         activity_instance.commit_codex_procedure_artifact,
+        activity_instance.announce_codex_procedure_result,
         activity_instance.request_codex_procedure_review,
         activity_instance.receive_workflow_revision,
         activity_instance.record_codex_procedure_approval,

@@ -80,6 +80,7 @@ class ReviewActivities:
             for name in (
                 "resolve_codex_project",
                 *DRAFTING,
+                "announce_codex_procedure_result",
                 "request_codex_procedure_review",
                 "record_codex_procedure_approval",
                 "project_codex_procedure_result",

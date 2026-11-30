@@ -31,6 +31,8 @@ ESTIMATES_USD: dict[str, str] = {
     "content.plan_research": "1.50",
     "content.generate": "1.25",
     "content.refresh": "0.20",
+    # Judged, not measured: research with subagents, the post, its header and a look at the page.
+    "content.blog_post": "8.00",
     "website.change": "0.60",
     # Retired; kept for pinned runs, retries and saved schedules.
     "content.blog_index": "0.75",

@@ -117,6 +117,8 @@ from tin_lite.procedures import (
     INTEL_REPORT_VALIDATOR,
     INTEL_SCOPES,
     ISOLATED_SANDBOX_PROFILE,
+    MAX_PROCEDURE_PULL_REQUEST_BYTES,
+    MAX_PROCEDURE_PULL_REQUEST_FILES,
     MEMORY_SECTION_PARENT,
     MEMORY_SECTION_VALIDATOR,
     OPEN_SANDBOX_EGRESS,
@@ -197,6 +199,10 @@ PAYMENT_RECOVERY_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000046")
 # new built-in must take a fresh number above the highest ever used, never fill a gap.
 # content.plan 1.0.0's planning agent (content_plan_agent).
 CONTENT_PLAN_RESEARCH_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000047")
+# Write today's blog post from the news (codex_procedures/content.blog_post). 48 and 49 are
+# held by branches that already ran on staging, whose database keeps their rows.
+BLOG_POST_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000050")
+BLOG_POST_KEY = "content.blog_post"
 RETIRED_BUILTIN_WORKFLOW_IDS = {
     UUID("00000000-0000-4000-8000-000000000018"): "strategy.prescribe",
     UUID("00000000-0000-4000-8000-000000000019"): "strategy.wildcards",
@@ -2284,6 +2290,108 @@ BUILTIN_WORKFLOWS = (
             provider=ProviderName.OPENAI,
             model=content_plan_editorial.POLICY["model"],
             capabilities=frozenset({ModelCapability.TEXT, ModelCapability.JSON_SCHEMA}),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=BLOG_POST_WORKFLOW_ID,
+        key=BLOG_POST_KEY,
+        title="Write today's blog post",
+        description="Every day, write one blog post from the news: an agent reads the day's "
+        "stories from Read your market every morning and the world feed, company.md, blog.md "
+        "(your blog's own rules), your writing style and your earlier posts, picks the "
+        "subject your readers most need this week, researches it on the web, Hacker News and "
+        "X with subagents, writes the post in your website repository the way your posts are "
+        "built, draws its header, looks at the finished page at phone and desktop width and "
+        "fixes what it sees. Tin opens a pull request with the post and keeps the agent's "
+        "notes in Files. Needs company.md and a connected website repository; blog.md is "
+        "optional.",
+        executor=CODEX_PROCEDURE_EXECUTOR,
+        version_label="1.0.0",
+        schedule_modes=("on_demand", "daily"),
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode(
+                    "news", "store", "Today's news", "your market's stories and the world feed"
+                ),
+                DiagramNode(
+                    "rules", "store", "Your rules", "company.md, blog.md, writing style, posts"
+                ),
+                DiagramNode("pick", "step", "Pick the subject", "what your readers need this week"),
+                DiagramNode(
+                    "research",
+                    "surface",
+                    "Research with subagents",
+                    "primary sources, options, reaction, history",
+                ),
+                DiagramNode(
+                    "write", "step", "Write the post", "in your site's code, with its header"
+                ),
+                DiagramNode(
+                    "look",
+                    "step",
+                    "Look at the page",
+                    "phone and desktop, then fix and recheck",
+                ),
+                DiagramNode("pull_request", "surface", "Pull request", "the post, opened by Tin"),
+                DiagramNode("receipt", "receipt", "Notes in Files", "reports/blog, PR linked"),
+            ),
+            edges=(
+                DiagramEdge("news", "pick"),
+                DiagramEdge("rules", "pick"),
+                DiagramEdge("pick", "research"),
+                DiagramEdge("research", "write"),
+                DiagramEdge("write", "look"),
+                DiagramEdge("look", "pull_request"),
+                DiagramEdge("pull_request", "receipt"),
+            ),
+        ),
+        input_schema={
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "string", "format": "uuid"},
+                "direction": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 2000,
+                    "title": "Anything for today",
+                    "description": "Optional. A subject to prefer or avoid today, or a note "
+                    "for the writer. The blog's standing rules belong in blog.md.",
+                    "x-tin-ui": {"control": "textarea", "order": 10},
+                },
+            },
+            "required": ["project_id"],
+        },
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=GITHUB_PROVIDER,
+                capabilities=(
+                    "contents.read",
+                    "contents.write",
+                    "pull_requests.read",
+                    "pull_requests.write",
+                ),
+                required=True,
+            ),
+        ),
+        procedure=CodexProcedureSource(
+            root=Path(__file__).resolve().parents[2] / "codex_procedures" / BLOG_POST_KEY,
+            entry_skill="blog-post",
+            github_pull_request=GitHubPullRequestProcedure(
+                receipt_path_template="reports/blog/{run_id}.md",
+                # The agent runs the site's own checks and fixes what they report; nothing
+                # here fails a run that already wrote its post.
+                verification_commands=(),
+                # Runaway guards: a post is a page, a header and an index entry.
+                max_files=MAX_PROCEDURE_PULL_REQUEST_FILES,
+                max_bytes=MAX_PROCEDURE_PULL_REQUEST_BYTES,
+            ),
+            # E2B refuses a sandbox over one hour.
+            sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
+            agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
+            # Public X search on Tin's own X connection, for clients that never connected X.
+            x_searches=120,
         ),
     ),
     BuiltinWorkflow(

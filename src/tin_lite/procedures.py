@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import json
@@ -64,8 +65,8 @@ ARTIFACT_MEDIA_TYPES = frozenset(
     }
 )
 # Ceilings a procedure may declare; the default stays 512 KB so existing contracts don't move.
-MAX_PROCEDURE_PULL_REQUEST_BYTES = 2_000_000
-MAX_PROCEDURE_PULL_REQUEST_FILES = 30
+MAX_PROCEDURE_PULL_REQUEST_BYTES = 10_000_000
+MAX_PROCEDURE_PULL_REQUEST_FILES = 60
 DEFAULT_PULL_REQUEST_BYTES = 512_000
 PROJECT_ARTIFACT_RESULT = "project.artifact"
 GITHUB_PULL_REQUEST_RESULT = "github.pull_request"
@@ -476,6 +477,8 @@ class CodexProcedureSpec:
     agent: AgentSelection | None = None
     # Daily intelligence's judges: "world" or "client" (intel_judge).
     intel_scope: str | None = None
+    # Public X searches the run may make through Tin's own X connection (0: none).
+    x_searches: int = 0
 
     @property
     def repository_workspace(self) -> bool:
@@ -527,6 +530,8 @@ class PinnedCodexProcedure:
     agent: AgentSelection | None = None
     # Daily intelligence's judges: "world" or "client" (intel_judge).
     intel_scope: str | None = None
+    # Public X searches the run may make through Tin's own X connection (0: none).
+    x_searches: int = 0
 
     @property
     def repository_workspace(self) -> bool:
@@ -654,6 +659,8 @@ class PinnedCodexProcedure:
             context["agent"] = self.agent.definition()
         if self.intel_scope is not None:
             context["intel"] = {"scope": self.intel_scope}
+        if self.x_searches:
+            context["x_search"] = {"max_searches": self.x_searches}
         if run_id is not None:
             # Code workflows read ctx["run_id"]; a procedure gets the same ID in its brief and,
             # through the sandbox, as TIN_RUN_ID for its commands.
@@ -767,6 +774,8 @@ class CodexProcedureSource:
     agent: AgentSelection | None = None
     # Daily intelligence's judges: "world" or "client" (intel_judge).
     intel_scope: str | None = None
+    # Public X searches the run may make through Tin's own X connection (0: none).
+    x_searches: int = 0
 
     @property
     def identity_policy(self) -> TestIdentityPolicy:
@@ -925,6 +934,8 @@ class CodexProcedureSource:
             procedure["agent"] = self.agent.definition()
         if self.intel_scope is not None:
             procedure["intel"] = {"scope": self.intel_scope}
+        if self.x_searches:
+            procedure["x_search"] = {"max_searches": self.x_searches}
         validate_codex_procedure_definition(
             {"key": workflow_key, "executor": CODEX_PROCEDURE_EXECUTOR, "procedure": procedure}
         )
@@ -1468,6 +1479,15 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
         identity=identity,
     )
 
+    x_searches = _x_searches(
+        procedure.get("x_search"),
+        agent=agent,
+        services=services,
+        sandbox=sandbox,
+        identity=identity,
+        intel_scope=intel_scope,
+    )
+
     return CodexProcedureSpec(
         prompt_path=prompt_path,
         skills_path=skills_path,
@@ -1500,7 +1520,42 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
         code_repository_output=output_repository == "code",
         agent=agent,
         intel_scope=intel_scope,
+        x_searches=x_searches,
     )
+
+
+MAX_X_SEARCHES = 200
+
+
+def _x_searches(
+    value: object,
+    *,
+    agent: AgentSelection | None,
+    services: tuple,
+    sandbox: SandboxProfile,
+    identity: TestIdentityPolicy,
+    intel_scope: str | None,
+) -> int:
+    """Public X searches through Tin's own X connection (the intel host project's), for runs on
+    projects that never connected X. The count is a runaway guard. One sandbox carries exactly
+    one run-tool grant, so a procedure with services, Studio, a test identity or an intel
+    grant cannot also search X this way."""
+    if value is None:
+        return 0
+    limit = value.get("max_searches") if isinstance(value, dict) else None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"max_searches"}
+        or isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= MAX_X_SEARCHES
+    ):
+        raise ValueError(f'procedure x_search must be {{"max_searches": 1 to {MAX_X_SEARCHES}}}')
+    if agent is None or agent.harness != "antigravity":
+        raise ValueError("X search through Tin's own connection is for Antigravity procedures")
+    if services or sandbox.studio or identity.enabled or intel_scope is not None:
+        raise ValueError("a procedure with other run tools cannot also search X through Tin")
+    return limit
 
 
 def _intel_scope(
@@ -1716,6 +1771,7 @@ async def load_pinned_codex_procedure(
         code_repository_output=spec.code_repository_output,
         agent=spec.agent,
         intel_scope=spec.intel_scope,
+        x_searches=spec.x_searches,
     )
 
 
@@ -2282,7 +2338,8 @@ def validate_procedure_pull_request(
 ) -> dict[str, Any]:
     if spec.result_kind != GITHUB_PULL_REQUEST_RESULT:
         raise ValueError("procedure does not declare a GitHub pull request")
-    if not content or len(content) > spec.output_max_bytes * 2:
+    # Base64 for binary files and the run's screenshots ride in the same file.
+    if not content or len(content) > spec.output_max_bytes * 4:
         raise ValueError("procedure pull-request checkpoint has an invalid size")
     try:
         value = json.loads(content)
@@ -2325,17 +2382,30 @@ def validate_procedure_pull_request(
             raise ValueError("procedure pull-request file is invalid")
         path = _project_path(item.get("path"), field="pull-request file path")
         text = item.get("content")
+        encoding = item.get("encoding", "utf-8")
         if (
             path in paths
             or path.startswith(".github/workflows/")
             or path == ".gitmodules"
             or not isinstance(text, str)
+            or encoding not in {"utf-8", "base64"}
+            or not set(item) <= {"path", "content", "encoding"}
         ):
             raise ValueError("procedure pull-request file violates the writable path contract")
         paths.add(path)
-        total_bytes += len(text.encode("utf-8"))
+        if encoding == "base64":
+            # A binary file (an image, a font), carried as base64.
+            try:
+                total_bytes += len(base64.b64decode(text, validate=True))
+            except ValueError as exc:
+                raise ValueError("procedure pull-request file is not valid base64") from exc
+        else:
+            total_bytes += len(text.encode("utf-8"))
     if total_bytes > spec.output_max_bytes:
         raise ValueError("procedure pull-request files exceed their byte limit")
+    notes = value.get("notes")
+    if notes is not None and (not isinstance(notes, str) or len(notes) > 32_000):
+        raise ValueError("procedure pull-request notes are invalid")
     return value
 
 
@@ -2398,6 +2468,9 @@ def build_procedure_pull_request_receipt(
         closing,
         "",
     ]
+    notes = manifest.get("notes")
+    if isinstance(notes, str) and notes.strip() and not no_change:
+        lines += ["## Notes from the run", "", notes.strip(), ""]
     return "\n".join(lines).encode("utf-8")
 
 
