@@ -40,6 +40,10 @@ All in the project's files:
 
 It is checked out as your working directory. Edit files in place and leave them uncommitted;
 Tin opens the pull request from what you changed. Images and other binary files are fine.
+Installing the site's dependencies and running it there is fine too: when you finish, Tin
+removes whatever the repository's `.gitignore` ignores (`node_modules`, build output) before it
+reads your changes. Don't leave symbolic links or anything else outside the post in the
+checkout.
 
 ## The web, Hacker News, the Wayback Machine
 

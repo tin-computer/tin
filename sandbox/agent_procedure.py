@@ -61,6 +61,8 @@ TRANSCRIPTS = Path("/home/user/.codex/sessions")
 # went silent or a loop of unfinished turns.
 IDLE_SECONDS = 20 * 60
 MAX_FIX_TURNS = 3
+# Removes what the repository's own .gitignore ignores, and nothing else.
+CLEAN_IGNORED = "git clean -fdXq"
 EXIT_SECONDS = 30
 
 
@@ -486,6 +488,14 @@ def main() -> int:
     try:
         result = execute()
         context = pas._decode_context()
+        if context.get("output", {}).get("kind") == "github.pull_request":
+            # The agent may have installed the site's dependencies or built it to look at its
+            # work. Files the repository ignores (node_modules, build output) are never part of
+            # the pull request, and their links and sheer number would stop the freeze, so
+            # they go now, as the worker. A failure here is not the run's: the freeze decides.
+            subprocess.run(  # noqa: S603 — helper runs it after dropping to the worker UID
+                [*ISOLATION_HELPER, "verify", CLEAN_IGNORED], check=False, timeout=310
+            )
         for command in context.get("verification", {}).get("commands", []):
             subprocess.run(  # noqa: S603 — helper executes verification after dropping UID
                 [*ISOLATION_HELPER, "verify", command], check=True, timeout=310
