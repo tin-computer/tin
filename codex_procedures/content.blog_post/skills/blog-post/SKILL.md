@@ -52,8 +52,11 @@ You can reach any public site. Some things that work well:
   `https://web.archive.org/cdx/search/cdx?url=<url>&output=json&from=<yyyymmdd>` lists the
   snapshots, and `https://web.archive.org/web/<timestamp>/<url>` is the page as it was then.
 - Many documentation sites serve a plain-text version of a page; try adding `.md` or `.md.txt`.
-- `curl`, `npm` and `git` go through the sandbox's proxy on their own. Node's built-in `fetch`
-  does not, so fetch pages with `curl` or Python, not from a Node script.
+- `curl` and `git` go through the sandbox's proxy on their own. Node's built-in `fetch` does
+  not, so fetch pages with `curl` or Python, not from a Node script.
+- `npm` needs the proxy named: `npm ci --https-proxy="$HTTPS_PROXY" --proxy="$HTTPS_PROXY"`.
+  Installing a site's dependencies takes several minutes, so start it in the background as
+  soon as you have read `blog.md`, and carry on with the research while it runs.
 
 ## X
 
