@@ -85,6 +85,12 @@ To see a header image as the page shows it, load a small HTML file that draws it
 the site does (for a one-colour mask: a block with the ink colour as background and the SVG as
 its mask) and screenshot that at the sizes you want.
 
+When the page is finished, save the screenshots you want the client's team to see in
+`/home/tin-work/scratch/screenshots/` as PNG files: the top of the page on a phone and on a
+desktop, and one or two more if they show something worth seeing. Tin shows them, in name
+order, with the note it posts about the post. Give each a plain lowercase name that says what
+it shows, such as `1-phone-top.png` or `2-desktop-top.png`. One screen each, not a full page.
+
 The dev server and the browser share the sandbox's memory. Start the dev server in the
 background, wait until the page answers, and stop it when you have finished looking.
 
@@ -95,7 +101,8 @@ Your final reply has four fields:
 - `title`: the pull request's title, which is the post's title.
 - `body`: the pull request's description. A short summary of the post and what a reviewer
   should look at first. The repository may be public, so nothing private goes here.
-- `summary`: one or two sentences for the client's team on what was published.
+- `summary`: the post's introduction paragraph, word for word. Tin shows it under the title
+  when it tells the client's team the post is drafted.
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
   files. The subject and why you chose it over the day's other stories; what you found that the
   coverage got wrong or left out; your sources; anything you are unsure of; and which checks

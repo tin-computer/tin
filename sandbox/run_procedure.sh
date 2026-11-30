@@ -432,6 +432,28 @@ manifest = {
     "files": files,
     "verification": context.get("verification", {}).get("commands", []),
 }
+# Screenshots the agent took of its finished work, for the note Tin posts about it. Only
+# small PNGs with plain names; anything else is left behind, never a reason to stop.
+shots = []
+try:
+    import re as _re
+
+    kept_bytes = 0
+    for shot in sorted(Path("/home/tin-work/scratch/screenshots").glob("*.png"))[:12]:
+        raw = shot.read_bytes()
+        # Runaway guards: 5 MB a screenshot, 12 MB together.
+        if (
+            _re.fullmatch(r"[a-z0-9][a-z0-9-]{0,48}\.png", shot.name)
+            and raw.startswith(b"\x89PNG\r\n\x1a\n")
+            and len(raw) <= 5_000_000
+            and kept_bytes + len(raw) <= 12_000_000
+        ):
+            kept_bytes += len(raw)
+            shots.append({"name": shot.name, "content": base64.b64encode(raw).decode("ascii")})
+except OSError:
+    shots = []
+if shots:
+    manifest["screenshots"] = shots
 notes = result.get("message")
 if isinstance(notes, str) and notes.strip():
     # The agent's own account of the run, for the receipt in the project's files.

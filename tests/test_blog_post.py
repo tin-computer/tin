@@ -292,3 +292,85 @@ async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on() -> None:
     ]:
         with pytest.raises(x_search_tools.Refused):
             await x_search_tools.search(runtime, settings, token=GRANT, query=query, max_results=10)
+
+
+# The Slack note after the pull request opens (blog_announce).
+
+
+def _png(extra: bytes = b"") -> str:
+    return base64.b64encode(PNG + extra).decode()
+
+
+def test_only_usable_screenshots_are_kept_and_none_refuses_the_run() -> None:
+    from tin_lite import blog_announce
+
+    manifest = {
+        "screenshots": [
+            {"name": "1-phone-top.png", "content": _png()},
+            {"name": "../etc/passwd.png", "content": _png()},
+            {"name": "2-desktop-top.png", "content": "not base64!"},
+            {"name": "3-notes.png", "content": base64.b64encode(b"GIF89a").decode()},
+            {"name": "4-big.png", "content": _png(b"0" * blog_announce.MAX_SCREENSHOT_BYTES)},
+            "nonsense",
+        ]
+    }
+
+    assert blog_announce.screenshots(manifest) == [("1-phone-top.png", PNG)]
+    assert blog_announce.screenshots({}) == []
+    assert blog_announce.screenshots({"screenshots": "none"}) == []
+
+
+def test_the_preview_is_the_hosts_own_link_not_its_dashboard() -> None:
+    from tin_lite import blog_announce
+
+    vercel = (
+        "[vc]: #abc\n| Name | Status | Preview |\n| site | Ready "
+        "([Inspect](https://vercel.com/acme/site/8Hx)) | "
+        "[Preview](https://site-git-tin-abc123-acme.vercel.app) |"
+    )
+
+    assert (
+        blog_announce.preview_url(["LGTM", vercel]) == "https://site-git-tin-abc123-acme.vercel.app"
+    )
+    assert (
+        blog_announce.preview_url(
+            ["Deploy preview: https://deploy-preview-9--acme.netlify.app/blog/x."]
+        )
+        == "https://deploy-preview-9--acme.netlify.app/blog/x"
+    )
+    assert blog_announce.preview_url(["no link here", ""]) is None
+
+
+def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
+    from tin_lite import blog_announce
+
+    body = blog_announce.message(
+        client_name="Acme",
+        title="What changes for agents on 1 February",
+        intro="Google set a date. Here is what it covers and what to do first.",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview="https://site-git-tin-abc123-acme.vercel.app",
+        images=[("1-phone-top.png", "https://tin.example/api/procedure-screenshots/t.png")],
+    )
+    kinds = [block["type"] for block in body["blocks"]]
+
+    assert kinds == ["header", "section", "image", "actions", "context"]
+    assert body["blocks"][0]["text"]["text"] == "What changes for agents on 1 February"
+    assert body["blocks"][2]["alt_text"] == "1 phone top"
+    buttons = body["blocks"][3]["elements"]
+    assert [button["url"] for button in buttons] == [
+        "https://github.com/acme/site/pull/9",
+        "https://site-git-tin-abc123-acme.vercel.app",
+    ]
+    assert "Acme" in body["text"]
+
+    plain = blog_announce.message(
+        client_name="Acme",
+        title="A post",
+        intro="",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview=None,
+        images=[],
+    )
+    assert [block["type"] for block in plain["blocks"]] == ["header", "actions", "context"]
+    assert len(plain["blocks"][1]["elements"]) == 1

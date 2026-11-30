@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable
@@ -3957,6 +3958,110 @@ class TinActivities:
             result={"ephemeral_branch": ephemeral_branch, **result},
             sandbox_killed=sandbox_id is not None,
         )
+
+    @activity.defn(name="announce_codex_procedure_result")
+    async def announce_codex_procedure_result(self, run_id_text: str) -> dict:
+        """Tell the client's Slack channel that today's blog post is drafted, once its pull
+        request is open (blog_announce). Any other procedure does nothing here. Never fails
+        the run: the pull request is the result."""
+        try:
+            return await self._announce_blog_post(UUID(run_id_text))
+        except ApplicationError:
+            raise  # Slack refused; Temporal tries again (intel_slack.retry_refused).
+        except Exception as exc:  # noqa: BLE001 — the post is delivered either way
+            logging.getLogger(__name__).warning(
+                "The blog post note was not posted: %s", type(exc).__name__
+            )
+            return {"outcome": "error"}
+
+    async def _announce_blog_post(self, run_id: UUID) -> dict:
+        from tin_lite import blog_announce, intel_slack, intel_store
+        from tin_lite.catalog import BLOG_POST_KEY
+        from tin_lite.procedures import procedure_checkpoint_path
+
+        run = await self._require_run(run_id)
+        key = await self._db.pool.fetchval(
+            "SELECT key FROM workflows WHERE id = $1", run.workflow_id
+        )
+        if key != BLOG_POST_KEY or self._integrations is None:
+            return {"outcome": "off"}
+        published = await self._db.get_effect(f"{run_id}:procedure_canonical_commit")
+        result = (published.result or {}) if published else {}
+        pull_request_url = result.get("external_url")
+        if not isinstance(pull_request_url, str) or not pull_request_url:
+            return {"outcome": "no_pull_request"}
+        setup = await intel_store.client_setup(self._db.pool, run.project_id)
+        channel = (setup or {}).get("slack_channel_id")
+        poster = getattr(self._settings, "intel_host_project_id", None)
+        if (setup or {}).get("slack_via_client"):
+            poster = run.project_id
+        if poster is None or not channel:
+            return {"outcome": "no_destination"}
+        project = await self._db.get_project(run.project_id)
+        manifest: dict = {}
+        persisted = await self._db.get_effect(f"{run_id}:procedure_artifact_persist")
+        revision = (persisted.result or {}).get("ephemeral_commit_sha") if persisted else None
+        if isinstance(revision, str):
+            try:
+                manifest = json.loads(
+                    await self._storage.read_procedure_checkpoint(
+                        repo_id=project.state_repo_id,
+                        revision=revision,
+                        path=procedure_checkpoint_path(run_id),
+                        binary=True,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 — the note goes out without screenshots
+                logging.getLogger(__name__).warning(
+                    "The blog post's result could not be read: %s", type(exc).__name__
+                )
+        base = self._settings.switchboard_public_url.rstrip("/")
+        images = [
+            (name, f"{base}/api/procedure-screenshots/{token}.png")
+            for name, token in await blog_announce.keep(
+                self._db.pool,
+                run_id=run_id,
+                project_id=run.project_id,
+                shots=blog_announce.screenshots(manifest),
+            )
+        ]
+        preview = None
+        repository, number = result.get("repository"), result.get("pull_request_number")
+        if isinstance(repository, str) and type(number) is int:
+            # A site's host posts its preview a little after the pull request opens.
+            for _attempt in range(blog_announce.PREVIEW_TRIES):
+                try:
+                    preview = blog_announce.preview_url(
+                        await self._integrations.github_pull_request_comments(
+                            project_id=run.project_id, repository=repository, number=number
+                        )
+                    )
+                except Exception:  # noqa: BLE001 — no preview link is a normal outcome
+                    break
+                if preview:
+                    break
+                activity.heartbeat()
+                await asyncio.sleep(blog_announce.PREVIEW_WAIT_SECONDS)
+        body = blog_announce.message(
+            client_name=project.name,
+            title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
+            intro=str(result.get("summary") or ""),
+            pull_request_url=pull_request_url,
+            preview=preview,
+            images=images,
+        )
+        await intel_slack.recover(self._db)
+        outcome = await intel_slack.send(
+            self._db,
+            self._integrations.slack,
+            poster_project_id=poster,
+            project_id=run.project_id,
+            key=f"blog:{run_id}",
+            channel_id=channel,
+            body=body,
+        )
+        intel_slack.retry_refused(outcome)
+        return {"outcome": outcome, "screenshots": len(images), "preview": bool(preview)}
 
     @activity.defn(name="commit_codex_procedure_artifact")
     async def commit_codex_procedure_artifact(self, run_id_text: str) -> None:

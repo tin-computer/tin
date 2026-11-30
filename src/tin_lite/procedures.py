@@ -2338,7 +2338,8 @@ def validate_procedure_pull_request(
 ) -> dict[str, Any]:
     if spec.result_kind != GITHUB_PULL_REQUEST_RESULT:
         raise ValueError("procedure does not declare a GitHub pull request")
-    if not content or len(content) > spec.output_max_bytes * 2:
+    # Base64 for binary files and the run's screenshots ride in the same file.
+    if not content or len(content) > spec.output_max_bytes * 4:
         raise ValueError("procedure pull-request checkpoint has an invalid size")
     try:
         value = json.loads(content)

@@ -2270,6 +2270,28 @@ class IntegrationService:
             pass
         return {"readable": readable, "contexts": contexts[:50]}
 
+    async def github_pull_request_comments(
+        self, *, project_id: UUID, repository: str, number: int
+    ) -> list[str]:
+        """The text of up to 30 comments on one pull request, oldest first: where a site's
+        host (Vercel, Netlify, Cloudflare Pages) posts its deploy preview. Read-only, through
+        the project's own GitHub connection; untrusted text."""
+        if type(number) is not int or number < 1 or repository.count("/") != 1:
+            raise IntegrationError("GitHub pull request is invalid")
+        connection = await self._connection(project_id, GITHUB_PROVIDER)
+        token = await self._github_installation_token(_installation_id(connection))
+        response = await self._client.get(
+            f"https://api.github.com/repos/{quote(repository, safe='/')}/issues/{number}/comments",
+            headers=self._github_headers(token),
+            params={"per_page": 30},
+        )
+        comments = _provider_list(response, provider="GitHub")
+        return [
+            item["body"][:20_000]
+            for item in comments
+            if isinstance(item, dict) and isinstance(item.get("body"), str)
+        ]
+
     async def github_commit_checks(
         self, *, project_id: UUID, repository: str, sha: str
     ) -> dict[str, Any]:

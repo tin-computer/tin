@@ -38,7 +38,8 @@ _TASK_DIFF_MAX_BYTES = 1_000_000
 # only ever read whole, never diffed.
 _PUBLICATION_TEXT_MAX_BYTES = 1_000_000
 # A pull-request patch saved as JSON may reach twice its procedure's 2 MB ceiling.
-_CHECKPOINT_TEXT_MAX_BYTES = 4_000_000
+# A runaway guard: a run's result file carries its changed files and screenshots.
+_CHECKPOINT_TEXT_MAX_BYTES = 16_000_000
 _PUBLICATION_BINARY_MAX_BYTES = 16_000_000
 # Reads addressed by a full commit SHA are immutable, so one process keeps a bounded copy.
 # Workflow runs reload the same pinned package several times per run; see _PinnedReadCache.

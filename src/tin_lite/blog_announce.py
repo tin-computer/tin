@@ -1,0 +1,141 @@
+"""The Slack note that says today's blog post is drafted.
+
+After `content.blog_post` opens its pull request, Tin posts once in the client's channel, the
+one its daily brief goes to (`intel_projects`, set by an operator): the post's title, its
+introduction, the screenshots the agent took of the finished page, a button to the pull
+request and, when the site's host built one, a button to the preview.
+
+Slack shows an image only from a public address, and Tin's Slack app has no file upload. So
+each screenshot is kept in Postgres and served at an address nobody can guess
+(`/api/procedure-screenshots/<token>.png`, blog_announce_api.py). A screenshot shows a page
+that is about to be public, and nothing else is ever served there.
+
+Nothing here fails a run: no channel, no screenshots, no preview or a refused post all leave
+the pull request as the result.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import secrets
+from typing import Any
+from uuid import UUID
+
+from tin_lite import intel_slack
+
+# Runaway guards, far above the handful of screenshots a post needs.
+MAX_SCREENSHOTS = 12
+MAX_SCREENSHOT_BYTES = 5_000_000
+KEEP_DAYS = 60
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,48}\.png")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# Deploy previews a site's host links from the pull request (a status or a bot's comment).
+PREVIEW_URL = re.compile(
+    r"https://[a-z0-9][a-z0-9.-]{0,200}\."
+    r"(?:vercel\.app|netlify\.app|pages\.dev|onrender\.com|amplifyapp\.com)(?:/[^\s)\]\"'<>|]*)?"
+)
+PREVIEW_SKIP = ("vercel.com/", "app.netlify.com/")
+TITLE_LIMIT = 150
+# How long the note waits for the site's host to post a preview link: about four minutes.
+PREVIEW_TRIES = 8
+PREVIEW_WAIT_SECONDS = 30
+
+
+def screenshots(manifest: dict[str, Any]) -> list[tuple[str, bytes]]:
+    """The usable screenshots in a run's result: PNGs with plain names, under the size guard.
+    Anything else is left out, never refused."""
+    kept: list[tuple[str, bytes]] = []
+    for item in manifest.get("screenshots") or []:
+        if not isinstance(item, dict) or len(kept) == MAX_SCREENSHOTS:
+            continue
+        name, content = item.get("name"), item.get("content")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(content, str):
+            continue
+        try:
+            raw = base64.b64decode(content, validate=True)
+        except ValueError:
+            continue
+        if raw.startswith(PNG_MAGIC) and len(raw) <= MAX_SCREENSHOT_BYTES:
+            kept.append((name, raw))
+    return kept
+
+
+async def keep(pool, *, run_id: UUID, project_id: UUID, shots: list[tuple[str, bytes]]) -> list:
+    """Store a run's screenshots once and return [(name, token)], in order."""
+    await pool.execute(
+        "DELETE FROM procedure_screenshots WHERE created_at < now() - make_interval(days => $1)",
+        KEEP_DAYS,
+    )
+    saved = []
+    for position, (name, raw) in enumerate(shots):
+        token = await pool.fetchval(
+            """INSERT INTO procedure_screenshots (token, run_id, project_id, position, name, png)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (run_id, name) DO UPDATE SET name = EXCLUDED.name
+               RETURNING token""",
+            secrets.token_urlsafe(32),
+            run_id,
+            project_id,
+            position,
+            name,
+            raw,
+        )
+        saved.append((name, token))
+    return saved
+
+
+async def read(pool, token: str) -> bytes | None:
+    if not TOKEN.fullmatch(token or ""):
+        return None
+    return await pool.fetchval("SELECT png FROM procedure_screenshots WHERE token = $1", token)
+
+
+def preview_url(texts: list[str]) -> str | None:
+    """The first deploy-preview address in what the site's host said on the pull request."""
+    for text in texts:
+        for match in PREVIEW_URL.finditer(text or ""):
+            url = match.group(0).rstrip(".,")
+            if not any(skip in url for skip in PREVIEW_SKIP):
+                return url
+    return None
+
+
+def _caption(name: str) -> str:
+    words = name.removesuffix(".png").replace("-", " ").strip()
+    return (words[:1].upper() + words[1:]) or "The page"
+
+
+def message(
+    *,
+    client_name: str,
+    title: str,
+    intro: str,
+    pull_request_url: str,
+    preview: str | None,
+    images: list[tuple[str, str]],
+) -> dict:
+    """The Slack message: title, introduction, screenshots, then the buttons."""
+    title = intel_slack.cut(" ".join(title.split()), TITLE_LIMIT)
+    blocks: list[dict] = [intel_slack.header(title)]
+    intro = " ".join((intro or "").split())
+    if intro:
+        blocks.append(intel_slack.section(intel_slack.mrkdwn(intro)))
+    for name, url in images:
+        caption = _caption(name)
+        blocks.append(
+            {
+                "type": "image",
+                "image_url": url,
+                "alt_text": caption,
+                "title": {"type": "plain_text", "text": caption},
+            }
+        )
+    buttons = [intel_slack.button("Open pull request", pull_request_url, "blog_pr", primary=True)]
+    if preview:
+        buttons.append(intel_slack.button("Open preview", preview, "blog_preview"))
+    blocks.append({"type": "actions", "elements": buttons})
+    blocks.append(intel_slack.context(f"Today's blog post for {client_name}, drafted by Tin"))
+    text = intel_slack.cut(f"Today's blog post for {client_name}: {title}", intel_slack.TEXT_LIMIT)
+    return {"text": intel_slack.plain(text), "blocks": blocks[: intel_slack.MAX_BLOCKS]}

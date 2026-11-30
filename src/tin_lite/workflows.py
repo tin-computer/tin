@@ -706,6 +706,16 @@ class CodexProcedureWorkflow:
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=5),
             )
+            if workflow.patched("procedure-announce-v1"):
+                # A drafted blog post is announced in the client's Slack channel once its
+                # pull request is open; every other procedure returns at once.
+                await workflow.execute_activity(
+                    "announce_codex_procedure_result",
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=10),
+                    heartbeat_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(maximum_attempts=3),
+                )
             review_required = await workflow.execute_activity(
                 "request_codex_procedure_review",
                 run_id,
