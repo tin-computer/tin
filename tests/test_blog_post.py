@@ -398,3 +398,31 @@ def test_only_deploy_bots_can_supply_a_preview_link() -> None:
 
     assert "vercel[bot]" in DEPLOY_PREVIEW_BOTS
     assert all(login.endswith("[bot]") for login in DEPLOY_PREVIEW_BOTS)
+
+
+def test_the_note_says_why_the_agent_chose_the_subject() -> None:
+    from tin_lite import blog_announce
+
+    notes = (
+        "## Notes\n\n**Why this subject:** Cloudflare shipped search for agents today and "
+        "nobody has compared it with the others. It had 600 points on Hacker News.\n\n"
+        "## Sources\n- https://example.com"
+    )
+    reason = blog_announce.why(notes)
+
+    assert reason.startswith("Cloudflare shipped search for agents today")
+    assert "Sources" not in reason and "**" not in reason
+    assert blog_announce.why(None) == "" and blog_announce.why("# Only a heading") == ""
+
+    body = blog_announce.message(
+        client_name="Acme",
+        title="A post",
+        intro="The intro.",
+        why=reason + " See <https://evil.example|this>.",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview=None,
+        images=[],
+    )
+    section = body["blocks"][2]["text"]["text"]
+    assert section.startswith("*Why this subject:* Cloudflare shipped")
+    assert "<https://" not in section

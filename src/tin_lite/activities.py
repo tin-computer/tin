@@ -4046,6 +4046,7 @@ class TinActivities:
             client_name=project.name,
             title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
             intro=str(result.get("summary") or ""),
+            why=blog_announce.why(result.get("message")),
             pull_request_url=pull_request_url,
             preview=preview,
             images=images,

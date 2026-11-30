@@ -104,6 +104,25 @@ def preview_url(texts: list[str]) -> str | None:
     return None
 
 
+WHY_LIMIT = 700
+_LABEL = re.compile(r"^(?:\*\*|__)?why[^:\n]{0,40}:(?:\*\*|__)?\s*", re.IGNORECASE)
+
+
+def why(notes: Any) -> str:
+    """Why the agent chose this subject: the first paragraph of its notes on the run, which
+    the skill asks it to open with. Headings and a leading "Why this subject:" are dropped."""
+    if not isinstance(notes, str):
+        return ""
+    for paragraph in re.split(r"\n\s*\n", notes.strip()):
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        lines = [line for line in lines if not line.startswith("#")]
+        text = " ".join(lines)
+        text = _LABEL.sub("", text).replace("**", "").replace("`", "").strip()
+        if text:
+            return intel_slack.cut(text, WHY_LIMIT)
+    return ""
+
+
 def _caption(name: str) -> str:
     words = name.removesuffix(".png").replace("-", " ").strip()
     return (words[:1].upper() + words[1:]) or "The page"
@@ -114,17 +133,21 @@ def message(
     client_name: str,
     title: str,
     intro: str,
+    why: str = "",
     pull_request_url: str,
     preview: str | None,
     images: list[tuple[str, str]],
 ) -> dict:
-    """The Slack message: title, introduction, screenshots, then the buttons."""
+    """The Slack message: title, introduction, why this subject, screenshots, the buttons."""
     title = intel_slack.cut(" ".join(title.split()), TITLE_LIMIT)
     blocks: list[dict] = [intel_slack.header(title)]
     intro = " ".join((intro or "").split())
     if intro:
         # The agent's words, shown as written: nothing in them becomes a link.
         blocks.append(intel_slack.section(intel_slack.plain(intro)))
+    reason = " ".join((why or "").split())
+    if reason:
+        blocks.append(intel_slack.section("*Why this subject:* " + intel_slack.plain(reason)))
     for name, url in images:
         caption = _caption(name)
         blocks.append(
