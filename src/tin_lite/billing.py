@@ -1387,6 +1387,12 @@ class BillingService:
                         else "This session has reached its spending maximum.",
                         409 if pending else 402,
                     )
+                # A request holds its own most (a full context and a maximum response), not
+                # the whole remainder, so a lead agent and its subagents can run side by side
+                # inside one session ceiling. With less room left than that, it holds the rest.
+                own = maximum(terms) if callable(maximum) else maximum
+                if type(own) is int and 0 < own < amount:
+                    amount = own
             else:
                 amount = maximum(terms) if callable(maximum) else maximum
             if type(amount) is not int or amount < 0:
