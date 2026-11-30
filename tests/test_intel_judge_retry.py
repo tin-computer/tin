@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -103,6 +104,15 @@ def rejection(reason: str, status: int = 502, upstream: int | None = None) -> di
     return {"relay_rejection": facts}
 
 
+def stream_drop(*, minutes: int) -> dict:
+    started = datetime(2026, 11, 30, 5, 1, tzinfo=UTC)
+    return {
+        "failure_type": "TimeoutException",
+        "attempted_at": started.isoformat(),
+        "finished_at": (started + timedelta(minutes=minutes)).isoformat(),
+    }
+
+
 @pytest.mark.parametrize(
     "result, kind, detail, expected",
     [
@@ -116,6 +126,11 @@ def rejection(reason: str, status: int = 502, upstream: int | None = None) -> di
         (rejection("context_bound", 413), "explained", "x", None),
         ({"failure_type": "ConnectionResetError"}, "explained", "x", "network"),
         ({"failure_type": "CommandExitException"}, "explained", "x", None),
+        # Prod 2026-11-30: E2B dropped the stream to a live sandbox four minutes in.
+        (stream_drop(minutes=4), "explained", "x", "sandbox_stream"),
+        # Near the sandbox's hour the same exception may be the sandbox running out.
+        (stream_drop(minutes=59), "explained", "x", None),
+        ({"failure_type": "TimeoutException"}, "explained", "x", None),
         ({}, "transient", "x", "transient"),
         ({}, "needs_you", "x", None),
         # Staging 2026-11-25: a timeout E2B refuses is Tin's own error, not the provider's.

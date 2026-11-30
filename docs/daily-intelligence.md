@@ -37,7 +37,8 @@ happened, records it as stories, and writes a brief. Code renders and posts the 
 4. **Judge.** Start `intel.world_judge` once, as a billed child on the parent's own registry
    revision (start key `intel:<run>:judge`). If that child dies on a temporary provider
    failure (the model relay's `stream_unconfirmed`, an upstream 5xx or 429, a dropped
-   connection, a sandbox server error), Tin starts one more child (`intel:<run>:judge:2`) and
+   connection, a sandbox server error, or E2B dropping its stream to the sandbox within the
+   attempt's first 30 minutes), Tin starts one more child (`intel:<run>:judge:2`) and
    says so in the run's progress. The first attempt keeps its own receipts and charge, an
    uncertain one stays uncertain, and the stories and brief it wrote stay; the second attempt
    reads them as today's stories. Budget, limit and input refusals are never retried, and

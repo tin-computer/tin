@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -63,6 +64,11 @@ NETWORK_FAILURES = frozenset(
         "ConnectTimeout",
     }
 )
+# E2B's TimeoutException also ends a command whose stream to a live sandbox dropped (prod
+# 2026-11-30: a judge cut off four minutes in). Within this many seconds of the attempt's start
+# it is that drop; later it may be the hour-long sandbox running out, which another judge
+# would only repeat.
+SANDBOX_STREAM_DROP_SECONDS = 1800
 # A sandbox provider's server error or rate limit, as a failed child records it.
 SANDBOX_TRANSIENT = re.compile(r"^SandboxException: (?:5\d\d|429)\b")
 _IDS = ("run_id", "executor", "temporal_workflow_id", "attempt")
@@ -186,12 +192,22 @@ async def start_child(
     return _ids(value)
 
 
+def _ended_early(result: dict) -> bool:
+    """The attempt ended well inside the sandbox's hour, by its own receipt's clock."""
+    try:
+        started = datetime.fromisoformat(result["attempted_at"])
+        ended = datetime.fromisoformat(result["finished_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return timedelta(0) <= ended - started < timedelta(seconds=SANDBOX_STREAM_DROP_SECONDS)
+
+
 async def transient_cause(db, child) -> str | None:
     """Why a failed judge child failed, when the cause was a temporary provider failure and
     one more child may help: a relay code for a provider that failed or never answered (its
-    attempt receipt), a network failure, a sandbox server error, or failures.py's transient
-    kind. None for everything else: founder-fixable, budget and limits, bounds and refusals,
-    Tin's own errors, a stopped or still running child."""
+    attempt receipt), a network failure, a dropped sandbox stream, a sandbox server error, or
+    failures.py's transient kind. None for everything else: founder-fixable, budget and
+    limits, bounds and refusals, Tin's own errors, a stopped or still running child."""
     if child is None or child.status.value != "failed":
         return None
     if child.error_kind == "needs_you":
@@ -223,6 +239,8 @@ async def transient_cause(db, child) -> str | None:
             return None
         if result.get("failure_type") in NETWORK_FAILURES:
             return "network"
+        if result.get("failure_type") == "TimeoutException" and _ended_early(result):
+            return "sandbox_stream"
     detail = await db.pool.fetchval(
         "SELECT error_detail FROM workflow_runs WHERE id = $1", child.id
     )
