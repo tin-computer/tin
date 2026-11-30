@@ -3522,6 +3522,31 @@ class TinActivities:
                         f"{self._settings.switchboard_public_url.rstrip('/')}"
                         "/internal/run-tools/mcp"
                     )
+                if (
+                    procedure.x_searches
+                    and run_tools_grant is None
+                    and getattr(self._settings, "intel_host_project_id", None) is not None
+                ):
+                    # Public X search through Tin's own X connection (x_search_tools). Without
+                    # a host project the run simply has no X search and uses the web.
+                    from tin_lite.x_search_tools import X_SEARCH_PROVIDER
+                    from tin_lite.x_search_tools import capabilities as x_capabilities
+
+                    run_tools_grant = secrets.token_urlsafe(32)
+                    await self._db.create_run_tool_grant(
+                        run_id=run_id,
+                        sandbox_id=sandbox_id,
+                        token=run_tools_grant,
+                        connection_id=None,
+                        external_account_id="",
+                        provider_key=X_SEARCH_PROVIDER,
+                        capabilities=x_capabilities(procedure.x_searches),
+                        ttl_seconds=procedure.sandbox.timeout_seconds + 60,
+                    )
+                    run_tools_url = (
+                        f"{self._settings.switchboard_public_url.rstrip('/')}"
+                        "/internal/run-tools/mcp"
+                    )
                 intel_input: bytes | None = None
                 intel_url: str | None = None
                 intel_grant: str | None = None
@@ -4114,7 +4139,11 @@ class TinActivities:
                             title=str(manifest["title"]),
                             body=str(manifest["body"]),
                             files=tuple(
-                                GitHubFileChange(path=item["path"], content=item["content"])
+                                GitHubFileChange(
+                                    path=item["path"],
+                                    content=item["content"],
+                                    encoding=item.get("encoding", "utf-8"),
+                                )
                                 for item in (
                                     manifest["files"]
                                     if analytics_files is None

@@ -404,11 +404,17 @@ for value in paths:
     ):
         raise SystemExit("Codex changed a protected repository path")
     try:
-        content = (workspace / path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        raw = (workspace / path).read_bytes()
+    except OSError as exc:
         raise SystemExit("Codex produced an unreadable repository file") from exc
-    total += len(content.encode("utf-8"))
-    files.append({"path": value, "content": content})
+    total += len(raw)
+    try:
+        files.append({"path": value, "content": raw.decode("utf-8")})
+    except UnicodeDecodeError:
+        # A binary file (an image, a font) travels as base64.
+        files.append(
+            {"path": value, "content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"}
+        )
 if total > output["max_bytes"]:
     raise SystemExit("Codex repository changes exceed the byte limit")
 title = result.get("title")
@@ -426,6 +432,10 @@ manifest = {
     "files": files,
     "verification": context.get("verification", {}).get("commands", []),
 }
+notes = result.get("message")
+if isinstance(notes, str) and notes.strip():
+    # The agent's own account of the run, for the receipt in the project's files.
+    manifest["notes"] = notes.strip()[:32000]
 if output.get("repair_policy"):
     manifest.update({"outcome": result.get("outcome"), "reason": result.get("reason")})
 elif output.get("allow_no_change"):

@@ -197,8 +197,8 @@ GSC_MIN_ROW_BYTES = 70
 
 # Runaway guards for one pull request or commit Tin writes: a technical batch (20 files) or a
 # page with its figures, embeds, route and sitemap. Each procedure declares its own, smaller limit.
-PULL_REQUEST_MAX_FILES = 30
-PULL_REQUEST_MAX_BYTES = 2_000_000
+PULL_REQUEST_MAX_FILES = 60
+PULL_REQUEST_MAX_BYTES = 10_000_000
 
 
 class IntegrationError(RuntimeError):
@@ -380,8 +380,25 @@ class ProviderOption:
 
 @dataclass(frozen=True)
 class GitHubFileChange:
+    """One file of a change. `content` is its text, or its bytes as base64 when `encoding` is
+    "base64" (an image, a font)."""
+
     path: str
     content: str
+    encoding: str = "utf-8"
+
+    @property
+    def raw(self) -> bytes:
+        if self.encoding == "base64":
+            return base64.b64decode(self.content, validate=True)
+        return self.content.encode()
+
+    def fingerprint(self) -> dict[str, str]:
+        # Text files keep the shape their earlier receipts were fingerprinted with.
+        value = {"path": self.path, "content": self.content}
+        if self.encoding != "utf-8":
+            value["encoding"] = self.encoding
+        return value
 
 
 @dataclass(frozen=True)
@@ -1949,7 +1966,7 @@ class IntegrationService:
         )
         comparison = _provider_json(response, provider="GitHub")
         changes = comparison.get("files")
-        expected = {item.path: item.content for item in files}
+        expected = {item.path: item.raw for item in files}
         if (
             comparison.get("status") not in {"ahead", "identical"}
             or comparison.get("merge_base_commit", {}).get("sha") != binding.head_sha
@@ -1972,10 +1989,8 @@ class IntegrationService:
             )
             payload = _provider_json(response, provider="GitHub")
             try:
-                actual = base64.b64decode(
-                    "".join(payload["content"].split()), validate=True
-                ).decode()
-            except (KeyError, TypeError, ValueError, UnicodeDecodeError) as exc:
+                actual = base64.b64decode("".join(payload["content"].split()), validate=True)
+            except (KeyError, TypeError, ValueError) as exc:
                 raise IntegrationUpstreamError("The result branch cannot be verified") from exc
             if actual != expected[item["filename"]]:
                 raise IntegrationAuthorizationError(
@@ -2521,7 +2536,7 @@ class IntegrationService:
             f"{root}/pulls/{number}/files", headers=headers, params={"per_page": 100}
         )
         changes = _provider_list(response, provider="GitHub")
-        expected = {item.path: item.content for item in files}
+        expected = {item.path: item.raw for item in files}
         if len(changes) != len(expected) or any(
             not isinstance(item, dict)
             or item.get("status") not in {"added", "modified"}
@@ -2540,10 +2555,8 @@ class IntegrationService:
             )
             payload = _provider_json(response, provider="GitHub")
             try:
-                actual = base64.b64decode(
-                    "".join(payload["content"].split()), validate=True
-                ).decode()
-            except (KeyError, TypeError, AttributeError, ValueError, UnicodeDecodeError) as exc:
+                actual = base64.b64decode("".join(payload["content"].split()), validate=True)
+            except (KeyError, TypeError, AttributeError, ValueError) as exc:
                 raise IntegrationUpstreamError("The pull request cannot be verified") from exc
             if actual != content:
                 raise IntegrationAuthorizationError("The pull request changed after Tin opened it")
@@ -3610,8 +3623,8 @@ class IntegrationService:
             raise IntegrationError(
                 f"GitHub pull requests must contain between 1 and {PULL_REQUEST_MAX_FILES} files"
             )
-        if sum(len(item.content.encode()) for item in files) > PULL_REQUEST_MAX_BYTES:
-            raise IntegrationError("GitHub pull-request files exceed the 2 MB limit")
+        if sum(len(item.raw) for item in files) > PULL_REQUEST_MAX_BYTES:
+            raise IntegrationError("GitHub pull-request files exceed the 10 MB limit")
         for item in files:
             if not _safe_github_path(item.path):
                 raise IntegrationError("GitHub pull request contains an unsafe file path")
@@ -3625,7 +3638,7 @@ class IntegrationService:
                 "expected_base_sha": expected_base_sha,
                 "title": title.strip(),
                 "body": body,
-                "files": [{"path": item.path, "content": item.content} for item in files],
+                "files": [item.fingerprint() for item in files],
             }
             if expected_binding is not None:
                 value["binding"] = {
@@ -3802,8 +3815,11 @@ class IntegrationService:
             raise IntegrationError(
                 f"GitHub commits must contain between 1 and {PULL_REQUEST_MAX_FILES} files"
             )
-        if sum(len(item.content.encode()) for item in files) > PULL_REQUEST_MAX_BYTES:
-            raise IntegrationError("GitHub commit files exceed the 2 MB limit")
+        if any(item.encoding != "utf-8" for item in files):
+            # A direct commit compares and writes text; binary files go through a pull request.
+            raise IntegrationError("GitHub commits to a branch carry text files only")
+        if sum(len(item.raw) for item in files) > PULL_REQUEST_MAX_BYTES:
+            raise IntegrationError("GitHub commit files exceed the 10 MB limit")
         for item in files:
             if not _safe_github_path(item.path):
                 raise IntegrationError("GitHub commit contains an unsafe file path")
@@ -3814,7 +3830,7 @@ class IntegrationService:
                 "direct_commit": True,
                 "base_branch": base_branch,
                 "message": message.strip(),
-                "files": [{"path": item.path, "content": item.content} for item in files],
+                "files": [item.fingerprint() for item in files],
             }
             if expected_binding is not None:
                 value["binding"] = {
@@ -4422,16 +4438,16 @@ class IntegrationService:
                     try:
                         current_content = base64.b64decode(
                             encoded_current.replace("\n", ""), validate=True
-                        ).decode()
-                    except (ValueError, UnicodeDecodeError):
+                        )
+                    except ValueError:
                         current_content = None
-                    if current_content == change.content:
+                    if current_content == change.raw:
                         continue
             elif current_response.status_code != 404:
                 _provider_json(current_response, provider="GitHub")
             update_payload: dict[str, Any] = {
                 "message": commit_message,
-                "content": base64.b64encode(change.content.encode()).decode(),
+                "content": base64.b64encode(change.raw).decode(),
                 "branch": branch,
             }
             if isinstance(current_sha, str) and current_sha:

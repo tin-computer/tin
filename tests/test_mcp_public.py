@@ -670,6 +670,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         # A client's daily brief, saved by an operator, and its analyst; agent only.
         "intel.daily",
         "intel.client_judge",
+        # Started from the dashboard or a schedule; no dedicated public tool yet.
+        "content.blog_post",
     }
     assert {w.key for w in PUBLIC_WORKFLOWS if w.id in entries} | {
         "style.capture",

@@ -6326,7 +6326,9 @@ class Database:
     ) -> None:
         if not capabilities:
             raise ValueError("run tool grants require at least one capability")
-        if (connection_id is None) != (provider_key in {"tin.studio", "tin.services", "tin.intel"}):
+        if (connection_id is None) != (
+            provider_key in {"tin.studio", "tin.services", "tin.intel", "tin.x"}
+        ):
             raise ValueError("only internal tool grants may omit an integration connection")
         token_hash = _token_hash(token)
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)

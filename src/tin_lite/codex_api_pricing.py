@@ -133,6 +133,9 @@ PROCEDURE_KEY_MAXIMUMS: dict[str, int] = {
         # reserves $2.63, so $15 leaves room for about five in flight.
         "intel.world_judge": 15,
         "intel.client_judge": 15,
+        # A post with parallel research subagents: up to eight Neon requests in flight, each
+        # reserving $2.63, on top of what the writer has already spent.
+        "content.blog_post": 40,
         "product.deep_dive": 12,
         "qa.product_audit": 12,
         "research.deep_dive": 8,

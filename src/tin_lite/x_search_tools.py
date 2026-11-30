@@ -1,0 +1,95 @@
+"""Public X search for a procedure, through Tin's own X connection.
+
+A procedure that declares `x_search` gets one run-tool grant for it (provider `tin.x`), and
+the `search_x` tool on the run's `tin-run` server. The search is made as whoever connected X on
+the operator's host project (TIN_LITE_INTEL_HOST_PROJECT_ID), the same connection that reads
+the clients' X Lists for daily intelligence, so a client that never connected X can still read
+what its market says there. The client project's own X connection is never used and nothing
+is written to X. Tin pays X for the reads; they are counted on the run, not charged to it.
+
+The per-run count is a runaway guard set far above a real post's research.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from tin_lite.integrations import (
+    IntegrationAuthorizationError,
+    IntegrationError,
+    IntegrationNotConfiguredError,
+)
+
+X_SEARCH_PROVIDER = "tin.x"
+X_SEARCH_CAPABILITY = "x.search"
+PUBLIC_READ = "x.public.read"
+MAX_QUERY = 512
+
+
+class Refused(Exception):
+    """A refusal the agent can act on, in one sentence."""
+
+
+LIMIT_PREFIX = "x.search.limit."
+
+
+def capabilities(limit: int) -> tuple[str, ...]:
+    """The grant's capabilities: the search itself, and the run's pinned count beside it."""
+    return (X_SEARCH_CAPABILITY, f"{LIMIT_PREFIX}{limit}")
+
+
+def _limit(grant) -> int:
+    for capability in grant.capabilities:
+        if capability.startswith(LIMIT_PREFIX) and capability[len(LIMIT_PREFIX) :].isdigit():
+            return int(capability[len(LIMIT_PREFIX) :])
+    return 0
+
+
+async def _count(database, run_id: UUID, limit: int) -> None:
+    count = await database.pool.fetchval(
+        """INSERT INTO effect_receipts (execution_key, operation, status, result)
+           VALUES ($1, 'x.search', 'started', '{"n": 1}'::jsonb)
+           ON CONFLICT (execution_key) DO UPDATE SET
+               result = jsonb_build_object(
+                   'n', COALESCE((effect_receipts.result->>'n')::int, 0) + 1),
+               updated_at = now()
+           RETURNING (result->>'n')::int""",
+        f"x-search:{run_id}:searches",
+    )
+    if count > limit:
+        raise Refused(
+            f"this run has made {limit} X searches, Tin's limit for one run; use the web for "
+            "the rest"
+        )
+
+
+async def search(runtime, settings, *, token: str, query: Any, max_results: Any) -> dict[str, Any]:
+    """One page of public posts from about the last seven days that match an X search query."""
+    database = runtime.database
+    grant = await database.authorize_run_tool_grant(token=token, capability=X_SEARCH_CAPABILITY)
+    if grant is None or grant.provider_key != X_SEARCH_PROVIDER:
+        raise Refused("this run has no X search; use the web instead")
+    host = getattr(settings, "intel_host_project_id", None)
+    if host is None:
+        raise Refused("X search is not set up here; use the web instead")
+    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
+        raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise Refused("max_results must be a whole number from 10 to 100")
+    max_results = min(max(max_results, 10), 100)
+    limit = _limit(grant)
+    if not limit:
+        raise Refused("this run has no X search; use the web instead")
+    x = runtime.integrations.x
+    try:
+        connection = await x.connection(host, PUBLIC_READ)
+    except (IntegrationNotConfiguredError, IntegrationAuthorizationError):
+        raise Refused("X search is unavailable right now; use the web instead") from None
+    await _count(database, grant.run_id, limit)
+    try:
+        page = await x.search_recent(connection, query=query.strip(), max_results=max_results)
+    except IntegrationError as exc:
+        # X's own answer (a bad operator, a rate limit) is something the agent can act on.
+        raise Refused(f"X refused the search: {str(exc)[:300]}") from None
+    return {"query": query.strip(), "posts": page["posts"]}

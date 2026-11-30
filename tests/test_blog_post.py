@@ -1,0 +1,294 @@
+"""content.blog_post: the daily news post, written by an Antigravity agent as a pull request.
+
+Offline contract tests: the definition, X search through Tin's own connection, binary files in
+a pull request, and the agent's notes in the receipt. The post itself is proved by a real run.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from dataclasses import dataclass
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from tin_lite import x_search_tools
+from tin_lite.catalog import BLOG_POST_KEY, BUILTIN_WORKFLOWS
+from tin_lite.domain import CODEX_PROCEDURE_EXECUTOR
+from tin_lite.integrations import (
+    PULL_REQUEST_MAX_BYTES,
+    PULL_REQUEST_MAX_FILES,
+    GitHubFileChange,
+    IntegrationAuthorizationError,
+)
+from tin_lite.procedures import (
+    MAX_PROCEDURE_PULL_REQUEST_BYTES,
+    MAX_PROCEDURE_PULL_REQUEST_FILES,
+    PinnedCodexProcedure,
+    build_procedure_pull_request_receipt,
+    validate_codex_procedure_definition,
+    validate_procedure_pull_request,
+)
+
+GRANT = "grant"  # a run-tool grant stands in; nothing reads its value here
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe"
+
+
+def _definition() -> dict:
+    workflow = next(item for item in BUILTIN_WORKFLOWS if item.key == BLOG_POST_KEY)
+    definition, _files = workflow.definition_and_resource_files()
+    return definition
+
+
+def _pinned() -> PinnedCodexProcedure:
+    definition = _definition()
+    spec = validate_codex_procedure_definition(
+        {
+            "key": BLOG_POST_KEY,
+            "executor": CODEX_PROCEDURE_EXECUTOR,
+            "procedure": definition["procedure"],
+        }
+    )
+    return PinnedCodexProcedure(
+        workflow_key=BLOG_POST_KEY,
+        prompt="Write today's post.",
+        entry_skill="blog-post",
+        skill_files={},
+        result_kind=spec.result_kind,
+        workspace_kind=spec.workspace_kind,
+        provider_key=spec.provider_key,
+        output_max_bytes=spec.output_max_bytes,
+        output_max_files=spec.output_max_files,
+        receipt_path_template=spec.receipt_path_template,
+        verification_commands=spec.verification_commands,
+        agent=spec.agent,
+        x_searches=spec.x_searches,
+    )
+
+
+def _manifest(files: list[dict], **more) -> dict:
+    return {
+        "repository": "example/site",
+        "default_branch": "main",
+        "head_sha": "a" * 40,
+        "title": "What changes for agents on 1 February",
+        "body": "The post, its header and its index entry.",
+        "files": files,
+        "verification": [],
+        **more,
+    }
+
+
+def test_the_post_is_an_antigravity_pull_request_with_x_search_and_no_tin_side_checks() -> None:
+    definition = _definition()
+    procedure = definition["procedure"]
+
+    assert procedure["agent"] == {
+        "harness": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+    }
+    assert procedure["output"]["kind"] == "github.pull_request"
+    assert procedure["output"]["receipt_path_template"] == "reports/blog/{run_id}.md"
+    # The agent runs the site's checks itself and fixes what they say; nothing reruns them.
+    assert procedure.get("verification", {}).get("commands", []) == []
+    # Runaway guards, not a budget for a post.
+    assert procedure["output"]["max_files"] == MAX_PROCEDURE_PULL_REQUEST_FILES
+    assert procedure["output"]["max_bytes"] == MAX_PROCEDURE_PULL_REQUEST_BYTES
+    assert procedure["x_search"] == {"max_searches": 120}
+    assert definition["schedule_modes"] == ["on_demand", "daily"]
+    assert "blog.md" in definition["description"]
+
+
+def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
+    workflow = next(item for item in BUILTIN_WORKFLOWS if item.key == BLOG_POST_KEY)
+    _definition_, files = workflow.definition_and_resource_files()
+    prompt = files["procedures/content.blog_post/PROMPT.md"].decode()
+    skill = files["procedures/content.blog_post/skills/blog-post/SKILL.md"].decode()
+
+    assert "Every run ends with a post" in prompt
+    assert "subagents" in prompt and "390 px" in prompt
+    assert "never past 5,000" in prompt
+    # A weak, lagging signal: it may inform, never decide.
+    assert "Keyword search volume is a weak signal" in prompt
+    assert "intel/reports/<day>/report.md" in skill
+    assert "search_x" in skill and "PLAYWRIGHT_BROWSERS_PATH" in skill
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"x_search": {"max_searches": 0}}, "max_searches"),
+        ({"x_search": {"max_searches": 5000}}, "max_searches"),
+        ({"x_search": {"max_searches": True}}, "max_searches"),
+        ({"x_search": {"searches": 3}}, "max_searches"),
+        ({"agent": None}, "Antigravity"),
+    ],
+)
+def test_x_search_is_bounded_and_for_antigravity_procedures(change, message) -> None:
+    procedure = dict(_definition()["procedure"])
+    for key, value in change.items():
+        if value is None:
+            procedure.pop(key)
+        else:
+            procedure[key] = value
+
+    with pytest.raises(ValueError, match=message):
+        validate_codex_procedure_definition(
+            {"key": BLOG_POST_KEY, "executor": CODEX_PROCEDURE_EXECUTOR, "procedure": procedure}
+        )
+
+
+def test_a_pull_request_carries_an_image_beside_the_page() -> None:
+    pinned = _pinned()
+    image = base64.b64encode(PNG).decode()
+    manifest = _manifest(
+        [
+            {"path": "src/app/blog/post/page.tsx", "content": "export default function Post() {}"},
+            {"path": "public/blog/post.png", "content": image, "encoding": "base64"},
+        ]
+    )
+
+    value = validate_procedure_pull_request(json.dumps(manifest).encode(), spec=pinned)
+
+    change = GitHubFileChange(**value["files"][1])
+    assert change.raw == PNG
+    # A text file keeps the fingerprint its earlier receipts were made with.
+    assert GitHubFileChange(path="a.md", content="text").fingerprint() == {
+        "path": "a.md",
+        "content": "text",
+    }
+    assert change.fingerprint()["encoding"] == "base64"
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        # A plausible but unusable result: the agent's image did not survive as base64.
+        {"path": "public/blog/post.png", "content": "not base64!", "encoding": "base64"},
+        {"path": "public/blog/post.png", "content": "aGk=", "encoding": "gzip"},
+        {"path": "public/blog/post.png", "content": "aGk=", "encoding": "base64", "mode": "755"},
+        {"path": ".github/workflows/deploy.yml", "content": "on: push"},
+    ],
+)
+def test_an_unusable_file_is_refused_before_any_pull_request(file) -> None:
+    with pytest.raises(ValueError, match="pull-request file"):
+        validate_procedure_pull_request(json.dumps(_manifest([file])).encode(), spec=_pinned())
+
+
+def test_the_file_guards_sit_far_above_a_post() -> None:
+    assert MAX_PROCEDURE_PULL_REQUEST_FILES == PULL_REQUEST_MAX_FILES == 60
+    assert MAX_PROCEDURE_PULL_REQUEST_BYTES == PULL_REQUEST_MAX_BYTES == 10_000_000
+
+
+def test_the_agents_notes_go_into_the_receipt_in_files() -> None:
+    pinned = _pinned()
+    manifest = _manifest(
+        [{"path": "src/app/blog/post/page.tsx", "content": "export default function Post() {}"}],
+        notes="Chose the Workspace rules over the day's other stories. Checked at 390 px.",
+    )
+    value = validate_procedure_pull_request(json.dumps(manifest).encode(), spec=pinned)
+
+    receipt = build_procedure_pull_request_receipt(
+        workflow_title="Write today's blog post",
+        manifest=value,
+        pull_request_url="https://github.com/example/site/pull/9",
+        pull_request_number=9,
+        pull_request_branch="tin/abc",
+    ).decode()
+
+    assert "## Notes from the run" in receipt
+    assert "Checked at 390 px." in receipt
+    with pytest.raises(ValueError, match="notes"):
+        validate_procedure_pull_request(
+            json.dumps({**manifest, "notes": "x" * 32_001}).encode(), spec=pinned
+        )
+
+
+@dataclass
+class _Grant:
+    run_id: object
+    provider_key: str
+    capabilities: tuple[str, ...]
+
+
+class _Pool:
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def fetchval(self, _query, _key):
+        self.count += 1
+        return self.count
+
+
+class _Database:
+    def __init__(self, grant) -> None:
+        self.grant = grant
+        self.pool = _Pool()
+
+    async def authorize_run_tool_grant(self, *, token, capability=None):
+        if self.grant is None or (capability and capability not in self.grant.capabilities):
+            return None
+        return self.grant
+
+
+class _X:
+    def __init__(self, *, connected: bool = True) -> None:
+        self.connected = connected
+        self.queries: list[tuple[str, int]] = []
+
+    async def connection(self, project_id, capability):
+        if not self.connected:
+            raise IntegrationAuthorizationError("Connect or reconnect X in this project")
+        return SimpleNamespace(project_id=project_id, capability=capability)
+
+    async def search_recent(self, connection, *, query, max_results):
+        self.queries.append((query, max_results))
+        return {"posts": [{"id": "1", "text": "MCP servers are GA"}], "next_token": None}
+
+
+def _runtime(grant, x):
+    return SimpleNamespace(database=_Database(grant), integrations=SimpleNamespace(x=x))
+
+
+def _grant(limit: int = 3) -> _Grant:
+    return _Grant(uuid4(), x_search_tools.X_SEARCH_PROVIDER, x_search_tools.capabilities(limit))
+
+
+async def test_x_search_reads_through_tins_own_connection_and_stops_at_the_run_limit() -> None:
+    host = uuid4()
+    settings = SimpleNamespace(intel_host_project_id=host)
+    x = _X()
+    runtime = _runtime(_grant(limit=2), x)
+
+    result = await x_search_tools.search(
+        runtime, settings, token=GRANT, query=" workspace mcp ", max_results=500
+    )
+
+    assert result == {
+        "query": "workspace mcp",
+        "posts": [{"id": "1", "text": "MCP servers are GA"}],
+    }
+    assert x.queries == [("workspace mcp", 100)]
+    await x_search_tools.search(runtime, settings, token=GRANT, query="gmail", max_results=10)
+    with pytest.raises(x_search_tools.Refused, match="2 X searches"):
+        await x_search_tools.search(runtime, settings, token=GRANT, query="again", max_results=10)
+    assert len(x.queries) == 2
+
+
+async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on() -> None:
+    host = SimpleNamespace(intel_host_project_id=uuid4())
+    no_host = SimpleNamespace(intel_host_project_id=None)
+    other = _Grant(uuid4(), "tin.services", ("service.call",))
+
+    for runtime, settings, query in [
+        (_runtime(None, _X()), host, "gmail"),
+        (_runtime(other, _X()), host, "gmail"),
+        (_runtime(_grant(), _X()), no_host, "gmail"),
+        (_runtime(_grant(), _X(connected=False)), host, "gmail"),
+        (_runtime(_grant(), _X()), host, ""),
+    ]:
+        with pytest.raises(x_search_tools.Refused):
+            await x_search_tools.search(runtime, settings, token=GRANT, query=query, max_results=10)
