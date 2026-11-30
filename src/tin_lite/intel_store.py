@@ -622,10 +622,12 @@ async def get_brief(conn, *, parent_run_id: UUID) -> dict | None:
 
 
 async def client_setup(conn, project_id: UUID) -> dict | None:
-    """An operator's setup of a managed client (`intel_projects`), or None: its Slack channel and
-    the X List pinned for it. Only a client with a row may use the host project's connections."""
+    """An operator's setup of a managed client (`intel_projects`), or None: its Slack channel,
+    whether the brief posts through the client's own Slack connection, and the X List pinned for
+    it. Only a client with a row may use the host project's connections."""
     row = await conn.fetchrow(
-        "SELECT slack_channel_id, slack_channel_name, x_list_id FROM intel_projects "
+        "SELECT slack_channel_id, slack_channel_name, slack_via_client, x_list_id "
+        "FROM intel_projects "
         "WHERE project_id = $1",
         project_id,
     )

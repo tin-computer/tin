@@ -205,6 +205,7 @@ class IntelDailyActivities(IntelActivities):
                 "post_brief": inputs.get("post_brief", True) is not False,
                 "channel_id": channel["slack_channel_id"] if channel else None,
                 "channel_name": channel["slack_channel_name"] if channel else None,
+                "slack_via_client": bool(channel and channel["slack_via_client"]),
                 "x_host_project_id": x_host,
                 "x_list_id": x_list_id,
             }
@@ -609,14 +610,18 @@ class IntelDailyActivities(IntelActivities):
 
     @activity.defn(name="intel_daily_post")
     async def post(self, run_id: str) -> dict:
-        """The brief in the client's Slack channel, through Tin's own Slack app (the host
-        project's connection), when the saved workflow asks and an operator set a channel.
-        Recorded before Slack is called; never fails the run."""
+        """The brief in the client's Slack channel, when the saved workflow asks and an operator
+        set a channel. It posts through the host project's connection (Tin's own workspace), or
+        through the client's own Slack connection when the operator set the channel with
+        --client-slack, for a channel in the client's workspace. Recorded before Slack is
+        called; never fails the run."""
         run = await self._active(run_id)
         pinned = await self._pinned(run)
         if not pinned.get("post_brief"):
             return {"outcome": "off"}
         poster = getattr(self.settings, "intel_host_project_id", None)
+        if pinned.get("slack_via_client"):
+            poster = run.project_id
         channel = pinned.get("channel_id")
         if poster is None or not channel:
             await self._progress(run, "post", 6, "No Slack channel is set for the brief")

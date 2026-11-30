@@ -46,7 +46,16 @@ class Slack:
 LIST_ID = "2125213001850495223"
 
 
-async def setup(db, *, files=None, inputs=None, channel="C0TESTCHAN", with_host=True, x_list=None):
+async def setup(
+    db,
+    *,
+    files=None,
+    inputs=None,
+    channel="C0TESTCHAN",
+    with_host=True,
+    x_list=None,
+    via_client=False,
+):
     storage = Storage()
     storage.repo.id = f"projects/{uuid4().hex}"
     project = await db.create_project(name="Acme Data", state_repo_id=storage.repo.id)
@@ -65,10 +74,11 @@ async def setup(db, *, files=None, inputs=None, channel="C0TESTCHAN", with_host=
         # (tin-lite intel-x-list).
         await db.pool.execute(
             "INSERT INTO intel_projects (project_id, slack_channel_id, slack_channel_name, "
-            "x_list_id) VALUES ($1, $2, 'test-channel', $3)",
+            "x_list_id, slack_via_client) VALUES ($1, $2, 'test-channel', $3, $4)",
             project.id,
             channel,
             x_list,
+            via_client,
         )
     host = (
         await db.create_project(name="Tin Computer", state_repo_id=f"projects/{uuid4().hex}")
@@ -719,6 +729,18 @@ async def test_post_sends_once_through_the_host_project_and_finish_succeeds(db):
     assert done.status.value == "succeeded"
     assert done.artifact_path == "intel/reports/2026-11-24/report.md"
     assert done.result_summary == BRIEF["headline"]
+
+
+async def test_post_goes_through_the_clients_own_slack_when_the_operator_says_so(db):
+    """A client whose channel is in its own workspace (tin-lite intel-channel --client-slack)
+    gets the brief through its own Slack connection, never the host's, even with no host set."""
+    f = await setup(db, via_client=True, with_host=False)
+    await judged(db, f, brief=BRIEF)
+    await f.acts.judge_collect(str(f.run_id))
+    await f.acts.publish(str(f.run_id))
+    assert await f.acts.post(str(f.run_id)) == {"outcome": "sent"}
+    [(poster, channel, _text, _blocks)] = f.slack.posts
+    assert poster == f.project.id and channel == "C0TESTCHAN"
 
 
 async def test_post_off_or_without_a_channel_never_posts(db):

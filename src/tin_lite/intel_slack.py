@@ -4,7 +4,8 @@ Messages are posted through Tin's own Slack app: the `messaging.slack` connectio
 operator-configured host project (TIN_LITE_INTEL_HOST_PROJECT_ID). The world summary goes to
 TIN_LITE_INTEL_WORLD_SLACK_CHANNEL; a client's brief goes to the channel an operator set for it
 (`intel_projects`, `tin-lite intel-channel`). With either unset, nothing posts and the run says
-so.
+so. A client whose channel is in its own workspace (`--client-slack`) gets its brief through
+the client project's own `messaging.slack` connection instead of the host's.
 
 Slack documents no idempotency key for chat.postMessage, so each message is recorded as
 `sending`, and committed, before Slack is called (`intel_slack_posts`, unique by post key and

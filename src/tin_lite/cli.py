@@ -307,10 +307,16 @@ async def _intel_world_enable(created_by: str, *, paused: bool) -> None:
         print("TIN_LITE_INTEL_WORLD_SLACK_CHANNEL is unset here, so the summary is not posted")
 
 
-async def _intel_channel(project_id: UUID, channel: str, name: str) -> None:
-    """Operator-only: the channel in Tin's Slack a managed client's daily brief posts to, or
-    `none` to stop posting it."""
+async def _intel_channel(
+    project_id: UUID, channel: str, name: str, *, client_slack: bool = False
+) -> None:
+    """Operator-only: the channel a managed client's daily brief posts to, or `none` to stop
+    posting it. The channel is in Tin's Slack (the host project's connection), or with
+    `client_slack` in the client's own workspace, posted through the client project's Slack
+    connection."""
     import re
+
+    from tin_lite.integrations import SLACK_PROVIDER
 
     channel = channel.strip()
     clear = channel.lower() == "none"
@@ -322,22 +328,33 @@ async def _intel_channel(project_id: UUID, channel: str, name: str) -> None:
     try:
         if await database.get_project(project_id) is None:
             raise SystemExit(f"project {project_id} does not exist")
+        via_client = client_slack and not clear
+        if via_client:
+            connection = await database.get_integration_connection(
+                project_id=project_id, provider_key=SLACK_PROVIDER
+            )
+            if connection is None or connection.status != "connected":
+                raise SystemExit(f"project {project_id} has no connected Slack of its own")
         await database.pool.execute(
-            """INSERT INTO intel_projects (project_id, slack_channel_id, slack_channel_name)
-               VALUES ($1, $2, $3)
+            """INSERT INTO intel_projects
+                   (project_id, slack_channel_id, slack_channel_name, slack_via_client)
+               VALUES ($1, $2, $3, $4)
                ON CONFLICT (project_id) DO UPDATE SET slack_channel_id = EXCLUDED.slack_channel_id,
-                   slack_channel_name = EXCLUDED.slack_channel_name, updated_at = now()""",
+                   slack_channel_name = EXCLUDED.slack_channel_name,
+                   slack_via_client = EXCLUDED.slack_via_client, updated_at = now()""",
             project_id,
             None if clear else channel,
             "" if clear else name.strip().removeprefix("#")[:100],
+            via_client,
         )
     finally:
         await database.close()
     if clear:
         print(f"the daily brief of project {project_id} is no longer posted to Slack")
         return
-    print(f"the daily brief of project {project_id} posts to {name or channel}")
-    if settings.intel_host_project_id is None:
+    where = "the client's own Slack" if via_client else "Tin's Slack"
+    print(f"the daily brief of project {project_id} posts to {name or channel} in {where}")
+    if not via_client and settings.intel_host_project_id is None:
         print("TIN_LITE_INTEL_HOST_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
@@ -558,6 +575,11 @@ def main() -> None:
     intel_channel.add_argument("project_id", type=UUID)
     intel_channel.add_argument("channel", help="the Slack channel ID, or none to stop posting")
     intel_channel.add_argument("name", nargs="?", default="", help="the channel's name")
+    intel_channel.add_argument(
+        "--client-slack",
+        action="store_true",
+        help="post through the client project's own Slack connection (a channel in its workspace)",
+    )
     intel_x_list = commands.add_parser(
         "intel-x-list",
         help="pin the X List (on Tin's X account) a managed client's daily brief reads (or none)",
@@ -605,7 +627,9 @@ def main() -> None:
     elif args.command == "intel-world":
         asyncio.run(_intel_world_enable(args.created_by, paused=args.paused))
     elif args.command == "intel-channel":
-        asyncio.run(_intel_channel(args.project_id, args.channel, args.name))
+        asyncio.run(
+            _intel_channel(args.project_id, args.channel, args.name, client_slack=args.client_slack)
+        )
     elif args.command == "intel-x-list":
         asyncio.run(_intel_x_list(args.project_id, args.list_id))
     elif args.command == "rollouts":

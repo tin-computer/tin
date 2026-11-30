@@ -188,14 +188,16 @@ Operator commands:
 
 ```bash
 tin-lite intel-world enable --created-by <host member's Clerk user id> [--paused]
-tin-lite intel-channel <project-id> <channel-id> [<name>]   # or `none`
+tin-lite intel-channel <project-id> <channel-id> [<name>] [--client-slack]   # or `none`
 ```
 
 `intel-world enable` saves `intel.world` on the host project with a daily 05:00 UTC schedule,
 and does nothing if one is already saved. 05:00 keeps the world day ahead of the earliest client
 briefs: 09:00 in Istanbul is 06:00 UTC, the old world time, and such a client read yesterday's
 world stories. `intel-channel` sets the channel in Tin's Slack that
-a managed client's daily brief posts to.
+a managed client's daily brief posts to. With `--client-slack` the channel is in the client's
+own workspace instead, and the brief posts through the client project's own Slack connection;
+the command refuses a project without a connected Slack.
 
 A failed world run shows in the host project's My system under Needs a look, and in Activity.
 Its day is recorded as `failed`, and client reports say in Source notes that world stories were unavailable that
@@ -346,7 +348,8 @@ own, and one it has is ignored.
    adds `intel/reports/<day>/report.md`, `brief.md` and `sources.json` (the status of every
    source).
 6. **Post** sends the brief through Tin's own Slack app (the host project's
-   `messaging.slack` connection) to the channel an operator set for the client.
+   `messaging.slack` connection) to the channel an operator set for the client, or through
+   the client project's own Slack connection when the operator set it with `--client-slack`.
    - The message has the day's headline, one to five developments with their outlets, and
      buttons to the report and the source status.
    - Suggestions stay in the report.
@@ -380,7 +383,10 @@ settles. Tin's X ownership lookup, one per run, isn't charged.
 2. Connect X on the host project with Tin's own account (`@tincomputer` in production). Keep
    that account connected to the host only: connecting it to another project drops the host's.
 3. Set the client's channel with `tin-lite intel-channel <project_id> <channel_id> "<name>"`.
-   Use `none` as the channel ID to stop posting.
+   Use `none` as the channel ID to stop posting. For a channel in the client's own Slack
+   workspace, connect Slack on the client's project and add `--client-slack`: the brief then
+   posts through that connection, never the host's. A public channel needs nothing more; add
+   Tin's app to a private one.
 4. Create the client's List on Tin's X account and pin it with
    `tin-lite intel-x-list <project_id> <list_id>`. Use `none` to stop reading X.
 5. Commit `company.md` and the source configs to the client's project, and save `intel.daily`
