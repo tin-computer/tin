@@ -504,6 +504,10 @@ def main() -> int:
         # No privileged Git command or output read until every worker process is gone.
         time.sleep(0.2)
         subprocess.run([*ISOLATION_HELPER, "freeze"], check=True, timeout=20)  # noqa: S603
+    # Screenshots the agent saved for the run's note; their absence is never a failure.
+    subprocess.run(  # noqa: S603
+        [*ISOLATION_HELPER, "collect-screenshots"], check=False, timeout=60
+    )
     return result
 
 

@@ -439,7 +439,7 @@ try:
     import re as _re
 
     kept_bytes = 0
-    for shot in sorted(Path("/home/tin-work/scratch/screenshots").glob("*.png"))[:12]:
+    for shot in sorted(Path("/home/user/.tin-lite/screenshots").glob("*.png"))[:12]:
         raw = shot.read_bytes()
         # Runaway guards: 5 MB a screenshot, 12 MB together.
         if (

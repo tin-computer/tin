@@ -437,6 +437,59 @@ def worker_pids() -> list[int]:
     return result
 
 
+SCREENSHOTS_FROM = AGENT_HOME / "scratch" / "screenshots"
+SCREENSHOTS_TO = Path("/home/user/.tin-lite/screenshots")
+# Runaway guards, far above the handful of screenshots a finished page needs.
+SCREENSHOTS_MAX_FILES = 12
+SCREENSHOTS_MAX_BYTES = 5_000_000
+SCREENSHOTS_MAX_TOTAL = 12_000_000
+
+
+def collect_screenshots() -> None:
+    """Copy the PNGs the agent saved for the run's note to where the controller reads them.
+
+    Called after the freeze, when no author process is left to swap a file. Only regular,
+    unlinked PNG files with plain names are copied, never followed links; anything else is
+    left behind. The worker's scratch is its own, so the controller cannot read it directly.
+    """
+    import re
+
+    shutil.rmtree(SCREENSHOTS_TO, ignore_errors=True)
+    SCREENSHOTS_TO.mkdir(parents=True, mode=0o755)
+    controller = pwd.getpwnam(CONTROLLER)
+    os.chown(SCREENSHOTS_TO, controller.pw_uid, controller.pw_gid)
+    try:
+        names = sorted(os.listdir(SCREENSHOTS_FROM))
+    except OSError:
+        return
+    kept = total = 0
+    for name in names:
+        if kept == SCREENSHOTS_MAX_FILES or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,48}\.png", name):
+            continue
+        try:
+            descriptor = os.open(SCREENSHOTS_FROM / name, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or not 8 <= info.st_size <= SCREENSHOTS_MAX_BYTES
+                or total + info.st_size > SCREENSHOTS_MAX_TOTAL
+            ):
+                continue
+            raw = source.read(SCREENSHOTS_MAX_BYTES + 1)
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw) != info.st_size:
+            continue
+        target = SCREENSHOTS_TO / name
+        target.write_bytes(raw)
+        os.chown(target, controller.pw_uid, controller.pw_gid)
+        os.chmod(target, 0o644)
+        kept += 1
+        total += len(raw)
+
+
 def freeze() -> None:
     # Stop first so descendants cannot keep forking while we remove the author UID.
     # Include detached processes, not merely the exec-server process group.
@@ -522,6 +575,8 @@ def main() -> None:
         )
     elif action == "freeze" and not args:
         freeze()
+    elif action == "collect-screenshots" and not args:
+        collect_screenshots()
     elif action == "diagram-check" and len(args) == 2:
         candidate, output = map(Path, args)
         if (

@@ -441,3 +441,39 @@ def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_t
     assert procedure_maximum(definition, room=25 * NANOS_PER_DOLLAR) == 25 * NANOS_PER_DOLLAR
     assert procedure_maximum(definition, room=DEFAULT_MAXIMUM) == DEFAULT_MAXIMUM
     assert procedure_maximum(definition, room=4 * NANOS_PER_DOLLAR) < DEFAULT_MAXIMUM
+
+
+def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, monkeypatch) -> None:
+    import importlib.util
+    import os
+    import pwd
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "isolated_procedure_for_test",
+        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
+    )
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    source, target = tmp_path / "shots", tmp_path / "kept"
+    source.mkdir()
+    (source / "1-phone-top.png").write_bytes(PNG + b"phone")
+    (source / "2-desktop-top.png").write_bytes(PNG + b"desktop")
+    (source / "notes.txt").write_bytes(b"not an image")
+    (source / "3-fake.png").write_bytes(b"GIF89a")
+    (source / "Bad Name.png").write_bytes(PNG)
+    (source / "4-link.png").symlink_to(source / "1-phone-top.png")
+    os.link(source / "2-desktop-top.png", source / "5-hard.png")
+    monkeypatch.setattr(helper, "SCREENSHOTS_FROM", source)
+    monkeypatch.setattr(helper, "SCREENSHOTS_TO", target)
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+
+    helper.collect_screenshots()
+
+    # The hard-linked pair is left behind with the link, the wrong type and the odd name.
+    assert sorted(path.name for path in target.iterdir()) == ["1-phone-top.png"]
+    assert (target / "1-phone-top.png").read_bytes() == PNG + b"phone"
+
+    monkeypatch.setattr(helper, "SCREENSHOTS_FROM", tmp_path / "missing")
+    helper.collect_screenshots()
+    assert list(target.iterdir()) == []
