@@ -427,6 +427,7 @@ async def test_an_operator_pins_one_x_list_per_client(db):
     assert setup == {
         "slack_channel_id": None,
         "slack_channel_name": "",
+        "slack_via_client": False,
         "x_list_id": "2125213001850495223",
     }
     with pytest.raises(intel_store.ListTaken, match="already pinned"):
