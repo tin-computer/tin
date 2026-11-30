@@ -426,3 +426,18 @@ def test_the_note_says_why_the_agent_chose_the_subject() -> None:
     section = body["blocks"][2]["text"]["text"]
     assert section.startswith("*Why this subject:* Cloudflare shipped")
     assert "<https://" not in section
+
+
+def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_the_default() -> (
+    None
+):
+    from tin_lite.codex_api_pricing import DEFAULT_MAXIMUM, NANOS_PER_DOLLAR, procedure_maximum
+
+    definition = _definition()
+
+    assert procedure_maximum(definition) == 40 * NANOS_PER_DOLLAR
+    assert procedure_maximum(definition, room=60 * NANOS_PER_DOLLAR) == 40 * NANOS_PER_DOLLAR
+    # A project limited to $25 a run gets $25, not $10: the first real run stopped at $10.
+    assert procedure_maximum(definition, room=25 * NANOS_PER_DOLLAR) == 25 * NANOS_PER_DOLLAR
+    assert procedure_maximum(definition, room=DEFAULT_MAXIMUM) == DEFAULT_MAXIMUM
+    assert procedure_maximum(definition, room=4 * NANOS_PER_DOLLAR) < DEFAULT_MAXIMUM

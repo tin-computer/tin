@@ -82,7 +82,10 @@ MAX_STREAM_BYTES = 64 * 1024 * 1024
 PARALLEL_WAIT_SECONDS = 170
 PARALLEL_WAIT_STEP_SECONDS = 1.0
 # Spending refusals that requests in flight can cause by holding their reservations.
-HELD_ROOM_CODES = frozenset({"run_limit", "project_limit", "insufficient_funds"})
+# `usage_pending` is the session budget's own word for it: the run's remaining authority is
+# held by a request that has not settled. A subagent refused for it waits like the others; it
+# is not the run's cause (a blog post run finished its work and still failed on four of these).
+HELD_ROOM_CODES = frozenset({"run_limit", "project_limit", "insufficient_funds", "usage_pending"})
 
 
 def request_tokens(contract):

@@ -158,10 +158,11 @@ def test_a_procedure_ceiling_comes_from_its_validator_then_its_key(monkeypatch):
     assert ceiling("product.code_map", child=True) == 5 * DOLLAR
     # Quotes issued before v5 predate key entries.
     assert ceiling("website.change", before_v5=True) == 5 * DOLLAR
-    # An entry above $10 applies, like the $10 default, only where the room covers it.
+    # An entry above $10 applies where the room covers it; with less room than the entry but
+    # at least the default, the run gets what the room covers.
     assert ceiling("product.deep_dive") == 12 * DOLLAR
     assert ceiling("product.deep_dive", room=12 * DOLLAR) == 12 * DOLLAR
-    assert ceiling("product.deep_dive", room=11 * DOLLAR) == 10 * DOLLAR
+    assert ceiling("product.deep_dive", room=11 * DOLLAR) == 11 * DOLLAR
     assert ceiling("product.deep_dive", room=9 * DOLLAR) == 5 * DOLLAR
     # Packages are found by the key in their definition, as built-ins are.
     package = {**SPECS["product.code_map"].definition, "key": "competitor.watch"}

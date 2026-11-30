@@ -184,6 +184,10 @@ def procedure_maximum(definition, *, before_v5=False, child=False, room=None):
         and (room is None or entry <= DEFAULT_MAXIMUM or room >= entry)
     ):
         return entry
+    if entry is not None and not before_v5 and room is not None and room >= DEFAULT_MAXIMUM:
+        # The project's limits or wallet cover more than the default but less than the entry:
+        # the run gets what they cover, not a drop back to the default.
+        return room
     return BEFORE_V5_MAXIMUM if before_v5 else CHILD_MAXIMUM if child else default_maximum(room)
 
 
