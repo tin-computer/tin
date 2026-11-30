@@ -199,6 +199,18 @@ GSC_MIN_ROW_BYTES = 70
 # page with its figures, embeds, route and sitemap. Each procedure declares its own, smaller limit.
 PULL_REQUEST_MAX_FILES = 60
 PULL_REQUEST_MAX_BYTES = 10_000_000
+# GitHub Apps whose pull-request comment carries a site's deploy preview. GitHub reserves the
+# "[bot]" suffix for apps, so a person cannot take one of these logins.
+DEPLOY_PREVIEW_BOTS = frozenset(
+    {
+        "vercel[bot]",
+        "netlify[bot]",
+        "cloudflare-workers-and-pages[bot]",
+        "cloudflare-pages[bot]",
+        "render[bot]",
+        "aws-amplify-us-east-1[bot]",
+    }
+)
 
 
 class IntegrationError(RuntimeError):
@@ -2273,9 +2285,10 @@ class IntegrationService:
     async def github_pull_request_comments(
         self, *, project_id: UUID, repository: str, number: int
     ) -> list[str]:
-        """The text of up to 30 comments on one pull request, oldest first: where a site's
-        host (Vercel, Netlify, Cloudflare Pages) posts its deploy preview. Read-only, through
-        the project's own GitHub connection; untrusted text."""
+        """What the site's host said on one pull request: the text of comments by the deploy
+        bots Tin knows (Vercel, Netlify, Cloudflare Pages, Render, Amplify), oldest first.
+        Anyone can comment on a pull request, so a comment by a person or any other app is
+        left out. Read-only, through the project's own GitHub connection."""
         if type(number) is not int or number < 1 or repository.count("/") != 1:
             raise IntegrationError("GitHub pull request is invalid")
         connection = await self._connection(project_id, GITHUB_PROVIDER)
@@ -2283,13 +2296,17 @@ class IntegrationService:
         response = await self._client.get(
             f"https://api.github.com/repos/{quote(repository, safe='/')}/issues/{number}/comments",
             headers=self._github_headers(token),
-            params={"per_page": 30},
+            params={"per_page": 100},
         )
         comments = _provider_list(response, provider="GitHub")
         return [
             item["body"][:20_000]
             for item in comments
-            if isinstance(item, dict) and isinstance(item.get("body"), str)
+            if isinstance(item, dict)
+            and isinstance(item.get("body"), str)
+            and isinstance(item.get("user"), dict)
+            and item["user"].get("type") == "Bot"
+            and item["user"].get("login") in DEPLOY_PREVIEW_BOTS
         ]
 
     async def github_commit_checks(

@@ -93,7 +93,9 @@ async def read(pool, token: str) -> bytes | None:
 
 
 def preview_url(texts: list[str]) -> str | None:
-    """The first deploy-preview address in what the site's host said on the pull request."""
+    """The first deploy-preview address in what the site's host said on the pull request.
+    `texts` must come from the host's own bot (integrations.github_pull_request_comments),
+    never from a person's comment or the agent."""
     for text in texts:
         for match in PREVIEW_URL.finditer(text or ""):
             url = match.group(0).rstrip(".,")
@@ -121,7 +123,8 @@ def message(
     blocks: list[dict] = [intel_slack.header(title)]
     intro = " ".join((intro or "").split())
     if intro:
-        blocks.append(intel_slack.section(intel_slack.mrkdwn(intro)))
+        # The agent's words, shown as written: nothing in them becomes a link.
+        blocks.append(intel_slack.section(intel_slack.plain(intro)))
     for name, url in images:
         caption = _caption(name)
         blocks.append(

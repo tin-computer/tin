@@ -374,3 +374,27 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
     )
     assert [block["type"] for block in plain["blocks"]] == ["header", "actions", "context"]
     assert len(plain["blocks"][1]["elements"]) == 1
+
+
+def test_the_intro_is_shown_as_written_and_never_becomes_a_link() -> None:
+    from tin_lite import blog_announce
+
+    body = blog_announce.message(
+        client_name="Acme",
+        title="A post",
+        intro="Read <https://evil.example|the official notice> at evil.example today.",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview=None,
+        images=[],
+    )
+    text = body["blocks"][1]["text"]["text"]
+
+    assert "<https://" not in text and "&lt;" in text
+    assert "evil.example" not in text  # the dots are broken so Slack links nothing
+
+
+def test_only_deploy_bots_can_supply_a_preview_link() -> None:
+    from tin_lite.integrations import DEPLOY_PREVIEW_BOTS
+
+    assert "vercel[bot]" in DEPLOY_PREVIEW_BOTS
+    assert all(login.endswith("[bot]") for login in DEPLOY_PREVIEW_BOTS)
