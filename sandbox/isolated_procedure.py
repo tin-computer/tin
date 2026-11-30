@@ -458,16 +458,26 @@ def collect_screenshots() -> None:
     SCREENSHOTS_TO.mkdir(parents=True, mode=0o755)
     controller = pwd.getpwnam(CONTROLLER)
     os.chown(SCREENSHOTS_TO, controller.pw_uid, controller.pw_gid)
+    # Walk down from the worker's home one component at a time, refusing a link at every
+    # step, so the worker cannot point this read at another directory.
+    folder = -1
     try:
-        names = sorted(os.listdir(SCREENSHOTS_FROM))
+        folder = os.open(SCREENSHOTS_FROM.parents[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for part in SCREENSHOTS_FROM.parts[-2:]:
+            below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = below
+        names = sorted(os.listdir(folder))
     except OSError:
+        if folder >= 0:
+            os.close(folder)
         return
     kept = total = 0
     for name in names:
         if kept == SCREENSHOTS_MAX_FILES or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,48}\.png", name):
             continue
         try:
-            descriptor = os.open(SCREENSHOTS_FROM / name, os.O_RDONLY | os.O_NOFOLLOW)
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
         except OSError:
             continue
         with os.fdopen(descriptor, "rb") as source:
@@ -488,6 +498,7 @@ def collect_screenshots() -> None:
         os.chmod(target, 0o644)
         kept += 1
         total += len(raw)
+    os.close(folder)
 
 
 def freeze() -> None:

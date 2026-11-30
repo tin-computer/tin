@@ -455,8 +455,8 @@ def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, mon
     )
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
-    source, target = tmp_path / "shots", tmp_path / "kept"
-    source.mkdir()
+    source, target = tmp_path / "home" / "scratch" / "screenshots", tmp_path / "kept"
+    source.mkdir(parents=True)
     (source / "1-phone-top.png").write_bytes(PNG + b"phone")
     (source / "2-desktop-top.png").write_bytes(PNG + b"desktop")
     (source / "notes.txt").write_bytes(b"not an image")
@@ -474,6 +474,17 @@ def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, mon
     assert sorted(path.name for path in target.iterdir()) == ["1-phone-top.png"]
     assert (target / "1-phone-top.png").read_bytes() == PNG + b"phone"
 
-    monkeypatch.setattr(helper, "SCREENSHOTS_FROM", tmp_path / "missing")
+    # A folder swapped for a link to somewhere else is refused whole.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "9-secret.png").write_bytes(PNG + b"not yours")
+    linked = tmp_path / "home2" / "scratch"
+    linked.mkdir(parents=True)
+    (linked / "screenshots").symlink_to(elsewhere)
+    monkeypatch.setattr(helper, "SCREENSHOTS_FROM", linked / "screenshots")
+    helper.collect_screenshots()
+    assert list(target.iterdir()) == []
+
+    monkeypatch.setattr(helper, "SCREENSHOTS_FROM", tmp_path / "missing" / "scratch" / "shots")
     helper.collect_screenshots()
     assert list(target.iterdir()) == []
