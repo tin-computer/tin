@@ -199,8 +199,9 @@ PAYMENT_RECOVERY_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000046")
 # new built-in must take a fresh number above the highest ever used, never fill a gap.
 # content.plan 1.0.0's planning agent (content_plan_agent).
 CONTENT_PLAN_RESEARCH_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000047")
-# Write today's blog post from the news (codex_procedures/content.blog_post).
-BLOG_POST_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000048")
+# Write today's blog post from the news (codex_procedures/content.blog_post). 48 and 49 are
+# held by branches that already ran on staging, whose database keeps their rows.
+BLOG_POST_WORKFLOW_ID = UUID("00000000-0000-4000-8000-000000000050")
 BLOG_POST_KEY = "content.blog_post"
 RETIRED_BUILTIN_WORKFLOW_IDS = {
     UUID("00000000-0000-4000-8000-000000000018"): "strategy.prescribe",
