@@ -7024,6 +7024,7 @@ class Database:
             # Daily intelligence: the client's fetched items, stories, briefs and posts. World
             # rows (project_id NULL) are Tin's and stay.
             "DELETE FROM intel_slack_posts WHERE project_id = $1",
+            "DELETE FROM procedure_screenshots WHERE project_id = $1",
             "DELETE FROM intel_briefs WHERE project_id = $1",
             "DELETE FROM intel_projects WHERE project_id = $1",
             "UPDATE intel_stories SET continues_id = NULL WHERE project_id = $1",

@@ -67,7 +67,16 @@ Write the post in the repository the way the newest posts are built, with their 
 structure and your own wording. Aim for about 1,500 words. Go longer only when the subject
 needs a detailed explainer, and never past 5,000. Put breadth in a comparison the reader can
 scan and spend the words on what they can act on. The title is one sentence. The introduction
-is two or three sentences: a reason to keep reading, then what the post covers.
+is two or three sentences and about 50 words at most: a reason to keep reading, then what the
+post covers. Its details belong in the body.
+
+Make the post visual. Wherever a picture tells the reader something faster than a paragraph or
+a table would, draw it: counts as a bar chart, change over time as a graph or a timeline, the
+few numbers that matter as a row of large figures, parallel things as cards, the one thing to
+act on as a box. Use the components the client's posts already have, and where none fits build
+one in the site's design. Every chart shows real numbers from your research, with their unit
+and source; none is decoration. If `blog.md` names a post to model on, read its source and
+match how it shows things.
 
 Draw the header if this client's posts have one. Study the earlier headers as rendered images,
 then draw one simple scene of your own in their style: one or two things, one idea. If it needs
@@ -75,7 +84,7 @@ a caption or a third object to make sense, simplify it.
 
 Then look at your work. Run the site locally as `blog.md` says, open the post in the browser at
 phone width (390 px) and desktop width, take screenshots and look at them: the top of the page,
-every table, the sources, the end. Look at the header on its own at about 350 px wide; if you
+every chart, figure and table, the sources, the end. Look at the header on its own at about 350 px wide; if you
 can't tell what it is, redraw it. Fix what you find by changing the content, and look again.
 Run the repository's own lint and type checks and fix what they report. Read the finished post
 once against `company.md`'s hard rules and the style files and fix every miss. If you edit

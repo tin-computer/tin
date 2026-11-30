@@ -80,6 +80,7 @@ async def test_run_tools_expose_only_declared_run_bound_capabilities() -> None:
         "search_sms",
         "request_service",
         "call_service",
+        "search_x",
     }
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
