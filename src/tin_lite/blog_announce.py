@@ -124,6 +124,70 @@ def why(notes: Any) -> str:
     return ""
 
 
+SHARE_LIMIT = 5
+SHARE_ITEM_LIMIT = 320
+_SHARE_HEADING = re.compile(
+    r"^(?:#{1,6}\s*)?(?:\*\*|__)?where to share(?: it)?:?(?:\*\*|__)?:?\s*$", re.IGNORECASE
+)
+_ITEM = re.compile(r"^(?:[-*•]|\d+[.)])\s+(.*)$")
+_MD_LINK = re.compile(r"\[([^\]\n]{1,200})\]\((https://[^\s)<>|]{1,500})\)")
+_BARE_URL = re.compile(r"https://[^\s)<>|\]]{1,500}")
+
+
+def share_places(notes: Any) -> list[str]:
+    """Where the agent suggests posting the link: the list under the "Where to share" heading
+    of its notes, at most five, as Slack text. A place's first https link stays a link,
+    labelled with its own address so the agent's words can't disguise where it goes;
+    everything else is shown as written."""
+    if not isinstance(notes, str):
+        return []
+    items: list[str] = []
+    found = False
+    for line in notes.splitlines():
+        text = line.strip()
+        if not found:
+            found = bool(_SHARE_HEADING.match(text))
+            continue
+        if text.startswith("#"):
+            break
+        item = _ITEM.match(text)
+        if item:
+            items.append(item.group(1))
+        elif text and items and line[:1] in (" ", "\t"):
+            items[-1] += " " + text
+        elif text and items:
+            break
+    return [_share_line(item) for item in items[:SHARE_LIMIT] if item.strip()]
+
+
+def _shown(url: str) -> str:
+    """The address as a reader sees it: host and path, so a link can't pose as another."""
+    return intel_slack.cut(url.removeprefix("https://").removeprefix("www."), 70)
+
+
+def _share_line(item: str) -> str:
+    item = " ".join(item.replace("**", "").replace("`", "").split())
+    found = _MD_LINK.search(item)
+    if found:
+        url, end = found.group(2), found.end()
+        # The agent's words for the place, as written, then the real address as the link.
+        name = found.group(1) + " "
+    else:
+        found = _BARE_URL.search(item)
+        if not found:
+            return intel_slack.plain(intel_slack.cut(item, SHARE_ITEM_LIMIT))
+        # Punctuation after a bare address belongs to the sentence, not the address.
+        url = found.group(0).rstrip(".,;:")
+        end, name = found.start() + len(url), ""
+    # Each run of the agent's words is escaped in one piece, so no address can be stitched
+    # together across two pieces; the link's own markup separates them.
+    lead = intel_slack.plain(intel_slack.cut(item[: found.start()], 80) + name)
+    after = intel_slack.plain(intel_slack.cut(item[end:], SHARE_ITEM_LIMIT))
+    # Only the address Tin links is a link, labelled with itself; the rest is shown as written.
+    link = intel_slack.link(url, _shown(url))
+    return lead + (f"({link})" if name else link) + after
+
+
 def _caption(name: str) -> str:
     words = name.removesuffix(".png").replace("-", " ").strip()
     return (words[:1].upper() + words[1:]) or "The page"
@@ -135,12 +199,14 @@ def message(
     title: str,
     intro: str,
     why: str = "",
+    share: list[str] | None = None,
     pull_request_url: str,
     preview: str | None,
     images: list[tuple[str, str]],
     merge: dict[str, Any] | None = None,
 ) -> dict:
-    """The Slack message: title, introduction, why this subject, screenshots, the buttons.
+    """The Slack message: title, introduction, why this subject, where to share it (lines
+    from `share_places`), screenshots, the buttons.
     `merge` is the outcome when the project asked Tin to merge the post (blog_publish)."""
     title = intel_slack.cut(" ".join(title.split()), TITLE_LIMIT)
     blocks: list[dict] = [intel_slack.header(title)]
@@ -151,6 +217,9 @@ def message(
     reason = " ".join((why or "").split())
     if reason:
         blocks.append(intel_slack.section("*Why this subject:* " + intel_slack.plain(reason)))
+    if share:
+        places = "\n".join(f"• {line}" for line in share[:SHARE_LIMIT])
+        blocks.append(intel_slack.section("*Where to share it:*\n" + places))
     for name, url in images:
         caption = _caption(name)
         blocks.append(

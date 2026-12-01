@@ -72,5 +72,13 @@ project's files can't make it, and the merge reads nothing from `blog.md`.
 ## The Slack note
 
 Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
-in the client's channel: the title, the introduction, why the agent chose the subject, its
-screenshots, and buttons to the pull request and the preview.
+in the client's channel: the title, the introduction, why the agent chose the subject, five
+places to share the post, its screenshots, and buttons to the pull request and the preview.
+
+The five places come from the `## Where to share` section of the agent's notes
+(`blog_announce.share_places`): a live thread asking about the subject, a community where
+posts like it are shared, Hacker News when technical readers would care, a newsletter, an X
+post to quote or a forum, each opened in the run. Each line keeps its first https link as a
+Slack link, labelled with its own address so the agent's words can't disguise where it
+goes; the rest is shown as written. A run whose notes have no such section posts the
+note without it.
