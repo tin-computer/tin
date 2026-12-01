@@ -573,3 +573,33 @@ def test_the_note_says_whether_the_post_was_merged():
     assert "merged by Tin" in text({"status": "merged"})
     left = text({"status": "left_open", "reason": "Its build check failed, so Tin left it open."})
     assert "Not merged." in left and "build check failed" in left
+
+
+def test_an_azure_static_web_apps_preview_posted_by_github_actions_is_picked_up() -> None:
+    from tin_lite import blog_announce
+    from tin_lite.integrations import deploy_preview_comments
+
+    azure = (
+        "Azure Static Web Apps: Your stage site is ready! Visit it here: "
+        "https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"
+    )
+    comments = [
+        {"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": "Lint passed."},
+        {"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": azure},
+        {"user": {"login": "someone", "type": "User"}, "body": "https://evil.azurestaticapps.net"},
+        {
+            "user": {"login": "other-app[bot]", "type": "Bot"},
+            "body": "https://x.azurestaticapps.net",
+        },
+        {
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "body": "See https://evil.vercel.app or https://a.azurestaticapps.net.evil.com/x",
+        },
+    ]
+    texts = deploy_preview_comments(comments)
+    # Only the Azure link leaves an Actions comment, never its other text or hosts.
+    assert texts == ["https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"]
+    assert (
+        blog_announce.preview_url(texts)
+        == "https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"
+    )
