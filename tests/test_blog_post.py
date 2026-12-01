@@ -591,9 +591,14 @@ def test_an_azure_static_web_apps_preview_posted_by_github_actions_is_picked_up(
             "user": {"login": "other-app[bot]", "type": "Bot"},
             "body": "https://x.azurestaticapps.net",
         },
+        {
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "body": "See https://evil.vercel.app or https://a.azurestaticapps.net.evil.com/x",
+        },
     ]
     texts = deploy_preview_comments(comments)
-    assert texts == [azure]
+    # Only the Azure link leaves an Actions comment, never its other text or hosts.
+    assert texts == ["https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"]
     assert (
         blog_announce.preview_url(texts)
         == "https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"
