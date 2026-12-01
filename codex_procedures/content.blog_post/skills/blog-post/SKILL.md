@@ -101,6 +101,25 @@ it shows, such as `1-phone-top.png` or `2-desktop-top.png`. One screen each, not
 The dev server and the browser share the sandbox's memory. Start the dev server in the
 background, wait until the page answers, and stop it when you have finished looking.
 
+## Where to share
+
+Before you finish, find five places where the people this post is for would welcome it, and
+open each one in this run to check it is real, current and allows a link. Mix the kinds that
+fit this post; you need not use every kind:
+- a live thread from the last two weeks, on Reddit or another forum, asking about the post's
+  subject, where a reply carrying the post answers the question;
+- a subreddit or community where posts like this one are shared, after reading its rules on
+  self-promotion;
+- Hacker News, only when the post matters to technical readers there: a primary-source
+  finding, or a change engineers have to act on;
+- a newsletter whose editor includes posts like this one, with its submission page or the
+  editor's contact page;
+- a recent X post to quote, by someone the post's readers follow;
+- a Slack, Discord or LinkedIn community, or a forum, where the readers meet.
+
+Follow `company.md`: where it says a community bans promotion or asks for disclosure, say so on
+that place's line. Never invent a link; a place you could not open does not go on the list.
+
 ## Finishing
 
 Your final reply has four fields:
@@ -113,5 +132,9 @@ Your final reply has four fields:
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
   files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
   subject over the day's other stories: Tin shows that paragraph to the client's team with
-  the title. Then what you found that the coverage got wrong or left out; your sources;
-  anything you are unsure of; and which checks you ran and what they showed.
+  the title. Then a section headed `## Where to share` with exactly five bullet points, one
+  per place: the place as a Markdown link (`[r/devops thread on X](https://...)`), then a
+  colon and what to post there in a few words (a reply that answers the question, a quote
+  with the finding, a pitch to the editor). Tin shows these five lines to the team too. Then
+  what you found that the coverage got wrong or left out; your sources; anything you are
+  unsure of; and which checks you ran and what they showed.
