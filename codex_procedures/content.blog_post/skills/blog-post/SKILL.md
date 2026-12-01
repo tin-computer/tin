@@ -111,7 +111,7 @@ Your final reply has four fields:
 - `summary`: the post's introduction paragraph, word for word. Tin shows it under the title
   when it tells the client's team the post is drafted.
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
-  files. Open with one short paragraph, two or three plain sentences, on why you chose this
+  files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
   subject over the day's other stories: Tin shows that paragraph to the client's team with
   the title. Then what you found that the coverage got wrong or left out; your sources;
   anything you are unsure of; and which checks you ran and what they showed.
