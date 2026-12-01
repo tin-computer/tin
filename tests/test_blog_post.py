@@ -499,6 +499,12 @@ def test_only_an_https_link_in_a_place_to_share_becomes_a_link() -> None:
     assert "|totally safe>" not in places[2]
     assert "<https://evil.example|evil.example>" in places[2]
 
+    # Words split around the link can't join into an address Slack would link by itself.
+    split = blog_announce.share_places(
+        "## Where to share\n- Go to evil.[com/now and](https://ok.example/x) more\n"
+    )[0]
+    assert "evil.\u200b" in split and "com/now" in split
+
 
 def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_the_default() -> (
     None

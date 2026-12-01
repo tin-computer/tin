@@ -171,7 +171,7 @@ def _share_line(item: str) -> str:
     if found:
         url, end = found.group(2), found.end()
         # The agent's words for the place, as written, then the real address as the link.
-        name = intel_slack.plain(found.group(1)) + " "
+        name = found.group(1) + " "
     else:
         found = _BARE_URL.search(item)
         if not found:
@@ -179,16 +179,13 @@ def _share_line(item: str) -> str:
         # Punctuation after a bare address belongs to the sentence, not the address.
         url = found.group(0).rstrip(".,;:")
         end, name = found.start() + len(url), ""
-    before = intel_slack.cut(item[: found.start()], 80)
-    after = intel_slack.cut(item[end:], SHARE_ITEM_LIMIT)
+    # Each run of the agent's words is escaped in one piece, so no address can be stitched
+    # together across two pieces; the link's own markup separates them.
+    lead = intel_slack.plain(intel_slack.cut(item[: found.start()], 80) + name)
+    after = intel_slack.plain(intel_slack.cut(item[end:], SHARE_ITEM_LIMIT))
     # Only the address Tin links is a link, labelled with itself; the rest is shown as written.
     link = intel_slack.link(url, _shown(url))
-    return (
-        intel_slack.plain(before)
-        + name
-        + (f"({link})" if name else link)
-        + intel_slack.plain(after)
-    )
+    return lead + (f"({link})" if name else link) + after
 
 
 def _caption(name: str) -> str:
