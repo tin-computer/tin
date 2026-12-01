@@ -3,7 +3,7 @@
 -- earlier approval never posted. Now each approved post is its own row, one per post, and a
 -- slot posts the oldest. The row a project already had becomes the head of its queue.
 ALTER TABLE linkedin_up_next ADD COLUMN approved_at timestamptz;
-UPDATE linkedin_up_next SET approved_at = picked_at;
+UPDATE linkedin_up_next SET approved_at = picked_at WHERE true;
 ALTER TABLE linkedin_up_next
   ALTER COLUMN approved_at SET NOT NULL,
   ALTER COLUMN approved_at SET DEFAULT clock_timestamp(),

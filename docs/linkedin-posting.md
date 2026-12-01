@@ -167,33 +167,65 @@ the draft.
 ## Posting slots
 
 A page can post at set times instead of the moment someone confirms
-(`linkedin_slots.py`, migration 082).
+(`linkedin_slots.py`, migrations 082, 083 and 099). The rule: every post a member approves
+for the slots gets posted, one per slot, in the order they were approved. A post that can't go
+out as approved is taken out and the founder hears about it; nothing posts without an approval
+of exactly that post.
 
 - **Slots.** The saved workflow `social.linkedin_post_slots` ("LinkedIn posting slots")
   carries the times: weekly, Monday, Wednesday and Friday at 9:00 in the project's time zone
   to start with, editable like any schedule. It is listed only where LinkedIn posting is.
-- **Up next.** From a page post's preview, a member makes it up next
-  (`POST …/linkedin/up-next`, `make_linkedin_post_up_next`). That records the same approval
-  a publish records, for the exact text, images, first comment and page, and keeps one row in
-  `linkedin_up_next`: one post per project, from any batch. Picking another replaces it;
-  `DELETE …/linkedin/up-next` (`clear_linkedin_up_next`) takes it out. Picking needs active
-  slots, and slots post as a page only. `read_linkedin_drafts` returns `up_next` and `slots`.
-- **A slot comes.** The scheduled dispatcher hands the occurrence to `dispatch_slot`. With
-  nothing up next it passes: no run, the next time is set. Otherwise it takes the snapshot
-  again as the member who approved it and starts `social.linkedin_publish` for that approval
-  through the publish gate (`_prepare_only`), as that member, and runs it as its child. The
-  publish run carries no `project_workflow_id`; it shows in Activity as a scheduled publish.
-- **Changes.** A post saved with different text, images, first comment or page leaves up
-  next as soon as it is saved, with an Activity line; a change made any other way is caught
-  by the slot's snapshot, and the slot passes. A slot never posts a version nobody
-  confirmed. A published post leaves up next however it was published.
-- **Failures.** A publish run that fails without sending keeps the post up next, and the
-  next slot tries again under a new attempt of the same approval. A send whose answer never
-  came leaves up next and asks the founder to check the page; Tin never posts it again.
-- **The day before.** With nothing up next and a slot within 24 hours,
-  `GET …/linkedin/up-next` returns a `notice` (and `list_open_decisions` a `linkedin_slot`)
-  saying how many unposted posts are ready to pick and how many still wait for their card.
-  It is worked out on read; nothing is stored.
+- **Approving.** From a page post's preview, a member approves it for the slots
+  (`POST …/linkedin/up-next`, `make_linkedin_post_up_next`; the reader's button says
+  "Approve"). `approve_linkedin_posts` approves several previews at once, in the order given,
+  after checking every preview first; each post gets its own approval keyed from the request
+  ID and its place in the list, so a retry never approves twice. Each approval records what a
+  publish records, for the exact text, images, first comment and page, and adds one row to
+  `linkedin_up_next`, keyed `(project_id, approval_id)` with one row per post. Approving more
+  posts never replaces one. Approving the same version again keeps its place; approving a
+  changed version moves it to the back. Approving needs active slots, and slots post as a page
+  only.
+- **The queue.** `GET …/linkedin/up-next` and `read_linkedin_drafts` return `queue`, oldest
+  approval first, each with the slot it goes out at (`slot_at`), plus `up_next` (the first in
+  line) and `slots.next_free_at` (when a post approved now would go out). The calendar names
+  the approved post each slot posts. `DELETE …/linkedin/up-next?path=…&post_id=…`
+  (`clear_linkedin_up_next` with `path` and `post_id`) takes one post out; with no post named
+  it takes out the first in line.
+- **A slot comes.** The scheduled dispatcher hands the occurrence to `dispatch_slot`. It
+  takes the oldest approved post, takes the snapshot again as the member who approved it and
+  starts `social.linkedin_publish` for that approval through the publish gate
+  (`_prepare_only`), as that member, and runs it as its child. The publish run carries no
+  `project_workflow_id`; it shows in Activity as a scheduled publish. With nothing approved
+  the slot passes: no run, the next time is set.
+- **Skipping.** A post that changed since its approval, lost its approval, whose approver
+  left the project, that already went out, or whose earlier send never got an answer is taken
+  out with an Activity line, and the same slot moves on to the next approved post. A post
+  saved with different text, images, first comment or page leaves the queue as soon as it is
+  saved; only the changed posts leave.
+- **Published by hand.** A post that went out, however it was published, leaves the queue;
+  the others keep their places.
+- **Failures.** A publish run that fails without sending keeps the post first in line, and
+  the next slot tries again under a new attempt of the same approval. A send whose answer
+  never came leaves the queue and asks the founder to check the page; Tin never posts it
+  again.
+- **The day before.** With nothing approved and a slot within 24 hours, `GET …/linkedin/up-next`
+  returns a `notice` (and `list_open_decisions` a `linkedin_slot`), worked out on read, saying
+  how many unposted posts are ready to approve and how many still wait for their card. A
+  background loop in the main process (`nudge_empty_slots`, every ten minutes) also records it
+  once in Activity (`linkedin_slot_empty`, deduped by `linkedin-slot:{workflow}:{at}:empty`)
+  and, only from the pass that recorded it, posts once to Slack: to the channels saved on the
+  slots workflow (`set_summary_destinations` accepts the slots workflow for this, through the
+  project's own Slack connection), else to the channel Tin shares with a managed client (the
+  RB2B hook's channel, through Tin's Slack connection). With neither, only Activity and
+  Decisions say it. A Slack post that fails is logged and not retried.
+- **Approvals that never got a slot.** `linkedin_unqueued_approvals` keeps approvals that
+  never reached the queue: migration 099 filled it once from approvals the old one-post table
+  replaced (approved, never tried by a publish run, not posted, not queued), and a slot adds
+  one when it finds the approver has left. `GET …/linkedin/up-next` returns them as
+  `unqueued` and `list_open_decisions` as `linkedin_unqueued`, only while the approval still
+  matches the post. Decisions asks the founder to approve each again (it joins the queue and
+  the row is settled) or let it go (`DELETE …/linkedin/up-next` naming the post). Tin never
+  posts one on its own.
 - Starting the slots workflow by hand is refused: to post now, publish the post.
 
 ## Listening

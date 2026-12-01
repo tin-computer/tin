@@ -25,11 +25,15 @@ async function openReader(page, draft, {view = {}, files = [], width} = {}) {
     window.revision = "a".repeat(40);
     window.publications = view.publications || {};
     window.uploads = [];
-    window.upNext = view.upNext || null;
+    // The approved posts waiting for the slots, in order; the n-th posts at the n-th slot.
+    window.queue = view.queue || [];
+    const SLOT_TIMES = ["2026-11-18T06:00:00+00:00", "2026-11-20T06:00:00+00:00", "2026-11-23T06:00:00+00:00"];
+    const slots = () => view.slots ? {...view.slots, next_free_at: SLOT_TIMES[queue.length] || null} : null;
+    const lineup = () => ({up_next: queue[0] || null, queue: queue.map((item, index) => ({...item, position: index + 1, slot_at: SLOT_TIMES[index] || null})), slots: slots()});
     window.mockApi = async (path, options = {}) => {
       const body = options.body && JSON.parse(options.body);
       requests.push({path, method: options.method || "GET", body});
-      if (path.includes("/linkedin/drafts") && !options.method) return {path: "social/linkedin/drafts/2026-10-13-d.json", revision, draft: structuredClone(saved), sha256: "s", connected: view.connected ?? true, accounts: view.accounts || accounts, unavailable: view.unavailable || [], publications, revisable: !!view.revisable, revising: null, up_next: upNext, slots: view.slots || null};
+      if (path.includes("/linkedin/drafts") && !options.method) return {path: "social/linkedin/drafts/2026-10-13-d.json", revision, draft: structuredClone(saved), sha256: "s", connected: view.connected ?? true, accounts: view.accounts || accounts, unavailable: view.unavailable || [], publications, revisable: !!view.revisable, revising: null, ...lineup()};
       if (path.endsWith("/linkedin/drafts") && options.method === "PUT") {
         saved = structuredClone(body.draft); revision = "b".repeat(40);
         return {path: body.path, revision, draft: structuredClone(saved), sha256: "t"};
@@ -40,11 +44,15 @@ async function openReader(page, draft, {view = {}, files = [], width} = {}) {
         return {preview_token: "exact-token", text: item.text, first_comment: item.first_comment || "", account: accounts.find(entry => entry.urn === item.target), attachments: item.attachments, valid_until: new Date(Date.now() + 15 * 60000).toISOString()};
       }
       if (path.endsWith("/linkedin/up-next") && options.method === "POST") {
-        upNext = {path: "social/linkedin/drafts/2026-10-13-d.json", post_id: previewed, title: "We shipped the thing.", account: accounts[0], picked_at: new Date().toISOString(), picked_by_you: true};
-        return {up_next: upNext, slots: view.slots || null};
+        if (!queue.some(item => item.post_id === previewed)) queue.push({path: "social/linkedin/drafts/2026-10-13-d.json", post_id: previewed, title: "We shipped the thing.", account: accounts[0], picked_at: new Date().toISOString(), picked_by_you: true});
+        return lineup();
       }
-      if (path.endsWith("/linkedin/up-next") && options.method === "DELETE") {upNext = null; return {up_next: null, slots: view.slots || null};}
-      if (path.endsWith("/linkedin/up-next")) return {up_next: upNext, slots: view.slots || null};
+      if (path.includes("/linkedin/up-next") && options.method === "DELETE") {
+        const named = new URLSearchParams(path.split("?")[1] || "").get("post_id");
+        queue = named ? queue.filter(item => item.post_id !== named) : queue.slice(1);
+        return lineup();
+      }
+      if (path.endsWith("/linkedin/up-next")) return lineup();
       if (path.endsWith("/linkedin/publish")) return {id: "delivery-id", run_id: "delivery-id", status: "pending", url: null};
       if (path.includes("/linkedin/publications")) return {publications};
       if (path.endsWith("/linkedin/request-changes")) return {run_id: "revision-run", status: "pending"};
@@ -317,7 +325,7 @@ test("At phone width the title lists the posts and the primary action sits at th
 const SLOTS = {project_workflow_id: "slots-1", name: "LinkedIn posting slots", status: "active", schedule: {cadence: "weekly", weekdays: ["monday", "wednesday", "friday"], local_time: "09:00", timezone: "Europe/Istanbul"}, next_at: "2026-11-18T06:00:00+00:00"};
 const COMMENT = "Explore Tin: https://tin.computer/";
 
-test("A page post goes up next for the posting slots with its first comment, or out now", async () => {
+test("Approved page posts wait in line for the posting slots with their first comment, or go out now", async () => {
   const browser = await chromium.launch({headless: true});
   try {
     const page = await browser.newPage({viewport: {width: 1440, height: 1100}});
@@ -332,7 +340,7 @@ test("A page post goes up next for the posting slots with its first comment, or 
     await exact.waitFor();
     await page.getByText("This is exactly what LinkedIn receives: the text, the first comment and the account.").waitFor();
     assert.match(await exact.innerText(), /Page · Wednesday 9:00[\s\S]*Example Co\s+Explore Tin: https:\/\/tin\.computer\//);
-    assert.match(await page.locator(".li-when").innerText(), /At the next slot, Wednesday 9:00\s+Example Co's page posts on Monday, Wednesday and Friday at 9:00 Istanbul time\./);
+    assert.match(await page.locator(".li-when").innerText(), /At the next free slot, Wednesday 9:00\s+Example Co's page posts on Monday, Wednesday and Friday at 9:00 Istanbul time\./);
     // Now publishes as before; the slot is picked by default.
     await page.locator("#li-when-now").check();
     await bar(page).getByRole("button", {name: "Publish this exact post"}).waitFor();
@@ -340,26 +348,30 @@ test("A page post goes up next for the posting slots with its first comment, or 
     await page.locator("#li-when-slot").check();
     await page.getByRole("button", {name: "Change times"}).click();
     assert.equal(await page.evaluate(() => window.openedSlots), "slots-1");
-    await bar(page).getByRole("button", {name: "Make it up next"}).click();
-    await page.getByText("Up next. Tin posts this as the Example Co page on Wednesday 9:00, with its first comment.").waitFor();
-    await bar(page).getByText("Up next · Wed 9:00").waitFor();
+    await bar(page).getByRole("button", {name: "Approve"}).click();
+    await page.getByText("Approved. Tin posts this as the Example Co page on Wednesday 9:00, with its first comment.").waitFor();
+    await bar(page).getByText("Approved · Wed 9:00").waitFor();
     const current = page.locator(".li-rail-item[aria-current] small");
-    assert.equal(await current.textContent(), "Up next, Wed 9:00");
+    assert.equal(await current.textContent(), "Approved, Wed 9:00");
     assert.equal(await current.getAttribute("class"), "is-next");
-    // Another post's preview says which post it would replace.
+    // Another post goes in line after it, at the slot after; it replaces nothing.
     await page.locator(".li-rail-item").nth(1).click();
     await bar(page).getByRole("button", {name: "Preview post"}).click();
-    await page.getByText("Make it up next takes Post 1's place.", {exact: false}).waitFor();
-    // The post up next opens on that, and can be taken out.
+    await page.getByText("on Friday 9:00, after the approved post before it.", {exact: false}).waitFor();
+    await bar(page).getByRole("button", {name: "Approve"}).click();
+    await page.getByText("It is number 2 in line.", {exact: false}).waitFor();
+    assert.deepEqual(await page.locator(".li-rail-item small").allTextContents(), ["Approved, Wed 9:00", "Approved, Fri 9:00"]);
+    // An approved post opens on its place in line, and can be taken out alone.
     await page.locator(".li-rail-item").first().click();
-    await bar(page).getByRole("button", {name: "Take out of up next"}).click();
-    await page.getByText("Taken out of up next.", {exact: false}).waitFor();
-    assert.equal(await page.locator(".li-rail-item small").first().textContent(), "Ready");
+    await bar(page).getByRole("button", {name: "Don't post it"}).click();
+    await page.getByText("Taken out of line.", {exact: false}).waitFor();
+    assert.deepEqual(await page.locator(".li-rail-item small").allTextContents(), ["Ready", "Approved, Wed 9:00"]);
     assert.deepEqual(await writes(page), [
       "/api/projects/project-one/linkedin/preview",
       "/api/projects/project-one/linkedin/up-next",
       "/api/projects/project-one/linkedin/preview",
       "/api/projects/project-one/linkedin/up-next",
+      "/api/projects/project-one/linkedin/up-next?path=social%2Flinkedin%2Fdrafts%2F2026-10-13-d.json&post_id=p1",
     ]);
     const sent = await page.evaluate(() => requests.filter(item => item.method === "POST" && item.path.endsWith("/up-next")));
     assert.equal(sent[0].body.preview_token, "exact-token");

@@ -1460,8 +1460,8 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_slots.KEY,
         title="LinkedIn posting slots",
         description=(
-            "Post your page's next LinkedIn post at the times you choose. A member picks it "
-            "from its exact preview, and a slot with nothing picked passes without posting."
+            "Post your page's approved LinkedIn posts at the times you choose, one per slot, "
+            "in the order they were approved. A slot with nothing approved passes."
         ),
         executor=linkedin_slots.KEY,
         version_label="1.0.0",

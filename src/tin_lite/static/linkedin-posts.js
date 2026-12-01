@@ -58,7 +58,7 @@
       root, context, key, closed: false, busy: false,
       revision: null, saved: null, draft: null, savedSha: null,
       connected: false, accounts: [], unavailable: [], publications: {},
-      upNext: null, slots: null, when: "slot", upNextRequest: null,
+      upNext: null, queue: [], slots: null, when: "slot", upNextRequest: null,
       selected: 0, mode: "read", outcome: false, notes: false, menu: false, switcher: false,
       preview: null, publishRequest: null, saveRequest: null, message: null,
       uploads: [], media: new Map(), picker: null, revisable: false, revising: null,
@@ -167,21 +167,23 @@
     state.revisable = !!result.revisable;
     state.revising = result.revising || null;
     if ("up_next" in result) state.upNext = result.up_next || null;
+    if ("queue" in result) state.queue = result.queue || [];
     if ("slots" in result) state.slots = result.slots || null;
   }
 
   // ---- Posting slots (Paper PN-B, PN-C) ----
 
-  // The project's next post for its posting slots, from any batch: is it this one?
-  const isUpNext = (state, post) => !!post && state.upNext?.path === state.context.path && state.upNext?.post_id === post.id;
+  // The approved posts waiting for the posting slots, from any batch: this one's place, if any.
+  const queuedEntry = (state, post) => (post && (state.queue || []).find(item => item.path === state.context.path && item.post_id === post.id)) || null;
+  const isUpNext = (state, post) => !!queuedEntry(state, post);
   const slotsReady = state => state.slots?.status === "active" && !!state.slots?.next_at;
   // Slots post as a page; a member's own profile posts now or not at all.
   const offersSlot = exact => exact?.account?.kind === "organization";
   const choosesSlot = state => offersSlot(state.preview) && slotsReady(state) && state.when === "slot";
   const DAY_NAMES = {monday: "Monday", tuesday: "Tuesday", wednesday: "Wednesday", thursday: "Thursday", friday: "Friday", saturday: "Saturday", sunday: "Sunday"};
 
-  function slotTime(state, short = false) {
-    const at = state.slots?.next_at;
+  // A slot's time in the slots' own zone; the next slot unless another time is given.
+  function slotTime(state, short = false, at = state.slots?.next_at) {
     if (!at) return "";
     const zone = state.slots.schedule?.timezone;
     let parts;
@@ -203,16 +205,9 @@
     return `${page ? `${page}'s page` : "The page"} posts on ${list} at ${time}${city ? ` ${city} time` : ""}.`;
   }
 
-  // The post a pick would replace, named as the reader names it.
-  function replacedLabel(state) {
-    const next = state.upNext;
-    if (!next || isUpNext(state, current(state))) return "";
-    if (next.path === state.context.path) {
-      const index = posts(state).findIndex(item => item.id === next.post_id);
-      if (index >= 0) return `Post ${index + 1}`;
-    }
-    return "the post up next";
-  }
+  // When a post approved now goes out: the first slot after every post already approved.
+  const freeSlotTime = (state, short = false) => slotTime(state, short, state.slots?.next_free_at || state.slots?.next_at);
+  const waitingCount = state => (state.queue || []).length;
 
   // A post opens on its outcome while it publishes, once it's live or uncertain, and after a
   // refusal until it changes.
@@ -242,7 +237,8 @@
     if (state.revising?.post_id === post.id) return "Revising";
     const published = shownPublication(state, post);
     if (published) return OUTCOME_LABELS[published.state];
-    if (isUpNext(state, post)) return slotsReady(state) ? `Up next, ${slotTime(state, true)}` : "Up next";
+    const entry = queuedEntry(state, post);
+    if (entry) return entry.slot_at ? `Approved, ${slotTime(state, true, entry.slot_at)}` : "Approved";
     if (post.readiness === "needs_evidence") return "Needs evidence";
     if (post.readiness === "needs_asset" || post.missing_assets?.length) return "Needs media";
     return "Ready";
@@ -306,7 +302,7 @@
     if (view === "preview") {
       const left = minutesLeft(state.preview);
       const primary = choosesSlot(state)
-        ? {label: "Make it up next", action: "upnext", disabled: busy}
+        ? {label: "Approve", action: "upnext", disabled: busy}
         : {label: "Publish this exact post", action: "publish", disabled: busy};
       return {
         note: left > 0 ? `Preview good for ${plural(left, "minute")}` : "Preview expired",
@@ -315,8 +311,8 @@
       };
     }
     if (view === "upnext") return {
-      note: slotsReady(state) ? `Up next · ${slotTime(state, true)}` : "Up next",
-      secondary: {label: "Take out of up next", action: "clear-up-next", disabled: busy},
+      note: queuedEntry(state, post)?.slot_at ? `Approved · ${slotTime(state, true, queuedEntry(state, post).slot_at)}` : "Approved",
+      secondary: {label: "Don't post it", action: "clear-up-next", disabled: busy},
       primary: {label: "Back to drafts", action: "read"},
     };
     if (view === "outcome") {
@@ -621,12 +617,13 @@
       ? `${["the text", images, "the first comment"].filter(Boolean).join(", ")} and the account`
       : n === 0 ? "the text and the account" : n === 1 ? "the text, the image and the account" : `the text, ${images}, and the account`;
     const slot = choosesSlot(state);
-    const replaced = replacedLabel(state);
+    const waiting = waitingCount(state);
+    const after = waiting ? `, after the ${waiting === 1 ? "approved post" : `${waiting} approved posts`} before it` : "";
     const sentence = slot
-      ? `Make it up next ${replaced ? `takes ${esc(replaced)}'s place` : "keeps it for the next slot"}. Tin posts this as ${esc(asWho(exact.account))} on ${esc(slotTime(state))}${exact.first_comment ? ", with its first comment" : ""}. Changing the post takes it out of up next.`
+      ? `Approving it puts it in line for the posting slots. Tin posts this as ${esc(asWho(exact.account))} on ${esc(freeSlotTime(state))}${esc(after)}${exact.first_comment ? ", with its first comment" : ""}. Changing the post takes it out of line.`
       : `Publishing posts it now as ${esc(asWho(exact.account))}. Tin records your approval first, so trying again never posts twice, and saves a report in Files.`;
     return `${line(state)}<p class="li-sentence">This is exactly what LinkedIn receives: ${parts}.</p>
-      ${card(exact.account, exact.text, exact.attachments || [], true, exact.first_comment, slot ? slotTime(state) : "now")}
+      ${card(exact.account, exact.text, exact.attachments || [], true, exact.first_comment, slot ? freeSlotTime(state) : "now")}
       ${offersSlot(exact) ? whenChoice(state, exact) : ""}
       <p class="li-sentence">${sentence}</p>`;
   }
@@ -637,7 +634,7 @@
     const slot = ready && state.when === "slot";
     const first = ready
       ? `<div class="li-when-row"><input type="radio" id="li-when-slot" name="li-when" value="slot" data-li-when ${slot ? "checked" : ""}>
-          <label for="li-when-slot"><strong>At the next slot, ${esc(slotTime(state))}</strong><small>${esc(slotDays(state, exact.account?.name))}</small></label>
+          <label for="li-when-slot"><strong>At the next free slot, ${esc(freeSlotTime(state))}</strong><small>${esc(slotDays(state, exact.account?.name))}</small></label>
           <button type="button" class="li-link" data-li="slots">Change times</button></div>`
       : `<div class="li-when-row is-off"><input type="radio" id="li-when-slot" name="li-when" value="slot" disabled>
           <label for="li-when-slot"><strong>At a posting slot</strong><small>${state.slots ? "The posting slots are paused." : "This project has no posting slots yet."}</small></label>
@@ -646,14 +643,16 @@
       <div class="li-when-row"><input type="radio" id="li-when-now" name="li-when" value="now" data-li-when ${slot ? "" : "checked"}><label for="li-when-now"><strong>Now</strong></label></div></fieldset>`;
   }
 
-  // PN-C: the post up next, as any member sees it.
+  // PN-C: an approved post waiting for its slot, as any member sees it.
   function upNextView(state, post) {
-    const account = whoPosts(state, post).account || state.upNext?.account || {};
-    const at = slotsReady(state) ? ` on ${slotTime(state)}` : " at the next slot";
-    const picked = state.upNext?.picked_at ? `${state.upNext.picked_by_you ? "You" : "A teammate"} picked it ${when(state.upNext.picked_at)}. ` : "";
-    return `${line(state)}<p class="li-sentence is-strong" role="status">Up next. Tin posts this as ${esc(asWho(account))}${esc(at)}${post.first_comment ? ", with its first comment" : ""}.</p>
+    const entry = queuedEntry(state, post) || {};
+    const account = whoPosts(state, post).account || entry.account || {};
+    const at = entry.slot_at ? ` on ${slotTime(state, false, entry.slot_at)}` : " at a posting slot";
+    const place = entry.position > 1 ? ` It is number ${entry.position} in line.` : "";
+    const picked = entry.picked_at ? `${entry.picked_by_you ? "You" : "A teammate"} approved it ${when(entry.picked_at)}. ` : "";
+    return `${line(state)}<p class="li-sentence is-strong" role="status">Approved. Tin posts this as ${esc(asWho(account))}${esc(at)}${post.first_comment ? ", with its first comment" : ""}.${esc(place)}</p>
       ${card(account, post.text, post.attachments || [], false, post.first_comment)}
-      <p class="li-sentence">${esc(picked)}Picking another post replaces it. Changing this post takes it out of up next, and the slot passes unless someone picks another.</p>`;
+      <p class="li-sentence">${esc(picked)}Approved posts go out in the order they were approved, one per slot. Changing this post takes it out of line until someone approves it again.</p>`;
   }
 
   function outcomeView(state, post) {
@@ -702,7 +701,7 @@
       // Editing carries on from post to post, except into one with an outcome to see first.
       state.outcome = showsOutcome(state);
       if (state.mode !== "edit" || key === "gaps" || state.outcome) state.mode = "read";
-      // The post up next opens on that, as a published post opens on its outcome.
+      // An approved post opens on its place in line, as a published post opens on its outcome.
       if (state.mode === "read" && !state.outcome && isUpNext(state, current(state))) state.mode = "upnext";
       render(state);
       // Another post starts at its top, wherever the last one was read to.
@@ -887,8 +886,8 @@
       state.saved = copy(result.draft); state.draft = copy(result.draft); state.saveRequest = null;
       state.uploads = state.uploads.filter(item => !["too_large", "wrong_type"].includes(item.status));
       state.message = {text: "Saved to Files.", saved: true};
-      // A post changed after its pick leaves up next; read where that stands now.
-      if (state.upNext) refreshUpNext(state);
+      // A post changed after its approval leaves the line; read where that stands now.
+      if (state.queue?.length) refreshUpNext(state);
       return true;
     } catch (error) {
       if (!state.closed) {state.message = {text: `${error.message} Your edits are still here.`, error: true}; render(state);}
@@ -949,7 +948,7 @@
         method: "POST", body: JSON.stringify({preview_token: exact.preview_token, request_id: state.upNextRequest}),
       });
       if (state.closed) return;
-      state.upNext = result.up_next || null; state.slots = result.slots || state.slots;
+      state.upNext = result.up_next || null; state.queue = result.queue || []; state.slots = result.slots || state.slots;
       state.preview = null; state.upNextRequest = null; state.mode = "upnext"; state.message = null;
       render(state);
       await state.context.onUpNext?.();
@@ -962,10 +961,12 @@
     if (state.busy) return;
     state.busy = true; paintChrome(state);
     try {
-      const result = await state.context.api(apiUrl(state, "up-next"), {method: "DELETE"});
+      const post = current(state);
+      const query = post ? `?${new URLSearchParams({path: state.context.path, post_id: post.id})}` : "";
+      const result = await state.context.api(`${apiUrl(state, "up-next")}${query}`, {method: "DELETE"});
       if (state.closed) return;
-      state.upNext = result.up_next || null; state.mode = "read";
-      state.message = {text: "Taken out of up next. The next slot passes unless someone picks a post."};
+      state.upNext = result.up_next || null; state.queue = result.queue || []; state.mode = "read";
+      state.message = {text: "Taken out of line. Tin won't post it unless someone approves it again."};
       await state.context.onUpNext?.();
     } catch (error) {
       if (!state.closed) state.message = {text: error.message, error: true};
@@ -976,10 +977,10 @@
     try {
       const result = await state.context.api(apiUrl(state, "up-next"));
       if (state.closed) return;
-      state.upNext = result.up_next || null; state.slots = result.slots || null;
+      state.upNext = result.up_next || null; state.queue = result.queue || []; state.slots = result.slots || null;
       if (state.mode === "upnext" && !isUpNext(state, current(state))) state.mode = "read";
       if (state.mode !== "edit") render(state); else paintChrome(state);
-    } catch (_error) {/* The next read says where up next stands. */}
+    } catch (_error) {/* The next read says where the line stands. */}
   }
 
   async function requestChanges(state) {

@@ -63,7 +63,10 @@ async def set_destinations(
             input_schema=configured.input_schema,
         )
         # Posting slots write no summary; their channels hear the day before an empty slot.
-        if not run_summaries.supported(workflow.definition) and workflow.key != SLOTS_KEY:
+        if (
+            not run_summaries.supported(workflow.definition)
+            and getattr(workflow, "key", None) != SLOTS_KEY
+        ):
             raise DestinationError(
                 "This workflow does not write a summary, so there is nothing to post"
             )

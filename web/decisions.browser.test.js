@@ -11,6 +11,8 @@ import test from "node:test";
 import { chromium } from "playwright";
 
 const assets = path.resolve("src/tin_lite/static");
+// Taking a post out of the posting slots' line, or letting an approval go.
+const slotWrites = [];
 const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 
 async function serve({draft: revision, release, extra = [], waitingTasks = false, adapted, olderDraft = false, unavailableDraft = false, review = null, films = null, slots = null} = {}) {
@@ -104,6 +106,11 @@ async function serve({draft: revision, release, extra = [], waitingTasks = false
       const file = path.join(assets, url.pathname.slice(8));
       try {const body = await fs.readFile(file); response.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "application/octet-stream"); return response.end(body);} catch {response.writeHead(404); return response.end();}
     }
+    if (slots && url.pathname.endsWith("/linkedin/up-next") && request.method === "DELETE") {
+      slotWrites.push(url.pathname + url.search);
+      slots.unqueued = [];
+      return send(slots);
+    }
     if (request.method !== "GET") {
       let raw = ""; for await (const chunk of request) raw += chunk;
       writes.push({path: url.pathname, body: JSON.parse(raw || "{}")});
@@ -128,7 +135,8 @@ async function serve({draft: revision, release, extra = [], waitingTasks = false
     if (url.pathname === "/api/projects") return send([project]);
     if (url.pathname.endsWith("/publish-preview")) return send(adapted ?? {adapt: false});
     if (/\/api\/projects\/[^/]+\/workflows$/.test(url.pathname)) return send([{id: "saved", workflow_key: "research.deep_dive", status: "active"}, ...(slots ? [{id: "slots-1", workflow_key: "social.linkedin_post_slots", status: "active"}] : [])]);
-    // The posting slots, the post up next and the day-before notice (linkedin_slots.py).
+    // The posting slots, the approved posts, the day-before notice and approvals that never
+    // got a slot (linkedin_slots.py).
     if (slots && url.pathname.endsWith("/linkedin/up-next")) return send(slots);
     if (/\/api\/projects\/[^/]+\/runs$/.test(url.pathname)) return send(olderDraft ? runs.filter(run => run.workflow_name !== "content.generate") : runs);
     const requestedRun = runs.find(run => url.pathname === `/api/workflows/runs/${run.id}`);
@@ -647,7 +655,7 @@ test("a film a coding agent uploaded: its directions to pick from, then the cut 
   } finally {await browser.close(); server.close();}
 });
 
-test("the day before a posting slot with nothing up next, Decisions asks for a pick", async () => {
+test("the day before a posting slot with nothing approved, Decisions asks for an approval", async () => {
   const schedule = {cadence: "weekly", weekdays: ["monday", "wednesday", "friday"], local_time: "09:00", timezone: "Europe/Istanbul"};
   const path = "social/linkedin/drafts/2026-11-11-company-posts.json";
   const notice = {id: "linkedin-slot:slots-1", slot_at: "2026-11-18T06:00:00+00:00", timezone: "Europe/Istanbul", schedule, ready: 4, waiting_for_cards: 0, path};
@@ -657,16 +665,40 @@ test("the day before a posting slot with nothing up next, Decisions asks for a p
     const {page} = await open(browser, base, "/decisions?project=project-1");
     const row = page.locator("[data-decision-id^='linkedin-slot:']");
     await row.waitFor({timeout: 5000});
-    assert.equal(await row.locator("strong").innerText(), "Nothing is up next for Wed 9:00");
+    assert.equal(await row.locator("strong").innerText(), "Nothing is approved for Wed 9:00");
     assert.match(await page.locator(".decision-group-title").first().innerText(), /^LinkedIn posts\s*1$/);
     await row.click();
     const card = page.locator(".linkedin-slot-card");
     await card.waitFor();
-    assert.equal(await card.locator("header strong").innerText(), "Nothing is up next for Wednesday 9:00");
+    assert.equal(await card.locator("header strong").innerText(), "Nothing is approved for Wednesday 9:00");
     assert.equal(await card.locator("header code").innerText(), "LinkedIn posts · Example project");
-    assert.equal(await card.locator(".decision-summary").innerText(), "Your LinkedIn page posts on Monday, Wednesday and Friday at 9:00. Four posts are ready. Pick one, or the slot passes and nothing goes out.");
+    assert.equal(await card.locator(".decision-summary").innerText(), "Your LinkedIn page posts on Monday, Wednesday and Friday at 9:00. Four posts are ready. Approve one, or the slot passes and nothing goes out.");
     await card.getByRole("button", {name: "Pick a post"}).click();
     await page.waitForURL(url => new URL(url).searchParams.get("x_draft") === path);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test("an approval that never got a posting slot asks to be approved again or let go", async () => {
+  const schedule = {cadence: "weekly", weekdays: ["monday", "wednesday", "friday"], local_time: "09:00", timezone: "Europe/Istanbul"};
+  const path = "social/linkedin/drafts/2026-11-11-company-posts.json";
+  const unqueued = [{path, post_id: "p3", title: "We shipped the thing.", account: {name: "Example Co", kind: "organization"}, approved_at: "2026-11-10T09:00:00+00:00", approved_by_you: false, reason: "replaced"}];
+  const {server, base} = await serve({slots: {up_next: null, queue: [], slots: {project_workflow_id: "slots-1", status: "active", schedule, next_at: "2026-11-18T06:00:00+00:00"}, notice: null, unqueued, batch: path}});
+  const browser = await chromium.launch({headless: true});
+  try {
+    const {page} = await open(browser, base, "/decisions?project=project-1");
+    const row = page.locator("[data-decision-id^='linkedin-unqueued:']");
+    await row.waitFor({timeout: 5000});
+    assert.equal(await row.locator("strong").innerText(), "Approved but never posted: We shipped the thing.");
+    await row.click();
+    const card = page.locator(".linkedin-slot-card");
+    await card.waitFor();
+    assert.match(await card.locator(".decision-summary").innerText(), /^A teammate approved this post .* to post as Example Co\. Another approval took its place before a slot came, so it never went out\./);
+    await card.getByRole("button", {name: "Let it go"}).click();
+    await row.waitFor({state: "detached"});
+    assert.deepEqual(slotWrites, [`/api/projects/project-1/linkedin/up-next?path=${encodeURIComponent(path).replace(/%20/g, "+")}&post_id=p3`]);
   } finally {
     await browser.close();
     server.close();

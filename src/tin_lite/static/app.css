@@ -4754,7 +4754,7 @@ html[data-theme="dark"] .system-week-nav button {
 }
 
 .system-config-when p,
-/* Posting slots' Up next: the links under the post's line. */
+/* Posting slots' approved posts: the links under their lines. */
 .system-slot-links {
   display: flex;
   gap: 14px;
