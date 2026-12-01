@@ -10,7 +10,7 @@ import base64
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -488,3 +488,88 @@ def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, mon
     monkeypatch.setattr(helper, "SCREENSHOTS_FROM", tmp_path / "missing" / "scratch" / "shots")
     helper.collect_screenshots()
     assert list(target.iterdir()) == []
+
+
+# Merging without a review (blog_publish).
+
+
+class _Run:
+    def __init__(self, delivery=None):
+        self.id = UUID("00000000-0000-4000-8000-0000000000aa")
+        self.project_id = UUID("00000000-0000-4000-8000-0000000000bb")
+        self.input = {"delivery": delivery} if delivery else {}
+
+
+def test_only_a_saved_main_delivery_asks_for_a_merge():
+    from tin_lite import blog_publish
+
+    assert blog_publish.asked(_Run("main"))
+    assert not blog_publish.asked(_Run("pull_request"))
+    assert not blog_publish.asked(_Run())
+    assert not blog_publish.asked(_Run("Main"))
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_did_not_ask_is_never_merged():
+    from tin_lite import blog_publish
+
+    class Untouched:
+        def __getattr__(self, name):
+            raise AssertionError(name)
+
+    assert (
+        await blog_publish.publish(
+            database=Untouched(), storage=Untouched(), integrations=Untouched(), run=_Run()
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_post_on_a_protected_page_stays_a_pull_request(monkeypatch):
+    from tin_lite import blog_publish, website_change
+
+    async def setting(_pool, *, project_id):
+        return {"effective": website_change.protected_paths(["/pricing"])}
+
+    monkeypatch.setattr(website_change, "project_protected_paths", setting)
+
+    class Database:
+        pool = None
+
+    class Untouched:
+        def __getattr__(self, name):
+            raise AssertionError(name)
+
+    result = await blog_publish._decide(
+        database=Database(),
+        integrations=Untouched(),
+        run=_Run("main"),
+        manifest={"files": [{"path": "src/app/pricing/page.tsx", "content": "x"}]},
+        number=7,
+        branch="tin/x",
+        sleep=None,
+        clock=None,
+    )
+    assert result["status"] == "left_open" and "/pricing" in result["reason"]
+
+
+def test_the_note_says_whether_the_post_was_merged():
+    from tin_lite import blog_announce
+
+    def text(merge):
+        body = blog_announce.message(
+            client_name="Acme",
+            title="A post",
+            intro="",
+            pull_request_url="https://github.com/acme/site/pull/7",
+            preview=None,
+            images=[],
+            merge=merge,
+        )
+        return json.dumps(body["blocks"])
+
+    assert "drafted by Tin" in text(None)
+    assert "merged by Tin" in text({"status": "merged"})
+    left = text({"status": "left_open", "reason": "Its build check failed, so Tin left it open."})
+    assert "Not merged." in left and "build check failed" in left

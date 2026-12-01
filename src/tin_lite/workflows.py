@@ -706,6 +706,20 @@ class CodexProcedureWorkflow:
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=5),
             )
+            if workflow.patched("procedure-merge-v1"):
+                # A blog post whose saved input asks for it is merged once the site's own
+                # build passes; every other procedure returns at once. The pull request is
+                # already open, so a merge Tin can't confirm never fails the run.
+                try:
+                    await workflow.execute_activity(
+                        "merge_codex_procedure_pull_request",
+                        run_id,
+                        start_to_close_timeout=timedelta(minutes=20),
+                        heartbeat_timeout=timedelta(minutes=2),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                except ActivityError:
+                    pass
             if workflow.patched("procedure-announce-v1"):
                 # A drafted blog post is announced in the client's Slack channel once its
                 # pull request is open; every other procedure returns at once.

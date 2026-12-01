@@ -249,6 +249,10 @@ outside marketing, or were written without ever being run. Full rules:
   approved address, with the site code that serves it) and GitHub reports
   it clean. Without GitHub, approved Markdown remains in Files. Approval is not website publication.
   Email-send approval, recipients and pacing are a separate contract.
+- `content.blog_post` opens a pull request for each post. It merges that pull request itself
+  only when the saved workflow's `delivery` input is `main` (a member's choice in Postgres,
+  never the agent's or a project file's), under website.change's merge rules below. See
+  [blog post](docs/blog-post.md).
 - `website.change` puts approved changes on a founder's site: approved pages, the technical
   fixes the latest audit found (`source: audit`; organic.technical_fix is gone), planned
   redirects and noindex changes (`planned`), and Tin Analytics' line and reporter (`analytics`, held
