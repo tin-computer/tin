@@ -34,7 +34,8 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # Deploy previews a site's host links from the pull request (a status or a bot's comment).
 PREVIEW_URL = re.compile(
     r"https://[a-z0-9][a-z0-9.-]{0,200}\."
-    r"(?:vercel\.app|netlify\.app|pages\.dev|onrender\.com|amplifyapp\.com)(?:/[^\s)\]\"'<>|]*)?"
+    r"(?:vercel\.app|netlify\.app|pages\.dev|onrender\.com|amplifyapp\.com|azurestaticapps\.net)"
+    r"(?:/[^\s)\]\"'<>|]*)?"
 )
 PREVIEW_SKIP = ("vercel.com/", "app.netlify.com/")
 TITLE_LIMIT = 150

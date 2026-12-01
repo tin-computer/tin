@@ -211,6 +211,33 @@ DEPLOY_PREVIEW_BOTS = frozenset(
         "aws-amplify-us-east-1[bot]",
     }
 )
+# Sites that build their own previews in GitHub Actions (Azure Static Web Apps) post the link
+# as github-actions[bot]. Tin's GitHub App can't change workflow files, so those comments come
+# from the repository's own workflows; Tin still reads only the ones that carry an Azure
+# Static Web Apps link, so no other Actions comment reaches the Slack note.
+ACTIONS_PREVIEW_BOT = "github-actions[bot]"
+ACTIONS_PREVIEW_HOST = ".azurestaticapps.net"
+
+
+def deploy_preview_comments(comments: list[Any]) -> list[str]:
+    """The text of the pull request comments a deploy host wrote, oldest first: comments by
+    the deploy bots Tin knows, and GitHub Actions comments carrying an Azure Static Web Apps
+    link. A comment by a person or any other app is left out."""
+    return [
+        item["body"][:20_000]
+        for item in comments
+        if isinstance(item, dict)
+        and isinstance(item.get("body"), str)
+        and isinstance(item.get("user"), dict)
+        and item["user"].get("type") == "Bot"
+        and (
+            item["user"].get("login") in DEPLOY_PREVIEW_BOTS
+            or (
+                item["user"].get("login") == ACTIONS_PREVIEW_BOT
+                and ACTIONS_PREVIEW_HOST in item["body"]
+            )
+        )
+    ]
 
 
 class IntegrationError(RuntimeError):
@@ -2286,7 +2313,8 @@ class IntegrationService:
         self, *, project_id: UUID, repository: str, number: int
     ) -> list[str]:
         """What the site's host said on one pull request: the text of comments by the deploy
-        bots Tin knows (Vercel, Netlify, Cloudflare Pages, Render, Amplify), oldest first.
+        bots Tin knows (Vercel, Netlify, Cloudflare Pages, Render, Amplify), and GitHub Actions
+        comments that carry an Azure Static Web Apps preview, oldest first.
         Anyone can comment on a pull request, so a comment by a person or any other app is
         left out. Read-only, through the project's own GitHub connection."""
         if type(number) is not int or number < 1 or repository.count("/") != 1:
@@ -2298,16 +2326,7 @@ class IntegrationService:
             headers=self._github_headers(token),
             params={"per_page": 100},
         )
-        comments = _provider_list(response, provider="GitHub")
-        return [
-            item["body"][:20_000]
-            for item in comments
-            if isinstance(item, dict)
-            and isinstance(item.get("body"), str)
-            and isinstance(item.get("user"), dict)
-            and item["user"].get("type") == "Bot"
-            and item["user"].get("login") in DEPLOY_PREVIEW_BOTS
-        ]
+        return deploy_preview_comments(_provider_list(response, provider="GitHub"))
 
     async def github_commit_checks(
         self, *, project_id: UUID, repository: str, sha: str
