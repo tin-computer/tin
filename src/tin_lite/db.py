@@ -7001,6 +7001,7 @@ class Database:
             "DELETE FROM linkedin_requests WHERE project_id = $1",
             "DELETE FROM linkedin_request_batches WHERE project_id = $1",
             "DELETE FROM linkedin_up_next WHERE project_id = $1",
+            "DELETE FROM linkedin_unqueued_approvals WHERE project_id = $1",
             "DELETE FROM linkedin_sending WHERE project_id = $1",
             "DELETE FROM linkedin_connection_lists WHERE project_id = $1",
             # LinkedIn feed posts: other people's posts, comments and reactors.

@@ -425,8 +425,8 @@ class TinActivities:
             workflow_definition.definition.get("key") == linkedin_slots.KEY
             and workflow_definition.project_id is None
         ):
-            # A posting slot starts the publish run for the post up next, as the member who
-            # approved it, or passes without a run when nothing is up next.
+            # A posting slot starts the publish run for the oldest approved post, as the member
+            # who approved it, or passes without a run when nothing approved is left.
             return await linkedin_slots.dispatch_slot(self, configured, schedule, scheduled_for)
         evaluation = await evaluate_prerequisites(
             database=self._db,

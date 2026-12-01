@@ -65,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker_task = asyncio.create_task(runtime.worker.run(), name="temporal-worker")
             from tin_lite.agent_traffic_connection import removal_loop
             from tin_lite.connection_collection_connection import session_cleanup_loop
+            from tin_lite.linkedin_slots import nudge_loop as linkedin_slot_nudges
             from tin_lite.rb2b_api import waiting_visits_loop
             from tin_lite.rb2b_slack import digest_loop
             from tin_lite.summary_posts import summary_posts_loop
@@ -77,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "run-summary-posts": summary_posts_loop(runtime, resolved_settings),
                 "rb2b-digests": digest_loop(runtime, resolved_settings),
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
+                "linkedin-slot-nudges": linkedin_slot_nudges(runtime, resolved_settings),
             }
             if runtime.database.billing is not None:
                 loops["billing-reconciliation"] = billing_reconciliation_loop(

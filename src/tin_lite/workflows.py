@@ -1723,7 +1723,7 @@ class LinkedInPublishWorkflow:
 @workflow.defn(name="social.linkedin_post_slots")
 class LinkedInPostSlotsWorkflow:
     """Posting slots never run as themselves: when a slot comes, the scheduled dispatcher
-    starts the publish run for the post up next (linkedin_slots.dispatch_slot), and Tin
+    starts the publish run for the oldest approved post (linkedin_slots.dispatch_slot), and Tin
     refuses to start a slot by hand. The executor is registered so the catalog entry has one."""
 
     @workflow.run

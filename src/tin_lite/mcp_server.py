@@ -1718,9 +1718,12 @@ def create_mcp_app(
         change run; there is nothing to approve. `paid_ads_proposals` are pending Google Ads
         changes. `films` are film versions a coding agent uploaded: directions to pick from or a
         film to watch (get_film, decide_film). `linkedin_slot` is set the day before a LinkedIn
-        posting slot with nothing up next: how many posts are ready to pick (preview one, then
-        make_linkedin_post_up_next) or still waiting for their cards. Show each to the founder
-        and ask; never decide for them.
+        posting slot with nothing approved: how many posts are ready to approve (preview them,
+        then approve_linkedin_posts) or still waiting for their cards. `linkedin_unqueued` are
+        posts someone approved that never got a posting slot and so never went out: ask the
+        founder to approve each again (preview, then approve_linkedin_posts) or let it go
+        (clear_linkedin_up_next with its path and post_id). Show each to the founder and ask;
+        never decide for them.
         """
         from tin_lite import website_change, website_change_audit
         from tin_lite.films import Films
@@ -1738,7 +1741,9 @@ def create_mcp_app(
             project
         )
         assert token.subject is not None
-        slot = await UpNext(LinkedInPosts(runtime(), settings)).notice(project, token.subject)
+        slots_service = UpNext(LinkedInPosts(runtime(), settings))
+        slot = await slots_service.notice(project, token.subject)
+        unqueued = await slots_service.unqueued(project, token.subject)
         return {
             "reviews": [
                 {
@@ -1775,6 +1780,7 @@ def create_mcp_app(
                 for item in films
             ],
             "linkedin_slot": slot,
+            "linkedin_unqueued": unqueued,
         }
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -5723,12 +5729,15 @@ def create_mcp_app(
         preview_token: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """Make an exact previewed page post the next one the project's posting slots post.
+        """Approve an exact previewed page post for the project's posting slots.
 
-        Only after the person explicitly confirms this exact preview for the next slot: it
-        records their approval, as publishing does. Picking another post replaces it; a later
-        edit to the post takes it out. The answer names the next slot. The project needs
-        LinkedIn posting slots saved first (the "LinkedIn posting slots" workflow).
+        Only after the person explicitly confirms this exact preview: it records their
+        approval, as publishing does, and adds the post to the queue. Every approved post is
+        posted, one per slot, in the order they were approved; approving another never
+        replaces one. A later edit to the post takes it out of the queue. The answer lists the
+        queue with each post's slot (`queue[].slot_at`). The project needs LinkedIn posting
+        slots saved first (the "LinkedIn posting slots" workflow). To approve several posts at
+        once, use approve_linkedin_posts.
         """
         from tin_lite.linkedin_slots import UpNext
 
@@ -5743,16 +5752,53 @@ def create_mcp_app(
             request_id=_mcp_uuid(request_id, field="request_id"),
         )
 
+    @server.tool()
+    async def approve_linkedin_posts(
+        project_id: str,
+        preview_tokens: list[str],
+        request_id: str,
+    ) -> dict[str, Any]:
+        """Approve several exact previewed page posts for the posting slots, in this order.
+
+        Only after the person explicitly confirms each of these exact previews. Each post gets
+        its own approval, as publishing records, and joins the queue in the order given; the
+        slots post them one per slot, oldest approval first. Every preview is checked before
+        anything is approved. Retry an uncertain call only with the SAME preview_tokens and
+        request_id; that never approves twice. The answer lists the queue with each post's
+        slot (`queue[].slot_at`).
+        """
+        from tin_lite.linkedin_slots import UpNext
+
+        token = await caller()
+        project = _mcp_uuid(project_id, field="project_id")
+        await require_project(project, token, tool_name="approve_linkedin_posts")
+        assert token.subject is not None
+        return await UpNext(LinkedInPosts(runtime(), settings)).approve_many(
+            project,
+            token.subject,
+            preview_tokens=[_mcp_uuid(item, field="preview_tokens") for item in preview_tokens],
+            request_id=_mcp_uuid(request_id, field="request_id"),
+        )
+
     @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
-    async def clear_linkedin_up_next(project_id: str) -> dict[str, Any]:
-        """Take the project's post out of up next; the next slot passes unless one is picked."""
+    async def clear_linkedin_up_next(
+        project_id: str, path: str | None = None, post_id: str | None = None
+    ) -> dict[str, Any]:
+        """Take an approved post out of the posting slots' queue so it is not posted.
+
+        Name the post with path and post_id; without them the first post in line comes out.
+        Naming a post also lets go of an approval of it listed in list_open_decisions'
+        `linkedin_unqueued`. Only when the person asks for it.
+        """
         from tin_lite.linkedin_slots import UpNext
 
         token = await caller()
         project = _mcp_uuid(project_id, field="project_id")
         await require_project(project, token, tool_name="clear_linkedin_up_next")
         assert token.subject is not None
-        return await UpNext(LinkedInPosts(runtime(), settings)).clear(project, token.subject)
+        return await UpNext(LinkedInPosts(runtime(), settings)).clear(
+            project, token.subject, path=path, post_id=post_id
+        )
 
     @server.tool()
     async def list_project_files(project_id: str, revision: str | None = None) -> dict[str, Any]:

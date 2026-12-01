@@ -320,7 +320,7 @@ class LinkedInPosts:
         return {
             **view,
             **await self.posting_as(project_id, actor),
-            # The post up next for the posting slots, from any batch, and the slots' times.
+            # The approved posts waiting for the posting slots, from any batch, and the times.
             **await UpNext(self).state(project_id, actor),
             "publications": await self.publications(project_id, actor, path),
             "revisable": await self._writer(project_id, path) is not None,
@@ -439,7 +439,7 @@ class LinkedInPosts:
         if before is not None:
             from tin_lite.linkedin_slots import clear_changed
 
-            # A post changed after it was picked leaves up next: no slot posts a version
+            # A post changed after it was approved leaves the queue: no slot posts a version
             # nobody confirmed.
             await clear_changed(self.db, project_id, path, before, value)
         return {
@@ -547,8 +547,9 @@ class LinkedInPosts:
     async def approve(self, project_id, actor, *, preview_token, request_id):
         """Record the member's approval of the exact previewed post, once per request.
 
-        Publishing starts a run with it now; making it up next keeps it for the next posting
-        slot. Either way the approval freezes the text, images, first comment and account.
+        Publishing starts a run with it now; approving it for the posting slots adds it to
+        their queue, and a slot posts it in turn. Either way the approval freezes the text,
+        images, first comment and account.
         """
 
         await self.project(project_id, actor)

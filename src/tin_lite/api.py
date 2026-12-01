@@ -3215,17 +3215,19 @@ def _linkedin_up_next(request: Request):
 async def read_linkedin_up_next(
     project_id: UUID, request: Request, user: AuthContext = AUTHENTICATED_USER
 ) -> dict:
-    """The post up next for the project's posting slots, the slots, and the notice Decisions
-    shows the day before an empty slot."""
+    """The approved posts waiting for the project's posting slots, in order, the slots, the
+    notice Decisions shows the day before an empty slot, and approvals that never reached the
+    queue (`unqueued`), which Decisions asks the founder to approve again."""
 
     await _require_project_access(project_id, request, user)
     service = _linkedin_up_next(request)
     try:
         state = await service.state(project_id, user.clerk_user_id)
         notice = await service.notice(project_id, user.clerk_user_id)
+        unqueued = await service.unqueued(project_id, user.clerk_user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
-    return {**state, "notice": notice}
+    return {**state, "notice": notice, "unqueued": unqueued}
 
 
 @router.post("/api/projects/{project_id}/linkedin/up-next")
@@ -3235,7 +3237,7 @@ async def pick_linkedin_up_next(
     request: Request,
     user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    """Approve the exact previewed post and make it the next one the slots post."""
+    """Approve the exact previewed post and add it to the queue for the next free slot."""
 
     await _require_project_access(project_id, request, user)
     try:
@@ -3257,13 +3259,20 @@ async def pick_linkedin_up_next(
 
 @router.delete("/api/projects/{project_id}/linkedin/up-next")
 async def clear_linkedin_up_next(
-    project_id: UUID, request: Request, user: AuthContext = AUTHENTICATED_USER
+    project_id: UUID,
+    request: Request,
+    path: str | None = None,
+    post_id: str | None = None,
+    user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    """Take the post out of up next; the next slot passes unless someone picks another."""
+    """Take one approved post out of the queue (the first in line when none is named). Naming
+    a post also lets go of an approval of it that waits in Decisions."""
 
     await _require_project_access(project_id, request, user)
     try:
-        return await _linkedin_up_next(request).clear(project_id, user.clerk_user_id)
+        return await _linkedin_up_next(request).clear(
+            project_id, user.clerk_user_id, path=path, post_id=post_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
 
@@ -3759,9 +3768,9 @@ async def get_project_week(
     ]
     by_id = {item.id: item for item in configured}
     occurrences = upcoming_occurrences(configured, start=begin, end=end, now=datetime.now(UTC))
-    # A posting slot's next time names the post it posts; the times after it post a later pick.
+    # Each posting slot names the approved post it posts, in the order they were approved.
     from tin_lite.linkedin_slots import KEY as SLOTS_KEY
-    from tin_lite.linkedin_slots import up_next_title
+    from tin_lite.linkedin_slots import queue_titles
 
     slot_details: dict = {}
     planned = [
@@ -3770,15 +3779,17 @@ async def get_project_week(
         if by_id[item.project_workflow_id].workflow_key == SLOTS_KEY and item.state == "planned"
     ]
     if planned:
-        title = await up_next_title(database, project_id)
-        firsts = set()
+        titles = await queue_titles(database, project_id)
+        seen: dict = {}
         for item in planned:
             key = (item.project_workflow_id, item.at)
-            if item.project_workflow_id in firsts:
-                slot_details[key] = "Posts the next pick"
-                continue
-            firsts.add(item.project_workflow_id)
-            slot_details[key] = f"Posts: {title}" if title else "Nothing up next, so it passes"
+            index = seen.get(item.project_workflow_id, 0)
+            seen[item.project_workflow_id] = index + 1
+            slot_details[key] = (
+                f"Posts: {titles[index]}"
+                if index < len(titles)
+                else "Nothing approved for it yet, so it passes"
+            )
     response.headers["X-Tin-Read-Source"] = "postgres"
     return ProjectWeekView(
         start=start,

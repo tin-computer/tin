@@ -44,6 +44,7 @@ async def set_destinations(
     Tin's app can post to, or none. Later runs only; a run keeps the list it started with."""
     from tin_lite import run_summaries
     from tin_lite.integrations import SLACK_PROVIDER
+    from tin_lite.linkedin_slots import KEY as SLOTS_KEY
     from tin_lite.workflow_definitions import resolve_execution_contract
 
     ids = list(dict.fromkeys(slack_channel_ids))
@@ -61,7 +62,8 @@ async def set_destinations(
             revision=configured.definition_commit_sha,
             input_schema=configured.input_schema,
         )
-        if not run_summaries.supported(workflow.definition):
+        # Posting slots write no summary; their channels hear the day before an empty slot.
+        if not run_summaries.supported(workflow.definition) and workflow.key != SLOTS_KEY:
             raise DestinationError(
                 "This workflow does not write a summary, so there is nothing to post"
             )

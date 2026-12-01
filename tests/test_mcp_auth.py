@@ -190,6 +190,7 @@ async def test_mcp_exposes_personal_project_bootstrap_explicitly() -> None:
         "preview_linkedin_post",
         "publish_linkedin_post",
         "make_linkedin_post_up_next",
+        "approve_linkedin_posts",
         "clear_linkedin_up_next",
     } <= {tool.name for tool in tools}
     assert {
