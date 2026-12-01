@@ -136,8 +136,9 @@ _BARE_URL = re.compile(r"https://[^\s)<>|\]]{1,500}")
 
 def share_places(notes: Any) -> list[str]:
     """Where the agent suggests posting the link: the list under the "Where to share" heading
-    of its notes, at most five, as Slack text. A place's first link stays a link (an https
-    address, checked like any of Tin's links); everything else is shown as written."""
+    of its notes, at most five, as Slack text. A place's first https link stays a link,
+    labelled with its own address so the agent's words can't disguise where it goes;
+    everything else is shown as written."""
     if not isinstance(notes, str):
         return []
     items: list[str] = []
@@ -159,23 +160,35 @@ def share_places(notes: Any) -> list[str]:
     return [_share_line(item) for item in items[:SHARE_LIMIT] if item.strip()]
 
 
+def _shown(url: str) -> str:
+    """The address as a reader sees it: host and path, so a link can't pose as another."""
+    return intel_slack.cut(url.removeprefix("https://").removeprefix("www."), 70)
+
+
 def _share_line(item: str) -> str:
     item = " ".join(item.replace("**", "").replace("`", "").split())
     found = _MD_LINK.search(item)
     if found:
-        url, words, end = found.group(2), found.group(1), found.end()
+        url, end = found.group(2), found.end()
+        # The agent's words for the place, as written, then the real address as the link.
+        name = intel_slack.plain(found.group(1)) + " "
     else:
         found = _BARE_URL.search(item)
         if not found:
             return intel_slack.plain(intel_slack.cut(item, SHARE_ITEM_LIMIT))
         # Punctuation after a bare address belongs to the sentence, not the address.
         url = found.group(0).rstrip(".,;:")
-        words = intel_slack.cut(url.removeprefix("https://").removeprefix("www."), 60)
-        end = found.start() + len(url)
+        end, name = found.start() + len(url), ""
     before = intel_slack.cut(item[: found.start()], 80)
     after = intel_slack.cut(item[end:], SHARE_ITEM_LIMIT)
-    # Around the link, the agent's words are shown as written, with nothing else linked.
-    return intel_slack.plain(before) + intel_slack.link(url, words) + intel_slack.plain(after)
+    # Only the address Tin links is a link, labelled with itself; the rest is shown as written.
+    link = intel_slack.link(url, _shown(url))
+    return (
+        intel_slack.plain(before)
+        + name
+        + (f"({link})" if name else link)
+        + intel_slack.plain(after)
+    )
 
 
 def _caption(name: str) -> str:

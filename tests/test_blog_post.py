@@ -444,18 +444,21 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
         "- [A sixth place](https://example.com/6): left out.\n\n"
         "## Sources\n- https://example.com/source\n"
     )
-    places = blog_announce.share_places(notes)
+    # Slack labels carry zero-width spaces so Slack doesn't link them twice; read past them.
+    places = [place.replace("\u200b", "") for place in blog_announce.share_places(notes)]
 
     assert len(places) == 5
+    # The agent names the place; the link is labelled with its real address.
     assert places[0].startswith(
-        "<https://www.reddit.com/r/sysadmin/comments/a1/x/|r/sysadmin thread on Gmail agents>:"
+        "r/sysadmin thread on Gmail agents (<https://www.reddit.com/r/sysadmin/comments/a1/x/|"
+        "reddit.com/r/sysadmin/comments/a1/x/>):"
     )
     # A bare address is linked without the sentence's punctuation.
     assert "<https://news.ycombinator.com/submit|" in places[1] and places[1].endswith(
         ">, titled with the deadline."
     )
     assert places[2].endswith("They take links by form.")
-    assert places[3].startswith("X: <https://x.com/someone/status/1|")
+    assert places[3].startswith("X: a post on Gmail and agents (<https://x.com/someone/status/1|")
     assert "<" not in places[4]
     assert not any("example.com" in place for place in places)
     assert blog_announce.share_places("Why: no list here.") == []
@@ -472,7 +475,7 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
         images=[],
     )
     section = body["blocks"][3]["text"]["text"]
-    assert section.startswith("*Where to share it:*\n\u2022 <https://www.reddit.com/")
+    assert section.startswith("*Where to share it:*\n\u2022 r/sysadmin thread on Gmail agents (<")
     assert section.count("\u2022") == 5
 
 
@@ -485,13 +488,16 @@ def test_only_an_https_link_in_a_place_to_share_becomes_a_link() -> None:
         "2. [Odd](https://ok.example/a|b>c) here\n"
         "3. Visit <https://evil.example|totally safe> now\n"
     )
+    places = [place.replace("\u200b", "") for place in places]
 
     assert len(places) == 3
     assert "javascript" in places[0] and "<" not in places[0]
-    assert places[1].startswith("[Odd](<https://ok.example/a|")
+    assert places[1].startswith("[Odd](<https://ok.example/a|ok.example/a>")
     assert "&gt;c" in places[1]
-    # The agent's own Slack markup is escaped; only the address Tin links is a link.
+    # The agent's own Slack markup is escaped; only the address Tin links is a link, and it
+    # is labelled with that address, never with the agent's words.
     assert "|totally safe>" not in places[2]
+    assert "<https://evil.example|evil.example>" in places[2]
 
 
 def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_the_default() -> (
