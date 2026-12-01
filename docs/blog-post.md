@@ -52,8 +52,25 @@ A pull request from a procedure may carry binary files (an image, a font): the s
 them as base64 and Tin commits their bytes. The file and size limits (60 files, 10 MB) are
 runaway guards, not a budget.
 
-## Not built yet
+## Merging without a review
 
-- Merging the pull request for clients who want no review. Today the post is always an
-  unmerged pull request.
-- Reading the client's delivery setting.
+The saved workflow's `delivery` input says where the post goes. `pull_request`, the default,
+leaves each post for a person to merge. `main` is for a client who wants no review of each
+post: after the pull request opens, Tin merges it itself (`blog_publish.py`), under the rules
+`website.change` merges by:
+
+- the repository's required checks pass, and the site's own build passes (a deploy preview
+  when there is one, else every check);
+- the branch still holds exactly the files Tin opened it with;
+- no file serves a protected page;
+- never on a conflict, a draft, a required review or checks Tin can't read.
+
+Anything else leaves the pull request open; Activity and the Slack note say why, and the run
+still succeeds. The choice is the saved input a project member made. The agent and the
+project's files can't make it, and the merge reads nothing from `blog.md`.
+
+## The Slack note
+
+Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
+in the client's channel: the title, the introduction, why the agent chose the subject, its
+screenshots, and buttons to the pull request and the preview.

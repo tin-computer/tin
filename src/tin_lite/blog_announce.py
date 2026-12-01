@@ -137,8 +137,10 @@ def message(
     pull_request_url: str,
     preview: str | None,
     images: list[tuple[str, str]],
+    merge: dict[str, Any] | None = None,
 ) -> dict:
-    """The Slack message: title, introduction, why this subject, screenshots, the buttons."""
+    """The Slack message: title, introduction, why this subject, screenshots, the buttons.
+    `merge` is the outcome when the project asked Tin to merge the post (blog_publish)."""
     title = intel_slack.cut(" ".join(title.split()), TITLE_LIMIT)
     blocks: list[dict] = [intel_slack.header(title)]
     intro = " ".join((intro or "").split())
@@ -162,6 +164,13 @@ def message(
     if preview:
         buttons.append(intel_slack.button("Open preview", preview, "blog_preview"))
     blocks.append({"type": "actions", "elements": buttons})
-    blocks.append(intel_slack.context(f"Today's blog post for {client_name}, drafted by Tin"))
+    status = "drafted by Tin"
+    if merge and merge.get("status") == "merged":
+        status = "merged by Tin; it goes live with your site's next deploy"
+    elif merge:
+        # Tin's own sentence for why the pull request is still open.
+        reason = intel_slack.plain(" ".join(str(merge.get("reason") or "").split()))
+        blocks.append(intel_slack.section(f"*Not merged.* {reason}"))
+    blocks.append(intel_slack.context(f"Today's blog post for {client_name}, {status}"))
     text = intel_slack.cut(f"Today's blog post for {client_name}: {title}", intel_slack.TEXT_LIMIT)
     return {"text": intel_slack.plain(text), "blocks": blocks[: intel_slack.MAX_BLOCKS]}

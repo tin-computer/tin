@@ -3959,6 +3959,32 @@ class TinActivities:
             sandbox_killed=sandbox_id is not None,
         )
 
+    @activity.defn(name="merge_codex_procedure_pull_request")
+    async def merge_codex_procedure_pull_request(self, run_id_text: str) -> dict:
+        """Merge a blog post's pull request when its saved input asks for the default branch
+        (blog_publish). Any other procedure does nothing here."""
+        from tin_lite import blog_publish
+        from tin_lite.catalog import BLOG_POST_KEY
+
+        run = await self._require_run(UUID(run_id_text))
+        if not blog_publish.asked(run) or self._integrations is None:
+            return {"outcome": "off"}
+        key = await self._db.pool.fetchval(
+            "SELECT key FROM workflows WHERE id = $1", run.workflow_id
+        )
+        if key != BLOG_POST_KEY:
+            return {"outcome": "off"}
+        result = await self._await_with_heartbeats(
+            blog_publish.publish(
+                database=self._db,
+                storage=self._storage,
+                integrations=self._integrations,
+                run=run,
+            ),
+            details={"stage": "blog_post_merge"},
+        )
+        return {"outcome": (result or {}).get("status") or "no_pull_request"}
+
     @activity.defn(name="announce_codex_procedure_result")
     async def announce_codex_procedure_result(self, run_id_text: str) -> dict:
         """Tell the client's Slack channel that today's blog post is drafted, once its pull
@@ -4042,7 +4068,10 @@ class TinActivities:
                     break
                 activity.heartbeat()
                 await asyncio.sleep(blog_announce.PREVIEW_WAIT_SECONDS)
+        from tin_lite import blog_publish
+
         body = blog_announce.message(
+            merge=await blog_publish.merge_result(self._db, run_id),
             client_name=project.name,
             title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
             intro=str(result.get("summary") or ""),

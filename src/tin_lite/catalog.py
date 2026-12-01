@@ -2303,10 +2303,11 @@ BUILTIN_WORKFLOWS = (
         "X with subagents, writes the post in your website repository the way your posts are "
         "built, draws its header, looks at the finished page at phone and desktop width and "
         "fixes what it sees. Tin opens a pull request with the post and keeps the agent's "
-        "notes in Files. Needs company.md and a connected website repository; blog.md is "
+        "notes in Files. Choose to merge without a review and Tin merges it once your site's "
+        "build passes. Needs company.md and a connected website repository; blog.md is "
         "optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.0.0",
+        version_label="1.1.0",
         schedule_modes=("on_demand", "daily"),
         presentation=WorkflowDiagram(
             direction="TD",
@@ -2333,7 +2334,9 @@ BUILTIN_WORKFLOWS = (
                     "Look at the page",
                     "phone and desktop, then fix and recheck",
                 ),
-                DiagramNode("pull_request", "surface", "Pull request", "the post, opened by Tin"),
+                DiagramNode(
+                    "pull_request", "surface", "Pull request", "merged by Tin if you chose that"
+                ),
                 DiagramNode("receipt", "receipt", "Notes in Files", "reports/blog, PR linked"),
             ),
             edges=(
@@ -2359,6 +2362,16 @@ BUILTIN_WORKFLOWS = (
                     "description": "Optional. A subject to prefer or avoid today, or a note "
                     "for the writer. The blog's standing rules belong in blog.md.",
                     "x-tin-ui": {"control": "textarea", "order": 10},
+                },
+                "delivery": {
+                    "type": "string",
+                    "enum": ["pull_request", "main"],
+                    "default": "pull_request",
+                    "title": "Where the post goes",
+                    "description": "pull_request leaves each post as a pull request for you "
+                    "to merge. main merges it without a review once your site's build "
+                    "passes; a post Tin can't merge stays a pull request.",
+                    "x-tin-ui": {"control": "select", "order": 20},
                 },
             },
             "required": ["project_id"],

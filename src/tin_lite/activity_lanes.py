@@ -164,6 +164,7 @@ TRUSTED_ACTIVITIES = frozenset(
         "fail_code_workflow",
         "commit_codex_procedure_artifact",
         "announce_codex_procedure_result",
+        "merge_codex_procedure_pull_request",
         "commit_design_canonically",
         "complete_email_campaign",
         "complete_email_campaign_recipient",

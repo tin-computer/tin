@@ -70,6 +70,13 @@ scan and spend the words on what they can act on. The title is one sentence. The
 is two or three sentences and about 50 words at most: a reason to keep reading, then what the
 post covers. Its details belong in the body.
 
+Keep the body easy to scan. A paragraph is about 50 words at most, and a section about three
+paragraphs; when a section needs more, part of it is a list, a chart or a table. Points you
+would count off (first, second, third) are a list, never one paragraph. A table cell holds one
+piece of information, a number with its unit or a few words; when a row needs sentences or
+several facts per cell, add columns or use another form. Write the words a reader clicks or
+types, such as a menu path, a setting or a command, as inline code.
+
 Make the post visual. Wherever a picture tells the reader something faster than a paragraph or
 a table would, draw it: counts as a bar chart, change over time as a graph or a timeline, the
 few numbers that matter as a row of large figures, parallel things as cards, the one thing to
