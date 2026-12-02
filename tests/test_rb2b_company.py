@@ -306,64 +306,7 @@ def text_of(body):
     return json.dumps(body["blocks"], ensure_ascii=False)
 
 
-def test_a_company_worth_chasing_is_posted_with_the_people_found():
-    body = rb2b_slack.company_message(
-        verdict(), [rated("Rob Tonk", 4)], people_url="https://app/people", project_name="Acme"
-    )
-    text = text_of(body)
-    assert body["text"] == "Strong fit: Acme Software"
-    assert "🟢 *Strong fit*" in text and "reach out today" in text
-    assert "<https://www.linkedin.com/in/rob|Rob Tonk>" in text and "🟢 Strong fit" in text
-    assert "not to a person" in text and "RB2B" not in text
-    blocks = body["blocks"]
-    # Verdict, then the company at full size; its account line in small context text.
-    assert blocks[0]["type"] == "section" and "reach out today" in blocks[0]["text"]["text"]
-    assert blocks[1] == {
-        "type": "section",
-        "text": {"type": "mrkdwn", "text": "🏢 *Acme Software*"},
-    }
-    assert blocks[2] == {
-        "type": "context",
-        "elements": [
-            {
-                "type": "mrkdwn",
-                "text": "acme.test  ·  Software  ·  11-50 employees  ·  Austin, Texas",
-            }
-        ],
-    }
-    assert blocks[3]["type"] == "section" and blocks[3]["text"]["text"].startswith("💬")
-    assert blocks[4]["type"] == "context" and "🧭 Visited /pricing" in text_of(
-        {"blocks": [blocks[4]]}
-    )
-    # Each person in a section of their own, their name linked to their profile; no buttons.
-    rob = next(b for b in blocks if "Rob Tonk" in b.get("text", {}).get("text", ""))
-    assert rob["type"] == "section" and "accessory" not in rob
-    assert rob["text"]["text"].startswith("*<https://www.linkedin.com/in/rob|Rob Tonk>*")
-    buttons = [e["text"]["text"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
-    assert buttons == ["Open in Tin"]
-    nobody = rb2b_slack.company_message(
-        verdict(fit=3, intent="cold"), [], people_url="u", project_name="Acme"
-    )
-    assert "Tin found nobody there to contact yet." in text_of(nobody)
-
-
-def test_a_warm_line_has_its_own_slot():
-    body = rb2b_slack.company_message(
-        verdict(), [], people_url="u", project_name="Acme", warm="🤝 a path"
-    )
-    sections = [b for b in body["blocks"] if b["type"] == "section"]
-    assert any(b["text"]["text"] == "🤝 a path" for b in sections)
-
-
-def test_a_company_not_worth_chasing_or_seen_again_isnt_posted():
-    for changes in ({"worth": False}, {"fit": 2}, {"fit": None}, {"repeat_of": "v"}):
-        assert (
-            rb2b_slack.company_message(verdict(**changes), [], people_url="u", project_name="A")
-            is None
-        )
-
-
-def test_the_digest_lists_companies_without_their_own_message():
+def test_the_digest_lists_companies_without_their_own_post():
     body = rb2b_slack.digest_message(
         [],
         companies=[
@@ -373,20 +316,10 @@ def test_the_digest_lists_companies_without_their_own_message():
             verdict(name="Acme", repeat_of="v"),
         ],
         people_url="u",
-        project_name="Acme",
     )
-    assert body["text"].splitlines()[0] == "4 more visitors today"
-    rows = [
-        [cell["text"] for cell in row]
-        for block in body["blocks"]
-        if block["type"] == "table"
-        for row in block["rows"][1:]
-    ]
-    assert rows == [
-        ["Unknown visitor", "—", "Comcast", "Company only"],
-        ["Unknown visitor", "—", "Small Co", "Weak fit"],
-        ["Unknown visitor", "—", "Unjudged", "Not rated"],
-        ["Unknown visitor", "—", "Acme", "Visited again"],
+    assert body["text"].splitlines() == [
+        "4 more visitors today",
+        "Company only: Comcast, Small Co, Unjudged, Acme",
     ]
 
 
@@ -604,8 +537,17 @@ async def test_a_company_worth_chasing_finds_checks_keeps_rates_and_posts(
     assert company["found"] == 4 and company["spent_usd"] == 0.008
 
     assert slack.posts == [
-        {"project": POSTER, "channel": "C0CLIENT", "text": "Strong fit: Acme Software"}
+        {
+            "project": POSTER,
+            "channel": "C0CLIENT",
+            "text": "👋 Someone at Acme Software read /pricing",
+        }
     ]
+    # Rob, a strong fit, is named; no sender is set here, so nothing is said about a request.
+    assert slack.bodies[0]["blocks"][0]["text"]["text"] == (
+        "👋 Someone at Acme Software read /pricing, direct\n$5M\n"
+        "Contacts: <https://www.linkedin.com/in/robtonk|Rob Tonk> (Chief Financial Officer)"
+    )
     # Rob was rated in the review, with the people around him: no rating of his own after.
     assert [r.output_schema_name for r in router.requests] == [
         "company_verdict",
@@ -704,11 +646,12 @@ async def test_an_unusable_verdict_or_no_people_search_still_finishes(collection
     status = await f.db.pool.fetchval("SELECT status FROM workflow_runs WHERE id=$1", UUID(run_id))
     assert status == "succeeded"
 
-    # Worth chasing, but this deployment has no people search: posted with nobody found.
+    # Worth chasing, but this deployment has no people search: nobody to post, so the visit
+    # waits for the evening digest.
     other = {"Website": "other.test", "Company Name": "Other", "Captured URL": "https://o.test/"}
     second = await company_run(f, monkeypatch, **other)
     await through(work_for(f, CompanyRouter(), None, slack), second)
-    assert slack.posts[-1]["text"] == "Strong fit: Other"
+    assert slack.posts == []
     company = await f.db.pool.fetchval(
         "SELECT company FROM rb2b_visits WHERE run_id = $1", UUID(second)
     )
@@ -737,33 +680,6 @@ def test_reasons_are_three_short_sentences_under_the_limit_people_keeps():
     ):
         assert "at most three short sentences" in prompt
         assert "the deciding evidence first" in prompt and "no hedging" in prompt
-
-
-def test_a_company_message_has_the_layout_of_a_persons():
-    from test_rb2b_slack import person
-
-    visit = {"summary": "On /pricing for 2 min, from Google", "replay_url": None}
-    of_person = rb2b_slack.visitor_message(
-        person(4), visit, people_url="u", project_name="Acme", warm="🤝 a path"
-    )
-    of_company = rb2b_slack.company_message(
-        verdict(), [rated("Rob Tonk", 4)], people_url="u", project_name="Acme", warm="🤝 a path"
-    )
-    # The same parts in the same order; the company adds the people found before its buttons.
-    people = [b for b in of_company["blocks"] if "Rob Tonk" in b.get("text", {}).get("text", "")]
-    shared = [b for b in of_company["blocks"] if b not in people]
-    assert [b["type"] for b in shared] == [b["type"] for b in of_person["blocks"]]
-    assert of_company["blocks"].index(people[0]) == len(of_company["blocks"]) - 3
-    assert [b["type"] for b in of_person["blocks"]] == [
-        "section",  # verdict and next step
-        "section",  # who
-        "context",  # account
-        "section",  # reason
-        "section",  # warm
-        "context",  # visit
-        "actions",
-        "context",  # footer
-    ]
 
 
 # Runaway guards: Tin funds this work, and a leaked webhook address must not run up its bill.
@@ -913,9 +829,9 @@ async def test_two_orders_at_once_count_each_others_reservation(collection_db, m
     assert await work._spent_today(runs[0]) == 0.008
 
 
-async def test_a_company_message_says_who_on_the_team_knows_someone_there(
-    collection_db, monkeypatch
-):
+async def test_a_company_post_says_one_action_and_no_warm_path(collection_db, monkeypatch):
+    """The alerts Emre signed off name the people and the request, not who knows them."""
+
     from test_warm_paths import Bodies, Profiles, connection, posted
 
     f = await rb2b_fixture(collection_db)
@@ -932,8 +848,7 @@ async def test_a_company_message_says_who_on_the_team_knows_someone_there(
     monkeypatch.setattr(rb2b_company, "own_hosts", own)
     await through(work, run_id)
     text = posted(slack)
-    assert "🤝 Ege knows Mira Chen (Treasury) at Acme Software" in text
-    assert "Bo Park" not in text
+    assert "Rob Tonk" in text and "🤝" not in text and "Mira Chen" not in text
 
 
 def test_the_company_steps_never_replace_a_persons_step():
@@ -1082,10 +997,6 @@ def test_the_judge_reads_the_site_check_and_says_where_people_work_now():
         ]
         == ""
     )
-    message = rb2b_slack.company_message(
-        verdict(site_check=checked), [], people_url="u", project_name="A"
-    )
-    assert "acme.test → freight.globex.test" in text_of(message)
 
 
 LOWES = {
@@ -1194,4 +1105,5 @@ async def test_a_company_bought_by_another_is_looked_up_where_its_people_work_no
     company = await f.db.pool.fetchval("SELECT company FROM rb2b_visits")
     company = json.loads(company) if isinstance(company, str) else company
     assert company["site_check"]["lands_on"] == "freight.globex.test"
-    assert slack.posts[0]["text"] == "Good fit: Acme Software"
+    # The visit's page isn't on the project's own site, so the post names none.
+    assert slack.posts[0]["text"] == "👋 Someone at Acme Software visited the site"

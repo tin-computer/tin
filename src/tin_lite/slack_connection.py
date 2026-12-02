@@ -454,6 +454,40 @@ class SlackConnection:
         # went through: unknown, never sent again.
         raise IntegrationDeliveryUnknownError(f"Slack answered {error or 'an error'}")
 
+    async def update(
+        self,
+        project_id: UUID,
+        *,
+        channel_id: str,
+        ts: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+    ) -> None:
+        """Replace one of Tin's own messages (chat.update, under the same chat:write scope).
+        An edit is the same whenever it is made, so a caller may make it again whatever the
+        outcome. Raises as `post` does when Slack refused or needs the connection again."""
+        if not CHANNEL.fullmatch(channel_id or "") or not TS.fullmatch(ts or ""):
+            raise IntegrationInputError("Slack message is invalid")
+        connection = await self.connection(project_id)
+        token = _token(self.integrations, connection)
+        payload = await self._call(
+            "POST",
+            "chat.update",
+            token=token,
+            write=True,
+            json={"channel": channel_id, "ts": ts, "text": text, "blocks": blocks},
+        )
+        if payload["ok"]:
+            return
+        error = str(payload.get("error") or "")[:64]
+        if error in REAUTHORIZE:
+            await self._reauthorize(connection, error)
+        if error == "ratelimited":
+            raise IntegrationRateLimitedError("Slack rate-limited the edit", retry_after=60)
+        raise IntegrationDeliveryRefusedError(
+            f"Slack refused the edit: {REFUSED.get(error, error or 'an error')}", status=200
+        )
+
     async def revoke(self, connection: Any) -> None:
         try:
             await self._call(

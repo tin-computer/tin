@@ -237,7 +237,7 @@ def session_query(session_id: str) -> str:
     return f"""SELECT timestamp, event, properties.$pathname, properties.$prev_pageview_pathname,
                    properties.$prev_pageview_duration, properties.utm_source,
                    properties.utm_medium, properties.utm_campaign, properties.utm_term,
-                   properties.$referring_domain, properties.$current_url
+                   properties.$referring_domain, properties.$current_url, properties.title
             FROM events
             WHERE properties.$session_id = {_q(session_id)}
               AND timestamp >= now() - INTERVAL 31 DAY
@@ -432,9 +432,14 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
     views = [e for e in events if e[1] == "$pageview"]
     first = views[0] if views else events[0]
     pages: list[str] = []
+    # The page's title, as the browser showed it, where PostHog kept one (the 12th column).
+    titles: dict[str, str] = {}
     for event in views:
         if not pages or pages[-1] != event[2]:
             pages.append(event[2] or "/")
+        title = event[11] if len(event) > 11 else None
+        if isinstance(title, str) and title.strip() and (event[2] or "/") not in titles:
+            titles[event[2] or "/"] = " ".join(title.split())[:200]
     span = (_time(events[-1][0]) - _time(events[0][0])).total_seconds()
     how = channel(*first[5:11])
     trail = " → ".join(pages[:4]) + (" …" if len(pages) > 4 else "")
@@ -453,7 +458,14 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
         "replay_url": replay_base + info["session_id"] if info["active_ms"] else "",
         "channel": how,
         "first_touch": first_touch,
+        # Every page of the visit, in order, for the alert's meaningful-page check and line.
+        "pages": list(dict.fromkeys(pages))[:PAGES_KEPT],
+        "titles": {page: titles[page] for page in list(titles)[:PAGES_KEPT]},
     }
+
+
+# Pages of a visit kept on its event: far more than a visit reads.
+PAGES_KEPT = 30
 
 
 def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -> dict[str, Any]:
@@ -475,6 +487,8 @@ def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -
         if how["kind"] != "direct"
         else {"kind": "unknown", "label": "", "detail": ""},
         "first_touch": None,
+        "pages": [path],
+        "titles": {},
     }
 
 

@@ -459,6 +459,45 @@ async def pick(
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
 
 
+async def ask(
+    conn, project_id: UUID, member: str, people: list[UUID], *, request_id: UUID
+) -> dict | None:
+    """Queue requests from the member to the people a visitor alert names (rb2b_alerts), in a
+    batch of their own, behind what the member already queued. Unlike a member's own choice,
+    anyone the member can't ask now is left out rather than refused; None when nobody is left.
+    The same request ID repeats the same batch. The caller checks the member's sending is on."""
+
+    chosen = list(dict.fromkeys(people))[:MAX_PICKED]
+    async with conn.transaction():
+        await _asks_lock(conn, project_id)
+        repeated = await _repeated(conn, project_id, member, request_id)
+        if repeated is not None:
+            return repeated
+        if not chosen:
+            return None
+        targets = await pickable(conn, project_id, member, only=chosen)
+        chosen = [person for person in chosen if person in targets]
+        if not chosen:
+            return None
+        return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
+
+
+async def latest(conn, project_id: UUID, member: str, person_id: UUID) -> dict | None:
+    """The member's newest request to this person that is waiting, went out or may have gone
+    out: its ID and status, or None."""
+
+    row = await conn.fetchrow(
+        """SELECT q.id, q.status FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+           WHERE q.project_id = $1 AND q.member = $2 AND COALESCE(m.merged_into, m.id) = $3
+             AND q.status IN ('queued', 'sending', 'sent', 'accepted', 'uncertain')
+           ORDER BY q.queued_at DESC NULLS LAST, q.created_at DESC LIMIT 1""",
+        project_id,
+        member,
+        person_id,
+    )
+    return dict(row) if row else None
+
+
 async def _repeated(conn, project_id: UUID, member: str, request_id: UUID) -> dict | None:
     """The batch this request ID already queued, if any."""
 
@@ -976,6 +1015,44 @@ async def connected_now(
             detail={"member": member},
             run_id=run_id,
         )
+    return len(rows)
+
+
+async def accepted_from_list(
+    conn, project_id: UUID, member: str, listed: set[str], *, run_id: UUID
+) -> int:
+    """The newest connections on the member's list name these profile IDs: each request of the
+    member's that went out (or may have) to one of them was accepted. Only those requests
+    change; the daily read still settles the rest. Returns how many were accepted."""
+
+    if not listed:
+        return 0
+    rows = await conn.fetch(
+        """UPDATE linkedin_requests SET status = 'accepted', settled_at = now(),
+               sent_at = COALESCE(sent_at, attempted_at)
+           WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
+             AND target = ANY($3::text[])
+           RETURNING *""",
+        project_id,
+        member,
+        sorted(listed),
+    )
+    for request in rows:
+        await _relationship(conn, request, "connected", run_id)
+        try:
+            await records.add_event(
+                conn,
+                project_id,
+                request["record_id"],
+                kind="accepted",
+                event_key=f"linkedin:accepted:{request['id']}",
+                occurred_at=datetime.now(UTC),
+                detail={"member": member},
+                run_id=run_id,
+            )
+        except records.RecordError as error:
+            if error.code != "record_gone":
+                raise
     return len(rows)
 
 

@@ -25,9 +25,9 @@ from tin_lite import (
     people_icp,
     people_rating,
     rb2b,
+    rb2b_alerts,
     rb2b_company,
     rb2b_slack,
-    warm_paths,
 )
 from tin_lite import people_records as records
 from tin_lite.delegate import DelegateError
@@ -40,8 +40,6 @@ from tin_lite.model_providers import (
     WebSearchRequest,
 )
 from tin_lite.model_usage import model_usage_scope
-from tin_lite.people_service import first_names
-from tin_lite.product_urls import dashboard_url
 from tin_lite.rb2b_activities import KEY, PHONE_SECONDS, RB2BActivities, _heartbeat, _payload
 
 logger = logging.getLogger(__name__)
@@ -600,52 +598,50 @@ class RB2BCompanyActivities(RB2BActivities):
             )
         )
 
-    async def _company_warm(self, run, company: dict) -> str | None:
-        """Who on the team knows someone at the company, from their LinkedIn connections in
-        People; free, read when the message is written."""
-
-        name = company.get("name")
-        async with self.db.pool.acquire() as conn:
-            people = await warm_paths.at_company(conn, run.project_id, name)
-        if not people:
-            return None
-        names = await first_names(self.profiles, {person["member"] for person in people})
-        return warm_paths.line(known={"at_company": people}, second=None, names=names, company=name)
-
     @activity.defn(name="rb2b_company_notify")
     async def notify_company(self, run_id: str) -> None:
-        """A good or strong company worth chasing gets its own Slack message, with the people
-        found; the rest wait for the evening digest."""
+        """A post for the strong and good fits Tin found at a company RB2B matched, when the
+        visit read a page that counts, with a connection request to each from the project's
+        alert sender (rb2b_alerts). Nobody posted before is posted again. The rest wait for the
+        evening digest."""
 
         run = await self._active(run_id)
         place = await rb2b_slack.destination(self.db, self.settings, run.project_id)
         if place is None:
             return
         company = await self._company(run)
+        alerts = await rb2b_alerts.settings_of(self.db, run.project_id)
+        payload = _payload(await self._visit(run))
+        page = company.get("page")
+        if not rb2b_alerts.counts([page] if page else [], alerts.pages):
+            return
         people: list[dict[str, Any]] = []
         async with self.db.pool.acquire() as conn:
             for record_id in company.get("people") or []:
                 found = await records.people(conn, run.project_id, only=UUID(record_id))
-                people += found
-        people.sort(key=lambda person: -(rb2b_slack._fit(person) or 0))
-        project = await self.db.get_project(run.project_id)
-        base = dashboard_url(self.settings) if self.settings is not None else ""
-        body = rb2b_slack.company_message(
-            company,
-            people,
-            people_url=f"{base}/people?project={run.project_id}",
-            project_name=project.name,
-            warm=await self._company_warm(run, company),
-        )
-        if body is None:
+                people += [p for p in found if rb2b_slack._fit(p) in rb2b_slack.POSTED]
+        if not people:
             return
+        people.sort(key=lambda person: -(rb2b_slack._fit(person) or 0))
+        words = rb2b_alerts.page_words(page)
+        project = await self.db.get_project(run.project_id)
         await self._progress(run, "notify", 5, "Posting the company in Slack")
-        outcome = await rb2b_slack.send(
+        outcome = await rb2b_alerts.post(
             self.db,
             self.integrations.slack,
+            place=place,
             project_id=run.project_id,
             key=f"company:{run.id}",
-            place=place,
-            body=body,
+            alert={
+                "kind": "company",
+                "company": company.get("name") or rb2b.lead(payload).get("company") or "",
+                "people": [rb2b_slack.alert_person(person) for person in people],
+                "did": f"read {words}" if words else "visited the site",
+                "source": rb2b_alerts.label_words(company.get("came_from")),
+                "facts": rb2b_alerts.facts(payload),
+            },
+            settings=alerts,
+            ask=self._asker(run, alerts),
+            on=rb2b_alerts._day(getattr(project, "timezone", None)),
         )
         rb2b_slack.retry_refused(outcome)

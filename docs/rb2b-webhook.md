@@ -76,8 +76,9 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    doesn't answer, the event says so; the visit is kept either way.
 4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 1 to 4, intent hot,
    warm or cold), with web search. Skipped without an ICP file or `GEMINI_API_KEY`.
-5. **Post** (`rb2b_notify`): a visitor rated 4 or 3 gets a message of their own in the
-   project's Slack channel (see [Slack](#slack)). Others wait for the digest.
+5. **Post** (`rb2b_notify`): a visitor rated 4, or rated 3 with a visit that read a page that
+   counts, gets a post of their own in the project's Slack channel and a connection request
+   from the alert sender (see [Slack](#slack)). Others wait for the digest.
 6. **Publish** (`rb2b_publish`): `people/rb2b-visitors.md`, the 100 latest visitors with their
    ratings, replaced each run; the run's line is the visitor and their rating ("Jane Doe,
    Founder at Acme: 4 · Strong fit, warm.").
@@ -148,8 +149,8 @@ RB2B often matches a visit's network to an organisation and to nobody in it. The
    was matched to their company, not to them, their employer as their profile names it, and
    the review's rating, written after the event so it is current.
 3. **Rate** (`rb2b_company_rate`): anyone the review couldn't rate, by the shared ICP rating.
-4. **Post** (`rb2b_company_notify`): a company worth chasing rated 4 or 3 gets its own Slack
-   message (below); the rest go in the digest.
+4. **Post** (`rb2b_company_notify`): the strong and good fits found there get one Slack post
+   when the visit read a page that counts (below); the rest go in the digest.
 
 Runaway guards, since Tin funds all of it and a leaked webhook address must not run up its
 bill:
@@ -218,30 +219,53 @@ client project's channel:
 Tin's bot has to be in a private channel to post there. Founders don't see or set any of this;
 the RB2B card shows nothing about Slack. `rb2b_slack.destination` is the one place that reads
 it; with the setting unset or no channel, nothing posts. Links in a message are only a LinkedIn
-profile rebuilt from the person's identifiers, a PostHog replay of People's own shape, and the
-person in Tin built from the app's address and IDs.
+profile rebuilt from the person's identifiers and LinkedIn's compose link to a profile ID Tin
+read.
 
-- **A good or strong fit, at once.** 🟢 strong fit or 🟡 good fit with the intent (🔥 hot,
-  🌤 warm, 🧊 cold); who they are, linked to LinkedIn, with their headline; the company,
-  its website and where the visit came from; the rating's reason; the visit as PostHog read
-  it; a ⚠️ line when PostHog didn't confirm the visit; buttons for LinkedIn, the replay
-  (when there is one) and the person in Tin.
-- **A company worth chasing, at once.** The same layout as a person's (one builder,
-  `rb2b_slack._message`): the fit and intent with the next step, the company's name, its
-  website, industry, size and location in small text, the model's reason, the warm line when
-  there is one, the page visited and a ⚠️ line saying who visited is unknown in small text, then
-  each person found (their name linked to their LinkedIn profile, headline and fit) and a
-  button to People.
+Each alert says one action: a connection request from the project's alert sender
+(`rb2b_alerts.py`). An operator sets the sender, their first name and Slack user, and the pages
+that count, all optional:
+
+    tin-lite rb2b-alerts <project_id> --member <clerk_user_id> --name Jake \
+        --slack-user U0C9QKW28PP --pages /pricing/,/trust/,/epic/,/tech/,/learn/
+    tin-lite rb2b-alerts <project_id> --member none
+    tin-lite rb2b-alerts <project_id> --pages all
+
+- **Who gets a post.** A strong fit RB2B named, whatever page they read. A good fit RB2B named,
+  and the strong and good fits Tin found at a company RB2B matched without naming the visitor,
+  only when a page of the visit starts with one of the project's prefixes (with none set every
+  page counts). Nobody is posted twice in a project (`rb2b_alerts`); a company post names only
+  people not posted before. The sender's own LinkedIn reads post too: a new strong or good fit
+  who viewed the sender's profile or reacted to their post in the last week, at most ten a read,
+  and never on the sender's first read.
+- **The request.** Queued in the sender's own line (`linkedin_requests.ask`) and sent by their
+  sending run under its consent, caps and window. With no sender, or their sending off, nothing
+  is queued and the post says nothing about a request.
+- **👋 at once, edited when the request goes out.** Who (name linked to LinkedIn, title,
+  company), what they did and where from ("Read /pricing, from Google"; the page's title when
+  PostHog kept one), the estimated revenue RB2B gave, and once the request has gone out
+  "✅ Connection request sent from Jake". A company post reads "Someone at <company> read …" and
+  lists the people the requests went to; people whose request hasn't gone out yet are listed as
+  contacts. The post is posted at once and edited (`chat.update`) when a request goes out, so the
+  ✅ is always true. No buttons, no footer.
+- **🟡 when someone accepts, or is already connected.** A new post that mentions the sender's
+  Slack user: "@Jake Joseph Reppert accepted", their title, company and what they did with the
+  day, and one button, Open chat (LinkedIn's compose link when Tin holds their profile ID, else
+  their profile). Someone already connected to the sender gets "@Jake <name> is already
+  connected" instead of the 👋 post.
+- **Who accepted, faster.** While a request of the sender waits for an answer, Tin reads the
+  newest page of the sender's connections list (LinkedIn's "recently added" order) every two
+  hours from 9:00 to 17:00 in the founder's time zone and accepts every request to someone on
+  it. The daily read still settles the rest. The read is paid and observed as the sender's
+  sending run's.
 - **Everyone else, at 18:00 in the project's time zone.** One digest of the visitors since the
-  previous one who rated weak, not a fit, or weren't rated, and the companies without a message
-  of their own (not worth chasing, weak, not judged, visited again). A line counts each group,
-  then a Slack table lists one visitor a row: name (linked to their LinkedIn profile), title,
-  company and fit, weak fits first and company-only visits last as "Unknown visitor". The table
-  stops at 50 rows or 9,000 characters and says how many more are in People; a button opens
-  People. Slack refuses an empty cell, so a missing value reads "—". The message's plain text,
-  which notifications show, lists the same visitors as lines.
-  A day with nobody posts nothing. A small loop in the app (`rb2b_slack.digest_loop`) checks
-  every five minutes; a digest is keyed by its local date, so it goes once.
+  previous one: a heading ("🌙 9 more visitors today"), then a line per group that has anyone,
+  each a list of names linked to LinkedIn: good fits whose visit read no page that counts, weak
+  fits, not a fit, not rated, and last the companies without a post of their own. A group too
+  long for Slack ends with how many more are in Tin; a button opens People. A day with nobody
+  posts nothing. A small loop in the app (`rb2b_slack.digest_loop`) checks every five minutes; a
+  digest is keyed by its local date, so it goes once. The same loop edits the 👋 posts, posts
+  the 🟡 ones and runs the quick reads.
 - **Once only.** Every message is recorded as `sending` in `rb2b_slack_posts`, and committed,
   before Slack is called. A refused post is recorded as failed and the run goes on; a row left
   `sending` may be in the channel, so it becomes `unknown` and is never sent again.
@@ -249,8 +273,8 @@ person in Tin built from the app's address and IDs.
 ## Warm paths
 
 After rating, `rb2b_warm` looks for a way in through the LinkedIn networks of the project's own
-members, never another project's (`warm_paths.py`). The good or strong fit's Slack message shows
-the closest path as one line, and nothing when there's none:
+members, never another project's (`warm_paths.py`), and keeps it in the step's receipt. The
+Slack posts no longer show it (they say one action); the closest path is:
 
 1. **Already connected** (free): a member's `connected` relationship with the visitor in People.
    `🤝 Ege is already connected`.

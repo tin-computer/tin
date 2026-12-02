@@ -211,6 +211,37 @@ class ConnectionRequests:
             }
         return {"queued": queued["queued"]}
 
+    async def ask(
+        self, project_id: UUID, member: str, people: list[UUID], *, request_id: UUID
+    ) -> dict[str, Any]:
+        """Queue requests from the member to the people a visitor alert names (rb2b_alerts)
+        and hand them to the member's sending run, under the same rules as their reads' own:
+        nothing is queued while their sending is off, and if the run can't start nobody stays
+        queued. The same request ID repeats the same batch."""
+
+        async with self.db.pool.acquire() as conn:
+            sending = await requests.sending(conn, project_id, member)
+        if not sending["on"] and (
+            sending["set"] or await self._reading(project_id, member) != "cloud"
+        ):
+            return {"queued": 0}
+        async with self.db.pool.acquire() as conn:
+            asked = await requests.ask(conn, project_id, member, people, request_id=request_id)
+        if asked is None:
+            return {"queued": 0}
+        await self._on_by_default(project_id, member)
+        batch_id = asked["batch_id"]
+        try:
+            await self._sending(project_id, batch_id, member, "manual", None)
+        except RequestsRefused as refused:
+            await self._unpick(project_id, batch_id)
+            return {"queued": 0, "refused": refused.message}
+        except Exception:
+            logger.exception("connection requests: the sending run did not start")
+            await self._unpick(project_id, batch_id)
+            return {"queued": 0, "refused": "Tin couldn't start sending."}
+        return {"queued": asked["queued"]}
+
     async def send(
         self,
         project_id: UUID,

@@ -249,6 +249,15 @@ class LinkedInEngagersActivities:
         notes["queued"] = queued["queued"]
         if queued.get("refused"):
             notes["queue_refused"] = queued["refused"]
+        # The strong and good fits this read found, posted in the project's channel when the
+        # reader is its alert sender (rb2b_alerts). A post that can't go never stops the read.
+        try:
+            from tin_lite import rb2b_alerts
+
+            if self.integrations is not None:
+                await rb2b_alerts.linkedin(self.db, self.settings, self.integrations.slack, run)
+        except Exception:  # noqa: BLE001 - the read's own work is done
+            logger.exception("A LinkedIn read's alerts could not be posted.")
 
     async def _session(self, run) -> tuple[dict, dict]:
         return await saved_session(
