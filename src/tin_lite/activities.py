@@ -989,7 +989,7 @@ class TinActivities:
         # The raw detail still decides a silent retry (a 502 or a reset connection), exactly
         # as the message did before failures were classified; the kind does not widen it.
         detail = record.get("error_detail")
-        await self._auto_retry_after_transient_failure(
+        await self._auto_retry_after_failure(
             run_id,
             message=record["error_message"] + (f" {detail}" if detail else ""),
             restarted=restarted,
@@ -1008,14 +1008,32 @@ class TinActivities:
         start_key = await read_start_key(run.id)
         return isinstance(start_key, str) and start_key.startswith(ONBOARDING_START_KEY_PREFIX)
 
-    async def _auto_retry_after_transient_failure(
+    async def _delivered_something(self, run: WorkflowRun) -> bool:
+        """Whether a failed run already reached outside Tin, so a second attempt could repeat
+        it: a procedure that opened (or may have opened) its pull request."""
+        if run.executor != CODEX_PROCEDURE_EXECUTOR:
+            return True
+        return await self._db.get_effect(f"{run.id}:procedure_canonical_commit") is not None
+
+    async def _auto_retry_after_failure(
         self, run_id: UUID, *, message: str, restarted: bool
     ) -> UUID | None:
-        if not transient_failure(message, restarted=restarted):
-            return None
+        """Start one more attempt of a failed unattended run: after a transient failure, or
+        after any failure of a workflow that asks for it (retry_failed_scheduled_runs) and
+        delivered nothing yet."""
+        transient = transient_failure(message, restarted=restarted)
         run = await self._db.get_run(run_id)
         if run is None or run.status != RunStatus.FAILED:
             return None
+        if not transient:
+            from tin_lite.catalog import retries_failed_scheduled_runs
+
+            if (
+                run.trigger_source != "schedule"
+                or not retries_failed_scheduled_runs(run.workflow_id)
+                or await self._delivered_something(run)
+            ):
+                return None
         if not await self._auto_retry_eligible(run):
             return None
         start_key = f"{AUTO_RETRY_START_KEY_PREFIX}{run.id}"
@@ -1083,6 +1101,7 @@ class TinActivities:
             retry_run_id=retry.id,
             failure=message,
             restarted_recently=restarted,
+            transient=transient,
         )
         return retry.id
 

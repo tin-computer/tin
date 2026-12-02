@@ -27,6 +27,12 @@ Tin reruns nothing on the agent's behalf: the definition declares no verificatio
 so a check never fails a run that already wrote its post. The pull request's own CI is the
 site's check.
 
+A scheduled run that fails before Tin opens its pull request starts once more on its own,
+whatever the cause (`retry_failed_scheduled_runs` in the catalog), since a missed day's post
+is otherwise gone. The retry is a new run with its own spending ceiling; the failed run's
+Activity names it. A run that opened, or may have opened, its pull request is never retried,
+and a retry that fails is not retried again.
+
 ## `blog.md`
 
 `blog.md` sits at the root of the project's files, next to `company.md`, where a client's own

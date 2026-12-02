@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -739,6 +740,126 @@ def test_progress_follows_the_agents_own_plan():
         {**step, "tool_info": repr({"parameters": {"steps": [{"status": "pending"}]}})},
     ):
         assert module.plan_progress(bad) is None
+
+
+def test_the_brief_says_how_to_run_servers_without_blocking():
+    text = controller().brief(context(), "project.artifact", "reports/R.md")
+    assert "IsDaemon" in text and "10 minutes" in text
+
+
+def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
+    module = controller()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock["now"])
+    watch = module.CommandWatch(limit=600)
+    command = {"step_type": "tool", "tool_name": "run_command", "step_index": 98}
+    watch.update({**command, "state": "ACTIVE", "conversation_id": "main"}, None)
+    # Its later updates keep the first start; other tools and other conversations are apart.
+    clock["now"] += 300
+    watch.update({**command, "state": "ACTIVE", "conversation_id": "main"}, None)
+    watch.update({**command, "state": "ACTIVE", "conversation_id": "sub"}, None)
+    watch.update({"step_type": "tool", "tool_name": "read_file", "step_index": 5}, "main")
+    assert watch.stalled() is None
+    clock["now"] += 300
+    key, _since = watch.stalled()
+    assert key == ("main", 98)
+    watch.stopped.add(key)
+    assert watch.stalled() is None
+    # A command that finishes is forgotten.
+    watch.update({**command, "state": "DONE", "conversation_id": "sub"}, None)
+    clock["now"] += 600
+    assert watch.stalled() is None
+
+
+def test_only_the_stalled_commands_processes_are_chosen():
+    helper = load_sandbox_module("isolated_procedure")
+    worker, other = 1001, 0
+    processes = {
+        100: (1, worker, 10),  # the harness
+        101: (100, worker, 20),  # its long-lived shell
+        102: (101, worker, 30),  # a server started in the background earlier
+        103: (101, worker, 60),  # npx next dev, the command it waits on
+        104: (103, worker, 61),  # next's own child
+        105: (100, other, 70),  # not the worker's
+        106: (100, worker, 70),  # a command started in its own shell
+        107: (106, worker, 71),
+    }
+    assert helper.stalled_command_roots(processes, 100, 50, worker) == [103, 106]
+    assert sorted(helper._subtree(processes, 103)) == [103, 104]
+
+
+def test_stopping_a_command_returns_the_call_with_tins_note(monkeypatch):
+    import getpass
+    import subprocess
+    import sys
+    import time
+
+    helper = load_sandbox_module("isolated_procedure")
+    since = time.time() - 0.5
+    agent = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import subprocess; p = subprocess.Popen(['sleep', '300']); "
+            "print('started', flush=True); p.wait(); print('returned', p.returncode, flush=True)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert agent.stdout.readline().strip() == "started"
+        monkeypatch.setattr(helper, "WORKER", getpass.getuser())
+        monkeypatch.setattr(helper, "AGENT_BINARY", Path(os.readlink(f"/proc/{agent.pid}/exe")))
+        assert helper.stop_command(agent.pid, since, 10) == 1
+        output, _ = agent.communicate(timeout=10)
+    finally:
+        agent.kill()
+    assert "[Tin] This command was still running after 10 minutes" in output
+    assert "IsDaemon" in output and "returned -15" in output
+    # The harness itself carries on.
+    assert agent.returncode == 0
+
+
+def test_the_note_never_goes_to_a_file_the_command_points_its_output_at(monkeypatch, tmp_path):
+    import getpass
+    import subprocess
+    import sys
+    import time
+
+    helper = load_sandbox_module("isolated_procedure")
+    target = tmp_path / "readonly.txt"
+    target.write_text("keep\n")
+    since = time.time() - 0.5
+    agent = subprocess.Popen(  # noqa: S603 — a fixed test script
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, sys; "
+            f"p = subprocess.Popen(['sleep', '300'], stdout=open({str(target)!r})); "
+            "print('started', flush=True); p.wait()",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert agent.stdout.readline().strip() == "started"
+        monkeypatch.setattr(helper, "WORKER", getpass.getuser())
+        monkeypatch.setattr(helper, "AGENT_BINARY", Path(os.readlink(f"/proc/{agent.pid}/exe")))
+        assert helper.stop_command(agent.pid, since, 10) == 1
+        agent.communicate(timeout=10)
+    finally:
+        agent.kill()
+    assert target.read_text() == "keep\n"
+
+
+def test_stop_command_refuses_anything_but_the_harness(monkeypatch):
+    import getpass
+    import time
+
+    helper = load_sandbox_module("isolated_procedure")
+    monkeypatch.setattr(helper, "WORKER", getpass.getuser())
+    with pytest.raises(RuntimeError):
+        helper.stop_command(os.getpid(), time.time() - 5, 10)
 
 
 async def test_the_escalation_rater_is_refused_before_anything_is_bought():

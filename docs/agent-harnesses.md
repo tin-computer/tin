@@ -55,6 +55,15 @@ Google's harness rather than its own loop.
   outside the declared outputs are discarded rather than failing the run. The limits are
   runaway guards: the ceiling at the relay, the sandbox timeout and a 20-minute idle stop.
   The agent never publishes, sends or merges; Tin delivers after review.
+- **Commands that never return.** A shell command blocks the agent until it exits, so a dev
+  server started in the foreground used to leave the run silent until the idle stop failed it.
+  The brief says to start servers and watchers with `run_command`'s `IsDaemon` or in the
+  background. When a `run_command` is still running after 10 minutes anyway, the controller
+  asks the root helper (`isolated-procedure stop-command`) to stop only the processes that
+  command started: the harness's descendants that started after it, never the harness, its
+  shells or the servers it started before. The helper first writes a note into the command's
+  own output saying why and how to run it instead, so the tool call returns with that note
+  and the agent carries on.
 - **Finishing.** The harness returns `summary` and `message` (and `title` and `body`
   for a pull request) through a JSON schema. When the deliverable is missing or over its
   size, the controller sends the agent back with what to fix, up to three times, instead

@@ -469,6 +469,10 @@ class BuiltinWorkflow:
     # Agents run it through the MCP; the product UI does not list it in the catalog.
     agent_only: bool = False
     public_mcp: PublicMCPExposure | None = None
+    # A failed scheduled run starts once more on its own, whatever the cause, as long as it
+    # delivered nothing (activities._auto_retry_after_failure). For daily jobs whose day is
+    # lost otherwise. Service policy, not part of the pinned definition.
+    retry_failed_scheduled_runs: bool = False
 
     @property
     def definition_path(self) -> str:
@@ -2310,6 +2314,8 @@ BUILTIN_WORKFLOWS = (
         executor=CODEX_PROCEDURE_EXECUTOR,
         version_label="1.2.1",
         schedule_modes=("on_demand", "daily"),
+        # A missed day's post is gone; one more attempt costs less than the gap.
+        retry_failed_scheduled_runs=True,
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -5150,6 +5156,14 @@ def pinned_children(key: str) -> tuple[str, ...]:
             if item not in keys:
                 keys.append(item)
     return tuple(keys)
+
+
+def retries_failed_scheduled_runs(workflow_id: UUID) -> bool:
+    """Whether a failed scheduled run of this built-in workflow starts once more on its own."""
+    return any(
+        builtin.id == workflow_id and builtin.retry_failed_scheduled_runs
+        for builtin in BUILTIN_WORKFLOWS
+    )
 
 
 async def sync_builtin_workflows(

@@ -328,6 +328,136 @@ def agent_command(value: dict[str, str]) -> list[str]:
     return worker_command(*environment, *command, fenced_hosts=AGENT_FENCED_HOSTS)
 
 
+STALLED_COMMAND_NOTE = (
+    "\n[Tin] This command was still running after {minutes} minutes, so Tin stopped it. A "
+    "command that keeps running (a dev server, a watcher, `tail -f`) blocks you until it "
+    "exits: start it with IsDaemon, or in the background (`command > "
+    "/home/tin-work/scratch/server.log 2>&1 &`), wait until it answers, and stop it when you "
+    "have finished.\n"
+)
+
+
+def _processes() -> dict[int, tuple[int, int, int]]:
+    """Every process as pid -> (parent pid, owner uid, start time in clock ticks since boot)."""
+    found = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            stat_line = (entry / "stat").read_text()
+            uid = entry.stat().st_uid
+        except OSError:
+            continue
+        # The command name may hold spaces and parentheses; the fields follow the last ")".
+        fields = stat_line.rsplit(")", 1)[1].split()
+        found[int(entry.name)] = (int(fields[1]), uid, int(fields[19]))
+    return found
+
+
+def stalled_command_roots(
+    processes: dict[int, tuple[int, int, int]], agent: int, since_ticks: int, worker_uid: int
+) -> list[int]:
+    """The worker processes under the harness that started at or after `since_ticks` and whose
+    parent did not: the stalled command's process trees, not the harness, nor the servers
+    and shells it started before that command."""
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _uid, _start) in processes.items():
+        children.setdefault(parent, []).append(pid)
+    roots = []
+    pending = list(children.get(agent, []))
+    while pending:
+        pid = pending.pop()
+        parent, uid, start = processes[pid]
+        if (
+            uid == worker_uid
+            and start >= since_ticks
+            and (parent == agent or processes.get(parent, (0, 0, 0))[2] < since_ticks)
+        ):
+            roots.append(pid)
+            continue
+        pending.extend(children.get(pid, []))
+    return sorted(roots)
+
+
+def _subtree(processes: dict[int, tuple[int, int, int]], root: int) -> list[int]:
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _uid, _start) in processes.items():
+        children.setdefault(parent, []).append(pid)
+    tree, pending = [], [root]
+    while pending:
+        pid = pending.pop()
+        tree.append(pid)
+        pending.extend(children.get(pid, []))
+    return tree
+
+
+def _write_note_as_worker(pid: int, note: bytes) -> None:
+    """Write `note` to the command's standard output as the worker, never as root.
+
+    The worker decides what its fd 1 is; reopening it through /proc as root could write to a
+    file the worker may only read. A child that has dropped to the worker opens it with the
+    worker's own rights, and writes only to the pipe, socket or terminal the harness reads."""
+    worker = pwd.getpwnam(WORKER)
+    child = os.fork()
+    if child == 0:
+        code = 1
+        try:
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setresgid(worker.pw_gid, worker.pw_gid, worker.pw_gid)
+                os.setresuid(worker.pw_uid, worker.pw_uid, worker.pw_uid)
+            if os.geteuid() == worker.pw_uid:
+                fd = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode):
+                    os.write(fd, note)
+                    code = 0
+                os.close(fd)
+        except OSError:
+            pass
+        finally:
+            os._exit(code)
+    try:
+        os.waitpid(child, 0)
+    except ChildProcessError:
+        pass
+
+
+def stop_command(agent: int, since: float, minutes: int) -> int:
+    """Stop the command the harness has waited on since `since` (epoch seconds), so its tool
+    call returns and the agent carries on. Writes a note to the command's own output first,
+    which the harness reads back to the agent. Returns how many processes were stopped."""
+    worker_uid = pwd.getpwnam(WORKER).pw_uid
+    info = Path(f"/proc/{agent}")
+    if info.stat().st_uid != worker_uid or os.readlink(info / "exe") != str(AGENT_BINARY):
+        raise RuntimeError("stop-command needs the running agent harness")
+    # Process start times count clock ticks since boot; /proc/stat's btime is whole seconds,
+    # so measure back from the boot clock instead.
+    ago = time.time() - since
+    since_ticks = int((time.clock_gettime(time.CLOCK_BOOTTIME) - ago) * os.sysconf("SC_CLK_TCK"))
+    processes = _processes()
+    roots = stalled_command_roots(processes, agent, since_ticks, worker_uid)
+    note = STALLED_COMMAND_NOTE.format(minutes=minutes).encode()
+    for root in roots:
+        _write_note_as_worker(root, note)
+    targets = [pid for root in roots for pid in _subtree(processes, root)]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        current = processes if sig == signal.SIGTERM else _processes()
+        for pid in targets:
+            # The same process (owner and start time), never a reused pid.
+            if pid in current and current[pid][1:] == processes[pid][1:] == (
+                worker_uid,
+                processes[pid][2],
+            ):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+        if sig == signal.SIGTERM and targets:
+            time.sleep(3)
+    return len(targets)
+
+
 def worker_command(*command: str, fenced_hosts: tuple[str, ...] = ()) -> list[str]:
     # An allowlist, not an expanding credential denylist. No broker, storage, provider or
     # integration credential reaches commands or repository build hooks. The only grants
@@ -577,6 +707,12 @@ def main() -> None:
         prepare_agent(value)
         os.chdir("/home/user/project")
         os.execv("/usr/bin/setpriv", agent_command(value))  # noqa: S606 — drops identity first
+    elif action == "stop-command" and len(args) == 3:
+        # The controller's watchdog: one command the harness has waited on too long.
+        agent, since, minutes = int(args[0]), float(args[1]), int(args[2])
+        if agent <= 1 or not 0 < time.time() - since < 2 * 3600 or not 0 < minutes < 120:
+            raise RuntimeError("invalid stop-command arguments")
+        print(stop_command(agent, since, minutes))
     elif action == "prepare" and not args:
         prepare()
     elif action == "serve" and not args:

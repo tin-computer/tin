@@ -25,6 +25,7 @@ from tin_lite.domain import (
     RESEARCH_DEEP_DIVE_WORKFLOW_NAME,
     SITE_HEALTH_WORKFLOW_NAME,
     EffectReceipt,
+    RunStatus,
 )
 from tin_lite.e2b_runtime import E2BRuntime, SandboxProcedureInput
 from tin_lite.failures import TRANSIENT_MESSAGE
@@ -881,7 +882,9 @@ async def test_procedure_failure_projects_sanitized_effect_error() -> None:
 
         async def get_run(self, requested_id):
             assert requested_id == run_id
-            return SimpleNamespace(sandbox_id="sandbox-1")
+            return SimpleNamespace(
+                sandbox_id="sandbox-1", status=RunStatus.FAILED, trigger_source="manual"
+            )
 
         async def get_effect(self, execution_key):
             if execution_key == f"{run_id}:procedure_artifact_persist":

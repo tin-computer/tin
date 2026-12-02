@@ -8618,6 +8618,7 @@ class Database:
         retry_run_id: UUID,
         failure: str,
         restarted_recently: bool,
+        transient: bool = True,
     ) -> None:
         """Note on the failed run that Tin started it again; analytics learns which run retried."""
         await self.add_activity(
@@ -8627,8 +8628,14 @@ class Database:
                 "kind": "runs",
                 "retry_run_id": str(retry_run_id),
                 "restarted_recently": restarted_recently,
+                "transient": transient,
             },
-            summary="Tin started this run again after a passing failure.",
+            summary=(
+                "Tin started this run again after a passing failure."
+                if transient
+                else "Tin started this run once more: this workflow tries again when a "
+                "scheduled run fails before delivering anything."
+            ),
             audience="product",
             dedupe_key=f"{run_id}:workflow_run_auto_retried",
         )
@@ -8638,6 +8645,7 @@ class Database:
             retried_from=str(run_id),
             failure=failure[:600],
             restarted_recently=restarted_recently,
+            transient=transient,
         )
 
     async def _track_run(
