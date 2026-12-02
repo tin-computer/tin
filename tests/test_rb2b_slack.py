@@ -1,4 +1,8 @@
-"""RB2B visitors in Slack: good and strong fits at once, the rest in an evening digest."""
+"""RB2B visitors in Slack: a post for each strong or good fit, and an evening digest of the rest.
+
+The posts' words follow the alerts Emre signed off: who, what they did and where from, the
+company's facts, and whether the sender's connection request went out.
+"""
 
 from __future__ import annotations
 
@@ -13,12 +17,14 @@ from test_linkedin_engagers import Router
 from test_rb2b import SEEN, client, payload, rb2b_fixture, set_up
 
 from tin_lite import people_records as records
-from tin_lite import rb2b_slack
+from tin_lite import rb2b_alerts, rb2b_slack
 from tin_lite.integrations import (
     IntegrationDeliveryRefusedError,
     IntegrationDeliveryUnknownError,
 )
 from tin_lite.rb2b_activities import RB2BActivities
+
+MEMBER_ID = "ACoAAB1234567890abcdefghij"
 
 
 def person(fit, *, intent="warm", profile="https://www.linkedin.com/in/jane", reason="Fits."):
@@ -28,6 +34,7 @@ def person(fit, *, intent="warm", profile="https://www.linkedin.com/in/jane", re
     return {
         "id": "p-1",
         "profile_url": profile,
+        "identifiers": {},
         "fields": {
             "name": value("Jane Doe"),
             "headline": value("CFO at Acme"),
@@ -39,11 +46,19 @@ def person(fit, *, intent="warm", profile="https://www.linkedin.com/in/jane", re
     }
 
 
-VISIT = {
-    "summary": "Ad: Google Ads, keyword “snowflake pricing” · read /vs/snowflake/ (1 page, 40s)"
-    " · identified by RB2B",
-    "replay_url": "https://us.posthog.com/project/1/replay/01a1f827-fa14-795a",
-}
+def named(
+    name, title, company, slug, *, member=None, record="00000000-0000-4000-8000-000000000001"
+):
+    return {
+        "id": record,
+        "name": name,
+        "url": f"https://www.linkedin.com/in/{slug}",
+        "chat": rb2b_slack.chat_link({"identifiers": {"linkedin_member": member}})
+        if member
+        else f"https://www.linkedin.com/in/{slug}",
+        "title": title,
+        "company": company,
+    }
 
 
 def text_of(body):
@@ -52,141 +67,275 @@ def text_of(body):
     )
 
 
-def small_of(body):
-    """The account and visit lines, in Slack's smaller context text."""
-    return "\n".join(
-        element["text"]
-        for block in body["blocks"]
-        if block["type"] == "context"
-        for element in block["elements"]
-    )
-
-
 def buttons(body):
-    actions = next(block for block in body["blocks"] if block["type"] == "actions")
-    return [element["text"]["text"] for element in actions["elements"]]
+    found = [block for block in body["blocks"] if block["type"] == "actions"]
+    return [(e["text"]["text"], e["url"]) for block in found for e in block["elements"]]
 
 
-@pytest.mark.parametrize("fit", [1, 2, None])
-def test_only_good_and_strong_fits_get_their_own_message(fit):
-    body = rb2b_slack.visitor_message(
-        person(fit), VISIT, people_url="https://tin.test/people", project_name="Acme"
+JEANNETTE = named(
+    "Jeannette Sanchez", "Media Relations Manager", "UTHealth Houston", "jeannette-sanchez"
+)
+
+
+def test_a_person_post_says_who_what_from_where_and_that_the_request_went_out():
+    alert = {
+        "kind": "person",
+        "people": [JEANNETTE],
+        "did": "Read the Epic SlicerDicer guide",
+        "source": "from Google",
+        "facts": "academic medical center, Epic",
+        "sender": "Jake",
+    }
+    waiting = rb2b_slack.hello_message(alert)
+    assert text_of(waiting) == (
+        "👋 <https://www.linkedin.com/in/jeannette-sanchez|Jeannette Sanchez> · Media Relations "
+        "Manager · UTHealth Houston\n"
+        "Read the Epic SlicerDicer guide, from Google · academic medical center, Epic"
     )
-    assert body is None
+    sent = rb2b_slack.hello_message(alert, {JEANNETTE["id"]})
+    assert text_of(sent).endswith("\n✅ Connection request sent from Jake")
+    # The only button anywhere is on the 🟡 post; a 👋 post has none and no footer.
+    assert buttons(sent) == [] and len(sent["blocks"]) == 1
+    assert sent["text"] == "👋 Jeannette Sanchez · Media Relations Manager · UTHealth Houston"
+    # Without a sender nothing is said about a request, whatever went out.
+    unsent = rb2b_slack.hello_message({**alert, "sender": None}, {JEANNETTE["id"]})
+    assert "✅" not in text_of(unsent)
 
 
-def test_a_strong_fit_reads_verdict_who_account_why_and_visit():
-    body = rb2b_slack.visitor_message(
-        person(4, intent="hot"), VISIT, people_url="https://tin.test/p", project_name="Acme"
+def test_a_company_post_lists_the_people_the_requests_went_to():
+    people = [
+        named(
+            "John K.", "CFO", "Wellstar", "john-k", record="00000000-0000-4000-8000-00000000000a"
+        ),
+        named(
+            "Joseph Reppert",
+            "Operations CFO",
+            "Wellstar",
+            "joseph-reppert",
+            record="00000000-0000-4000-8000-00000000000b",
+        ),
+        named(
+            "Georgia Forrest",
+            "CMO, Cobb Hospital",
+            "Wellstar",
+            "georgia-forrest",
+            record="00000000-0000-4000-8000-00000000000c",
+        ),
+    ]
+    alert = {
+        "kind": "company",
+        "company": "Wellstar Health System",
+        "people": people,
+        "did": "read the Epic SlicerDicer guide",
+        "source": "from Google",
+        "facts": "$3.1B, Epic + Snowflake",
+        "sender": "Jake",
+    }
+    body = rb2b_slack.hello_message(alert, {p["id"] for p in people})
+    assert text_of(body) == (
+        "👋 Someone at Wellstar Health System read the Epic SlicerDicer guide, from Google\n"
+        "$3.1B, Epic + Snowflake\n"
+        "✅ Connection requests sent from Jake: "
+        "<https://www.linkedin.com/in/john-k|John K.> (CFO), "
+        "<https://www.linkedin.com/in/joseph-reppert|Joseph Reppert> (Operations CFO), "
+        "<https://www.linkedin.com/in/georgia-forrest|Georgia Forrest> (CMO, Cobb Hospital)"
     )
-    text, small = text_of(body), small_of(body)
-    assert text.startswith("🟢 *Strong fit*  ·  🔥 hot   →   *reach out today*")
-    assert "*<https://www.linkedin.com/in/jane|Jane Doe>*  ·  CFO at Acme" in text
-    assert "💬  Fits." in text
-    assert "🏢 Acme  ·  acme.test  ·  Austin, Texas" in small
-    assert "🧭 Ad: Google Ads, keyword “snowflake pricing” · read /vs/snowflake/" in small
-    assert "identified by RB2B" not in text + small and "⚠️" not in text + small
-    assert buttons(body) == ["LinkedIn", "▶ Replay", "Open in Tin"]
-    assert body["text"] == "Strong fit: Jane Doe"
-
-
-def test_a_good_fit_without_a_replay_or_a_confirmed_visit_says_so():
-    visit = {"summary": "On /pricing (no matching visit in PostHog) · identified by RB2B"}
-    body = rb2b_slack.visitor_message(
-        person(3, intent="cold"), visit, people_url="https://tin.test/p", project_name="Acme"
+    # Before the requests go out, the people are named without the ✅.
+    waiting = text_of(rb2b_slack.hello_message(alert, {people[0]["id"]}))
+    assert "✅ Connection request sent from Jake: <https://www.linkedin.com/in/john-k|John K.>" in (
+        waiting
     )
-    text = text_of(body)
-    assert text.startswith("🟡 *Good fit*  ·  🧊 cold   →   *worth a message*")
-    assert "⚠️ PostHog didn't confirm the visit" in small_of(body)
-    assert buttons(body) == ["LinkedIn", "Open in Tin"]
+    assert waiting.endswith(
+        "Contacts: <https://www.linkedin.com/in/joseph-reppert|Joseph "
+        "Reppert> (Operations CFO), <https://www.linkedin.com/in/georgia-"
+        "forrest|Georgia Forrest> (CMO, Cobb Hospital)"
+    )
+
+
+def test_a_linkedin_post_says_what_they_did_on_linkedin():
+    lisa = named(
+        "Lisa Ciotola", "VP Patient Access Services", "Allegheny Health Network", "lisa-ciotola"
+    )
+    body = rb2b_slack.hello_message(
+        {
+            "kind": "person",
+            "people": [lisa],
+            "did": rb2b_alerts.signal_words("viewed", {}, "Jake"),
+            "source": None,
+            "facts": "$5.7B, Epic",
+            "sender": "Jake",
+        },
+        {lisa["id"]},
+    )
+    assert text_of(body) == (
+        "👋 <https://www.linkedin.com/in/lisa-ciotola|Lisa Ciotola> · VP Patient Access Services"
+        " · Allegheny Health Network\n"
+        "Viewed Jake's LinkedIn profile · $5.7B, Epic\n"
+        "✅ Connection request sent from Jake"
+    )
+    assert rb2b_alerts.signal_words("reacted", {"reaction": "LIKE"}, "Jake") == "Liked Jake's post"
+    assert rb2b_alerts.signal_words("reacted", {"reaction": "PRAISE"}, "Jake") == (
+        "Reacted to Jake's post"
+    )
+    assert rb2b_alerts.signal_words("commented", {}, "Jake") == "Commented on Jake's post"
+
+
+def test_an_acceptance_mentions_the_sender_and_opens_a_chat():
+    joseph = {
+        **named(
+            "Joseph Reppert",
+            "Operations CFO",
+            "Wellstar Health System",
+            "joseph-reppert",
+            member=MEMBER_ID,
+        ),
+        "did": "read the SlicerDicer guide",
+        "on": "Nov 30",
+    }
+    body = rb2b_slack.follow_message(joseph, sender="Jake", slack_user="U0C9QKW28PP", accepted=True)
+    assert text_of(body) == (
+        "🟡 <@U0C9QKW28PP>  <https://www.linkedin.com/in/joseph-reppert|Joseph Reppert> accepted\n"
+        "Operations CFO · Wellstar Health System · read the SlicerDicer guide Nov 30"
+    )
+    # A mention in the notification text too, so the sender's phone buzzes.
+    assert body["text"].startswith("🟡 <@U0C9QKW28PP>  Joseph Reppert accepted")
+    ((label, url),) = buttons(body)
+    assert label == "Open chat"
+    assert url == (
+        "https://www.linkedin.com/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3A"
+        f"{MEMBER_ID}&recipient={MEMBER_ID}"
+    )
+    # Without their profile ID, the button opens their profile; without a Slack user, the
+    # sender's first name stands in for the mention.
+    bare = rb2b_slack.follow_message(
+        {**joseph, "chat": joseph["url"]}, sender="Jake", slack_user=None, accepted=False
+    )
+    assert text_of(bare).startswith(
+        "🟡 *Jake*  <https://www.linkedin.com/in/joseph-reppert|Joseph Reppert> is already "
+        "connected"
+    )
+    assert buttons(bare) == [("Open chat", "https://www.linkedin.com/in/joseph-reppert")]
+    # A link Tin didn't build gets no button, and a name can't mention anyone.
+    forged = rb2b_slack.follow_message(
+        {
+            **joseph,
+            "chat": "https://evil.example/",
+            "url": "https://evil.example/in/x",
+            "name": "<!channel>",
+        },
+        sender="Jake",
+        slack_user="not-a-user",
+        accepted=True,
+    )
+    assert buttons(forged) == [] and "<!channel>" not in str(forged)
 
 
 @pytest.mark.parametrize(
-    ("fit", "intent", "step"),
+    ("pages", "counts"),
     [
-        (4, "hot", "reach out today"),
-        (4, "warm", "reach out this week"),
-        (4, "cold", "worth a message"),
-        (3, "hot", "reach out this week"),
-        (3, "warm", "worth a message"),
-        (3, "", "worth a message"),
+        (["/pricing"], True),
+        (["/", "/tech/workday/"], True),
+        (["/learn/epic-slicerdicer-guide"], True),
+        (["/"], False),
+        (["/careers/data-engineer"], False),
+        (["/docs/setup", "/small-business/"], False),
+        (["/pricingx"], False),
+        ([], False),
     ],
 )
-def test_the_next_step_follows_fit_and_intent(fit, intent, step):
-    assert rb2b_slack.next_step(fit, intent) == step
+def test_a_visit_counts_when_any_page_is_under_a_prefix(pages, counts):
+    prefixes = ("/pricing/", "/trust/", "/epic/", "/tech/", "/learn/", "/book-a-demo/")
+    assert rb2b_alerts.counts(pages, prefixes) is counts
+    # With no prefixes set, every page counts, as before.
+    assert rb2b_alerts.counts(pages, None) is True
 
 
-def test_only_checked_links_become_buttons():
-    forged = {"summary": VISIT["summary"], "replay_url": "https://evil.example/"}
-    body = rb2b_slack.visitor_message(
-        person(4, profile="https://evil.example/in/jane"),
-        forged,
-        people_url="https://tin.test/p",
-        project_name="Acme",
+def test_the_page_and_the_source_read_in_plain_words():
+    titles = {"/learn/slicerdicer": "Epic SlicerDicer Guide | Databasin"}
+    assert rb2b_alerts.shown_page(["/", "/learn/slicerdicer", "/pricing"], ("/learn/",)) == (
+        "/learn/slicerdicer"
     )
-    assert buttons(body) == ["Open in Tin"]
-    assert "evil.example" not in str(body["blocks"])
-    assert "*Jane Doe*" in text_of(body)
+    assert rb2b_alerts.shown_page(["/", "/careers"], None) == "/careers"
+    assert rb2b_alerts.page_words("/learn/slicerdicer", titles) == "Epic SlicerDicer Guide"
+    assert rb2b_alerts.page_words("/pricing/", {}) == "/pricing"
+    assert rb2b_alerts.page_words("/", {}) == "the homepage"
+    assert rb2b_alerts.source_words({"kind": "organic", "label": "Google search"}) == "from Google"
+    assert rb2b_alerts.source_words({"kind": "organic", "label": "Bing search"}) == "from Bing"
+    assert rb2b_alerts.source_words({"kind": "ad", "label": "Google Ads"}) == "from Google Ads"
+    assert rb2b_alerts.source_words({"kind": "direct", "label": "no referrer"}) == "direct"
+    assert rb2b_alerts.source_words({"kind": "unknown", "label": ""}) is None
+    assert rb2b_alerts.label_words("Organic search: Google") == "from Google"
+    assert rb2b_alerts.label_words("Direct") == "direct"
+    assert rb2b_alerts.facts({"Estimate Revenue": "$3.1B"}) == "$3.1B"
+    assert rb2b_alerts.facts({"Estimate Revenue": ""}) is None
 
 
-def table_of(body):
-    """The digest's table as plain rows, with the link a cell carries."""
-
-    def cell(value):
-        if value["type"] == "raw_text":
-            return value["text"]
-        element = value["elements"][0]["elements"][0]
-        return f"{element['text']} <{element['url']}>" if "url" in element else element["text"]
-
-    (table,) = [block for block in body["blocks"] if block["type"] == "table"]
-    return [[cell(value) for value in row] for row in table["rows"]]
+def visitor(name, fit, slug=None):
+    found = person(fit, profile=f"https://www.linkedin.com/in/{slug}" if slug else "")
+    found["fields"]["name"]["text"] = name
+    return found
 
 
-def test_the_digest_is_a_table_of_the_rest_and_says_nothing_for_nobody():
-    assert rb2b_slack.digest_message([], people_url="u", project_name="Acme") is None
-    unrated = person(None, profile="")
-    unrated["fields"]["position"] = {"text": "Controller", "number": None, "reason": ""}
-    people = [person(1), unrated, person(2), person(1)]
-    body = rb2b_slack.digest_message(people, people_url="https://tin.test/p", project_name="Acme")
-    assert text_of(body) == "🌙 *4 more visitors today*"
-    assert small_of(body).startswith("1 weak fit · 2 not a fit · 1 not rated")
-    jane = "Jane Doe <https://www.linkedin.com/in/jane>"
-    assert table_of(body) == [
-        ["Name", "Title", "Company", "Fit"],
-        [jane, "CFO", "Acme", "Weak fit"],
-        [jane, "CFO", "Acme", "Not a fit"],
-        [jane, "CFO", "Acme", "Not a fit"],
-        ["Jane Doe", "Controller", "Acme", "Not rated"],
+def test_the_digest_is_a_line_of_names_per_group():
+    assert rb2b_slack.digest_message([], people_url="u") is None
+    people = [
+        visitor("Collin Canright", 1, "collin"),
+        visitor("Darby Harden", None),
+        visitor("Deborah Nauss", 1, "deborah"),
+        visitor("Jamie Ferguson", 1, "jamie"),
     ]
-    assert body["text"].splitlines()[:2] == [
-        "4 more visitors today",
-        "Jane Doe, CFO, Acme (Weak fit)",
+    companies = [
+        {"name": "Peoples California"},
+        {"name": "Ungerer & Company"},
+        {"name": "The Climate Foundation"},
+        {"name": "Cencora"},
+        {"name": "MERU"},
     ]
-    assert buttons(body) == ["See them in Tin"]
-    # Slack refuses an empty cell.
-    nameless = person(1, profile="")
-    nameless["fields"].pop("company")
-    nameless["fields"]["headline"]["text"] = ""
-    (row,) = table_of(rb2b_slack.digest_message([nameless], people_url="u", project_name="A"))[1:]
-    assert row == ["Jane Doe", "—", "—", "Not a fit"]
-    loud = person(1)
-    loud["fields"]["name"]["text"] = "<!channel> & <https://evil.example|Jane>"
-    body = rb2b_slack.digest_message([loud], people_url="u", project_name="A")
-    assert "<!channel>" not in body["text"] and "&lt;!channel&gt; &amp;" in body["text"]
+    body = rb2b_slack.digest_message(
+        people, companies=companies, people_url="https://tin.test/p", project_name="Databasin"
+    )
+    assert text_of(body) == (
+        "🌙 *9 more visitors today*\n"
+        "Not a fit: <https://www.linkedin.com/in/collin|Collin Canright>, "
+        "<https://www.linkedin.com/in/deborah|Deborah Nauss>, "
+        "<https://www.linkedin.com/in/jamie|Jamie Ferguson>\n"
+        "Not rated: Darby Harden\n"
+        "Company only: Peoples California, Ungerer &amp; Company, The Climate Foundation, "
+        "Cencora, MERU"
+    )
+    # No counts line, no table, no footer: the heading, the lines and the one button.
+    assert [block["type"] for block in body["blocks"]] == ["section", "actions"]
+    assert buttons(body) == [("See them in Tin", "https://tin.test/p")]
+    assert body["text"].splitlines() == [
+        "9 more visitors today",
+        "Not a fit: Collin Canright, Deborah Nauss, Jamie Ferguson",
+        "Not rated: Darby Harden",
+        "Company only: Peoples California, Ungerer &amp; Company, The Climate Foundation, "
+        "Cencora, MERU",
+    ]
+    # Good fits whose visit read no page that counts come first, then weak fits; a company
+    # matched twice is named once.
+    body = rb2b_slack.digest_message(
+        [visitor("Ann Lee", 2), visitor("Bo Park", 3, "bo")],
+        companies=[{"name": "Cencora"}, {"name": "Cencora"}],
+        people_url="u",
+    )
+    assert text_of(body).splitlines()[1:] == [
+        "Good fit, no key page: <https://www.linkedin.com/in/bo|Bo Park>",
+        "Weak fit: Ann Lee",
+        "Company only: Cencora",
+    ]
+    loud = visitor("<!channel> & <https://evil.example|Jane>", 1)
+    body = rb2b_slack.digest_message([loud], people_url="u")
+    assert "<!channel>" not in str(body) and "&lt;!channel&gt; &amp;" in body["text"]
 
 
 def test_a_long_digest_stops_and_says_how_many_more():
     body = rb2b_slack.digest_message(
-        [person(1)] * 70, people_url="https://tin.test/p", project_name="Acme"
+        [visitor("Jane Doe", 1, "j" * 100)] * 200, people_url="https://tin.test/p"
     )
-    assert len(table_of(body)) == rb2b_slack.DIGEST_ROWS + 1
-    assert "And 20 more in Tin." in small_of(body)
-    wordy = person(1, profile="https://www.linkedin.com/in/" + "j" * 190)
-    wordy["fields"]["position"] = {"text": "x" * 300, "number": None, "reason": ""}
-    body = rb2b_slack.digest_message([wordy] * 50, people_url="u", project_name="Acme")
-    (table,) = [block for block in body["blocks"] if block["type"] == "table"]
-    assert sum(rb2b_slack._cell_text(c) for row in table["rows"] for c in row) <= 9000
-    assert len(table["rows"]) < 51 and "more in Tin." in small_of(body)
+    text = text_of(body)
+    assert len(text) <= rb2b_slack.TEXT and text.rstrip().endswith("more in Tin")
 
 
 def test_the_digest_is_due_from_six_in_the_evening_local_time():
@@ -203,6 +352,7 @@ class Slack:
 
     def __init__(self, db, *, fail=None):
         self.db, self.fail, self.posts = db, fail, []
+        self.bodies, self.edits = [], []
 
     async def post(self, project_id, *, channel_id, text, blocks):
         recorded = await self.db.pool.fetchval(
@@ -212,15 +362,22 @@ class Slack:
         )
         assert recorded == "sending"
         self.posts.append({"project": project_id, "channel": channel_id, "text": text})
+        self.bodies.append({"text": text, "blocks": blocks})
         if self.fail:
             raise self.fail
         return f"1795000000.{len(self.posts):06d}"
 
+    async def update(self, project_id, *, channel_id, ts, text, blocks):
+        self.edits.append(
+            {"channel": channel_id, "ts": ts, "body": {"text": text, "blocks": blocks}}
+        )
 
-async def visitor_run(f, monkeypatch, *, headline_title="Founder", seen=SEEN):
+
+async def visitor_run(f, monkeypatch, *, headline_title="Founder", seen=SEEN, **changes):
     async with client(f, monkeypatch) as http:
         hook = (await set_up(http, f)).removeprefix("https://tin.test")
-        await http.post(hook, json=payload(Title=headline_title, **{"Seen At": seen.isoformat()}))
+        sent = payload(Title=headline_title, **{"Seen At": seen.isoformat(), **changes})
+        await http.post(hook, json=sent)
     await f.db.pool.execute(
         "UPDATE rb2b_hooks SET slack_channel_id = 'C0CLIENT', slack_channel_name = 'tin-acme'"
     )
@@ -261,8 +418,13 @@ async def test_a_strong_fit_is_posted_once_to_the_clients_channel(collection_db,
     work, _ = await through(f, run_id, slack)
     # Through Tin's own Slack connection, not the client project's.
     assert slack.posts == [
-        {"project": POSTER, "channel": "C0CLIENT", "text": "Strong fit: Jane Doe"}
+        {"project": POSTER, "channel": "C0CLIENT", "text": "👋 Jane Doe · Founder · Acme Software"}
     ]
+    # No sender is set here: no request, and nothing said about one.
+    assert text_of(slack.bodies[0]) == (
+        "👋 <https://www.linkedin.com/in/jane-doe-1234|Jane Doe> · Founder · Acme Software\n"
+        "Read /pricing · $5M"
+    )
     # A retried step never posts twice.
     await work.notify(run_id)
     assert len(slack.posts) == 1

@@ -169,14 +169,16 @@ def posted(slack):
     )
 
 
-class Bodies(Slack):
-    def __init__(self, db):
-        super().__init__(db)
-        self.bodies = []
+# The fake Slack keeps each post's blocks (test_rb2b_slack).
+Bodies = Slack
 
-    async def post(self, project_id, *, channel_id, text, blocks):
-        self.bodies.append({"text": text, "blocks": blocks})
-        return await super().post(project_id, channel_id=channel_id, text=text, blocks=blocks)
+
+async def warm_of(f, run_id) -> dict:
+    """What the warm step found, as its receipt keeps it. The visitor's post no longer shows
+    it (the alerts say one action), but People and the step still read it."""
+
+    saved = await f.db.get_effect(f"{run_id}:rb2b:warm")
+    return (saved.result or {}) if saved else {}
 
 
 async def test_a_strong_fit_shows_who_on_the_team_knows_someone_at_their_company(
@@ -188,8 +190,9 @@ async def test_a_strong_fit_shows_who_on_the_team_knows_someone_at_their_company
     await connection(f, name="Bo Park", company="Globex")
     slack = Bodies(f.db)
     await run_through(f, work(f, slack), run_id)
-    assert "🤝 Ege knows Mira Chen (Treasury) at Acme Software" in posted(slack)
-    assert "Bo Park" not in posted(slack)
+    found = await warm_of(f, run_id)
+    assert [p["name"] for p in found["known"]["at_company"]] == ["Mira Chen"]
+    assert "🤝" not in posted(slack) and len(slack.bodies) == 1
 
 
 async def test_a_visitor_already_connected_needs_no_search(collection_db, monkeypatch):
@@ -204,7 +207,7 @@ async def test_a_visitor_already_connected_needs_no_search(collection_db, monkey
             conn, f.project.id, person["id"], "member-1", "connected", set_by="test"
         )
     await run_through(f, steps, run_id)
-    assert "🤝 Ege is already connected" in posted(slack)
+    assert (await warm_of(f, run_id))["known"]["connected"] == ["member-1"]
     assert cloud.calls == []
 
 
@@ -224,7 +227,7 @@ async def test_a_second_degree_search_finds_the_mutual_connections_once(collecti
     slack = Bodies(f.db)
     steps.integrations = SimpleNamespace(slack=slack)
     await run_through(f, steps, run_id)
-    assert "🤝 2nd degree via Mira Chen + 3 others" in posted(slack)
+    assert (await warm_of(f, run_id))["second"]["mutual_count"] == 4
     # The search is the existing network search, for the visitor's name.
     assert cloud.calls[0]["kind"] == "search" and cloud.calls[0]["keywords"] == "Jane Doe"
     # A retried step doesn't search again.
@@ -245,7 +248,7 @@ async def test_a_search_that_cant_run_leaves_the_message_without_a_path(collecti
     monkeypatch.setattr(RB2BActivities, "_session_for_search", session)
     slack = Bodies(f.db)
     await run_through(f, work(f, slack, cloud=cloud), run_id)
-    assert len(slack.bodies) == 1 and "🤝" not in posted(slack)
+    assert len(slack.bodies) == 1 and (await warm_of(f, run_id))["second"] is None
 
 
 async def test_any_member_with_linkedin_can_search_starting_with_the_runs_starter(
