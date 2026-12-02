@@ -92,19 +92,24 @@ To see a header image as the page shows it, load a small HTML file that draws it
 the site does (for a one-colour mask: a block with the ink colour as background and the SVG as
 its mask) and screenshot that at the sizes you want.
 
-When the page is finished, save the screenshots you want the client's team to see in
-`/home/tin-work/scratch/screenshots/` as PNG files: the top of the page on a phone and on a
-desktop, and one or two more if they show something worth seeing. Tin shows them, in name
-order, with the note it posts about the post. Give each a plain lowercase name that says what
-it shows, such as `1-phone-top.png` or `2-desktop-top.png`. One screen each, not a full page.
+When the page is finished, save two screenshots for the client's team in
+`/home/tin-work/scratch/screenshots/` as PNG files, both at desktop width (1440 px), one
+screen each, not a full page:
+
+1. `1-header.png`: the top of the page, with the title and the header image.
+2. A second one of the part most worth seeing, such as the main chart, a key table or the
+   summary, named for what it shows (`2-main-chart.png`).
+
+Tin posts them, in name order, with its note about the post. Your phone-width screenshots are
+for your own checking; don't save them here.
 
 The dev server and the browser share the sandbox's memory. Start the dev server in the
 background, wait until the page answers, and stop it when you have finished looking.
 
 ## Where to share
 
-Before you finish, find five places where the people this post is for would welcome it, and
-open each one in this run to check it is real, current and allows a link. Mix the kinds that
+Before you finish, find the three places where the people this post is for would most welcome
+it, and open each one in this run to check it is real, current and allows a link. Mix the kinds that
 fit this post; you need not use every kind:
 - a live thread from the last two weeks, on Reddit or another forum, asking about the post's
   subject, where a reply carrying the post answers the question;
@@ -132,9 +137,9 @@ Your final reply has four fields:
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
   files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
   subject over the day's other stories: Tin shows that paragraph to the client's team with
-  the title. Then a section headed `## Where to share` with exactly five bullet points, one
+  the title. Then a section headed `## Where to share` with exactly three bullet points, one
   per place: the place as a Markdown link (`[r/devops thread on X](https://...)`), then a
   colon and what to post there in a few words (a reply that answers the question, a quote
-  with the finding, a pitch to the editor). Tin shows these five lines to the team too. Then
+  with the finding, a pitch to the editor). Tin shows these three lines to the team too. Then
   what you found that the coverage got wrong or left out; your sources; anything you are
   unsure of; and which checks you ran and what they showed.

@@ -350,13 +350,18 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
         intro="Google set a date. Here is what it covers and what to do first.",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview="https://site-git-tin-abc123-acme.vercel.app",
-        images=[("1-phone-top.png", "https://tin.example/api/procedure-screenshots/t.png")],
+        images=[("1-header.png", "https://tin.example/api/procedure-screenshots/t.png")],
     )
     kinds = [block["type"] for block in body["blocks"]]
 
     assert kinds == ["header", "section", "image", "actions", "context"]
-    assert body["blocks"][0]["text"]["text"] == "What changes for agents on 1 February"
-    assert body["blocks"][2]["alt_text"] == "1 phone top"
+    assert body["blocks"][0]["text"]["text"] == (
+        "Blog ready for review: What changes for agents on 1 February"
+    )
+    assert body["blocks"][1]["text"]["text"] == (
+        "_Google set a date. Here is what it covers and what to do first._"
+    )
+    assert body["blocks"][2]["alt_text"] == "1 header"
     buttons = body["blocks"][3]["elements"]
     assert [button["url"] for button in buttons] == [
         "https://github.com/acme/site/pull/9",
@@ -374,6 +379,26 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
     )
     assert [block["type"] for block in plain["blocks"]] == ["header", "actions", "context"]
     assert len(plain["blocks"][1]["elements"]) == 1
+
+
+def test_the_note_shows_two_desktop_screenshots_and_no_phone_shots() -> None:
+    from tin_lite import blog_announce
+
+    base = "https://tin.example/api/procedure-screenshots/"
+    names = ["1-header.png", "1-phone-top.png", "2-main-chart.png", "3-mobile-table.png"]
+    names.append("4-end.png")
+    body = blog_announce.message(
+        client_name="Acme",
+        title="A post",
+        intro="Snake_case words stay inside the italics.",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview=None,
+        images=[(name, base + name) for name in names],
+    )
+    shown = [block["image_url"] for block in body["blocks"] if block["type"] == "image"]
+
+    assert shown == [base + "1-header.png", base + "2-main-chart.png"]
+    assert body["blocks"][1]["text"]["text"] == "_Snake case words stay inside the italics._"
 
 
 def test_the_intro_is_shown_as_written_and_never_becomes_a_link() -> None:
@@ -428,7 +453,7 @@ def test_the_note_says_why_the_agent_chose_the_subject() -> None:
     assert "<https://" not in section
 
 
-def test_the_note_lists_five_places_to_share_the_post() -> None:
+def test_the_note_lists_three_places_to_share_the_post() -> None:
     from tin_lite import blog_announce
 
     notes = (
@@ -447,7 +472,7 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
     # Slack labels carry zero-width spaces so Slack doesn't link them twice; read past them.
     places = [place.replace("\u200b", "") for place in blog_announce.share_places(notes)]
 
-    assert len(places) == 5
+    assert len(places) == 3
     # The agent names the place; the link is labelled with its real address.
     assert places[0].startswith(
         "r/sysadmin thread on Gmail agents (<https://www.reddit.com/r/sysadmin/comments/a1/x/|"
@@ -458,9 +483,16 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
         ">, titled with the deadline."
     )
     assert places[2].endswith("They take links by form.")
-    assert places[3].startswith("X: a post on Gmail and agents (<https://x.com/someone/status/1|")
-    assert "<" not in places[4]
-    assert not any("example.com" in place for place in places)
+    # Only the first three are shown.
+    assert not any("x.com" in place or "Discord" in place for place in places)
+    later = blog_announce.share_places(
+        "## Where to share\n"
+        "- **X:** [a post on Gmail and agents](https://x.com/someone/status/1): quote it.\n"
+        "- A Discord for email deliverability, which bans links: answer, no link.\n"
+    )
+    later = [place.replace("\u200b", "") for place in later]
+    assert later[0].startswith("X: a post on Gmail and agents (<https://x.com/someone/status/1|")
+    assert "<" not in later[1]
     assert blog_announce.share_places("Why: no list here.") == []
     assert blog_announce.share_places(None) == []
 
@@ -476,7 +508,7 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
     )
     section = body["blocks"][3]["text"]["text"]
     assert section.startswith("*Where to share it:*\n\u2022 r/sysadmin thread on Gmail agents (<")
-    assert section.count("\u2022") == 5
+    assert section.count("\u2022") == 3
 
 
 def test_only_an_https_link_in_a_place_to_share_becomes_a_link() -> None:
@@ -647,7 +679,8 @@ def test_the_note_says_whether_the_post_was_merged():
         )
         return json.dumps(body["blocks"])
 
-    assert "drafted by Tin" in text(None)
+    assert "drafted by Tin" in text(None) and "Blog ready for review: A post" in text(None)
+    assert "Blog published: A post" in text({"status": "merged"})
     assert "merged by Tin" in text({"status": "merged"})
     left = text({"status": "left_open", "reason": "Its build check failed, so Tin left it open."})
     assert "Not merged." in left and "build check failed" in left

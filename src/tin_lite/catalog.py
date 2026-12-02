@@ -2302,13 +2302,13 @@ BUILTIN_WORKFLOWS = (
         "subject your readers most need this week, researches it on the web, Hacker News and "
         "X with subagents, writes the post in your website repository the way your posts are "
         "built, draws its header, looks at the finished page at phone and desktop width and "
-        "fixes what it sees, and finds five places to share it. Tin opens a pull request "
+        "fixes what it sees, and finds three places to share it. Tin opens a pull request "
         "with the post, tells your team with the agent's places to share it, and keeps the "
         "agent's notes in Files. Choose to merge without a review and Tin merges it once "
         "your site's build passes. Needs company.md and a connected website repository; "
         "blog.md is optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.2.0",
+        version_label="1.2.1",
         schedule_modes=("on_demand", "daily"),
         presentation=WorkflowDiagram(
             direction="TD",
