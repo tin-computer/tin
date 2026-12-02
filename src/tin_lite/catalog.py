@@ -2308,7 +2308,7 @@ BUILTIN_WORKFLOWS = (
         "your site's build passes. Needs company.md and a connected website repository; "
         "blog.md is optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.2.0",
+        version_label="1.2.1",
         schedule_modes=("on_demand", "daily"),
         presentation=WorkflowDiagram(
             direction="TD",

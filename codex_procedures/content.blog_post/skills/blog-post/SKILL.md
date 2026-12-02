@@ -92,11 +92,16 @@ To see a header image as the page shows it, load a small HTML file that draws it
 the site does (for a one-colour mask: a block with the ink colour as background and the SVG as
 its mask) and screenshot that at the sizes you want.
 
-When the page is finished, save the screenshots you want the client's team to see in
-`/home/tin-work/scratch/screenshots/` as PNG files: the top of the page on a phone and on a
-desktop, and one or two more if they show something worth seeing. Tin shows them, in name
-order, with the note it posts about the post. Give each a plain lowercase name that says what
-it shows, such as `1-phone-top.png` or `2-desktop-top.png`. One screen each, not a full page.
+When the page is finished, save two screenshots for the client's team in
+`/home/tin-work/scratch/screenshots/` as PNG files, both at desktop width (1440 px), one
+screen each, not a full page:
+
+1. `1-header.png`: the top of the page, with the title and the header image.
+2. A second one of the part most worth seeing, such as the main chart, a key table or the
+   summary, named for what it shows (`2-main-chart.png`).
+
+Tin posts them, in name order, with its note about the post. Your phone-width screenshots are
+for your own checking; don't save them here.
 
 The dev server and the browser share the sandbox's memory. Start the dev server in the
 background, wait until the page answers, and stop it when you have finished looking.

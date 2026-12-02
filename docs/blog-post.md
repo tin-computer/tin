@@ -72,8 +72,11 @@ project's files can't make it, and the merge reads nothing from `blog.md`.
 ## The Slack note
 
 Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
-in the client's channel: the title, the introduction, why the agent chose the subject, five
-places to share the post, its screenshots, and buttons to the pull request and the preview.
+in the client's channel. The header reads "Blog published: <title>" once Tin merged the post,
+and "Blog ready for review: <title>" while its pull request is open. Then come the
+introduction in italics, why the agent chose the subject, five places to share the post, two
+desktop screenshots (the top of the page and the one part most worth seeing; phone shots are
+left out), and buttons to the pull request and the preview.
 
 The five places come from the `## Where to share` section of the agent's notes
 (`blog_announce.share_places`): a live thread asking about the subject, a community where

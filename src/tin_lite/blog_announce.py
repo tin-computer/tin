@@ -39,6 +39,10 @@ PREVIEW_URL = re.compile(
 )
 PREVIEW_SKIP = ("vercel.com/", "app.netlify.com/")
 TITLE_LIMIT = 150
+# The note shows two screenshots: the top of the page and the one part worth seeing. The
+# agent still looks at the page on a phone; those shots are for its own checking.
+NOTE_SCREENSHOTS = 2
+PHONE_SHOT = re.compile(r"phone|mobile|390")
 # How long the note waits for the site's host to post a preview link: about four minutes.
 PREVIEW_TRIES = 8
 PREVIEW_WAIT_SECONDS = 30
@@ -205,22 +209,28 @@ def message(
     images: list[tuple[str, str]],
     merge: dict[str, Any] | None = None,
 ) -> dict:
-    """The Slack message: title, introduction, why this subject, where to share it (lines
-    from `share_places`), screenshots, the buttons.
-    `merge` is the outcome when the project asked Tin to merge the post (blog_publish)."""
-    title = intel_slack.cut(" ".join(title.split()), TITLE_LIMIT)
-    blocks: list[dict] = [intel_slack.header(title)]
+    """The Slack message: "Blog published: <title>", the introduction in italics, why this
+    subject, where to share it (lines from `share_places`), two screenshots, the buttons.
+    `merge` is the outcome when the project asked Tin to merge the post (blog_publish); a post
+    left as an open pull request is headed as ready for review, not published."""
+    title = " ".join(title.split())
+    published = bool(merge and merge.get("status") == "merged")
+    lead = "Blog published: " if published else "Blog ready for review: "
+    blocks: list[dict] = [intel_slack.header(intel_slack.cut(lead + title, TITLE_LIMIT))]
     intro = " ".join((intro or "").split())
     if intro:
-        # The agent's words, shown as written: nothing in them becomes a link.
-        blocks.append(intel_slack.section(intel_slack.plain(intro)))
+        # The agent's words, shown as written: nothing in them becomes a link. Underscores
+        # would end the italics early, so they are shown as spaces.
+        shown = intel_slack.cut(intro.replace("_", " "), intel_slack.SECTION_LIMIT - 2)
+        blocks.append(intel_slack.section(f"_{intel_slack.plain(shown)}_"))
     reason = " ".join((why or "").split())
     if reason:
         blocks.append(intel_slack.section("*Why this subject:* " + intel_slack.plain(reason)))
     if share:
         places = "\n".join(f"• {line}" for line in share[:SHARE_LIMIT])
         blocks.append(intel_slack.section("*Where to share it:*\n" + places))
-    for name, url in images:
+    shown_images = [item for item in images if not PHONE_SHOT.search(item[0])]
+    for name, url in shown_images[:NOTE_SCREENSHOTS]:
         caption = _caption(name)
         blocks.append(
             {
@@ -235,7 +245,7 @@ def message(
         buttons.append(intel_slack.button("Open preview", preview, "blog_preview"))
     blocks.append({"type": "actions", "elements": buttons})
     status = "drafted by Tin"
-    if merge and merge.get("status") == "merged":
+    if published:
         status = "merged by Tin; it goes live with your site's next deploy"
     elif merge:
         # Tin's own sentence for why the pull request is still open.
