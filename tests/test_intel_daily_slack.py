@@ -73,9 +73,6 @@ def message():
         STORIES,
         client_name="Acme Data",
         day=DAY,
-        items=822,
-        sources=214,
-        kinds=slack.source_kinds({"x": 3, "rss": 10, "hn": 0, "reddit": 2}),
         report_url="https://app.example/document/r1?project=p1",
         sources_url="https://app.example/file?project=p1&path=intel%2Freports%2Fsources.json",
         links=LINKS,
@@ -99,21 +96,43 @@ def test_the_message_drops_worth_doing_and_keeps_within_slack_limits():
     assert len(body["text"]) <= 300
 
 
-def test_outlets_and_links_come_from_the_story_and_google_news_is_unwrapped():
+def test_the_message_opens_on_the_headline_with_no_header_or_counts():
+    """Emre 2026-12-01: the header ("Databasin · Tuesday 1 December") and the counts line
+    ("594 items from 300 sources · 5 developments · ...") are gone; the bold headline stays."""
+    blocks = message()["blocks"]
+    assert blocks[0] == {
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Fabric got cheaper to start, and &lt;analysts&gt; keep asking for HR data*",
+        },
+    }
+    assert blocks[1] == {"type": "divider"}
+    assert all(b["type"] != "header" for b in blocks)
+    text = json.dumps(blocks)
+    assert "822" not in text and "214 sources" not in text and "developments" not in text
+
+
+def test_an_item_that_links_its_sources_carries_no_outlet_line():
+    """Emre 2026-12-01: "Microsoft Fabric blog" under an item that already links it inline is
+    redundant. An item whose body links nothing (Tin's fallback brief) keeps its outlets."""
     blocks = message()["blocks"]
     text = json.dumps(blocks)
-    assert "<https://blog.fabric.example/on-demand|Microsoft Fabric blog>" in text
-    assert "<https://x.com/someone/status/1|@someone>" in text
-    assert "Tech Daily" not in text  # two outlets at most
+    assert "<https://blog.fabric.example/on-demand|per its announcement>" in text
+    assert "Microsoft Fabric blog" not in text and "@someone" not in text
     assert "<https://cryptodaily.example/beta|one secondary report>" in text
+    assert "Crypto Daily" not in text
     assert GN not in text
-    assert text.count("|r/healthIT>") == 1  # an outlet is named once
+    hr = blocks.index(next(b for b in blocks if "HR data next to" in json.dumps(b)))
+    outlets = blocks[hr + 1]["elements"][0]["text"]
+    assert outlets.count("|r/healthIT>") == 1  # an outlet is named once
+    assert "Tin's world feed" in outlets
 
 
-def test_verify_note_escaping_and_no_auto_links_or_code():
+def test_no_verify_line_escaping_and_no_auto_links_or_code():
     sections = [b["text"]["text"] for b in message()["blocks"] if b["type"] == "section"]
     contexts = [b["elements"][0]["text"] for b in message()["blocks"] if b["type"] == "context"]
-    assert any(c.startswith("🔎 To verify: One secondary report") for c in contexts)
+    assert not any("To verify" in c for c in contexts)  # the judge always sends verify false
     assert "&lt;analysts&gt;" in sections[0]
     joined = "\n".join(sections)
     assert "`" not in joined  # pages read as words, never code
@@ -186,7 +205,10 @@ def test_tins_own_brief_says_so_once():
     kwargs = {"client_name": "Acme", "day": DAY, "items": 10, "sources": 2}
     markdown = slack.brief_markdown(made, stories, extra_notes=extra, **kwargs)
     assert markdown.count("from the day's top stories") == 1
+    del kwargs["items"], kwargs["sources"]
     body = slack.client_message(
-        made, stories, kinds="", report_url=None, sources_url=None, extra_notes=extra, **kwargs
+        made, stories, report_url=None, sources_url=None, extra_notes=extra, **kwargs
     )
-    assert json.dumps(body).count("from the day's top stories") == 1
+    text = json.dumps(body)
+    assert text.count("from the day's top stories") == 1
+    assert "<https://www.reuters.com/a|Reuters>" in text  # a link-free body keeps its outlet

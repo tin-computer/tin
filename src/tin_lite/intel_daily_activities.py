@@ -633,7 +633,6 @@ class IntelDailyActivities(IntelActivities):
         published = await self.db.get_effect(f"intel:{run.id}:publish")
         result = (published.result or {}) if published else {}
         project = await self.db.get_project(run.project_id)
-        items, sources, kinds = self._counts(fetch)
         world = fetch["world_day"] or store.WORLD_MISSING
         base = dashboard_url(self.settings)
         sources_url = None
@@ -652,9 +651,6 @@ class IntelDailyActivities(IntelActivities):
             stories,
             client_name=project.name,
             day=fetch["day"],
-            items=items,
-            sources=sources,
-            kinds=intel_daily_slack.source_kinds(kinds),
             report_url=f"{base}/document/{run.id}?project={run.project_id}",
             sources_url=sources_url,
             links=result.get("links") or {},

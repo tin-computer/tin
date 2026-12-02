@@ -173,8 +173,9 @@ After the join:
 Written for the client's founders and posted in Slack by Tin. Write it as JSON in your scratch
 folder and send it with `intel brief put <file>`; Tin checks it, lists every problem at once,
 and renders the message. Run `intel brief schema` for the shape. One to five developments, each
-a lead line and one or two sentences, with its link on a few words. On a thin day, fewer is
-right: an item earns its place only when today added a fact and the evidence stands on its own
+a lead line and a body of two or three short sentences, with its link on a few words. Put one
+fact in each sentence and keep each to about 15 words or fewer; Tin caps a body at 300 visible
+characters and warns about a sentence over 20 words. On a thin day, fewer is right: an item earns its place only when today added a fact and the evidence stands on its own
 (a primary source, two independent outlets, or a post or thread with real engagement). A
 low-engagement post never makes the brief on its own, and nothing section 7 says to skip does.
 

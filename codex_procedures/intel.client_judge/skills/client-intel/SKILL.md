@@ -102,7 +102,7 @@ from them.
 ```json
 {"schema": "intel-brief/1",
  "headline": "the day in one line, at most 220 characters",
- "items": [{"lead": "at most 120", "body": "at most 450, may link [a few words](https://...)",
+ "items": [{"lead": "at most 120", "body": "at most 300, may link [a few words](https://...)",
             "kind": "competitor|platform|buyer|regulation|market|world|other",
             "verify": false,
             "story": "<story key>"}],
@@ -113,8 +113,9 @@ from them.
 One to five items, most important first; on a thin day, fewer is right. Every item names the
 story it comes from, so Tin can show its outlets. Each item reports what happened and one
 concrete consequence for the client, never what to do about it. Leave `worth_doing` empty;
-suggestions go in the report's section 5. The 120 and 450 character limits count visible text,
-not link URLs, and Tin lists every problem with a brief at once.
+suggestions go in the report's section 5. A body is two or three short sentences, one fact
+each, about 15 words or fewer per sentence. The 120 and 300 character limits count visible
+text, not link URLs, and Tin lists every problem with a brief at once.
 
 Example, for a fictional analytics vendor:
 
@@ -123,13 +124,13 @@ Example, for a fictional analytics vendor:
  "headline": "A rival made its warehouse cheaper to start, and analysts keep asking for HR data in the lakehouse",
  "items": [
   {"lead": "The rival's warehouse got cheaper to start",
-   "body": "It added on-demand billing and a zero-capacity tier, both in preview, [per its announcement](https://example.com/blog/on-demand). Buyers who chose us to avoid paying up front now have a cheaper way to start with the rival.",
+   "body": "It added on-demand billing and a zero-capacity tier, [per its announcement](https://example.com/blog/on-demand). Both are in preview. Buyers who chose us to skip up-front cost can now start cheaper with the rival.",
    "kind": "competitor", "verify": false, "story": "rival-on-demand-billing"},
   {"lead": "Analysts ask for HR data next to clinical data",
-   "body": "Two threads asked how to join HR records with the warehouse without a custom pipeline; [one has 40 replies](https://example.com/thread/123).",
+   "body": "Two threads asked how to join HR records with the warehouse. Neither wants a custom pipeline. [One has 40 replies](https://example.com/thread/123).",
    "kind": "buyer", "verify": false, "story": "hr-data-in-lakehouse"},
   {"lead": "A model vendor's new security beta leaves out regulated accounts",
-   "body": "The beta is closed to healthcare and finance accounts for now, [The Information reports](https://example.com/news/beta). Regulated buyers have one fewer hosted option, which is the gap our private deployment covers.",
+   "body": "The beta is closed to healthcare and finance accounts, [The Information reports](https://example.com/news/beta). Regulated buyers lose a hosted option. Our private deployment covers that gap.",
    "kind": "platform", "verify": false,
    "story": "model-vendor-security-beta"}]}
 ```
@@ -151,7 +152,7 @@ Example, for a fictional analytics vendor:
   post on X says", "The Information reports"), or leave it out of the brief if it's too thin.
   In the report, attribute the same way where you use it, and keep what needs checking before
   anyone publishes on it to Source notes.
-- **One concrete consequence.** A brief item's second sentence names what changes for the
+- **One concrete consequence.** A brief item's last sentence names what changes for the
   client: a page that is now wrong, a competitor claim that changed, a buyer objection now in
   public. Never "validates", "reinforces", "strengthens", "sharpens" or "mirrors our ICP", and
   never a recital of the client's product lines.
@@ -168,7 +169,8 @@ Example, for a fictional analytics vendor:
   characters each.
 - **Suggest, don't promise.** In the report's section 5, "Refresh our pricing page with the
   new tier", never "Tin will update it". Never commit Tin or the client to work or dates.
-- **Tone.** Plain, specific, no hype, no em dashes. Short sentences a founder reads on a phone.
+- **Tone.** Plain, specific, no hype, no em dashes. Short sentences a founder reads on a phone:
+  in the brief, one fact per sentence and about 15 words or fewer each.
 - **No plumbing, no guessed causes.** Founders read the brief and the report: never mention
   Tin's host project, connections, setup or how Tin fetches, and never explain a thin day with a
   guess (a holiday, a weekend). A missing source goes in Source notes in plain words ("X posts

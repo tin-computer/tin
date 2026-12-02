@@ -393,6 +393,22 @@ def _world(value: dict, *, links: LinkIndex, stories) -> tuple[dict, list[str]]:
 
 
 MIN_CLIENT_ITEMS, MAX_CLIENT_ITEMS = 1, 5
+# A client item's body is two or three short sentences, one fact each (Emre, 2026-12-01: the
+# brief read long on a phone). 300 visible characters holds three sentences of about 15 words.
+CLIENT_BODY_LIMIT = 300
+SENTENCE_WORDS = 20
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _long_sentences(body: str, where: str) -> list[str]:
+    """A warning, never a refusal, for each body sentence well past about 15 words."""
+    long = [s for s in SENTENCE_END.split(visible(body)) if len(s.split()) > SENTENCE_WORDS]
+    if not long:
+        return []
+    return [
+        f"{where} body has {len(long)} sentence(s) over {SENTENCE_WORDS} words; split them so "
+        "each sentence holds one fact in about 15 words."
+    ]
 
 
 def _client(value: dict, *, links: LinkIndex, stories) -> tuple[dict, list[str]]:
@@ -422,7 +438,7 @@ def _client(value: dict, *, links: LinkIndex, stories) -> tuple[dict, list[str]]
             problems.add(f"{at} has fields Tin doesn't use; run `intel brief schema`.")
             continue
         lead = problems.check(_text, item.get("lead"), field=f"{at} lead", limit=120)
-        body = problems.check(_text, item.get("body"), field=f"{at} body", limit=450)
+        body = problems.check(_text, item.get("body"), field=f"{at} body", limit=CLIENT_BODY_LIMIT)
         kind = item.get("kind", "other")
         if kind not in KINDS:
             problems.add(f"{at}: `kind` must be one of {', '.join(KINDS)}.")
@@ -438,6 +454,7 @@ def _client(value: dict, *, links: LinkIndex, stories) -> tuple[dict, list[str]]
         body, found = check_links(body, links, where=at)
         warnings += found + _style(lead + body, at) + _suggestion(f"{lead}. {body}", at)
         warnings += _plumbing(f"{lead}. {visible(body)}", at)
+        warnings += _long_sentences(body, at)
         if verify and not note:
             warnings.append(f"{at}: say in `verify_note` what needs checking.")
         entry = {"lead": lead, "body": body, "kind": kind, "verify": verify}
@@ -592,7 +609,7 @@ def fallback_client_brief(stories: list[dict], *, headline_hint: str | None = No
         items.append(
             {
                 "lead": story["title"][:120],
-                "body": _first_sentence(story.get("summary") or "", 450),
+                "body": _first_sentence(story.get("summary") or "", CLIENT_BODY_LIMIT),
                 "kind": kind,
                 "verify": False,
                 "story": story["key"],
@@ -655,7 +672,7 @@ CLIENT_SCHEMA_TEXT = """intel-brief/1: the client's executive brief Tin posts in
 
 {"schema": "intel-brief/1",
  "headline": "<the day in one line, at most 220 characters>",
- "items": [{"lead": "<at most 120>", "body": "<at most 450 visible characters, may link [a few words](https://...)>",
+ "items": [{"lead": "<at most 120>", "body": "<at most 300 visible characters, may link [a few words](https://...)>",
             "kind": "competitor|platform|buyer|regulation|market|world|other",
             "verify": false,
             "story": "<story key>"}],
@@ -664,8 +681,10 @@ CLIENT_SCHEMA_TEXT = """intel-brief/1: the client's executive brief Tin posts in
 
 1 to 5 items: only developments where today adds a fact, so a thin day has fewer. Each says
 what happened and one concrete consequence for the client: no suggestions, no to-dos, no
-"worth doing". Leave worth_doing empty: suggestions go in report.md section 5, and
-Tin drops any sent here and warns about an item that reads as one. Only links to items in
+"worth doing". A body is two or three short sentences, one fact each, about 15 words or fewer
+per sentence; Tin warns about a sentence over 20 words. Leave worth_doing empty: suggestions
+go in report.md section 5, and Tin drops any sent here and warns about an item that reads as
+one. Only links to items in
 today's data (or earlier stories) are kept. No meta comments: keep verify false, send no
 verify_note, and attribute a single-source item in plain words ("one post on X says") or
 leave it out. Nothing about Tin or the day's sources (missing sources, item counts, quiet days)

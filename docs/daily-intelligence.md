@@ -350,8 +350,11 @@ own, and one it has is ignored.
 6. **Post** sends the brief through Tin's own Slack app (the host project's
    `messaging.slack` connection) to the channel an operator set for the client, or through
    the client project's own Slack connection when the operator set it with `--client-slack`.
-   - The message has the day's headline, one to five developments with their outlets, and
-     buttons to the report and the source status.
+   - The message opens on the day's headline in bold, then one to five developments, each a
+     bold lead and two or three short sentences that link their sources inline, and buttons to
+     the report and the source status. No header, no counts line, and an outlet line only
+     under an item that links nothing (Tin's fallback brief). `brief.md` keeps the counts and
+     each item's outlets.
    - Suggestions stay in the report.
    - The post is recorded before Slack is called and is never sent twice.
 

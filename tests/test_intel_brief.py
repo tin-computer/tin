@@ -160,19 +160,40 @@ def test_a_thin_day_brief_may_hold_one_item():
 
 
 def test_limits_count_visible_text_not_link_urls():
-    """Prod 2026-11-26: a 308-character Google News URL pushed a 446-character body over 450."""
+    """Prod 2026-11-26: a 308-character Google News URL pushed a 446-character body over the
+    limit (450 then, 300 since 2026-12-01)."""
     long_url = "https://news.google.com/rss/articles/" + "C" * 280
     links = brief.LinkIndex([long_url])
     value = client(1)
-    value["items"][0]["body"] = "x" * 420 + f" [per Reuters]({long_url})."
+    value["items"][0]["body"] = "x" * 270 + f" [per Reuters]({long_url})."
     kept, _warnings = brief.validate(brief.CLIENT_SCHEMA, value, links=links)
     assert long_url in kept["items"][0]["body"]
-    value["items"][0]["body"] = "x" * 460
-    with pytest.raises(brief.BriefError, match="460 characters of visible text.*cut about 10"):
+    value["items"][0]["body"] = "x" * 310
+    with pytest.raises(brief.BriefError, match="310 characters of visible text.*cut about 10"):
         brief.validate(brief.CLIENT_SCHEMA, value, links=links)
     line = world()
     line["groups"][0]["items"][0]["line"] = "y" * 230 + f" [Reuters]({long_url})"
     brief.validate(brief.WORLD_SCHEMA, line, links=links, stories=STORIES)
+
+
+def test_a_long_sentence_in_a_body_is_a_warning_not_a_refusal():
+    """Emre 2026-12-01: short sentences, one fact each, about 15 words or fewer."""
+    value = client(2)
+    value["items"][0]["body"] = (
+        "Microsoft split OneLake compute billing from capacities. F0 workloads run at 1x to 3x "
+        "pay-as-you-go rates. Our Fabric comparison and pricing pages now carry dated capacity "
+        "assumptions."
+    )
+    value["items"][1]["body"] = (
+        "Microsoft published new OneLake on-demand billing rules and F0 pricing that change how "
+        "buyers compare Fabric capacity costs with the warehouses they already run today."
+    )
+    kept, warnings = brief.validate(brief.CLIENT_SCHEMA, value, links=LINKS)
+    assert len(kept["items"]) == 2
+    assert [w for w in warnings if "words" in w] == [
+        "item 2 body has 1 sentence(s) over 20 words; split them so each sentence holds one "
+        "fact in about 15 words."
+    ]
 
 
 def test_every_problem_comes_back_in_one_refusal():
