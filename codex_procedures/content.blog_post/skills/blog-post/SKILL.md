@@ -108,8 +108,8 @@ background, wait until the page answers, and stop it when you have finished look
 
 ## Where to share
 
-Before you finish, find five places where the people this post is for would welcome it, and
-open each one in this run to check it is real, current and allows a link. Mix the kinds that
+Before you finish, find the three places where the people this post is for would most welcome
+it, and open each one in this run to check it is real, current and allows a link. Mix the kinds that
 fit this post; you need not use every kind:
 - a live thread from the last two weeks, on Reddit or another forum, asking about the post's
   subject, where a reply carrying the post answers the question;
@@ -137,9 +137,9 @@ Your final reply has four fields:
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
   files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
   subject over the day's other stories: Tin shows that paragraph to the client's team with
-  the title. Then a section headed `## Where to share` with exactly five bullet points, one
+  the title. Then a section headed `## Where to share` with exactly three bullet points, one
   per place: the place as a Markdown link (`[r/devops thread on X](https://...)`), then a
   colon and what to post there in a few words (a reply that answers the question, a quote
-  with the finding, a pitch to the editor). Tin shows these five lines to the team too. Then
+  with the finding, a pitch to the editor). Tin shows these three lines to the team too. Then
   what you found that the coverage got wrong or left out; your sources; anything you are
   unsure of; and which checks you ran and what they showed.

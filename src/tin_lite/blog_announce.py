@@ -128,7 +128,7 @@ def why(notes: Any) -> str:
     return ""
 
 
-SHARE_LIMIT = 5
+SHARE_LIMIT = 3
 SHARE_ITEM_LIMIT = 320
 _SHARE_HEADING = re.compile(
     r"^(?:#{1,6}\s*)?(?:\*\*|__)?where to share(?: it)?:?(?:\*\*|__)?:?\s*$", re.IGNORECASE
@@ -140,7 +140,7 @@ _BARE_URL = re.compile(r"https://[^\s)<>|\]]{1,500}")
 
 def share_places(notes: Any) -> list[str]:
     """Where the agent suggests posting the link: the list under the "Where to share" heading
-    of its notes, at most five, as Slack text. A place's first https link stays a link,
+    of its notes, at most three, as Slack text. A place's first https link stays a link,
     labelled with its own address so the agent's words can't disguise where it goes;
     everything else is shown as written."""
     if not isinstance(notes, str):

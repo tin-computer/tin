@@ -453,7 +453,7 @@ def test_the_note_says_why_the_agent_chose_the_subject() -> None:
     assert "<https://" not in section
 
 
-def test_the_note_lists_five_places_to_share_the_post() -> None:
+def test_the_note_lists_three_places_to_share_the_post() -> None:
     from tin_lite import blog_announce
 
     notes = (
@@ -472,7 +472,7 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
     # Slack labels carry zero-width spaces so Slack doesn't link them twice; read past them.
     places = [place.replace("\u200b", "") for place in blog_announce.share_places(notes)]
 
-    assert len(places) == 5
+    assert len(places) == 3
     # The agent names the place; the link is labelled with its real address.
     assert places[0].startswith(
         "r/sysadmin thread on Gmail agents (<https://www.reddit.com/r/sysadmin/comments/a1/x/|"
@@ -483,9 +483,16 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
         ">, titled with the deadline."
     )
     assert places[2].endswith("They take links by form.")
-    assert places[3].startswith("X: a post on Gmail and agents (<https://x.com/someone/status/1|")
-    assert "<" not in places[4]
-    assert not any("example.com" in place for place in places)
+    # Only the first three are shown.
+    assert not any("x.com" in place or "Discord" in place for place in places)
+    later = blog_announce.share_places(
+        "## Where to share\n"
+        "- **X:** [a post on Gmail and agents](https://x.com/someone/status/1): quote it.\n"
+        "- A Discord for email deliverability, which bans links: answer, no link.\n"
+    )
+    later = [place.replace("\u200b", "") for place in later]
+    assert later[0].startswith("X: a post on Gmail and agents (<https://x.com/someone/status/1|")
+    assert "<" not in later[1]
     assert blog_announce.share_places("Why: no list here.") == []
     assert blog_announce.share_places(None) == []
 
@@ -501,7 +508,7 @@ def test_the_note_lists_five_places_to_share_the_post() -> None:
     )
     section = body["blocks"][3]["text"]["text"]
     assert section.startswith("*Where to share it:*\n\u2022 r/sysadmin thread on Gmail agents (<")
-    assert section.count("\u2022") == 5
+    assert section.count("\u2022") == 3
 
 
 def test_only_an_https_link_in_a_place_to_share_becomes_a_link() -> None:

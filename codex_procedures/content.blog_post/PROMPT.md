@@ -99,13 +99,13 @@ after a check, run that check again.
 
 ## Finishing
 
-Then find five places to share the post: a live thread asking about its subject, a community
+Then find the three best places to share the post: a live thread asking about its subject, a community
 where posts like it are shared, Hacker News when technical readers would care, a newsletter
 that would include it, an X post to quote, a forum. Open each one and check it is current and
 allows a link. `$blog-post` says how.
 
 Finish with the pull request's title, a short summary of the post for its body, and your notes
-on the run: the subject and why you chose it over the day's other stories, the five places to
+on the run: the subject and why you chose it over the day's other stories, the three places to
 share it, what you found that
 the coverage got wrong or left out, your sources, anything you are unsure of, and which checks
 you ran and what they showed. Report only checks you ran. `$blog-post` says which field each
