@@ -113,9 +113,7 @@ async def test_a_scheduled_code_run_is_retried_after_a_transient_failure(billed,
     common._temporal.start_workflow = AsyncMock()
     message = "Code workflow failed during execution (ConnectError: connection refused)."
     await f.db.project_failure(run_id=failed, error_message=message)
-    retry_id = await common._auto_retry_after_transient_failure(
-        failed, message=message, restarted=False
-    )
+    retry_id = await common._auto_retry_after_failure(failed, message=message, restarted=False)
     assert retry_id is not None
     retry = await f.db.get_run(retry_id)
     assert retry.retry_of_run_id == failed and retry.trigger_source == "schedule"
@@ -134,13 +132,54 @@ async def test_a_paused_schedule_gets_no_automatic_retry(billed, monkeypatch):
     await f.db.pool.execute(
         "UPDATE project_workflows SET status='paused' WHERE id=$1", UUID(configured["id"])
     )
-    assert (
-        await common._auto_retry_after_transient_failure(failed, message=message, restarted=False)
-        is None
-    )
+    assert await common._auto_retry_after_failure(failed, message=message, restarted=False) is None
     assert not await f.db.pool.fetchval(
         "SELECT count(*) FROM workflow_runs WHERE retry_of_run_id=$1", failed
     )
+
+
+async def test_a_workflow_that_asks_is_retried_once_after_any_failure(billed, monkeypatch):
+    f = billed
+    _server, common, _code, configured, _handle = await prepared(f, monkeypatch)
+    dispatched = await common.dispatch_scheduled_workflow(occurrence(configured))
+    failed = UUID(dispatched["run_id"])
+    common._temporal.start_workflow = AsyncMock()
+    message = "The agent execution failed before a completed result was recovered."
+    await f.db.project_failure(run_id=failed, error_message=message)
+    # Not transient, and the workflow does not ask: no retry, as before.
+    assert await common._auto_retry_after_failure(failed, message=message, restarted=False) is None
+    monkeypatch.setattr("tin_lite.catalog.retries_failed_scheduled_runs", lambda _id: True)
+    delivered = {"value": True}
+
+    async def delivered_something(_run):
+        return delivered["value"]
+
+    monkeypatch.setattr(common, "_delivered_something", delivered_something)
+    # A run that may have opened its pull request is never attempted again.
+    assert await common._auto_retry_after_failure(failed, message=message, restarted=False) is None
+    delivered["value"] = False
+    retry_id = await common._auto_retry_after_failure(failed, message=message, restarted=False)
+    assert retry_id is not None
+    retry = await f.db.get_run(retry_id)
+    assert retry.retry_of_run_id == failed and retry.trigger_source == "schedule"
+    noted = await f.db.pool.fetchrow(
+        "SELECT summary, details FROM activity_events "
+        "WHERE run_id=$1 AND event_type='workflow_run_auto_retried'",
+        failed,
+    )
+    assert "tries again" in noted["summary"]
+    # Only once: the retry's own failure starts nothing.
+    await f.db.project_failure(run_id=retry_id, error_message=message)
+    assert (
+        await common._auto_retry_after_failure(retry_id, message=message, restarted=False) is None
+    )
+
+
+def test_the_daily_blog_post_retries_a_failed_scheduled_run():
+    from tin_lite.catalog import BLOG_POST_WORKFLOW_ID, retries_failed_scheduled_runs
+
+    assert retries_failed_scheduled_runs(BLOG_POST_WORKFLOW_ID)
+    assert not retries_failed_scheduled_runs(uuid4())
 
 
 async def test_a_late_memory_result_cannot_revive_a_finished_run(publication_db):

@@ -60,6 +60,12 @@ TRANSCRIPTS = Path("/home/user/.codex/sessions")
 # Runaway guards, not a pace: the sandbox timeout bounds the run; these stop a harness that
 # went silent or a loop of unfinished turns.
 IDLE_SECONDS = 20 * 60
+# A shell command the harness still waits on after this long is stopped (the helper's
+# stop-command), so its tool call returns and the agent carries on instead of the whole run
+# going idle. Installs and builds finish well inside it; a dev server started in the
+# foreground never does.
+COMMAND_SECONDS = 10 * 60
+POLL_SECONDS = 30
 MAX_FIX_TURNS = 3
 # Removes what the repository's own .gitignore ignores, and nothing else.
 CLEAN_IGNORED = "git clean -fdXq"
@@ -138,6 +144,10 @@ def brief(context: dict[str, Any], output_kind: str, output_path: object) -> str
         "- You have a shell, web search, URL reading and the public internet (through Tin's "
         "proxy), and you can hand parts of the work to subagents. Use whatever gets the best "
         "result.",
+        "- A shell command blocks you until it exits. Start anything that keeps running (a dev "
+        "server, a watcher) with run_command's IsDaemon or in the background, wait until it "
+        f"answers, and stop it when you have finished. Tin stops a command still running after "
+        f"{COMMAND_SECONDS // 60} minutes.",
     ]
     if os.environ.get("TIN_RUN_TOOLS_URL") and os.environ.get("TIN_RUN_TOOLS_GRANT"):
         tools.append(
@@ -339,6 +349,62 @@ def _send(proc: subprocess.Popen[str], text: str) -> None:
     proc.stdin.flush()
 
 
+class CommandWatch:
+    """The shell commands the harness is waiting on, per conversation and step, and the one
+    that has blocked it too long."""
+
+    def __init__(self, limit: float = COMMAND_SECONDS) -> None:
+        self.limit = limit
+        self.running: dict[tuple[str, int], tuple[float, float]] = {}
+        self.stopped: set[tuple[str, int]] = set()
+
+    def update(self, body: dict[str, Any], conversation: str | None) -> None:
+        if body.get("step_type") != "tool" or body.get("tool_name") != "run_command":
+            return
+        step = body.get("step_index")
+        if not isinstance(step, int):
+            return
+        key = (str(body.get("conversation_id") or conversation or ""), step)
+        if body.get("state") == "ACTIVE":
+            self.running.setdefault(key, (time.monotonic(), time.time()))
+        else:
+            self.running.pop(key, None)
+
+    def stalled(self) -> tuple[tuple[str, int], float] | None:
+        """The longest-running command past the limit that Tin has not stopped yet, with the
+        wall-clock time it started."""
+        now = time.monotonic()
+        for key, (started, wall) in sorted(self.running.items(), key=lambda item: item[1][0]):
+            if key not in self.stopped and now - started >= self.limit:
+                return key, wall
+        return None
+
+
+def _stop_stalled(proc: subprocess.Popen[str], watch: CommandWatch) -> None:
+    found = watch.stalled()
+    if found is None:
+        return
+    key, since = found
+    watch.stopped.add(key)
+    # The helper exec'd into the harness, so the harness has the helper's pid.
+    subprocess.run(  # noqa: S603 — fixed root helper; it stops only the worker's command
+        [
+            *ISOLATION_HELPER,
+            "stop-command",
+            str(proc.pid),
+            f"{since - 1:.3f}",
+            str(int(watch.limit // 60)),
+        ],
+        check=False,
+        timeout=30,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pas._progress(
+        f"Stopped a command that was still running after {int(watch.limit // 60)} minutes"
+    )
+
+
 def _reader(stream: Any, output: queue.Queue[str | None]) -> None:
     for line in stream:
         output.put(line)
@@ -383,13 +449,21 @@ def execute() -> int:
     final = None
     fixes = 0
     narrated = None
+    watch = CommandWatch()
+    last_event = time.monotonic()
     try:
         _send(proc, text)
         while True:
             try:
-                line = incoming.get(timeout=IDLE_SECONDS)
-            except queue.Empty as exc:
-                raise RuntimeError("The agent produced no event for 20 minutes") from exc
+                line = incoming.get(timeout=POLL_SECONDS)
+            except queue.Empty:
+                _stop_stalled(proc, watch)
+                if time.monotonic() - last_event >= IDLE_SECONDS:
+                    raise RuntimeError("The agent produced no event for 20 minutes") from None
+                continue
+            last_event = time.monotonic()
+            # Subagents may keep the stream busy while one command blocks the agent.
+            _stop_stalled(proc, watch)
             if line is None:
                 raise RuntimeError("The agent harness stopped before the procedure finished")
             try:
@@ -406,6 +480,7 @@ def execute() -> int:
             conversation = conversation or body.get("conversation_id")
             transcript.write(line, conversation)
             if event == "step_update":
+                watch.update(body, conversation)
                 step = plan_progress(body) if body.get("state") == "ACTIVE" else None
                 if step is not None and step != narrated:
                     narrated = step
