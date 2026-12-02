@@ -42,7 +42,18 @@ def flat(text: str) -> str:
 
 def test_the_analyst_is_on_its_current_version():
     definition, _files = client_judge_files()
-    assert definition["version"] == "1.2.0"
+    assert definition["version"] == "1.3.0"
+
+
+def test_the_brief_asks_for_short_sentences():
+    """Emre 2026-12-01: the Databasin brief read long. A body is two or three short sentences,
+    one fact each; the full report keeps its own rules."""
+    prompt, skill = flat(prompt_text()), flat(skill_text())
+    assert "a body of two or three short sentences" in prompt
+    assert "one or two sentences" not in prompt
+    assert "about 15 words or fewer" in prompt and "about 15 words or fewer" in skill
+    assert "300 visible characters" in prompt
+    assert "at most 450" not in skill
 
 
 def test_the_brief_carries_no_verify_notes():

@@ -6,9 +6,12 @@ links come from its story's items, and every link in the text was checked agains
 items before it got here. Text is escaped and nothing in it can turn into a link Slack makes by
 itself (intel_slack.plain). The brief's "worth doing" suggestions stay in the report: the
 Slack message and brief.md carry the developments only. Code spans are flattened, so a page
-reads as words, never as a path. The layout follows Tin's RB2B and People messages: a header,
-the day in bold, a context line of counts, one section per development with its outlets in
-small text below, a button to the full report, and a footer naming the client.
+reads as words, never as a path. The Slack message opens on the day's headline in bold, then
+one section per development: its lead in bold and a short body that links its sources inline.
+No header, no line of counts and no outlet line under an item whose body already links what it
+cites (Emre, 2026-12-01); an item that links nothing, as in Tin's fallback brief, keeps its
+outlets in small text below. A button leads to the full report and a footer names the client.
+brief.md keeps the title, the counts and each item's outlets.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from tin_lite.intel_slack import (
     cut,
     day_short,
     day_title,
-    header,
     link,
     mrkdwn,
     plain,
@@ -42,31 +44,13 @@ KIND_MARKERS = {
     "world": "🌍",
     "other": "📌",
 }
-VERIFY = "🔎 To verify"
 OUTLETS = 2
 WORLD_FEED = "Tin's world feed"
-SOURCE_KINDS = (
-    ("x", "X List"),
-    ("rss", "trade press"),
-    ("hn", "HN"),
-    ("reddit", "Reddit"),
-)
 
 
 def _flat(text: str) -> str:
     """No code spans or Slack emphasis markers from the model: words, not paths."""
     return re.sub(r"[`*_~]", "", text or "")
-
-
-def _join(words: list[str]) -> str:
-    if len(words) <= 1:
-        return "".join(words)
-    return ", ".join(words[:-1]) + " and " + words[-1]
-
-
-def source_kinds(counts: dict[str, int]) -> str:
-    """Which kinds of source carried items today, in words."""
-    return _join([label for kind, label in SOURCE_KINDS if counts.get(kind)])
 
 
 def outlets(story: dict | None, links: dict[str, str] | None = None) -> list[tuple[str, str]]:
@@ -105,39 +89,29 @@ def client_message(
     *,
     client_name: str,
     day: date,
-    items: int,
-    sources: int,
-    kinds: str,
     report_url: str | None,
     sources_url: str | None,
     links: dict[str, str] | None = None,
     extra_notes: list[str] | None = None,
 ) -> dict:
-    """The brief (intel-brief/1) as Block Kit."""
+    """The brief (intel-brief/1) as Block Kit. An item's outlets show only when its body links
+    nothing, as in Tin's fallback brief; the judge always sends verify false
+    (intel.client_judge PROMPT.md), so no verify line renders."""
     headline = brief.get("headline") or ""
-    developments = brief.get("items") or []
-    counts = f"{items:,} items from {sources:,} sources · {len(developments)} developments"
-    if kinds:
-        counts += f" · {kinds}"
     blocks: list[dict] = [
-        header(f"{client_name} · {day_title(day)}"),
         section(f"*{plain(_flat(headline))}*"),
-        context(plain(counts)),
         {"type": "divider"},
     ]
-    for entry in developments:
+    for entry in brief.get("items") or []:
         marker = KIND_MARKERS.get(entry.get("kind") or "other", KIND_MARKERS["other"])
         lead = plain(_flat(entry.get("lead") or ""))
         body = mrkdwn(_flat_links(entry.get("body") or ""), links)
         blocks.append(section(cut(f"{marker}  *{lead}*\n{body}", 2900)))
-        small = []
-        if entry.get("verify"):
-            note = plain(_flat(entry.get("verify_note") or "one secondary source"))
-            small.append(f"{VERIFY}: {note}")
-        story = stories.get(entry.get("story") or "")
-        small += [link(url, name) for name, url in outlets(story, links)]
-        if small:
-            blocks.append(context(" · ".join(small)))
+        if not LINK.search(entry.get("body") or ""):
+            story = stories.get(entry.get("story") or "")
+            found = [link(url, name) for name, url in outlets(story, links)]
+            if found:
+                blocks.append(context(" · ".join(found)))
     footer_notes = [plain(line) for line in extra_notes or []]
     if brief.get("note"):
         footer_notes.append(plain(_flat(brief["note"])))
