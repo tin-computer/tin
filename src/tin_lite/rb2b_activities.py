@@ -16,7 +16,15 @@ from uuid import UUID
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from tin_lite import lead_phones, people_icp, people_rating, rb2b, rb2b_slack, warm_paths
+from tin_lite import (
+    lead_phones,
+    people_icp,
+    people_rating,
+    rb2b,
+    rb2b_alerts,
+    rb2b_slack,
+    warm_paths,
+)
 from tin_lite import people_records as records
 from tin_lite.connection_collection import CollectionError
 from tin_lite.failures import failure_projection, split_failure_input
@@ -27,8 +35,6 @@ from tin_lite.integrations import (
 )
 from tin_lite.linkedin_engagers_activities import saved_session
 from tin_lite.organic_audit_publication import publish_artifacts
-from tin_lite.people_service import first_names
-from tin_lite.product_urls import dashboard_url
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +64,15 @@ class RB2BActivities:
         cloud=None,
         cipher=None,
         profiles=None,
+        temporal=None,
     ):
         self.db, self.storage, self.router = database, storage, router
         self.integrations, self.settings = integrations, settings
         # The LinkedIn search sandbox and session cipher for a warm path's second-degree read,
         # and Clerk for members' first names; each optional, and the step degrades without it.
         self.cloud, self.cipher, self.profiles = cloud, cipher, profiles
+        # Temporal, to start the alert sender's sending run; without it no request is queued.
+        self.temporal = temporal
 
     async def _active(self, run_id, *, conn=None):
         run = await self.db.get_run(UUID(str(run_id)), conn=conn)
@@ -433,28 +442,12 @@ class RB2BActivities:
             return row["member"], session, actor
         return None
 
-    async def _warm_line(self, run, company_fallback: str | None) -> str | None:
-        saved = await self.db.get_effect(f"{run.id}:rb2b:warm")
-        if not saved or saved.status != "completed":
-            return None
-        result = saved.result or {}
-        known, second = result.get("known") or {}, result.get("second")
-        members = set(known.get("connected") or [])
-        members |= {p["member"] for p in known.get("at_company") or []}
-        if second:
-            members.add(second["member"])
-        names = await first_names(self.profiles, members)
-        return warm_paths.line(
-            known=known,
-            second=second,
-            names=names,
-            company=result.get("company") or company_fallback,
-        )
-
     @activity.defn(name="rb2b_notify")
     async def notify(self, run_id: str) -> None:
-        """A good or strong fit's own message in the project's Slack channel; the rest wait
-        for the evening digest. Recorded before Slack is called, so a retry never posts twice."""
+        """A strong fit's own post in the project's Slack channel, and a good fit's when their
+        visit read a page that counts, with a connection request from the project's alert
+        sender (rb2b_alerts); the rest wait for the evening digest. Recorded before Slack is
+        called, so a retry never posts twice."""
 
         run = await self._active(run_id)
         record_id = await self._record_id(run)
@@ -474,27 +467,69 @@ class RB2BActivities:
             )
         if not found:
             return
-        project = await self.db.get_project(run.project_id)
-        base = dashboard_url(self.settings) if self.settings is not None else ""
-        body = rb2b_slack.visitor_message(
-            found[0],
-            json.loads(visit) if isinstance(visit, str) else visit,
-            people_url=f"{base}/people?project={run.project_id}&person={found[0]['id']}",
-            project_name=project.name,
-            warm=await self._warm_line(run, _text(found[0], "company")),
-        )
-        if body is None:
+        person = found[0]
+        fit = rb2b_slack._fit(person)
+        if fit not in rb2b_slack.POSTED:
             return
+        alerts = await rb2b_alerts.settings_of(self.db, run.project_id)
+        visit = (json.loads(visit) if isinstance(visit, str) else visit) or {}
+        payload = _payload(await self._visit(run))
+        pages = list(visit.get("pages") or [])
+        if not pages:
+            pages = [visit.get("stopped_at") or rb2b.page(rb2b.lead(payload))[1]]
+        if fit != rb2b_slack.STRONG and not rb2b_alerts.counts(pages, alerts.pages):
+            return
+        page = rb2b_alerts.shown_page(pages, alerts.pages)
+        words = rb2b_alerts.page_words(page, visit.get("titles"))
+        project = await self.db.get_project(run.project_id)
         await self._progress(run, "notify", 5, "Posting the visitor in Slack")
-        outcome = await rb2b_slack.send(
+        outcome = await rb2b_alerts.post(
             self.db,
             self.integrations.slack,
+            place=place,
             project_id=run.project_id,
             key=f"visitor:{run.id}",
-            place=place,
-            body=body,
+            alert={
+                "kind": "person",
+                "people": [rb2b_slack.alert_person(person)],
+                "did": f"Read {words}" if words else "",
+                "source": rb2b_alerts.source_words(visit.get("channel")),
+                "facts": rb2b_alerts.facts(payload),
+            },
+            settings=alerts,
+            ask=self._asker(run, alerts),
+            on=rb2b_alerts._day(getattr(project, "timezone", None)),
         )
         rb2b_slack.retry_refused(outcome)
+
+    def _asker(self, run, alerts):
+        """How an alert queues the sender's requests: through their own queue and sending run
+        (linkedin_requests_service), once per run whatever the retries."""
+
+        if not alerts.member or getattr(self, "temporal", None) is None:
+            return None
+        from types import SimpleNamespace
+        from uuid import NAMESPACE_URL, uuid5
+
+        from tin_lite.linkedin_requests_service import ConnectionRequests
+
+        runtime = SimpleNamespace(
+            database=self.db,
+            storage=self.storage,
+            integrations=self.integrations,
+            temporal=self.temporal,
+        )
+        service = ConnectionRequests(runtime, self.settings)
+
+        async def ask(people):
+            return await service.ask(
+                run.project_id,
+                alerts.member,
+                people,
+                request_id=uuid5(NAMESPACE_URL, f"tin:rb2b-alert:{run.id}"),
+            )
+
+        return ask
 
     @activity.defn(name="rb2b_publish")
     async def publish(self, control: dict) -> None:

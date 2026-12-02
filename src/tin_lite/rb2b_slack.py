@@ -1,8 +1,10 @@
-"""RB2B visitors in Slack: a message for each good or strong fit, and a digest of the rest.
+"""RB2B visitors in Slack: a post for each strong or good fit, and a digest of the rest.
 
-A visitor rated 4 (strong fit) or 3 (good fit) gets their own message as soon as their run has
-rated them (`rb2b_notify`). Everyone else of the day (weak fits, people who aren't a fit,
-people Tin couldn't rate) goes in one digest at 18:00 in the project's time zone, covering the
+A visitor rated 4 (strong fit) or 3 (good fit) gets a post of their own as soon as their run
+has rated them (`rb2b_notify`, through rb2b_alerts, which says when a good fit's visit counts
+and asks for a connection request). Everyone else of the day (good fits whose visit read no
+page that counts, weak fits, people who aren't a fit, people Tin couldn't rate, and company
+visits that got no post) goes in one digest at 18:00 in the project's time zone, covering the
 day since the previous digest. A day with nobody to list posts nothing.
 
 These posts are for Tin's managed clients. Where they go is one lookup (`destination`): the
@@ -25,10 +27,10 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from tin_lite import company_site
 from tin_lite import people_records as records
 from tin_lite.integrations import (
     IntegrationDeliveryUnknownError,
@@ -37,18 +39,21 @@ from tin_lite.integrations import (
 )
 
 logger = logging.getLogger(__name__)
-# A good or strong fit gets a message of their own; the rest wait for the digest.
-POSTED = {4: ("🟢", "Strong fit"), 3: ("🟡", "Good fit")}
-RATED = {**POSTED, 2: ("🟠", "Weak fit"), 1: ("⚪", "Not a fit")}
-RATED = {fit: f"{emoji} {label}" for fit, (emoji, label) in RATED.items()}
-INTENT = {"hot": "🔥 hot", "warm": "🌤 warm", "cold": "🧊 cold"}
+# A strong or good fit gets a post of their own (rb2b_alerts); the rest wait for the digest.
+STRONG, GOOD = 4, 3
+POSTED = {STRONG: "Strong fit", GOOD: "Good fit"}
 DIGEST_AT = time(18, 0)
 LOOP_SECONDS = 300
 TEXT = 2900
-UNMATCHED = re.compile(r"no matching visit in PostHog|none clearly theirs|PostHog didn't answer")
 # Links in a message are only ever these: a LinkedIn profile People rebuilt from the person's
-# identifiers, and a PostHog replay of People's own shape. Anything else gets no button.
+# identifiers, and LinkedIn's compose link to a profile ID Tin read. Anything else is left out.
 LINKEDIN = re.compile(r"https://www\.linkedin\.com/in/[A-Za-z0-9._~%-]{1,200}")
+MEMBER = re.compile(r"ACo[A-Za-z0-9_-]{20,80}")
+CHAT = re.compile(
+    r"https://www\.linkedin\.com/messaging/compose/\?profileUrn=urn%3Ali%3Afsd_profile%3A"
+    r"(ACo[A-Za-z0-9_-]{20,80})&recipient=\1"
+)
+SLACK_USER = re.compile(r"[UW][A-Z0-9]{1,31}")
 
 
 @dataclass(frozen=True)
@@ -100,262 +105,6 @@ def _profile(person: dict) -> str:
     return url if LINKEDIN.fullmatch(url) else ""
 
 
-def _replay(visit: dict | None) -> str:
-    url = (visit or {}).get("replay_url")
-    return url if isinstance(url, str) and records.REPLAY.fullmatch(url) else ""
-
-
-def _who(person: dict) -> str:
-    name = _escape(_field(person, "name") or "Someone")
-    link = _profile(person)
-    who = f"*<{link}|{name}>*" if link else f"*{name}*"
-    headline = _field(person, "headline")
-    return f"{who}  ·  {_escape(headline)}" if headline else who
-
-
-def _account(person: dict) -> str | None:
-    """The company as RB2B named it, its website and where the visit came from."""
-
-    company = _field(person, "company")
-    reason = _field(person, "company", "reason") or ""
-    website = re.search(r"website (\S+)", reason)
-    site = re.sub(r"^https?://(www\.)?", "", website[1]).rstrip("/") if website else ""
-    bits = [_escape(company) if company else "", _escape(site), _escape(_field(person, "location"))]
-    bits = [bit for bit in bits if bit]
-    return "🏢 " + "  ·  ".join(bits) if bits else None
-
-
-def _visit_line(visit: dict | None) -> str | None:
-    summary = (visit or {}).get("summary") or ""
-    summary = summary.removesuffix(" · identified by RB2B").strip()
-    return f"🧭 {_escape(summary)}" if summary else None
-
-
-def _verdict(fit: int, intent_key: str) -> str:
-    emoji, label = POSTED[fit]
-    intent = INTENT.get(intent_key)
-    verdict = f"{emoji} *{label}*" + (f"  ·  {intent}" if intent else "")
-    return verdict + f"   →   *{next_step(fit, intent_key)}*"
-
-
-def _message(
-    *,
-    text: str,
-    verdict: str,
-    who: str,
-    account: str | None,
-    reason: str | None,
-    warm: str | None,
-    small: list[str],
-    extra: list[dict],
-    buttons: list[dict],
-    project_name: str,
-) -> dict:
-    """The one layout of a person's or a company's message. The verdict, who, why and how to
-    reach them read at full size; the account, the visit and its caveats in Slack's smaller
-    context text; then any extra sections, the buttons and the footer."""
-
-    blocks: list[dict] = [_section(verdict), _section(who)]
-    if account:
-        blocks.append(_context(account))
-    if reason:
-        blocks.append(_section(f"💬  {_escape(reason)}"))
-    if warm:
-        # A warm path is the most useful line after the reason, so it reads at full size.
-        blocks.append(_section(_escape(warm)))
-    if small:
-        blocks.append(_context("\n".join(small)))
-    blocks += extra
-    blocks += [
-        {"type": "actions", "elements": buttons},
-        _context(f"{_escape(project_name)} · Tin"),
-    ]
-    return {"text": _cut(text, 300), "blocks": blocks}
-
-
-def visitor_message(
-    person: dict,
-    visit: dict | None,
-    *,
-    people_url: str,
-    project_name: str,
-    warm: str | None = None,
-) -> dict | None:
-    """The Block Kit message for one visitor, or None when they aren't a good or strong fit.
-    `warm` is an optional line on how the team can reach them."""
-
-    fit = _fit(person)
-    if fit not in POSTED:
-        return None
-    small = []
-    if visit_line := _visit_line(visit):
-        small.append(visit_line)
-    if UNMATCHED.search((visit or {}).get("summary") or ""):
-        small.append("⚠️ PostHog didn't confirm the visit, so who it was is unchecked")
-    buttons = []
-    if profile := _profile(person):
-        buttons.append(_button("LinkedIn", profile, "linkedin"))
-    if replay := _replay(visit):
-        buttons.append(_button("▶ Replay", replay, "replay"))
-    buttons.append({**_button("Open in Tin", people_url, "tin"), "style": "primary"})
-    name = _field(person, "name") or "A visitor"
-    return _message(
-        text=f"{POSTED[fit][1]}: {name}",
-        verdict=_verdict(fit, _field(person, "intent") or ""),
-        who=_who(person),
-        account=_account(person),
-        reason=_field(person, "icp_fit", "reason"),
-        warm=warm,
-        small=small,
-        extra=[],
-        buttons=buttons,
-        project_name=project_name,
-    )
-
-
-def company_message(
-    company: dict,
-    people: list[dict],
-    *,
-    people_url: str,
-    project_name: str,
-    warm: str | None = None,
-) -> dict | None:
-    """The Block Kit message for a visit RB2B matched only to a company, or None unless the
-    model judged it worth chasing and a good or strong fit. `people` are those Tin found there,
-    as People holds them, each in a section of their own, their name linked to their profile;
-    `warm` is an optional line on how the team can reach them."""
-
-    fit = company.get("fit")
-    if not company.get("worth") or fit not in POSTED or company.get("repeat_of"):
-        return None
-    name = company.get("name") or "A company"
-    size = company.get("employees")
-    site = company.get("site")
-    account = [
-        # Where the site lands now, or that it doesn't open: often a sign it was bought.
-        company_site.shown(company.get("site_check"), site) if site else None,
-        company.get("industry"),
-        f"{size} employees" if size else None,
-        company.get("location"),
-    ]
-    account = [_escape(bit) for bit in account if bit]
-    small = []
-    if page := company.get("page"):
-        came = f" · {company['came_from']}" if company.get("came_from") else ""
-        small.append(f"🧭 Visited {_escape(page)}{_escape(came)}")
-    small.append("⚠️ Matched to the company, not to a person: who visited is unknown")
-    extra = [] if people else [_section("Tin found nobody there to contact yet.")]
-    for person in people:
-        # Their name links to their checked LinkedIn profile, as in a person's message.
-        line = _who(person)
-        if (rated := _fit(person)) in RATED:
-            line += f"  ·  {RATED[rated]}"
-        extra.append(_section(line))
-    return _message(
-        text=f"{POSTED[fit][1]}: {name}",
-        verdict=_verdict(fit, company.get("intent") or ""),
-        who=f"🏢 *{_escape(name)}*",
-        account="  ·  ".join(account) if account else None,
-        reason=company.get("reason"),
-        warm=warm,
-        small=small,
-        extra=extra,
-        buttons=[{**_button("Open in Tin", people_url, "tin"), "style": "primary"}],
-        project_name=project_name,
-    )
-
-
-def next_step(fit: int, intent: str) -> str:
-    """What to do, from fit and intent: a strong fit showing interest now is today's."""
-
-    if fit == 4:
-        return {"hot": "reach out today", "warm": "reach out this week"}.get(
-            intent, "worth a message"
-        )
-    return "reach out this week" if intent == "hot" else "worth a message"
-
-
-def _section(text: str) -> dict:
-    return {"type": "section", "text": {"type": "mrkdwn", "text": _cut(text, TEXT)}}
-
-
-def _context(text: str) -> dict:
-    return {"type": "context", "elements": [{"type": "mrkdwn", "text": _cut(text, TEXT)}]}
-
-
-def _button(text: str, url: str, action: str) -> dict:
-    return {
-        "type": "button",
-        "text": {"type": "plain_text", "text": text},
-        "url": url,
-        "action_id": f"rb2b_{action}",
-    }
-
-
-def digest_message(
-    people: list[dict], *, people_url: str, project_name: str, companies: list[dict] = ()
-) -> dict | None:
-    """The day's other visitors in one Slack table: a row each, weak fits first, then people
-    who aren't a fit, people Tin couldn't rate, and last the companies a visit was matched to
-    that didn't get their own message. None for none.
-
-    The table stops at DIGEST_ROWS rows or TABLE_TEXT characters, whichever comes first, and
-    says how many more are in Tin. The message's `text`, which notifications and clients
-    without tables show, lists them as lines."""
-
-    if not people and not companies:
-        return None
-    order = {2: 0, 1: 1, None: 2}
-    people = sorted(people, key=lambda person: order.get(_fit(person), 2))
-    count = len(people) + len(companies)
-    said = f"{count} more visitor{'s' if count != 1 else ''} today"
-    rows = [_person_row(person) for person in people]
-    rows += [_company_row(company) for company in companies]
-    header = [_bold(label) for label in ("Name", "Title", "Company", "Fit")]
-    table, used = [header], sum(_cell_text(cell) for cell in header)
-    for row in rows[:DIGEST_ROWS]:
-        size = sum(_cell_text(cell) for cell in row)
-        if used + size > TABLE_TEXT:
-            break
-        table.append(row)
-        used += size
-    more = len(rows) - (len(table) - 1)
-    blocks = [
-        _section(f"🌙 *{said}*"),
-        _context(_counts(people, companies)),
-        {"type": "table", "column_settings": [{"is_wrapped": True}] * 4, "rows": table},
-    ]
-    if more > 0:
-        blocks.append(_context(f"And {more} more in Tin."))
-    blocks += [
-        {"type": "actions", "elements": [_button("See them in Tin", people_url, "people")]},
-        _context(f"{_escape(project_name)} · Tin"),
-    ]
-    lines = [_line(row) for row in rows]
-    return {"text": _cut("\n".join([said, *lines]), TEXT), "blocks": blocks}
-
-
-# The digest's rows: name, title, company and fit, as Slack table cells. Table cells are raw
-# text, not mrkdwn, so nothing in them is escaped.
-DIGEST_ROWS = 50
-TABLE_TEXT = 9000
-FIT_WORDS = {2: "Weak fit", 1: "Not a fit", None: "Not rated"}
-EMPTY = "—"
-
-
-def _counts(people: list[dict], companies: list[dict]) -> str:
-    """How the day split: '14 not a fit · 6 matched to a company only'."""
-
-    bits = []
-    for fit, words in ((2, "weak fit"), (1, "not a fit"), (None, "not rated")):
-        if n := sum(1 for person in people if _fit(person) == fit):
-            bits.append(f"{n} {words}")
-    if companies:
-        bits.append(f"{len(companies)} matched to a company only")
-    return " · ".join(bits)
-
-
 def _title(person: dict) -> str:
     """Their job title: RB2B's position, else the headline without its ' at Company' tail."""
 
@@ -368,90 +117,239 @@ def _title(person: dict) -> str:
     return headline
 
 
-def _person_row(person: dict) -> list[dict]:
-    name = _cut(_field(person, "name") or "Someone", 60)
-    return [
-        _link(name, link) if (link := _profile(person)) else _raw(name),
-        _raw(_cut(_title(person), 80)),
-        _raw(_cut(_field(person, "company") or "", 60)),
-        _raw(FIT_WORDS.get(_fit(person), "Not rated")),
-    ]
+def chat_link(person: dict) -> str:
+    """LinkedIn's compose link to this person, the one its own Message button opens, when Tin
+    holds their profile ID; else their profile; else nothing."""
+
+    member = (person.get("identifiers") or {}).get("linkedin_member") or ""
+    if MEMBER.fullmatch(member):
+        urn = quote(f"urn:li:fsd_profile:{member}", safe="")
+        return f"https://www.linkedin.com/messaging/compose/?profileUrn={urn}&recipient={member}"
+    return _profile(person)
 
 
-def _company_row(company: dict) -> list[dict]:
-    """A company-only visit: nobody named, the company, and what Tin made of it when that
-    isn't the usual (not worth chasing)."""
+def alert_person(person: dict) -> dict:
+    """What a visitor alert says about one person, as People holds them: kept with the post, so
+    the post can be drawn again and the later posts about them read the same."""
 
-    fit = company.get("fit")
-    if company.get("repeat_of"):
-        said = "Visited again"
-    elif fit is None and company.get("worth") is None:
-        said = "Not rated"
-    elif not company.get("worth"):
-        said = "Company only"
-    else:
-        said = RATED.get(fit, "Can't tell").split(" ", 1)[-1]
-    name = _cut(company.get("name") or "A company", 60)
-    return [_raw("Unknown visitor"), _raw(""), _raw(name), _raw(said)]
-
-
-def _raw(text: str) -> dict:
-    # Slack refuses an empty cell (invalid_blocks), so a missing value reads as a dash.
-    return {"type": "raw_text", "text": text or EMPTY}
-
-
-def _rich(element: dict) -> dict:
     return {
-        "type": "rich_text",
-        "elements": [{"type": "rich_text_section", "elements": [element]}],
+        "id": str(person["id"]),
+        "name": _cut(_field(person, "name") or "Someone", 100),
+        "url": _profile(person),
+        "chat": chat_link(person),
+        "title": _cut(_title(person), 120),
+        "company": _cut(_field(person, "company") or "", 100),
     }
 
 
-def _bold(text: str) -> dict:
-    return _rich({"type": "text", "text": text, "style": {"bold": True}})
+def _name(person: dict) -> str:
+    name = _escape(person.get("name") or "Someone")
+    url = person.get("url") or ""
+    return f"<{url}|{name}>" if LINKEDIN.fullmatch(url) else name
 
 
-def _link(text: str, url: str) -> dict:
-    return _rich({"type": "link", "text": text, "url": url})
+def _lowered(did: str) -> str:
+    """'Read the pricing page' as it reads mid-sentence: 'read the pricing page'."""
+
+    return did[:1].lower() + did[1:] if did[:2] != did[:2].upper() else did
 
 
-def _cell_text(cell: dict) -> int:
-    if cell["type"] == "raw_text":
-        return len(cell["text"])
-    element = cell["elements"][0]["elements"][0]
-    return len(element["text"]) + len(element.get("url", ""))
+def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) -> dict:
+    """The 👋 post: who, what they did and where they came from, the company's facts, and, for
+    the people in `sent` (their record IDs), that the sender's connection request went out.
+
+    `alert` holds `kind` (person: RB2B or LinkedIn named them; company: RB2B named only their
+    company), `people` (alert_person), `did` ("Read /pricing", "Viewed Jake's LinkedIn
+    profile"), `source` ("from Google", "direct" or None), `facts` (or None), `company` for a
+    company visit, and `sender` (the sender's first name, or None when nobody sends)."""
+
+    people, sender = alert["people"], alert.get("sender")
+    did, source, facts = alert.get("did") or "", alert.get("source"), alert.get("facts")
+    went = [person for person in people if sender and person["id"] in sent]
+    if alert["kind"] == "company":
+        company = _escape(alert.get("company") or "a company")
+        first = f"👋 Someone at {company} {_escape(_lowered(did))}".rstrip()
+        if source:
+            first += f", {_escape(source)}"
+        lines = [first]
+        if facts:
+            lines.append(_escape(facts))
+        listed = ", ".join(
+            _name(person) + (f" ({_escape(person['title'])})" if person.get("title") else "")
+            for person in went
+        )
+        if went:
+            many = "s" if len(went) != 1 else ""
+            lines.append(f"✅ Connection request{many} sent from {_escape(sender)}: {listed}")
+        rest = [person for person in people if person not in went]
+        if rest:
+            # Tin found them there and no request of the sender's has gone out to them yet.
+            lines.append(
+                "Contacts: "
+                + ", ".join(
+                    _name(person)
+                    + (f" ({_escape(person['title'])})" if person.get("title") else "")
+                    for person in rest
+                )
+            )
+        text = f"👋 Someone at {alert.get('company') or 'a company'} {_lowered(did)}"
+    else:
+        person = people[0]
+        who = [_name(person), _escape(person.get("title")), _escape(person.get("company"))]
+        lines = ["👋 " + " · ".join(bit for bit in who if bit)]
+        second = _escape(did)
+        if source:
+            second += f", {_escape(source)}" if second else _escape(source)
+        if facts:
+            second += f" · {_escape(facts)}" if second else _escape(facts)
+        if second:
+            lines.append(second)
+        if went:
+            lines.append(f"✅ Connection request sent from {_escape(sender)}")
+        plain = [person.get("name"), person.get("title"), person.get("company")]
+        text = "👋 " + " · ".join(bit for bit in plain if bit)
+    return {"text": _cut(_escape(text), 300), "blocks": [_section("\n".join(lines))]}
 
 
-def _cell_words(cell: dict) -> str:
-    if cell["type"] == "raw_text":
-        return cell["text"]
-    return cell["elements"][0]["elements"][0]["text"]
+def _shout(sender: str | None, slack_user: str | None) -> tuple[str, str]:
+    """Who the post is for: a mention of their Slack user, so their phone buzzes, else their
+    first name. Returns (mrkdwn, plain)."""
+
+    if slack_user and SLACK_USER.fullmatch(slack_user):
+        return f"<@{slack_user}>", f"<@{slack_user}>"
+    return (f"*{_escape(sender)}*", _escape(sender)) if sender else ("", "")
 
 
-def _line(row: list[dict]) -> str:
-    """A row as a line of the plain-text fallback: 'Jane Doe, CFO, Acme (Not a fit)'."""
+def follow_message(
+    person: dict, *, sender: str | None, slack_user: str | None, accepted: bool
+) -> dict:
+    """The 🟡 post: someone accepted the sender's request, or is already connected to the
+    sender, with what Tin knows of them and the one button, to open a chat with them.
 
-    name, title, company, fit = (_cell_words(cell) for cell in row)
-    # The message's text is mrkdwn, unlike the cells: escaped, so a name can't mention anyone.
-    who = ", ".join(_escape(bit) for bit in (name, title, company) if bit != EMPTY)
-    return f"{who} ({fit})"
+    `person` is what the alert kept (alert_person, with `did` and `on`, the day it happened)."""
+
+    shout, plain = _shout(sender, slack_user)
+    said = "accepted" if accepted else "is already connected"
+    first = f"🟡 {shout}  {_name(person)} {said}" if shout else f"🟡 {_name(person)} {said}"
+    did = " ".join(bit for bit in (_lowered(person.get("did") or ""), person.get("on")) if bit)
+    context = [person.get("title"), person.get("company"), did]
+    lines = [first]
+    if context := " · ".join(_escape(bit) for bit in context if bit):
+        lines.append(context)
+    blocks = [_section("\n".join(lines))]
+    link = person.get("chat") or person.get("url") or ""
+    if CHAT.fullmatch(link) or LINKEDIN.fullmatch(link):
+        blocks.append({"type": "actions", "elements": [_button("Open chat", link, "chat")]})
+    name = _escape(person.get("name") or "Someone")
+    text = f"🟡 {plain}  {name} {said}" if plain else f"🟡 {name} {said}"
+    return {"text": _cut(text, 300), "blocks": blocks}
+
+
+def _section(text: str) -> dict:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": _cut(text, TEXT)}}
+
+
+def _button(text: str, url: str, action: str) -> dict:
+    return {
+        "type": "button",
+        "text": {"type": "plain_text", "text": text},
+        "url": url,
+        "action_id": f"rb2b_{action}",
+    }
+
+
+# The evening digest: everyone else of the day, a line per group, each a list of names.
+DIGEST_GROUPS = (
+    (3, "Good fit, no key page"),
+    (2, "Weak fit"),
+    (1, "Not a fit"),
+    (None, "Not rated"),
+)
+
+
+def digest_message(
+    people: list[dict], *, people_url: str, project_name: str = "", companies: list[dict] = ()
+) -> dict | None:
+    """The day's other visitors in one message: a line per group that has anyone, in the order
+    of DIGEST_GROUPS, each a list of names linked to their LinkedIn profile, and last the
+    companies a visit was matched to that didn't get a post of their own. None for none.
+
+    A group too long for Slack ends with how many more are in Tin."""
+
+    if not people and not companies:
+        return None
+    count = len(people) + len(companies)
+    said = f"{count} more visitor{'s' if count != 1 else ''} today"
+    groups = []
+    for fit, label in DIGEST_GROUPS:
+        group = [
+            person
+            for person in people
+            if (_fit(person) if _fit(person) in (1, 2, 3) else None) == fit
+        ]
+        if group:
+            groups.append((label, [_digest_name(person) for person in group]))
+    names = list(dict.fromkeys(_cut(c.get("name") or "A company", 80) for c in companies))
+    if names:
+        groups.append(("Company only", [(_escape(name), name) for name in names]))
+    budget = (TEXT - len(said) - 20) // max(1, len(groups))
+    lines = [_group_line(label, names, budget) for label, names in groups]
+    plain = [f"{label}: " + ", ".join(name for _, name in names) for label, names in groups]
+    blocks = [
+        _section("\n".join([f"🌙 *{said}*", *(line for line in lines)])),
+        {"type": "actions", "elements": [_button("See them in Tin", people_url, "people")]},
+    ]
+    return {"text": _cut(_escape("\n".join([said, *plain])), TEXT), "blocks": blocks}
+
+
+def _digest_name(person: dict) -> tuple[str, str]:
+    """A person's name for the digest: (mrkdwn linked to their profile, plain)."""
+
+    name = _cut(_field(person, "name") or "Someone", 60)
+    link = _profile(person)
+    return (f"<{link}|{_escape(name)}>" if link else _escape(name)), name
+
+
+def _group_line(label: str, names: list[tuple[str, str]], budget: int) -> str:
+    line, shown = f"{label}: ", 0
+    for index, (text, _) in enumerate(names):
+        more = len(names) - index
+        piece = (", " if shown else "") + text
+        if shown and len(line) + len(piece) + len(f", and {more} more in Tin") > budget:
+            return line + f", and {more} more in Tin"
+        line += piece
+        shown += 1
+    return line
 
 
 # Sending, recorded before Slack is called.
 
 
-async def send(db, slack, *, project_id: UUID, key: str, place: Destination, body: dict) -> str:
+async def send(
+    db,
+    slack,
+    *,
+    project_id: UUID,
+    key: str,
+    place: Destination,
+    body: dict,
+    alert: dict | None = None,
+    shown: list[UUID] = (),
+) -> str:
     """Post one message once. Returns its outcome: sent, failed, unknown, or `already` when this
     key was recorded before. A post Slack definitely didn't take (`failed`: rate-limited,
-    refused) is tried again for RETRY_HOURS; one that may be in the channel never is."""
+    refused) is tried again for RETRY_HOURS; one that may be in the channel never is. A 👋
+    post keeps its parts (`alert`) and whom it already says a request went to (`shown`), so
+    rb2b_alerts can draw it again as more requests go out."""
 
     post_id = uuid4()
     recorded = await db.pool.fetchval(
-        """INSERT INTO rb2b_slack_posts (id, project_id, post_key, channel_id, status)
-           VALUES ($1, $2, $3, $4, 'sending')
+        """INSERT INTO rb2b_slack_posts (id, project_id, post_key, channel_id, status, alert,
+               alert_shown)
+           VALUES ($1, $2, $3, $4, 'sending', $6::jsonb, $7::uuid[])
            ON CONFLICT (project_id, post_key) DO UPDATE SET status = 'sending',
                channel_id = EXCLUDED.channel_id, error_code = NULL, error_message = NULL,
-               settled_at = NULL
+               settled_at = NULL, alert = EXCLUDED.alert, alert_shown = EXCLUDED.alert_shown
            WHERE rb2b_slack_posts.status = 'failed'
              AND rb2b_slack_posts.created_at > now() - make_interval(hours => $5)
            RETURNING id""",
@@ -460,6 +358,8 @@ async def send(db, slack, *, project_id: UUID, key: str, place: Destination, bod
         key,
         place.channel_id,
         RETRY_HOURS,
+        json.dumps(alert) if alert is not None else None,
+        list(shown),
     )
     if recorded is None:
         return "already"
@@ -541,9 +441,10 @@ def digest_window(now: datetime, zone: ZoneInfo) -> tuple[str, datetime, datetim
 
 
 async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) -> list[dict]:
-    """RB2B visitors Tin recorded in [start, end) whose current fit isn't good or strong. By
-    when Tin recorded the visit, not when it happened: a visit is read about ten minutes after
-    it, so one just before 18:00 lands in the next digest rather than none."""
+    """RB2B visitors Tin recorded in [start, end) whose current fit isn't good or strong, and
+    good fits Tin never posted (their visit read no page that counts). By when Tin recorded the
+    visit, not when it happened: a visit is read about ten minutes after it, so one just before
+    18:00 lands in the next digest rather than none."""
 
     rows = await conn.fetch(
         """SELECT COALESCE(r.merged_into, r.id) AS id,
@@ -559,18 +460,35 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
     people = []
     for row in rows:
         found = await records.people(conn, project_id, only=row["id"])
-        if found and _fit(found[0]) not in POSTED:
+        if not found:
+            continue
+        fit = _fit(found[0])
+        if fit not in POSTED or (fit == GOOD and not await _alerted(conn, project_id, row["id"])):
             people.append(found[0])
     return people
 
 
+async def _alerted(conn, project_id: UUID, person_id: UUID) -> bool:
+    return await conn.fetchval(
+        """SELECT EXISTS (SELECT 1 FROM rb2b_alerts a JOIN records m ON m.id = a.record_id
+                          WHERE a.project_id = $1 AND COALESCE(m.merged_into, m.id) = $2)""",
+        project_id,
+        person_id,
+    )
+
+
 async def digest_companies(conn, project_id: UUID, start: datetime, end: datetime) -> list[dict]:
-    """Company-only visits received in [start, end) that didn't get their own message."""
+    """Company-only visits received in [start, end) that didn't get a post of their own."""
 
     rows = await conn.fetch(
-        """SELECT company, payload FROM rb2b_visits
-           WHERE project_id = $1 AND kind = 'company' AND received_at >= $2 AND received_at < $3
-           ORDER BY received_at""",
+        """SELECT v.company, v.payload FROM rb2b_visits v
+           WHERE v.project_id = $1 AND v.kind = 'company' AND v.received_at >= $2
+             AND v.received_at < $3
+             AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts p
+                             WHERE p.project_id = v.project_id
+                               AND p.post_key = 'company:' || v.run_id::text
+                               AND p.status <> 'failed')
+           ORDER BY v.received_at""",
         project_id,
         start,
         end,
@@ -579,8 +497,6 @@ async def digest_companies(conn, project_id: UUID, start: datetime, end: datetim
     for row in rows:
         company = row["company"]
         company = json.loads(company) if isinstance(company, str) else dict(company or {})
-        if company.get("worth") and company.get("fit") in POSTED and not company.get("repeat_of"):
-            continue  # it had its own message
         if not company.get("name"):
             payload = row["payload"]
             payload = json.loads(payload) if isinstance(payload, str) else dict(payload or {})
@@ -630,7 +546,6 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
             people,
             companies=companies,
             people_url=f"{dashboard_url(settings)}/people?project={hook['project_id']}",
-            project_name=hook["name"],
         )
         if body is None or place is None:
             continue
@@ -650,6 +565,8 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
 
 
 async def digest_loop(runtime: Any, settings: Any) -> None:
+    from tin_lite import rb2b_alerts
+
     while True:
         try:
             await post_digests(runtime, settings)
@@ -657,4 +574,13 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
             raise
         except Exception:  # noqa: BLE001 - one bad pass never stops the next
             logger.exception("RB2B digests could not be posted this time.")
+        # The alerts' follow-ups (a request went out, someone accepted) and the quick reads of
+        # who accepted ride on the same pass.
+        try:
+            await rb2b_alerts.follow_up(runtime, settings)
+            await rb2b_alerts.read_recent(runtime, settings)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad pass never stops the next
+            logger.exception("RB2B alert follow-ups could not run this time.")
         await asyncio.sleep(LOOP_SECONDS)

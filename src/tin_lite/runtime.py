@@ -452,6 +452,8 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         cipher=integrations._cipher,
         profiles=_member_profiles(settings),
         delegate=Delegate(delegate_key) if delegate_key else None,
+        # An alert's connection requests start the sender's sending run (rb2b_alerts).
+        temporal=temporal,
     )
     intel_world_activities = IntelWorldActivities(
         database=database, storage=storage, settings=settings, integrations=integrations

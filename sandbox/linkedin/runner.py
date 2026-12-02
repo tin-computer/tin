@@ -37,7 +37,11 @@ SECONDS = {
 async def engagement(packet):
     import httpx
 
-    from tin_lite.linkedin_connections import read_connections, read_positions
+    from tin_lite.linkedin_connections import (
+        PAGES_PER_READ,
+        read_connections,
+        read_positions,
+    )
     from tin_lite.linkedin_engagement import read_posts, read_reactions
     from tin_lite.linkedin_feed import read_details, read_feed
     from tin_lite.linkedin_invitations import read_relationships, send_invitation
@@ -59,7 +63,12 @@ async def engagement(packet):
             )
         if packet["kind"] == "linkedin_connections":
             return await read_connections(
-                packet["session"], packet["actor"], client=client, start=packet["start"]
+                packet["session"],
+                packet["actor"],
+                client=client,
+                start=packet["start"],
+                # One page is the quick read of who accepted (rb2b_alerts); a run reads ten.
+                pages=packet.get("pages", PAGES_PER_READ),
             )
         if packet["kind"] == "linkedin_positions":
             return await read_positions(

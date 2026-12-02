@@ -225,6 +225,84 @@ async def _rb2b_channel(project_id: UUID, channel: str, name: str) -> None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _rb2b_alerts(
+    project_id: UUID,
+    *,
+    member: str | None,
+    name: str | None,
+    slack_user: str | None,
+    pages: str | None,
+) -> None:
+    """Operator-only: who sends a managed client's visitor alert requests (a project member's
+    Clerk user ID, or none), their first name and Slack user in Tin's workspace, and the path
+    prefixes that make a good fit's or a company's visit worth a post (comma-separated, or all).
+    An option left out keeps its value."""
+    import re
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        row = await database.pool.fetchrow(
+            "SELECT * FROM rb2b_hooks WHERE project_id = $1", project_id
+        )
+        if row is None:
+            raise SystemExit(f"project {project_id} has no RB2B address; set it up on Integrations")
+        values = {
+            "member": row["alert_member"],
+            "name": row["alert_member_name"],
+            "slack": row["alert_slack_user_id"],
+            "pages": row["alert_pages"],
+        }
+        if member is not None:
+            member = member.strip()
+            if member.lower() == "none":
+                values.update(member=None, name="", slack=None)
+            else:
+                if not await database.has_project_access(
+                    project_id=project_id, clerk_user_id=member
+                ):
+                    raise SystemExit(f"{member} is not a member of project {project_id}")
+                values["member"] = member
+        if name is not None:
+            values["name"] = name.strip()[:60]
+        if slack_user is not None:
+            slack_user = slack_user.strip()
+            if slack_user.lower() == "none":
+                slack_user = None
+            elif not re.fullmatch(r"[UW][A-Z0-9]{1,31}", slack_user):
+                raise SystemExit(f"{slack_user} is not a Slack user ID (like U0C9QKW28PP)")
+            values["slack"] = slack_user
+        if pages is not None:
+            if pages.strip().lower() == "all":
+                values["pages"] = None
+            else:
+                listed = [page.strip() for page in pages.split(",") if page.strip()]
+                if not listed or any(not page.startswith("/") for page in listed):
+                    raise SystemExit("give path prefixes that start with /, comma-separated")
+                values["pages"] = listed[:50]
+        if values["member"] and not values["name"]:
+            raise SystemExit("give the sender's first name with --name, as the posts say it")
+        await database.pool.execute(
+            """UPDATE rb2b_hooks SET alert_member = $2, alert_member_name = $3,
+                   alert_slack_user_id = $4, alert_pages = $5
+               WHERE project_id = $1""",
+            project_id,
+            values["member"],
+            values["name"] or "",
+            values["slack"],
+            values["pages"],
+        )
+    finally:
+        await database.close()
+    sender = values["name"] or "nobody"
+    print(f"Visitor alerts of project {project_id}: requests from {sender}")
+    if values["member"]:
+        print("Their LinkedIn sending must be on, with cloud reading, for requests to go out")
+    shown = ", ".join(values["pages"]) if values["pages"] is not None else "every page"
+    print(f"Pages that count for good fits and company visits: {shown}")
+
+
 async def _intel_world_enable(created_by: str, *, paused: bool) -> None:
     """Operator-only: the world feed as a saved workflow on the host project, scheduled daily
     at 06:00 UTC. Idempotent: an existing active or paused configuration is kept."""
@@ -558,6 +636,17 @@ def main() -> None:
     rb2b_channel.add_argument("project_id", type=UUID)
     rb2b_channel.add_argument("channel", help="the Slack channel ID, or none to stop posting")
     rb2b_channel.add_argument("--name", default="", help="the channel's name, for reading")
+    rb2b_alerts = commands.add_parser(
+        "rb2b-alerts",
+        help="who sends a managed client's visitor alert requests, and which pages count",
+    )
+    rb2b_alerts.add_argument("project_id", type=UUID)
+    rb2b_alerts.add_argument("--member", help="the sender's Clerk user ID, or none")
+    rb2b_alerts.add_argument("--name", help="the sender's first name, as the posts say it")
+    rb2b_alerts.add_argument("--slack-user", help="the sender's Slack user ID in Tin's workspace")
+    rb2b_alerts.add_argument(
+        "--pages", help="path prefixes that count, comma-separated (/pricing/,/learn/), or all"
+    )
     intel_world_cmd = commands.add_parser(
         "intel-world", help="daily intelligence's world feed on the host project"
     )
@@ -624,6 +713,16 @@ def main() -> None:
         asyncio.run(_import_ai_visibility(args.project_id, args.file))
     elif args.command == "rb2b-channel":
         asyncio.run(_rb2b_channel(args.project_id, args.channel, args.name))
+    elif args.command == "rb2b-alerts":
+        asyncio.run(
+            _rb2b_alerts(
+                args.project_id,
+                member=args.member,
+                name=args.name,
+                slack_user=args.slack_user,
+                pages=args.pages,
+            )
+        )
     elif args.command == "intel-world":
         asyncio.run(_intel_world_enable(args.created_by, paused=args.paused))
     elif args.command == "intel-channel":
