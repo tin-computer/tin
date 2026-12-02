@@ -820,6 +820,38 @@ def test_stopping_a_command_returns_the_call_with_tins_note(monkeypatch):
     assert agent.returncode == 0
 
 
+def test_the_note_never_goes_to_a_file_the_command_points_its_output_at(monkeypatch, tmp_path):
+    import getpass
+    import subprocess
+    import sys
+    import time
+
+    helper = load_sandbox_module("isolated_procedure")
+    target = tmp_path / "readonly.txt"
+    target.write_text("keep\n")
+    since = time.time() - 0.5
+    agent = subprocess.Popen(  # noqa: S603 — a fixed test script
+        [
+            sys.executable,
+            "-c",
+            "import subprocess, sys; "
+            f"p = subprocess.Popen(['sleep', '300'], stdout=open({str(target)!r})); "
+            "print('started', flush=True); p.wait()",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert agent.stdout.readline().strip() == "started"
+        monkeypatch.setattr(helper, "WORKER", getpass.getuser())
+        monkeypatch.setattr(helper, "AGENT_BINARY", Path(os.readlink(f"/proc/{agent.pid}/exe")))
+        assert helper.stop_command(agent.pid, since, 10) == 1
+        agent.communicate(timeout=10)
+    finally:
+        agent.kill()
+    assert target.read_text() == "keep\n"
+
+
 def test_stop_command_refuses_anything_but_the_harness(monkeypatch):
     import getpass
     import time

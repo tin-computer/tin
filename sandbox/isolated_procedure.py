@@ -391,6 +391,38 @@ def _subtree(processes: dict[int, tuple[int, int, int]], root: int) -> list[int]
     return tree
 
 
+def _write_note_as_worker(pid: int, note: bytes) -> None:
+    """Write `note` to the command's standard output as the worker, never as root.
+
+    The worker decides what its fd 1 is; reopening it through /proc as root could write to a
+    file the worker may only read. A child that has dropped to the worker opens it with the
+    worker's own rights, and writes only to the pipe, socket or terminal the harness reads."""
+    worker = pwd.getpwnam(WORKER)
+    child = os.fork()
+    if child == 0:
+        code = 1
+        try:
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setresgid(worker.pw_gid, worker.pw_gid, worker.pw_gid)
+                os.setresuid(worker.pw_uid, worker.pw_uid, worker.pw_uid)
+            if os.geteuid() == worker.pw_uid:
+                fd = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode):
+                    os.write(fd, note)
+                    code = 0
+                os.close(fd)
+        except OSError:
+            pass
+        finally:
+            os._exit(code)
+    try:
+        os.waitpid(child, 0)
+    except ChildProcessError:
+        pass
+
+
 def stop_command(agent: int, since: float, minutes: int) -> int:
     """Stop the command the harness has waited on since `since` (epoch seconds), so its tool
     call returns and the agent carries on. Writes a note to the command's own output first,
@@ -407,16 +439,7 @@ def stop_command(agent: int, since: float, minutes: int) -> int:
     roots = stalled_command_roots(processes, agent, since_ticks, worker_uid)
     note = STALLED_COMMAND_NOTE.format(minutes=minutes).encode()
     for root in roots:
-        try:
-            fd = os.open(f"/proc/{root}/fd/1", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
-        except OSError:
-            continue
-        try:
-            os.write(fd, note)
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
+        _write_note_as_worker(root, note)
     targets = [pid for root in roots for pid in _subtree(processes, root)]
     for sig in (signal.SIGTERM, signal.SIGKILL):
         current = processes if sig == signal.SIGTERM else _processes()
