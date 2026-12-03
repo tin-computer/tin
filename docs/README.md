@@ -90,6 +90,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   connections, their operations, projected records and offline test fakes.
 - [Run summaries and Slack](run-summaries.md): the short summary a supported workflow keeps on
   each run, and posting it to the Slack channels a saved workflow names.
+- [Request indexing](search-indexing.md): asking Google to index a project's pages through an
+  operator's Search Console worker, with Tin's queue and receipts.
 - [Analytics (Agent Traffic)](agent-traffic-connection.md): the pilot connection to Agent
   Traffic's edge service, its card, the Analytics page, durable removals, workflow reads and
   MCP's report.
