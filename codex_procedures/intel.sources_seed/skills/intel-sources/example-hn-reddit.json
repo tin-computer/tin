@@ -1,0 +1,201 @@
+{
+ "hn": {
+  "extra_params": {
+   "typoTolerance": "false",
+   "queryType": "prefixNone"
+  },
+  "quote_multiword": true,
+  "thread_comments": {
+   "max_comments": 8,
+   "max_chars_per_comment": 1200
+  },
+  "queries": [
+   {
+    "q": "AI-native",
+    "tags": [
+     "story",
+     "comment"
+    ],
+    "group": "AI-native services and agencies",
+    "why": "Builders on AI-native firms and orgs; where founders argue what 'AI-native' means in practice."
+   },
+   {
+    "q": "marketing agency",
+    "tags": [
+     "story",
+     "comment"
+    ],
+    "group": "AI-native services and agencies",
+    "why": "Agencies Tin competes with, from the builder side."
+   },
+   {
+    "q": "LinkedIn",
+    "tags": [
+     "story"
+    ],
+    "group": "Growth channels",
+    "why": "LinkedIn stories (scraping, data use, fake postings). Stories only: comments run 80 a week, mostly asides."
+   },
+   {
+    "q": "SEO",
+    "tags": [
+     "story"
+    ],
+    "group": "Growth channels",
+    "why": "SEO stories that reach HN (AI answers cutting traffic 40%)."
+   },
+   {
+    "q": "user agent",
+    "tags": [
+     "story",
+     "comment"
+    ],
+    "group": "Agent traffic and web security",
+    "why": "Threads where people paste user-agent strings from their logs: the seed of Tin's agent-traffic posts."
+   },
+   {
+    "q": "robots.txt",
+    "tags": [
+     "story",
+     "comment"
+    ],
+    "group": "Agent traffic and web security",
+    "why": "Robots.txt fights with AI crawlers."
+   },
+   {
+    "q": "llms.txt",
+    "tags": [
+     "story",
+     "comment"
+    ],
+    "group": "Agent traffic and web security",
+    "why": "llms.txt adoption and doubt ('llms.txt and MCP didn't move the needle')."
+   },
+   {
+    "q": "CVE",
+    "tags": [
+     "story"
+    ],
+    "group": "Agent traffic and web security",
+    "why": "CVE stories; front-page ones (nginx RCE, 1,521 points) are the nginx2root kind."
+   }
+  ]
+ },
+ "reddit": {
+  "thread_comments": {
+   "max_comments": 10,
+   "max_chars_per_comment": 1200
+  },
+  "subreddits": [
+   {
+    "name": "B2BMarketing",
+    "group": "Founder and B2B marketing practice",
+    "why": "B2B marketers and founders on leads, social for a one-person team, trade-show ads: the ICP's channel questions in their own words.",
+    "all_posts": true,
+    "comment_queries": []
+   },
+   {
+    "name": "marketingagency",
+    "group": "Agency and fractional market",
+    "why": "Agency owners on AI replacing agencies and clients moving work in-house: the market Tin competes in, from the inside.",
+    "all_posts": true,
+    "comment_queries": []
+   },
+   {
+    "name": "LinkedInTips",
+    "group": "Channel: LinkedIn",
+    "why": "LinkedIn practitioners: ghostwriting agencies, bans, reach; the founder-led LinkedIn channel.",
+    "all_posts": true,
+    "comment_queries": []
+   },
+   {
+    "name": "consulting",
+    "group": "AI-native services",
+    "why": "Consultants on AI changing firm economics: the AI-enabled services ICP's own industry.",
+    "post_queries": [
+     "AI",
+     "AI-native",
+     "agents",
+     "agentic",
+     "automation",
+     "pricing",
+     "boutique",
+     "business development",
+     "LinkedIn",
+     "marketing",
+     "clients"
+    ],
+    "comment_queries": []
+   },
+   {
+    "name": "AI_Agents",
+    "group": "AI-native services",
+    "why": "Builders selling agents as services ('most AI agents in production are cron jobs'); 918 a week, matched on selling and service terms.",
+    "post_queries": [
+     "AI agency",
+     "automation agency",
+     "my agency",
+     "retainer",
+     "service business",
+     "services business",
+     "selling agents",
+     "sell agents",
+     "marketing agency",
+     "outbound",
+     "LinkedIn",
+     "SEO",
+     "lead gen",
+     "outcome-based",
+     "pricing model"
+    ],
+    "comment_queries": []
+   },
+   {
+    "name": "linkedin",
+    "group": "Channel: LinkedIn",
+    "why": "LinkedIn users on reach, exports and features; matched on product terms (119 a week).",
+    "post_queries": [
+     "algorithm",
+     "reach",
+     "impressions",
+     "ads",
+     "Premium",
+     "export",
+     "company page",
+     "feature",
+     "Sales Navigator",
+     "InMail",
+     "connections",
+     "creator",
+     "newsletter",
+     "engagement",
+     "banned",
+     "restricted"
+    ],
+    "comment_queries": []
+   },
+   {
+    "name": "SEO",
+    "group": "Channel: SEO and AI search",
+    "why": "SEOs on AI citations and whether SEO is worth it with AI search (319 a week); matched on AI-search terms.",
+    "post_queries": [
+     "AI Overviews",
+     "AI Overview",
+     "AI Mode",
+     "ChatGPT",
+     "Perplexity",
+     "GEO",
+     "AEO",
+     "AI search",
+     "AI visibility",
+     "AI citations",
+     "core update",
+     "llms.txt",
+     "AI crawlers",
+     "GPTBot"
+    ],
+    "comment_queries": []
+   }
+  ]
+ }
+}

@@ -185,6 +185,7 @@ def test_concrete_procedure_packages_are_pinned_and_ui_renderable() -> None:
         "intel.world_judge",
         "intel.client_judge",
         "content.blog_post",
+        "intel.sources_seed",
         RESEARCH_DEEP_DIVE_WORKFLOW_NAME,
         SITE_HEALTH_WORKFLOW_NAME,
         EMAIL_SHORTLIST_WORKFLOW_NAME,

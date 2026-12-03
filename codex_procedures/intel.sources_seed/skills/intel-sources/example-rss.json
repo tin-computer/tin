@@ -1,0 +1,197 @@
+{
+ "exclude_outlets": [
+  "MarketBeat",
+  "Simply Wall St",
+  "Kalkine Media",
+  "kalkine.ca",
+  "TipRanks",
+  "marketscreener.com",
+  "Investing.com Canada",
+  "Securities.io",
+  "openPR.com",
+  "Blockchain News",
+  "yespress.io",
+  "MLQ.ai",
+  "Stock Titan",
+  "GuruFocus",
+  "TradingView",
+  "StreetInsider",
+  "StreetInsider.com",
+  "EIN Presswire",
+  "EIN News",
+  "Wisevoter",
+  "PRLog",
+  "PR Underground",
+  "Issuewire.com",
+  "explainx.ai",
+  "Fello AI"
+ ],
+ "exclude_domains": [
+  "marketbeat.com",
+  "simplywall.st",
+  "kalkine",
+  "tipranks.com",
+  "marketscreener.com",
+  "securities.io",
+  "openpr.com",
+  "gurufocus.com",
+  "tradingview.com",
+  "streetinsider.com",
+  "yespress.io",
+  "einpresswire.com",
+  "einnews.com",
+  "wisevoter.com",
+  "prlog.org"
+ ],
+ "sources": [
+  {
+   "id": "gn-ai-native-firms",
+   "name": "Google News: AI-native service firms",
+   "category": "ai-native-services",
+   "method": "google_news",
+   "why": "New AI-native law, accounting, consulting and agency firms launching or raising: Tin's ICP and the shape of its clients (software plus a team that delivers the result).",
+   "query": "\"AI-native\" (\"law firm\" OR \"accounting firm\" OR agency OR \"services firm\" OR consultancy OR \"managed service\" OR \"services company\")",
+   "enabled": true
+  },
+  {
+   "id": "gn-chatgpt-channel",
+   "name": "Google News: ChatGPT as a channel",
+   "category": "channel-seo-ai-search",
+   "method": "google_news",
+   "why": "ChatGPT turning into an acquisition channel (ads, apps, business hub).",
+   "query": "\"ChatGPT ads\" OR \"ads in ChatGPT\" OR \"ChatGPT shopping\" OR \"ChatGPT apps\" OR \"ChatGPT business\"",
+   "enabled": true
+  },
+  {
+   "id": "gn-named-rivals",
+   "name": "Google News: Named rivals",
+   "category": "competitors-and-agencies",
+   "method": "google_news",
+   "why": "Press on rivals from Tin's teardown. Rare; each hit matters. Growth Division, Demand Curve, Single Grain, Okara and Hey Digital are left out (collisions: a drug-company division, economics, whisky, a city).",
+   "query": "\"TripleDart\" OR \"Kalungi\" OR \"GrowthExpertz\" OR \"Rock The Rankings\" OR \"Eric Siu\" OR \"Coframe\" OR \"AirOps\"",
+   "enabled": true
+  },
+  {
+   "id": "crunchbase-news",
+   "name": "Crunchbase News",
+   "category": "ai-native-services",
+   "method": "rss",
+   "why": "Funding data and weekly biggest-rounds lists; the numbers behind 'AI services are getting funded' posts.",
+   "url": "https://news.crunchbase.com/feed/",
+   "enabled": true
+  },
+  {
+   "id": "seroundtable",
+   "name": "Search Engine Roundtable",
+   "category": "channel-seo-ai-search",
+   "method": "rss",
+   "why": "Daily log of Google Search and Ads changes, often first, with screenshots (AI Overviews link selection, ranking hub).",
+   "url": "https://www.seroundtable.com/index.rdf",
+   "enabled": true
+  },
+  {
+   "id": "gn-sel",
+   "name": "Google News: Search Engine Land",
+   "category": "channel-seo-ai-search",
+   "method": "google_news",
+   "why": "Search Engine Land 403s scripts, so headlines come through Google News: AI search studies, ads in AI Overviews, digital PR how-tos.",
+   "query": "site:searchengineland.com",
+   "enabled": true
+  },
+  {
+   "id": "google-search-central",
+   "name": "Google Search Central blog",
+   "category": "channel-seo-ai-search",
+   "method": "rss",
+   "why": "Google's own posts on crawling, ranking and AI features in Search: primary source for any SEO post.",
+   "url": "https://developers.google.com/search/blog/feed.xml",
+   "enabled": true
+  },
+  {
+   "id": "linkedin-marketing-blog",
+   "name": "LinkedIn Marketing Solutions blog",
+   "category": "channel-linkedin",
+   "method": "html_links",
+   "why": "LinkedIn's own B2B research (buyability, AI search visibility via brand advocates, attribution): primary numbers for LinkedIn posts.",
+   "url": "https://www.linkedin.com/business/marketing/blog",
+   "link_paths": [
+    "linkedin.com/business/marketing/blog/*/*"
+   ],
+   "max_links": 20,
+   "text_date_fallback": true,
+   "enabled": true
+  },
+  {
+   "id": "tripledart",
+   "name": "TripleDart blog",
+   "category": "competitors-and-agencies",
+   "method": "sitemap",
+   "why": "Closest hybrid rival (agency plus agent platform): new case studies and AI-channel posts.",
+   "url": "https://www.tripledart.com/sitemap.xml",
+   "url_paths": [
+    "tripledart.com/blog/*",
+    "tripledart.com/case-studies/*"
+   ],
+   "max_pages": 25,
+   "text_date_fallback": true,
+   "enabled": true
+  },
+  {
+   "id": "claude-code-releases",
+   "name": "Claude Code releases",
+   "category": "ai-platforms",
+   "method": "rss",
+   "why": "Claude Code versions: features that change how founders and Tin build with coding agents.",
+   "url": "https://github.com/anthropics/claude-code/releases.atom",
+   "enabled": true
+  },
+  {
+   "id": "cisa-alerts",
+   "name": "CISA alerts",
+   "category": "agent-traffic-and-security",
+   "method": "rss",
+   "why": "KEV additions: dated proof a web-stack bug is exploited.",
+   "url": "https://www.cisa.gov/cybersecurity-advisories/alerts.xml",
+   "enabled": true
+  },
+  {
+   "id": "profound-blog",
+   "name": "Profound blog",
+   "category": "competitors-and-agencies",
+   "method": "html_links",
+   "why": "AI-visibility vendor's citation research (YouTube most cited in AI Overviews; the B2B buyer journey with AI) and product moves; a rival for AI-search work and a source of numbers.",
+   "url": "https://www.tryprofound.com/blog",
+   "link_paths": [
+    "tryprofound.com/blog/*"
+   ],
+   "max_links": 20,
+   "text_date_fallback": true,
+   "enabled": true
+  },
+  {
+   "id": "techcrunch-startups",
+   "name": "TechCrunch Startups",
+   "category": "ai-native-services",
+   "method": "rss",
+   "why": "Startup rounds.",
+   "url": "https://techcrunch.com/category/startups/feed/",
+   "enabled": false,
+   "disabled_reason": "2026-11-25: a subset of the world feed's TechCrunch feed (same URLs); left to the world feed."
+  },
+  {
+   "id": "sequoia-articles",
+   "name": "Sequoia articles",
+   "category": "ai-native-services",
+   "method": "html_links",
+   "why": "Sequoia AI theses.",
+   "url": "https://sequoiacap.com/stories/",
+   "link_paths": [
+    "sequoiacap.com/article/*"
+   ],
+   "max_links": 20,
+   "text_date_fallback": true,
+   "enabled": false,
+   "disabled_reason": "2026-11-25: the page is a Framer app; no article links in the HTML. Covered only when Google News or HN picks a thesis up."
+  }
+ ]
+}

@@ -52,6 +52,8 @@ from tin_lite.domain import (
     WORKFLOW_NAME,
 )
 from tin_lite.failures import classify_workflow_cause, failure_payload
+from tin_lite.intel_x_seed_flow import WORKFLOW_NAME as INTEL_X_SEED_WORKFLOW_NAME
+from tin_lite.intel_x_seed_flow import run_seed as run_intel_x_seed
 
 FAILURE_REASON_LIMIT = 600
 PREREQUISITE_POLL_INTERVAL = timedelta(seconds=30)
@@ -2543,6 +2545,17 @@ class IntelDailyWorkflow:
             raise
 
 
+@workflow.defn(name=INTEL_X_SEED_WORKFLOW_NAME)
+class IntelXListSeedWorkflow:
+    """Seed one client's X List (intel_x_seed): create it, then add its accounts far apart.
+    Started by intel.sources_seed's seed_x_list tool, or an operator's continuation; history
+    holds the seeding's ID and each step's status."""
+
+    @workflow.run
+    async def run(self, seed_id: str) -> None:
+        await run_intel_x_seed(seed_id)
+
+
 def registered_workflows() -> list[type]:
     return [
         CodeWorkflow,
@@ -2565,6 +2578,7 @@ def registered_workflows() -> list[type]:
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
         IntelDailyWorkflow,
+        IntelXListSeedWorkflow,
         PeopleRateWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,

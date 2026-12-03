@@ -125,7 +125,8 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
     """One page of public posts from about the last seven days that match an X search query."""
     database = runtime.database
     grant = await database.authorize_run_tool_grant(token=token, capability=X_SEARCH_CAPABILITY)
-    if grant is None or grant.provider_key != X_SEARCH_PROVIDER:
+    # intel.sources_seed carries X search on its own grant (intel_sources_tools).
+    if grant is None or grant.provider_key not in {X_SEARCH_PROVIDER, "tin.intel_sources"}:
         raise Refused("this run has no X search; use the web instead")
     web = x_web.reader(settings)
     if web is None:

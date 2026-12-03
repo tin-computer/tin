@@ -479,6 +479,8 @@ class CodexProcedureSpec:
     intel_scope: str | None = None
     # Public X searches the run may make through Tin's own X connection (0: none).
     x_searches: int = 0
+    # Source checks on Tin's own servers for intel.sources_seed (intel_sources_tools; 0: none).
+    intel_probes: int = 0
 
     @property
     def repository_workspace(self) -> bool:
@@ -532,6 +534,8 @@ class PinnedCodexProcedure:
     intel_scope: str | None = None
     # Public X searches the run may make through Tin's own X connection (0: none).
     x_searches: int = 0
+    # Source checks on Tin's own servers for intel.sources_seed (intel_sources_tools; 0: none).
+    intel_probes: int = 0
 
     @property
     def repository_workspace(self) -> bool:
@@ -661,6 +665,8 @@ class PinnedCodexProcedure:
             context["intel"] = {"scope": self.intel_scope}
         if self.x_searches:
             context["x_search"] = {"max_searches": self.x_searches}
+        if self.intel_probes:
+            context["intel_sources"] = {"max_probes": self.intel_probes}
         if run_id is not None:
             # Code workflows read ctx["run_id"]; a procedure gets the same ID in its brief and,
             # through the sandbox, as TIN_RUN_ID for its commands.
@@ -776,6 +782,8 @@ class CodexProcedureSource:
     intel_scope: str | None = None
     # Public X searches the run may make through Tin's own X connection (0: none).
     x_searches: int = 0
+    # Source checks on Tin's own servers for intel.sources_seed (intel_sources_tools; 0: none).
+    intel_probes: int = 0
 
     @property
     def identity_policy(self) -> TestIdentityPolicy:
@@ -936,6 +944,8 @@ class CodexProcedureSource:
             procedure["intel"] = {"scope": self.intel_scope}
         if self.x_searches:
             procedure["x_search"] = {"max_searches": self.x_searches}
+        if self.intel_probes:
+            procedure["intel_sources"] = {"max_probes": self.intel_probes}
         validate_codex_procedure_definition(
             {"key": workflow_key, "executor": CODEX_PROCEDURE_EXECUTOR, "procedure": procedure}
         )
@@ -1479,6 +1489,14 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
         identity=identity,
     )
 
+    intel_probes = _intel_probes(
+        procedure.get("intel_sources"),
+        agent=agent,
+        services=services,
+        sandbox=sandbox,
+        identity=identity,
+        intel_scope=intel_scope,
+    )
     x_searches = _x_searches(
         procedure.get("x_search"),
         agent=agent,
@@ -1521,7 +1539,44 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
         agent=agent,
         intel_scope=intel_scope,
         x_searches=x_searches,
+        intel_probes=intel_probes,
     )
+
+
+MAX_INTEL_PROBES = 400
+
+
+def _intel_probes(
+    value: object,
+    *,
+    agent: AgentSelection | None,
+    services: tuple,
+    sandbox: SandboxProfile,
+    identity: TestIdentityPolicy,
+    intel_scope: str | None,
+) -> int:
+    """Source checks for intel.sources_seed: each runs Tin's own fetcher on the switchboard,
+    from the address daily intelligence reads from (intel_sources_tools). The count is a runaway
+    guard. They share the run's one grant with its X search and its Slack channel, so a
+    procedure with other run tools cannot declare them."""
+    if value is None:
+        return 0
+    limit = value.get("max_probes") if isinstance(value, dict) else None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"max_probes"}
+        or isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= MAX_INTEL_PROBES
+    ):
+        raise ValueError(
+            f'procedure intel_sources must be {{"max_probes": 1 to {MAX_INTEL_PROBES}}}'
+        )
+    if agent is None or agent.harness != "antigravity":
+        raise ValueError("intel source checks are for Antigravity procedures")
+    if services or sandbox.studio or identity.enabled or intel_scope is not None:
+        raise ValueError("a procedure with other run tools cannot also check intel sources")
+    return limit
 
 
 MAX_X_SEARCHES = 200
@@ -1772,6 +1827,7 @@ async def load_pinned_codex_procedure(
         agent=spec.agent,
         intel_scope=spec.intel_scope,
         x_searches=spec.x_searches,
+        intel_probes=spec.intel_probes,
     )
 
 

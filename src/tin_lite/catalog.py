@@ -19,6 +19,7 @@ from tin_lite import (
     growth_plan,
     intel_daily,
     intel_judge,
+    intel_sources_seed,
     intel_world,
     linkedin_connections_export,
     linkedin_engagers,
@@ -2039,6 +2040,46 @@ BUILTIN_WORKFLOWS = (
             sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
             agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
             intel_scope="client",
+        ),
+    ),
+    BuiltinWorkflow(
+        id=intel_sources_seed.WORKFLOW_ID,
+        key=intel_sources_seed.KEY,
+        title=intel_sources_seed.TITLE,
+        description=intel_sources_seed.DESCRIPTION,
+        executor=CODEX_PROCEDURE_EXECUTOR,
+        version_label=intel_sources_seed.VERSION_LABEL,
+        presentation=intel_sources_seed.PRESENTATION,
+        schedule_modes=("on_demand",),
+        agent_only=True,
+        input_schema=intel_sources_seed.INPUT_SCHEMA,
+        prerequisites=(
+            WorkflowPrerequisite(
+                kind="artifact",
+                level="required",
+                path="company.md",
+                reason="The sources are chosen for the client company.md describes; write it "
+                "at the root of the project files first.",
+            ),
+        ),
+        procedure=CodexProcedureSource(
+            root=Path(__file__).resolve().parents[2] / "codex_procedures" / intel_sources_seed.KEY,
+            entry_skill=intel_sources_seed.ENTRY_SKILL,
+            output_path_template=intel_sources_seed.OUTPUT_TEMPLATE,
+            output_max_bytes=intel_sources_seed.OUTPUT_MAX_BYTES,
+            # The two configs and the X accounts, beside the summary that links them.
+            output_assets=AssetPolicy(
+                max_files=len(intel_sources_seed.ASSET_FILES),
+                max_bytes=intel_sources_seed.ASSETS_MAX_BYTES,
+                kinds=("json",),
+            ),
+            # E2B refuses a sandbox over one hour.
+            sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
+            agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
+            # Live source checks from Tin's own servers, X search through Tin's X session and
+            # the client's Slack channel, on one grant (intel_sources_tools).
+            intel_probes=intel_sources_seed.MAX_PROBES,
+            x_searches=intel_sources_seed.MAX_X_SEARCHES,
         ),
     ),
     BuiltinWorkflow(
