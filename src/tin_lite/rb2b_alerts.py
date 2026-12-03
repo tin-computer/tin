@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -54,6 +55,12 @@ SIGNALS = ("viewed", "reacted", "commented")
 RECENT_FROM, RECENT_TO, RECENT_EVERY = 9, 17, 2
 # What sets a site's name off a page title: a bar, an en or em dash, or a hyphen.
 SITE_SUFFIX = (" | ", " \u2013 ", " \u2014 ", " - ")
+# A title is what the visitor's browser sent PostHog, so a visitor can write their own. One that
+# reads like a link or a domain (Slack links those even escaped) or carries mrkdwn or a mention
+# is never shown; the post names the page by its path instead.
+UNSAFE_TITLE = re.compile(
+    r"https?:|www\.|[A-Za-z0-9-]\.[A-Za-z]{2,}\b|[*_~`<>@]|&(?:lt|gt|amp);", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -133,7 +140,7 @@ def page_words(page: str | None, titles: dict[str, str] | None = None) -> str:
         if head:
             title = head
             break
-    if title.strip():
+    if title.strip() and not UNSAFE_TITLE.search(title):
         return title.strip()
     path = page.split("?", 1)[0].rstrip("/")
     return path or "the homepage"

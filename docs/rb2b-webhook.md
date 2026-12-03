@@ -72,7 +72,8 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    arrived (ad and keyword, search, AI assistant, social, referral, direct), other visits in
    90 days, how the person first arrived, and a replay link when there's a recording. It
    becomes a `visited` event (key `rb2b:<person>:<minute>`, the same the RB2B Slack reader
-   used) and the person's "On the site", summary and "Came from". Without PostHog, or when it
+   used), which keeps every page of the visit and its title for the post's page check, and the
+   person's "On the site", summary and "Came from". Without PostHog, or when it
    doesn't answer, the event says so; the visit is kept either way.
 4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 1 to 4, intent hot,
    warm or cold), with web search. Skipped without an ICP file or `GEMINI_API_KEY`.

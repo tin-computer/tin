@@ -201,6 +201,10 @@ class RB2BActivities:
                         ),
                         "source": rb2b.SOURCE,
                         "page": (found["url"] or "")[:500],
+                        # Every page of the visit and their titles: notify's page-that-counts
+                        # check and the alert's words read them, not only the last page.
+                        "pages": the_visit.get("pages") or [],
+                        "titles": the_visit.get("titles") or {},
                         "channel": the_visit["channel"],
                         **(
                             {"first_touch": the_visit["first_touch"]}
