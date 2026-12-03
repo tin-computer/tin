@@ -2065,9 +2065,21 @@ def splice_memory_section(content: bytes, *, section: OutputSection, base: bytes
 
 
 def settle_procedure_artifact(content: bytes, *, spec, base: bytes | None) -> bytes:
-    """The output Tin keeps: a section-owning procedure contributes only its own section."""
+    """The output Tin keeps: a section-owning procedure contributes only its own section, and
+    an intel judge's Markdown loses anything shaped like a credential instead of the whole
+    report (prod 2026-12-03: a cited news link's JWT-shaped view_token failed an hour-long
+    paid judge run)."""
     if spec.output_validator == MEMORY_SECTION_VALIDATOR and spec.output_section is not None:
         return splice_memory_section(content, section=spec.output_section, base=base)
+    if spec.output_validator in INTEL_MAX_BYTES:
+        from tin_lite.redaction import redact_token_shapes
+
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            return content
+        redacted, count = redact_token_shapes(text)
+        return redacted.encode("utf-8") if count else content
     return content
 
 
