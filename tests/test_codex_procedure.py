@@ -27,7 +27,7 @@ from tin_lite.domain import (
     EffectReceipt,
     RunStatus,
 )
-from tin_lite.e2b_runtime import E2BRuntime, SandboxProcedureInput
+from tin_lite.e2b_runtime import PROCEDURE_COMMAND, E2BRuntime, SandboxProcedureInput
 from tin_lite.failures import TRANSIENT_MESSAGE
 from tin_lite.integrations import GitHubOpenPullRequestEvidence, GitHubRepositoryBundle
 from tin_lite.procedures import (
@@ -780,7 +780,7 @@ async def test_procedure_runtime_returns_bounded_result_without_provider_keys(
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if args[0].endswith("codex_api_config.py --check"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")
-            assert args == ("/opt/tin-lite/run-procedure",)
+            assert args == (PROCEDURE_COMMAND,)
             assert kwargs["background"] is True
             assert callable(kwargs["on_stdout"])
             assert kwargs["envs"]["TIN_PROCEDURE_OUTPUT_PATH"] == "reports/RESEARCH.md"

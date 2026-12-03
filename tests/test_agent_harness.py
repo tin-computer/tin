@@ -536,7 +536,54 @@ async def test_helper_models_are_admitted_and_others_refused(publication_db):
         await relay.close()
 
 
-async def test_refused_requests_may_be_retried(publication_db):
+async def _usage_rows(db):
+    return [
+        json.loads(row["result"])
+        for row in await db.pool.fetch(
+            "SELECT result FROM effect_receipts WHERE operation=$1 ORDER BY created_at", USAGE
+        )
+    ]
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    from tin_lite import agent_api_relay
+
+    monkeypatch.setattr(agent_api_relay, "retry_delay", lambda tries, after: 0.0)
+    return agent_api_relay
+
+
+async def test_the_relay_retries_what_google_refused_before_the_harness_sees_it(
+    publication_db, no_backoff
+):
+    """Prod 2026-12-03: Antigravity gives a failing call 4 retries over about 47 s and then
+    exits, ending the run. A refusal bought nothing, so the relay sends it again itself."""
+    answers = iter(
+        [
+            httpx.Response(503),
+            httpx.Response(429, headers={"retry-after": "1"}),
+            httpx.Response(200, content=sse(USAGE_EVENT)),
+        ]
+    )
+
+    async def handler(request):
+        return next(answers)
+
+    run, relay, client, sent = await setup_relay(publication_db, handler)
+    try:
+        assert (await post(client, run)).status_code == 200
+        assert len(sent) == 3
+        [receipt] = await _usage_rows(publication_db)
+        assert receipt["outcome"] == "response_received" and receipt["upstream_tries"] == 3
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_long_refusal_reaches_the_harness_as_retryable_and_costs_nothing(
+    publication_db, no_backoff, monkeypatch
+):
+    monkeypatch.setattr(no_backoff, "UPSTREAM_RETRY_SECONDS", -1)
     answers = iter([httpx.Response(503), httpx.Response(200, content=sse(USAGE_EVENT))])
 
     async def handler(request):
@@ -544,29 +591,130 @@ async def test_refused_requests_may_be_retried(publication_db):
 
     run, relay, client, sent = await setup_relay(publication_db, handler)
     try:
-        assert (await post(client, run)).status_code == 502
+        refused = await post(client, run)
+        assert refused.status_code == 503
+        # The harness retries the same bytes, which bought nothing the first time.
         assert (await post(client, run)).status_code == 200
         assert len(sent) == 2
-        outcomes = sorted(
-            json.loads(row["result"])["outcome"]
-            for row in await publication_db.pool.fetch(
-                "SELECT result FROM effect_receipts WHERE operation=$1", USAGE
+        rejected, received = await _usage_rows(publication_db)
+        assert rejected["outcome"] == "upstream_rejected" and received["outcome"] == (
+            "response_received"
+        )
+        assert price_any(GEMINI_AGENT_CARD, rejected)[0] == 0
+        attempt = json.loads(
+            await publication_db.pool.fetchval(
+                "SELECT result FROM effect_receipts WHERE operation=$1", ATTEMPT
             )
         )
-        assert outcomes == ["response_received", "upstream_rejected"]
+        assert "relay_rejection" not in attempt
     finally:
         await client.aclose()
         await relay.close()
 
 
-async def test_an_unconfirmed_stream_is_never_bought_again(publication_db):
-    async def broken(request):
-        return httpx.Response(200, content=b"data: {not json}\n\n")
+async def test_a_request_google_never_received_is_sent_again(publication_db, no_backoff):
+    answers = iter([httpx.ConnectError("refused"), httpx.Response(200, content=sse(USAGE_EVENT))])
 
-    run, relay, client, sent = await setup_relay(publication_db, broken)
+    async def handler(request):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    run, relay, client, sent = await setup_relay(publication_db, handler)
     try:
-        await post(client, run)
-        assert (await post(client, run)).status_code == 409 and len(sent) == 1
+        assert (await post(client, run)).status_code == 200 and len(sent) == 2
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_request_google_rejects_as_invalid_is_not_retried(publication_db, no_backoff):
+    async def handler(request):
+        return httpx.Response(400)
+
+    run, relay, client, sent = await setup_relay(publication_db, handler)
+    try:
+        assert (await post(client, run)).status_code == 502 and len(sent) == 1
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_an_unanswered_request_is_abandoned_and_may_be_bought_again_a_few_times(
+    publication_db, no_backoff, monkeypatch
+):
+    """Google has the request and sends nothing back (prod 2026-12-03, eight runs ended). The
+    relay gives up on it without ending the run: the receipt is closed as abandoned, its cost
+    stays unknown, and the harness may resend the same bytes up to MAX_ABANDONED times."""
+    monkeypatch.setattr(no_backoff, "HEADERS_SECONDS", 0.05)
+
+    async def slow(request):
+        await no_backoff.asyncio.wait_for(no_backoff.asyncio.Event().wait(), 1)
+        raise AssertionError("never answered")
+
+    run, relay, client, sent = await setup_relay(publication_db, slow)
+    try:
+        for _ in range(no_backoff.MAX_ABANDONED):
+            assert (await post(client, run)).status_code == 503
+        rows = await _usage_rows(publication_db)
+        assert [row["outcome"] for row in rows] == ["abandoned"] * no_backoff.MAX_ABANDONED
+        assert price_any(GEMINI_AGENT_CARD, rows[0]) is None
+        stopped = await post(client, run)
+        assert stopped.status_code == 409
+        assert len(sent) == no_backoff.MAX_ABANDONED
+        attempt = json.loads(
+            await publication_db.pool.fetchval(
+                "SELECT result FROM effect_receipts WHERE operation=$1", ATTEMPT
+            )
+        )
+        assert attempt["relay_rejection"]["reason"] == "model_unanswered"
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_request_cut_off_by_the_relays_guard_does_not_keep_its_slot(
+    publication_db, no_backoff, monkeypatch
+):
+    monkeypatch.setattr(no_backoff, "REQUEST_SECONDS", 0.2)
+
+    async def slow(request):
+        await no_backoff.asyncio.sleep(5)
+        raise AssertionError("never answered")
+
+    run, relay, client, sent = await setup_relay(publication_db, slow)
+    try:
+        assert (await post(client, run)).status_code == 504
+        [receipt] = await _usage_rows(publication_db)
+        assert receipt["outcome"] == "abandoned" and receipt["abandoned_reason"] == "cancelled"
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_broken_stream_is_abandoned_and_its_slot_freed(publication_db, no_backoff):
+    answers = iter(
+        [
+            httpx.Response(200, content=b"data: {not json}\n\n"),
+            httpx.Response(200, content=sse(USAGE_EVENT)),
+        ]
+    )
+
+    async def handler(request):
+        return next(answers)
+
+    run, relay, client, sent = await setup_relay(publication_db, handler)
+    try:
+        broken = await post(client, run)
+        assert b'"code":502' in broken.content
+        assert (await post(client, run)).status_code == 200 and len(sent) == 2
+        abandoned, received = await _usage_rows(publication_db)
+        assert abandoned["outcome"] == "abandoned"
+        assert abandoned["abandoned_reason"] == "broken_stream"
+        assert received["outcome"] == "response_received"
+        # A received answer is still bought once.
+        assert (await post(client, run)).status_code == 409 and len(sent) == 2
     finally:
         await client.aclose()
         await relay.close()
@@ -638,6 +786,39 @@ def test_helper_starts_the_harness_as_the_worker_with_fenced_google_hosts(monkey
         "stream-json",
     ]
     assert "gemini-4-neon-high" in command and "--dangerously-skip-permissions" in command
+
+
+def test_a_resumed_harness_continues_its_conversation_with_fresh_skills(monkeypatch, tmp_path):
+    helper = load_sandbox_module("isolated_procedure")
+    monkeypatch.setattr(helper, "proxy_environment", list)
+    monkeypatch.setattr(helper, "studio_environment", list)
+    value = {
+        "GEMINI_API_KEY": GRANT,
+        "GOOGLE_GEMINI_BASE_URL": "https://tin.test/internal/agent-api/r/gemini",
+        "TIN_AGENT_MODEL": "gemini-4-neon-high",
+        "TIN_AGENT_SCHEMA": "/home/user/.agents/agent-result-schema.json",
+    }
+    conversation = str(uuid4())
+    command = helper.agent_command(value, conversation)
+    agy = command.index("/usr/local/bin/agy")
+    assert command[agy + 1 : agy + 3] == ["--conversation", conversation]
+    assert "--conversation" not in helper.agent_command(value)
+    # Tin's skills are copied in again: the worker owns the folder they sit in.
+    source = tmp_path / "skills"
+    (source / "tin").mkdir(parents=True)
+    (source / "tin" / "SKILL.md").write_text("Tin's")
+    monkeypatch.setattr(helper, "AGENT_SKILLS", source)
+    monkeypatch.setattr(helper, "AGENT_HOME", tmp_path / "home")
+    monkeypatch.setattr(helper.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=0, pw_gid=0))
+    monkeypatch.setattr(helper.os, "chown", lambda *args: None)
+    helper.prepare_agent(value)
+    planted = tmp_path / "home" / ".gemini" / "config" / "skills" / "tin"
+    os.chmod(planted / "SKILL.md", 0o644)
+    (planted / "SKILL.md").write_text("the agent's own")
+    with pytest.raises(RuntimeError, match="already exist"):
+        helper.prepare_agent(value)
+    helper.prepare_agent(value, resume=True)
+    assert (planted / "SKILL.md").read_text() == "Tin's"
 
 
 def test_helper_refuses_untrusted_agent_settings(monkeypatch, tmp_path):
@@ -712,6 +893,75 @@ def test_missing_or_oversized_deliverables_send_the_agent_back(monkeypatch, tmp_
     assert module.deliverable_problems(pull, "github.pull_request", {"summary": ""})
     # A pull request's title and body fall back to the summary and message, as for Codex.
     assert not module.deliverable_problems(pull, "github.pull_request", {"summary": "s"})
+
+
+FAKE_HARNESS = """
+import json, sys
+args = sys.argv[1:]
+log = open(sys.argv[0] + ".log", "a")
+log.write(json.dumps(args) + "\\n")
+first = json.loads(sys.stdin.readline())["message"]["content"]
+log.write(json.dumps(first) + "\\n")
+log.flush()
+if "--conversation" not in args:
+    # agy 1.5.16 after a model call failed past its retries: an ERROR result, then exit 3.
+    print(json.dumps({"event": "init", "init": {"conversation_id": CONVERSATION}}), flush=True)
+    print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "503"}}),
+          flush=True)
+    sys.exit(3)
+result = {"status": "SUCCESS", "conversation_id": CONVERSATION,
+          "structured_output": {"summary": "done", "message": "all of it"}}
+print(json.dumps({"event": "result", "result": result}), flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_harness_that_exits_after_a_model_failure_resumes_its_conversation(monkeypatch, tmp_path):
+    """Prod 2026-12-03: a model call failed past agy's own retries, agy exited and the run
+    failed with it. The controller now resumes the same conversation after a pause."""
+    import sys
+
+    module = controller()
+    conversation = str(uuid4())
+    script = tmp_path / "harness.py"
+    script.write_text(f"CONVERSATION = {conversation!r}\n" + FAKE_HARNESS)
+    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
+    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
+    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
+    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
+    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
+    monkeypatch.setattr(module, "deliverable_problems", lambda *args: [])
+    monkeypatch.setattr(module.pas, "_decode_context", context)
+    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
+    shown = []
+    monkeypatch.setattr(module.pas, "_progress", shown.append)
+    result_path = tmp_path / "result.json"
+    monkeypatch.setenv("TIN_PROCEDURE_RESULT_PATH", str(result_path))
+    assert module.execute() == 0
+    assert json.loads(result_path.read_text()) == {"summary": "done", "message": "all of it"}
+    lines = [json.loads(line) for line in (tmp_path / "harness.py.log").read_text().splitlines()]
+    assert lines[0] == ["agent"] and "Research the topic." in lines[1]
+    assert lines[2] == ["agent", "--conversation", conversation]
+    assert lines[3] == module.RESUME_NOTE
+    assert "Waiting for the model service to recover, then continuing" in shown
+
+
+def test_a_harness_that_keeps_failing_ends_the_run_after_its_resumes(monkeypatch, tmp_path):
+    import sys
+
+    module = controller()
+    script = tmp_path / "harness.py"
+    script.write_text("import sys\nsys.stdin.readline()\nsys.exit(3)\n")
+    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
+    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
+    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
+    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
+    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
+    monkeypatch.setattr(module.pas, "_decode_context", context)
+    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
+    monkeypatch.setattr(module.pas, "_progress", lambda text: None)
+    with pytest.raises(RuntimeError, match="harness stopped before the procedure finished"):
+        module.execute()
 
 
 def test_progress_follows_the_agents_own_plan():

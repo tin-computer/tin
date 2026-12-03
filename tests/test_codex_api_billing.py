@@ -263,6 +263,58 @@ async def test_unknown_response_blocks_new_purchase_and_is_absorbed_after_deadli
         await relay.close()
 
 
+async def test_an_abandoned_request_frees_its_slot_and_is_absorbed_not_charged(billed):
+    """agent_api_relay.abandon closes a receipt whose cost is unknown: the run may buy its next
+    request, the abandoned one keeps its reservation and is absorbed at settlement."""
+    f = billed
+    run, relay, client, sent = await paid_relay(f, missing_usage=True)
+    try:
+        assert (await post(client, run)).status_code == 200
+        # As agent_api_relay.abandon leaves it: closed, with no usage and no price.
+        await f.db.pool.execute(
+            """UPDATE effect_receipts SET status='completed', result=result
+               || '{"outcome": "abandoned", "abandoned_reason": "no_answer", "usage": null}'
+               WHERE operation=$1""",
+            USAGE,
+        )
+        relay.client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    content=result_event(
+                        status="completed",
+                        usage={
+                            "input_tokens": 200_000,
+                            "output_tokens": 1000,
+                            "total_tokens": 201_000,
+                            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                        },
+                    ),
+                )
+            )
+        )
+        assert (await post(client, run, {**BODY, "input": "next"})).status_code == 200
+        await finish(f, run)
+        assert await f.billing.settle(run.id) is None
+        await f.db.pool.execute(
+            "UPDATE billing_run_budgets SET reconcile_by=now()-interval '1 second' WHERE run_id=$1",
+            run.id,
+        )
+        charged = await f.billing.settle(run.id)
+        statuses = sorted(
+            row["status"] for row in await f.db.pool.fetch("SELECT status FROM billing_operations")
+        )
+        assert statuses == ["absorbed", "observed"]
+        observed = await f.db.pool.fetchval(
+            "SELECT observed_nanos FROM billing_operations WHERE status='observed'"
+        )
+        # Only the answered request is charged; the abandoned one adds nothing.
+        assert charged == final_charge(observed, 10**12) > 0
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
 async def test_reconciliation_repairs_projection_gap_without_repurchase(billed):
     f = billed
     run, relay, client, sent = await paid_relay(f)

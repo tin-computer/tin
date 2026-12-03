@@ -129,6 +129,10 @@ outside marketing, or were written without ever being run. Full rules:
   active sandbox lease, generation and fencing token before accepting results.
 - Receipt external effects before dispatch. Reuse completed effects on retries;
   uncertain paid/provider attempts are not silently purchased again or counted as zero.
+  The one exception: a Gemini request the agent relay abandoned (no answer in time, or a
+  broken stream) may be bought again, up to `MAX_ABANDONED` times a run. It is recorded on its
+  receipt, and Tin absorbs its unknown cost, never the founder
+  ([agent harnesses](docs/agent-harnesses.md#when-a-provider-fails)).
 - Preserve retained output and later edits on publication conflicts. Applying a saved
   version requires the existing authenticated exact-change/revision contract.
 - Schedules use Temporal's existing dispatcher, skip overlap, and bounded catch-up.

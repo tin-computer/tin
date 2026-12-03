@@ -47,7 +47,13 @@ RETRY_NOTE = "The analyst's first attempt failed on a temporary provider error; 
 # run's request (codex_api.record_relay_rejection). Budget, limit, bound and contract codes
 # are never here: another child would be refused the same way, or should not be bought.
 TRANSIENT_RELAY_REASONS = frozenset(
-    {"stream_unconfirmed", "upstream_unreachable", "upstream_failed", "relay_timeout"}
+    {
+        "stream_unconfirmed",
+        "upstream_unreachable",
+        "upstream_failed",
+        "relay_timeout",
+        "model_unanswered",
+    }
 )
 # Retryable only for these upstream answers: rate limited or a server error.
 UPSTREAM_REASONS = frozenset({"upstream_rejected", "rate_limited"})

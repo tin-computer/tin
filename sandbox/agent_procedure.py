@@ -58,8 +58,9 @@ SCHEMA_PATH = Path("/home/user/.agents/agent-result-schema.json")
 SCRATCH = Path("/home/tin-work/scratch")
 TRANSCRIPTS = Path("/home/user/.codex/sessions")
 # Runaway guards, not a pace: the sandbox timeout bounds the run; these stop a harness that
-# went silent or a loop of unfinished turns.
-IDLE_SECONDS = 20 * 60
+# went silent or a loop of unfinished turns. The idle stop sits above the longest a model call
+# can wait at Tin's relay (its retries, then a first answer abandoned up to three times).
+IDLE_SECONDS = 30 * 60
 # A shell command the harness still waits on after this long is stopped (the helper's
 # stop-command), so its tool call returns and the agent carries on instead of the whole run
 # going idle. Installs and builds finish well inside it; a dev server started in the
@@ -70,6 +71,15 @@ MAX_FIX_TURNS = 3
 # Removes what the repository's own .gitignore ignores, and nothing else.
 CLEAN_IGNORED = "git clean -fdXq"
 EXIT_SECONDS = 30
+# agy 1.5.16 exits after a turn whose model call failed past its own retries (4, over about
+# 47 s), even with its input open. The controller then resumes the same conversation after a
+# pause, so a provider outage of several minutes costs the run time, not its work.
+RESUME_DELAYS = (30, 60, 120, 240, 300)
+RESUME_NOTE = (
+    "Your session stopped because Tin's model connection failed for a while, and has been "
+    "restarted. Continue the job from where you are and finish with the deliverable and your "
+    "summary and message."
+)
 
 
 def _now() -> datetime:
@@ -411,6 +421,50 @@ def _reader(stream: Any, output: queue.Queue[str | None]) -> None:
     output.put(None)
 
 
+class Harness:
+    """One harness process and its event stream; a resumed one continues a conversation."""
+
+    def __init__(self, conversation: str | None = None) -> None:
+        command = [*ISOLATION_HELPER, "agent"]
+        if conversation:
+            command += ["--conversation", str(uuid.UUID(conversation))]
+        self.proc = subprocess.Popen(  # noqa: S603 — fixed root helper drops to the worker
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        assert self.proc.stdout is not None
+        self.incoming: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(
+            target=_reader, args=(self.proc.stdout, self.incoming), daemon=True
+        ).start()
+
+    def exited(self, seconds: float) -> bool:
+        try:
+            self.proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+    def close(self) -> None:
+        if self.proc.stdin is not None:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.proc.wait(timeout=EXIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
 def execute() -> int:
     context = pas._decode_context()
     contract = _contract()
@@ -431,41 +485,49 @@ def execute() -> int:
     _prepare_intel(context)
     text = brief(context, output_kind, output_path)
     _write_agent_config(_schema(context, output_kind), f"{contract['model']}-{contract['effort']}")
-    proc = subprocess.Popen(  # noqa: S603 — fixed root helper drops to the worker
-        [*ISOLATION_HELPER, "agent"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        bufsize=1,
-    )
-    assert proc.stdout is not None
-    incoming: queue.Queue[str | None] = queue.Queue()
-    threading.Thread(target=_reader, args=(proc.stdout, incoming), daemon=True).start()
+    harness = Harness()
     stop = threading.Event()
     threading.Thread(target=pas._heartbeat, args=(stop,), daemon=True).start()
     transcript = Transcript()
     conversation = None
     final = None
     fixes = 0
+    resumes = 0
     narrated = None
     watch = CommandWatch()
     last_event = time.monotonic()
+
+    def resume() -> None:
+        """Start the harness again in the conversation it left, after a pause."""
+        nonlocal harness, resumes, watch, last_event
+        if resumes >= len(RESUME_DELAYS):
+            raise RuntimeError("The agent harness stopped before the procedure finished")
+        harness.close()
+        pas._progress("Waiting for the model service to recover, then continuing")
+        time.sleep(RESUME_DELAYS[resumes])
+        resumes += 1
+        harness = Harness(conversation)
+        # Without a conversation nothing was kept: the agent starts over from the brief.
+        _send(harness.proc, RESUME_NOTE if conversation else text)
+        watch = CommandWatch()
+        last_event = time.monotonic()
+
     try:
-        _send(proc, text)
+        _send(harness.proc, text)
         while True:
             try:
-                line = incoming.get(timeout=POLL_SECONDS)
+                line = harness.incoming.get(timeout=POLL_SECONDS)
             except queue.Empty:
-                _stop_stalled(proc, watch)
+                _stop_stalled(harness.proc, watch)
                 if time.monotonic() - last_event >= IDLE_SECONDS:
-                    raise RuntimeError("The agent produced no event for 20 minutes") from None
+                    raise RuntimeError("The agent produced no event for 30 minutes") from None
                 continue
             last_event = time.monotonic()
             # Subagents may keep the stream busy while one command blocks the agent.
-            _stop_stalled(proc, watch)
+            _stop_stalled(harness.proc, watch)
             if line is None:
-                raise RuntimeError("The agent harness stopped before the procedure finished")
+                resume()
+                continue
             try:
                 message = json.loads(line)
             except json.JSONDecodeError:
@@ -496,14 +558,20 @@ def execute() -> int:
                 continue
             status = body.get("status")
             if status != "SUCCESS":
+                if harness.exited(EXIT_SECONDS):
+                    resume()
+                    continue
                 if fixes >= MAX_FIX_TURNS:
                     raise RuntimeError("The agent's turn did not finish")
                 fixes += 1
-                _send(
-                    proc,
-                    "Your last turn ended before it finished. Continue the job from where "
-                    "you are and finish with the deliverable and your summary and message.",
-                )
+                try:
+                    _send(
+                        harness.proc,
+                        "Your last turn ended before it finished. Continue the job from where "
+                        "you are and finish with the deliverable and your summary and message.",
+                    )
+                except OSError:
+                    resume()
                 continue
             result = body.get("structured_output")
             problems = deliverable_problems(context, output_kind, result)
@@ -514,7 +582,7 @@ def execute() -> int:
                 raise RuntimeError("The agent's result is incomplete: " + problems[0][:200])
             fixes += 1
             _send(
-                proc,
+                harness.proc,
                 "Before Tin can deliver this, fix the following, then finish again. Your "
                 "summary and message describe the whole deliverable, not only this fix.\n- "
                 + "\n- ".join(problems),
@@ -522,19 +590,7 @@ def execute() -> int:
     finally:
         stop.set()
         transcript.close()
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=EXIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        harness.close()
 
     summary, message, title, body = pas._result_text(final, output)
     stored = {"summary": summary.strip()[:1000], "message": message.strip()[:32000]}
