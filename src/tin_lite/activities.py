@@ -161,6 +161,7 @@ from tin_lite.workflow_prerequisites import (
     prerequisite_wait_run_ids,
     waited_evidence,
 )
+from tin_lite.x_web import configured as x_web_configured
 
 SANDBOX_HEARTBEAT_SECONDS = 5
 T = TypeVar("T")
@@ -3545,10 +3546,10 @@ class TinActivities:
                 if (
                     procedure.x_searches
                     and run_tools_grant is None
-                    and getattr(self._settings, "intel_host_project_id", None) is not None
+                    and x_web_configured(self._settings)
                 ):
-                    # Public X search through Tin's own X connection (x_search_tools). Without
-                    # a host project the run simply has no X search and uses the web.
+                    # Public X search through Tin's own X account's session (x_search_tools).
+                    # Without one the run simply has no X search and uses the web.
                     from tin_lite.x_search_tools import X_SEARCH_PROVIDER
                     from tin_lite.x_search_tools import capabilities as x_capabilities
 

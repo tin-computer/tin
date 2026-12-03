@@ -118,10 +118,10 @@ PARENT_EXECUTORS = {
 # the child's actual usage is charged once. Observed judge runs cost $2.00 to $2.30; the
 # ceiling is a runaway guard, not an estimate.
 INTEL_PARENT_USD = 15
-# X's pay-per-use price for one post returned by a read, on Tin's X app (2026-11-25). An
-# intel.daily run pins it: the client's List is read through Tin's own X connection, and the
-# client pays for each page at this price per post X returned (protected posts it counted
-# included). A price change is a new id; earlier runs keep theirs.
+# X's pay-per-use price for one post returned by a read, on Tin's X app (2026-11-25). intel.daily
+# runs from 2026-11-25 to 2026-12 pinned it and paid for each List page at this price per post
+# X returned. Lists are now read through Tin's X web session for nothing and new runs pin no
+# price; this stays so the runs that did keep their charges.
 X_READ_PRICING = {
     "id": "x-pay-per-use-reads-2026-11-25-v1",
     "provider": "x",
@@ -313,12 +313,7 @@ def service_terms(definition, *, inputs=None):
         maximum, kinds = 2 * NANOS_PER_DOLLAR, ["native_model", "tool"]
     if type(maximum) is not int or maximum <= 0:
         raise BillingError("invalid_budget", "The workflow spending maximum is invalid.")
-    extra = {}
-    if executor == "intel.daily":
-        # The client's X List pages are billed to its run at X's per-post price.
-        extra["x_read_pricing"] = deepcopy(X_READ_PRICING)
     return {
-        **extra,
         "rate_card": CARD["id"],
         "service_pricing": deepcopy(CARD),
         "currency": "USD",

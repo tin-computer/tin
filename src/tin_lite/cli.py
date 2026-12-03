@@ -9,6 +9,7 @@ from uuid import UUID
 import uvicorn
 from temporalio.client import Client
 
+from tin_lite import x_web
 from tin_lite.catalog import sync_builtin_workflows
 from tin_lite.code_storage import CodeStorage
 from tin_lite.community import PrivateCopyError, private_key, validate_all
@@ -437,8 +438,8 @@ async def _intel_channel(
 
 
 async def _intel_x_list(project_id: UUID, list_id: str) -> None:
-    """Operator-only: the one X List, on Tin's own X account, a managed client's daily brief
-    reads through the intel host project's X connection, or `none` to stop reading X."""
+    """Operator-only: the one X List, owned by Tin's own X account, a managed client's daily
+    brief reads through that account's web session (x_web.py), or `none` to stop reading X."""
     from tin_lite import intel_store
 
     list_id = list_id.strip()
@@ -460,9 +461,58 @@ async def _intel_x_list(project_id: UUID, list_id: str) -> None:
     if clear:
         print(f"the daily brief of project {project_id} no longer reads an X List")
         return
-    print(f"the daily brief of project {project_id} reads X List {list_id} through the host")
-    if settings.intel_host_project_id is None:
-        print("TIN_LITE_INTEL_HOST_PROJECT_ID is unset here, so X isn't read until it is set")
+    print(f"the daily brief of project {project_id} reads X List {list_id}")
+    if not x_web.configured(settings):
+        print("TIN_LITE_X_WEB_AUTH_TOKEN/CT0 are unset here, so X isn't read until they are set")
+        return
+    for line in await _x_web_list_lines(x_web.reader(settings), [(project_id, list_id)]):
+        print(line)
+
+
+async def _x_web_list_lines(web, lists) -> list[str]:
+    """One line per (project, List): whether the reader account owns it and can read it."""
+    account = await web.account()
+    lines = []
+    for project_id, list_id in lists:
+        info = await web.list_info(list_id)
+        if info is None:
+            lines.append(f"{project_id} List {list_id}: X won't show it to @{account['username']}")
+        elif info["owner_id"] != account["id"]:
+            lines.append(f"{project_id} List {list_id}: not owned by @{account['username']}")
+        else:
+            page = await web.list_page(list_id)
+            newest = page["posts"][0]["created_at"] if page["posts"] else "-"
+            lines.append(
+                f"{project_id} List {list_id}: owned, {info['member_count']} members, "
+                f"{len(page['posts'])} posts on its first page, newest {newest}"
+            )
+    return lines
+
+
+async def _x_web_check() -> None:
+    """Operator-only: the X reader session, every managed client's List, and one search."""
+    settings = get_settings()
+    web = x_web.reader(settings)
+    if web is None:
+        raise SystemExit("TIN_LITE_X_WEB_AUTH_TOKEN/CT0 are unset here")
+    try:
+        account = await web.account()
+        print(f"reader session: @{account['username']} ({account['id']})")
+        database = Database(settings.runtime_dsn)
+        await database.connect()
+        try:
+            rows = await database.pool.fetch(
+                "SELECT project_id, x_list_id FROM intel_projects WHERE x_list_id IS NOT NULL "
+                "ORDER BY project_id"
+            )
+        finally:
+            await database.close()
+        for line in await _x_web_list_lines(web, [(r["project_id"], r["x_list_id"]) for r in rows]):
+            print(line)
+        found = await web.search("data engineering lang:en", 10)
+        print(f"search: {len(found['posts'])} posts")
+    except x_web.XWebError as exc:
+        raise SystemExit(f"X reader {exc.kind}: {exc}") from None
 
 
 async def _rollouts(run_id: UUID, *, out: Path | None, trace: bool, max_output_chars: int) -> None:
@@ -675,6 +725,10 @@ def main() -> None:
     )
     intel_x_list.add_argument("project_id", type=UUID)
     intel_x_list.add_argument("list_id", help="the X List ID, or none to stop reading X")
+    commands.add_parser(
+        "x-web-check",
+        help="check the X reader session, every managed client's X List, and one X search",
+    )
     rollouts = commands.add_parser(
         "rollouts", help="list, export, or print the Codex rollouts captured for a run"
     )
@@ -731,6 +785,8 @@ def main() -> None:
         )
     elif args.command == "intel-x-list":
         asyncio.run(_intel_x_list(args.project_id, args.list_id))
+    elif args.command == "x-web-check":
+        asyncio.run(_x_web_check())
     elif args.command == "rollouts":
         asyncio.run(
             _rollouts(

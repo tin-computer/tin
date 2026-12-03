@@ -53,6 +53,7 @@ async def setup(
     inputs=None,
     channel="C0TESTCHAN",
     with_host=True,
+    with_reader=True,
     x_list=None,
     via_client=False,
 ):
@@ -91,6 +92,9 @@ async def setup(
             app_url="https://app.example",
             switchboard_public_url="https://app.example",
             intel_host_project_id=host if with_host else None,
+            # The X reader's session cookies (x_web.py); the reader itself is the `web` fixture.
+            x_web_auth_token="token" if with_reader else None,
+            x_web_ct0="ct0" if with_reader else None,
         ),
         integrations=SimpleNamespace(slack=slack, x=None),
         reader_factory=lambda agent: rss_reader(),
@@ -268,93 +272,109 @@ async def test_google_news_items_carry_the_publishers_text_after_the_fetch(db):
     assert again["sources"] == 0 and again["with_text"] == 0
 
 
-class HostX:
-    """X with one connection, Tin's own on the host project. A client project's connection
-    must never be asked for: X keeps only the newest of one account's connections."""
+class WebX:
+    """Tin's own X account's web session (x_web.XWeb): it owns the client Lists."""
 
-    def __init__(self, host, *, connected=True, owned=True):
-        self.host = host
-        self.connected = connected
+    ACCOUNT = {"id": "2079610460933165056", "username": "tincomputer"}
+
+    def __init__(self, *, owned=True, fail=None):
         self.owned = owned
+        self.fail = fail
         self.asked: list[tuple] = []
-        self.connection_row = SimpleNamespace(
-            id=None,
-            project_id=host,
-            provider_key="social.x",
-            connected_by_clerk_user_id="user_host_x",
-        )
 
-    async def connection(self, project_id, capability=None):
-        from tin_lite.integrations import IntegrationAuthorizationError
+    async def account(self):
+        self.asked.append(("account",))
+        if self.fail:
+            raise self.fail
+        return self.ACCOUNT
 
-        self.asked.append(("connection", project_id))
-        assert project_id == self.host, "the client's own X connection was asked for"
-        if not self.connected:
-            raise IntegrationAuthorizationError("Connect or reconnect X in this project")
-        return self.connection_row
+    async def list_info(self, list_id):
+        self.asked.append(("list_info", list_id))
+        owner = self.ACCOUNT["id"] if self.owned else "44196397"
+        return {"id": list_id, "owner_id": owner, "private": True, "member_count": 12}
 
-    async def list_owner(self, project_id, member, *, list_id):
-        self.asked.append(("list_owner", project_id, member, list_id))
-        return {"list_id": list_id, "owner_id": "1", "owned": self.owned}
-
-    async def list_posts(self, project_id, member, *, list_id, max_results, pagination_token):
-        self.asked.append(("list_posts", project_id, member, list_id))
+    async def list_page(self, list_id, cursor=None):
+        self.asked.append(("list_page", list_id, cursor))
         post = {
             "id": "31",
+            "url": "https://x.com/i/web/status/31",
             "text": "Our lakehouse pricing changed today.",
-            "created_at": "2026-11-24T12:00:00.000Z",
+            "created_at": "2026-11-24T12:00:00Z",
             "author": {"id": "1", "username": "vendor", "name": "Vendor"},
             "public_metrics": {},
             "urls": [],
+            "media": [],
+            "quoted": None,
+            "reposted_by": None,
         }
-        return {"list_id": list_id, "posts": [post], "next_token": None}
+        return {
+            "posts": [post],
+            "left_out_protected": 0,
+            "next_token": None,
+            "oldest_at": "2026-11-24T12:00:00Z",
+        }
 
 
-async def test_x_reads_the_pinned_list_through_the_host_connection_for_the_client_run(db):
+@pytest.fixture
+def web(monkeypatch):
+    from tin_lite import x_web
+
+    reader = WebX()
+
+    def installed(settings):
+        return reader if x_web.configured(settings) else None
+
+    monkeypatch.setattr(x_web, "reader", installed)
+    return reader
+
+
+async def test_x_reads_the_pinned_list_through_tins_own_x_account(db, web):
     f = await setup(db, x_list=LIST_ID)
-    await db.pool.execute(
-        "UPDATE workflow_runs SET started_by_clerk_user_id = 'user_clientmember' WHERE id = $1",
-        f.run_id,
-    )
-    x = HostX(f.host)
-    f.acts.integrations.x = x
     prepared = await f.acts.prepare(str(f.run_id))
     assert "x" in prepared["groups"]
     pinned = (await db.get_effect(f"intel:{f.run_id}:prepare")).result
-    assert pinned["x_host_project_id"] == str(f.host) and pinned["x_list_id"] == LIST_ID
+    assert pinned["x_reader"] == "web" and pinned["x_list_id"] == LIST_ID
     result = await f.acts.fetch({"run_id": str(f.run_id), "group": "x"})
     assert result == {"items": 1, "sources": 1, "x": "ok"}
-    # Only the host's connection, as whoever connected X there, not the client run's starter.
-    assert {a[1] for a in x.asked} == {f.host}
-    assert {a[2] for a in x.asked if a[0] != "connection"} == {"user_host_x"}
     # Ownership first, then only the pinned List's pages: nothing else on the account.
-    assert [a[0] for a in x.asked] == ["connection", "list_owner", "list_posts"]
-    assert {a[3] for a in x.asked if a[0] != "connection"} == {LIST_ID}
-    # The items, the page receipt and the call record are the client run's.
+    assert web.asked == [("account",), ("list_info", LIST_ID), ("list_page", LIST_ID, None)]
     rows = await db.pool.fetch("SELECT source_id FROM intel_items WHERE run_id = $1", f.run_id)
     assert [r["source_id"] for r in rows] == ["x-list"]
-    page = await db.get_effect(f"intel:{f.run_id}:x:{LIST_ID}:1")
-    assert page.status == "completed" and page.result["posts"] == 1
-    call = await db.pool.fetchrow(
-        "SELECT project_id, run_id, capability FROM integration_call_receipts "
-        "WHERE execution_key = $1",
-        f"intel:{f.run_id}:x:{LIST_ID}:1",
+    # Free reads: no page receipt, no call record, nothing reserved or charged.
+    assert await db.get_effect(f"intel:{f.run_id}:x:{LIST_ID}:1") is None
+    assert not await db.pool.fetchval(
+        "SELECT count(*) FROM integration_call_receipts WHERE run_id = $1", f.run_id
     )
-    assert call["run_id"] == f.run_id and call["project_id"] == f.host
-    assert call["capability"] == "x.lists.manage"
+    # A retried fetch of the group reads nothing again: the source is recorded.
+    assert (await f.acts.fetch({"run_id": str(f.run_id), "group": "x"}))["items"] == 0
 
 
-async def test_x_without_a_host_connection_is_skipped_and_the_day_goes_on(db):
+async def test_a_run_prepared_before_the_web_reader_reads_through_it(db, web):
+    """In flight at the deploy: its prepare pinned the host project, not a reader."""
     f = await setup(db, x_list=LIST_ID)
-    x = HostX(f.host, connected=False)
-    f.acts.integrations.x = x
+    await f.acts.prepare(str(f.run_id))
+    key = f"intel:{f.run_id}:prepare"
+    pinned = dict((await db.get_effect(key)).result)
+    pinned.pop("x_reader")
+    pinned["x_host_project_id"] = str(f.host)
+    await db.pool.execute(
+        "UPDATE effect_receipts SET result = $2::jsonb WHERE execution_key = $1",
+        key,
+        json.dumps(pinned),
+    )
+    assert (await f.acts.fetch({"run_id": str(f.run_id), "group": "x"}))["x"] == "ok"
+
+
+async def test_a_session_x_ended_is_skipped_and_the_day_goes_on(db, web):
+    from tin_lite.x_web import XWebError
+
+    web.fail = XWebError("session", "X ended the reader account's session")
+    f = await setup(db, x_list=LIST_ID)
     await f.acts.prepare(str(f.run_id))
     result = await f.acts.fetch({"run_id": str(f.run_id), "group": "x"})
-    assert result["x"] == "x_not_connected"
-    assert x.asked == [("connection", f.host)]
+    assert result["x"] == "x_session"
     statuses = (await intel_store.get_fetch(db.pool, f.run_id))["source_status"]
     assert statuses[0]["id"] == "x-list" and statuses[0]["status"] == "skipped"
-    assert statuses[0]["reason"] == "x_not_connected"
     assert statuses[0]["error"] == "Skipped: X posts weren't available today."
     rss = await f.acts.fetch({"run_id": str(f.run_id), "group": "rss"})
     assert rss["items"] == 3
@@ -363,18 +383,16 @@ async def test_x_without_a_host_connection_is_skipped_and_the_day_goes_on(db):
 @pytest.mark.parametrize(
     ("setup_args", "reason"),
     [
-        ({"with_host": False, "x_list": LIST_ID}, "x_no_host"),
-        # No operator setup: the project can't use the host's X at all, whatever it asks for.
+        ({"with_reader": False, "x_list": LIST_ID}, "x_no_reader"),
+        # No operator setup: the project can't use Tin's X at all, whatever it asks for.
         ({"channel": None, "inputs": {"x_list_id": LIST_ID}}, "x_not_enrolled"),
         ({}, "x_no_list"),
         # A run whose (older) input names another client's List is never read.
         ({"x_list": LIST_ID, "inputs": {"x_list_id": "999"}}, "x_list_not_enrolled"),
     ],
 )
-async def test_x_is_read_only_for_the_list_an_operator_pinned(db, setup_args, reason):
+async def test_x_is_read_only_for_the_list_an_operator_pinned(db, web, setup_args, reason):
     f = await setup(db, **setup_args)
-    x = HostX(f.host)
-    f.acts.integrations.x = x
     result = await f.acts.prepare(str(f.run_id))
     assert "x" not in result["groups"]
     statuses = (await intel_store.get_fetch(db.pool, f.run_id))["source_status"]
@@ -382,26 +400,22 @@ async def test_x_is_read_only_for_the_list_an_operator_pinned(db, setup_args, re
     assert status["status"] == "skipped" and status["reason"] == reason
     # Even a fetch of the X group asked for anyway reads nothing.
     assert (await f.acts.fetch({"run_id": str(f.run_id), "group": "x"}))["items"] == 0
-    assert x.asked == []
+    assert web.asked == []
 
 
-async def test_an_older_input_naming_the_pinned_list_is_read(db):
+async def test_an_older_input_naming_the_pinned_list_is_read(db, web):
     f = await setup(db, x_list=LIST_ID, inputs={"x_list_id": LIST_ID})
-    f.acts.integrations.x = HostX(f.host)
     assert "x" in (await f.acts.prepare(str(f.run_id)))["groups"]
     assert (await f.acts.fetch({"run_id": str(f.run_id), "group": "x"}))["x"] == "ok"
 
 
-async def test_a_list_tins_account_doesnt_own_is_never_read(db):
+async def test_a_list_tins_account_doesnt_own_is_never_read(db, web):
+    web.owned = False
     f = await setup(db, x_list=LIST_ID)
-    x = HostX(f.host, owned=False)
-    f.acts.integrations.x = x
     await f.acts.prepare(str(f.run_id))
     result = await f.acts.fetch({"run_id": str(f.run_id), "group": "x"})
     assert result["x"] == "x_list_not_owned"
-    assert [a[0] for a in x.asked] == ["connection", "list_owner"]
-    owner = await db.get_effect(f"intel:{f.run_id}:x:{LIST_ID}:owner")
-    assert owner.status == "completed" and owner.result == {"owned": False, "member_count": None}
+    assert [a[0] for a in web.asked] == ["account", "list_info"]
 
 
 async def test_load_with_no_items_fails_before_the_judge(db):

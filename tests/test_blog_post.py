@@ -21,7 +21,6 @@ from tin_lite.integrations import (
     PULL_REQUEST_MAX_BYTES,
     PULL_REQUEST_MAX_FILES,
     GitHubFileChange,
-    IntegrationAuthorizationError,
 )
 from tin_lite.procedures import (
     MAX_PROCEDURE_PULL_REQUEST_BYTES,
@@ -234,64 +233,166 @@ class _Database:
         return self.grant
 
 
-class _X:
-    def __init__(self, *, connected: bool = True) -> None:
-        self.connected = connected
+class _Web:
+    """x_web.XWeb's search, as Tin's own X account makes it."""
+
+    def __init__(self, *, fail=None) -> None:
+        self.fail = fail
         self.queries: list[tuple[str, int]] = []
 
-    async def connection(self, project_id, capability):
-        if not self.connected:
-            raise IntegrationAuthorizationError("Connect or reconnect X in this project")
-        return SimpleNamespace(project_id=project_id, capability=capability)
-
-    async def search_recent(self, connection, *, query, max_results):
+    async def search(self, query, max_results):
         self.queries.append((query, max_results))
-        return {"posts": [{"id": "1", "text": "MCP servers are GA"}], "next_token": None}
+        if self.fail:
+            raise self.fail
+        return {"posts": [{"id": "1", "text": "MCP servers are GA"}]}
 
 
-def _runtime(grant, x):
-    return SimpleNamespace(database=_Database(grant), integrations=SimpleNamespace(x=x))
+def _runtime(grant):
+    return SimpleNamespace(database=_Database(grant))
 
 
 def _grant(limit: int = 3) -> _Grant:
     return _Grant(uuid4(), x_search_tools.X_SEARCH_PROVIDER, x_search_tools.capabilities(limit))
 
 
-async def test_x_search_reads_through_tins_own_connection_and_stops_at_the_run_limit() -> None:
-    host = uuid4()
-    settings = SimpleNamespace(intel_host_project_id=host)
-    x = _X()
-    runtime = _runtime(_grant(limit=2), x)
+def _reader(monkeypatch, web):
+    monkeypatch.setattr(x_search_tools.x_web, "reader", lambda settings: web)
+
+
+async def test_x_search_reads_through_tins_own_account_and_stops_at_the_run_limit(
+    monkeypatch,
+) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    runtime = _runtime(_grant(limit=2))
 
     result = await x_search_tools.search(
-        runtime, settings, token=GRANT, query=" workspace mcp ", max_results=500
+        runtime, None, token=GRANT, query=" workspace mcp ", max_results=500
     )
 
     assert result == {
         "query": "workspace mcp",
         "posts": [{"id": "1", "text": "MCP servers are GA"}],
     }
-    assert x.queries == [("workspace mcp", 100)]
-    await x_search_tools.search(runtime, settings, token=GRANT, query="gmail", max_results=10)
+    assert web.queries == [("workspace mcp", 100)]
+    await x_search_tools.search(runtime, None, token=GRANT, query="gmail", max_results=10)
     with pytest.raises(x_search_tools.Refused, match="2 X searches"):
-        await x_search_tools.search(runtime, settings, token=GRANT, query="again", max_results=10)
-    assert len(x.queries) == 2
+        await x_search_tools.search(runtime, None, token=GRANT, query="again", max_results=10)
+    assert len(web.queries) == 2
 
 
-async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on() -> None:
-    host = SimpleNamespace(intel_host_project_id=uuid4())
-    no_host = SimpleNamespace(intel_host_project_id=None)
+async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on(monkeypatch) -> None:
     other = _Grant(uuid4(), "tin.services", ("service.call",))
-
-    for runtime, settings, query in [
-        (_runtime(None, _X()), host, "gmail"),
-        (_runtime(other, _X()), host, "gmail"),
-        (_runtime(_grant(), _X()), no_host, "gmail"),
-        (_runtime(_grant(), _X(connected=False)), host, "gmail"),
-        (_runtime(_grant(), _X()), host, ""),
+    for runtime, web, query in [
+        (_runtime(None), _Web(), "gmail"),
+        (_runtime(other), _Web(), "gmail"),
+        (_runtime(_grant()), None, "gmail"),  # no reader account on this deployment
+        (_runtime(_grant()), _Web(), ""),
     ]:
+        _reader(monkeypatch, web)
         with pytest.raises(x_search_tools.Refused):
-            await x_search_tools.search(runtime, settings, token=GRANT, query=query, max_results=10)
+            await x_search_tools.search(runtime, None, token=GRANT, query=query, max_results=10)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "list:2125213001850495223",
+        "pricing list:123",
+        "(lakehouse OR list:9)",
+        "LIST : 9",
+        "mcp filter:follows",
+        "mcp -filter:follows",
+        "mcp filter:lists",
+        "mcp Filter:Social",
+        "mcp filter: trusted",
+        "mcp filter:followers_only",
+        '"lakehouse"list:9',
+        "mcp)list:9",
+        "mcp+list:9",
+        "mcp~list:9",
+        "mcp,list:9",
+        "mcp ｌｉｓｔ:9",
+        "mcp lists:9",
+        "mcp filter:",
+        '"list: of tools"',
+        "playlist:launch",
+    ],
+)
+async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_network(
+    monkeypatch, query
+) -> None:
+    """The reader owns every client's private List: one client's run must not search another's."""
+    web = _Web()
+    _reader(monkeypatch, web)
+    with pytest.raises(x_search_tools.Refused, match="list: isn't allowed"):
+        await x_search_tools.search(
+            _runtime(_grant()), None, token=GRANT, query=query, max_results=10
+        )
+    assert web.queries == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["mcp filter:links", "mcp -filter:replies", "a:b list", "lakehouse lang:en"],
+)
+async def test_ordinary_search_operators_and_words_still_search(monkeypatch, query) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    await x_search_tools.search(_runtime(_grant()), None, token=GRANT, query=query, max_results=10)
+    assert web.queries == [(query, 10)]
+
+
+async def test_the_query_sent_is_the_query_checked(monkeypatch) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    result = await x_search_tools.search(
+        _runtime(_grant()), None, token=GRANT, query=" ｍｃｐ servers ", max_results=10
+    )
+    assert web.queries == [("mcp servers", 10)] and result["query"] == "mcp servers"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "mcp \u200blist:9",
+        "mcp li\ufe0fst:9",
+        "mcp l\u034fist:9",
+        "mcp list\u200d:9",
+        "mcp \U000e0041list:9",
+        "mcp \ue000list:9",
+        "mcp \u0378list:9",
+        "mcp\x00list:9",
+        "\u200b",
+    ],
+)
+async def test_invisible_or_unassigned_characters_are_refused_not_stripped(
+    monkeypatch, query
+) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    with pytest.raises(x_search_tools.Refused, match="invisible or unassigned"):
+        await x_search_tools.search(
+            _runtime(_grant()), None, token=GRANT, query=query, max_results=10
+        )
+    assert web.queries == []
+
+
+async def test_x_search_says_what_x_refused_and_hides_the_rest(monkeypatch) -> None:
+    from tin_lite.x_web import XWebError
+
+    _reader(monkeypatch, _Web(fail=XWebError("refused", "X couldn't run that query")))
+    with pytest.raises(x_search_tools.Refused, match="X refused the search: X couldn't"):
+        await x_search_tools.search(
+            _runtime(_grant()), None, token=GRANT, query="(", max_results=10
+        )
+    for kind in ("session", "changed", "rate_limited", "unavailable"):
+        _reader(monkeypatch, _Web(fail=XWebError(kind, "auth_token expired at 12:00")))
+        with pytest.raises(x_search_tools.Refused) as refused:
+            await x_search_tools.search(
+                _runtime(_grant()), None, token=GRANT, query="mcp", max_results=10
+            )
+        assert str(refused.value) == "X search is unavailable right now; use the web instead"
 
 
 # The Slack note after the pull request opens (blog_announce).

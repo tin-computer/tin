@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from tin_lite import intel_daily, intel_daily_slack, intel_judge, intel_slack, intel_snapshot
+from tin_lite import intel_daily, intel_daily_slack, intel_judge, intel_slack, intel_snapshot, x_web
 from tin_lite import intel_store as store
 from tin_lite.document_handoff import document_url
 from tin_lite.failures import failure_projection, split_failure_input
@@ -188,7 +188,7 @@ class IntelDailyActivities(IntelActivities):
             )
             # An operator's setup: the client's Slack channel and the X List pinned for it.
             channel = await store.client_setup(conn, run.project_id)
-            x_host, x_list_id, x_unread = self._x_list(inputs, channel)
+            x_reader, x_list_id, x_unread = self._x_list(inputs, channel)
             # X not read: recorded as skipped with its reason, never silently absent.
             unread_x = [x_list.skipped(x_unread)] if x_unread else []
             await store.record_sources(conn, run_id=run.id, statuses=skipped + problems + unread_x)
@@ -197,7 +197,7 @@ class IntelDailyActivities(IntelActivities):
                 for name in intel_daily.GROUP_METHODS
                 if group(intel_daily.SCOPE, name)[0](ready)
             ]
-            if x_host:
+            if x_reader:
                 groups.append(intel_daily.X_GROUP)
             pinned = {
                 "groups": groups,
@@ -206,7 +206,7 @@ class IntelDailyActivities(IntelActivities):
                 "channel_id": channel["slack_channel_id"] if channel else None,
                 "channel_name": channel["slack_channel_name"] if channel else None,
                 "slack_via_client": bool(channel and channel["slack_via_client"]),
-                "x_host_project_id": x_host,
+                "x_reader": x_reader,
                 "x_list_id": x_list_id,
             }
             if saved is None:
@@ -217,13 +217,12 @@ class IntelDailyActivities(IntelActivities):
     def _x_list(
         self, inputs: dict, setup: dict | None
     ) -> tuple[str | None, str | None, str | None]:
-        """The host project whose X reads the client's List, the List, or why X isn't read.
-        Every client List lives on the intel host project's X (one account can't stay connected
-        to several projects), and the List is the one an operator pinned for the client: a run
-        input naming another (older definitions had one) is never read."""
-        host = getattr(self.settings, "intel_host_project_id", None)
-        if host is None:
-            return None, None, "x_no_host"
+        """How the client's List is read ("web": Tin's own X account's session, x_web.py), the
+        List, or why X isn't read. Every client List is owned by that account, and the List is
+        the one an operator pinned for the client: a run input naming another (older
+        definitions had one) is never read."""
+        if not x_web.configured(self.settings):
+            return None, None, "x_no_reader"
         if setup is None:
             return None, None, "x_not_enrolled"
         pinned = setup.get("x_list_id")
@@ -232,7 +231,7 @@ class IntelDailyActivities(IntelActivities):
         asked = inputs.get("x_list_id")
         if asked and str(asked) != pinned:
             return None, None, "x_list_not_enrolled"
-        return str(host), pinned, None
+        return "web", pinned, None
 
     @activity.defn(name="intel_daily_fetch")
     async def fetch(self, control: dict) -> dict:
@@ -347,22 +346,23 @@ class IntelDailyActivities(IntelActivities):
             return {"items": 0, "sources": 0}
         inputs = run.input or {}
         pinned = await self._pinned(run)
-        host, list_id = pinned.get("x_host_project_id"), pinned.get("x_list_id")
-        if not host or not list_id:
-            # Pinned at prepare; a run prepared without the host reads no X.
-            status = x_list.skipped("x_no_host")
+        # Runs prepared before the web reader pinned the host project instead; they read
+        # through the web reader too.
+        reads = pinned.get("x_reader") or pinned.get("x_host_project_id")
+        list_id = pinned.get("x_list_id")
+        web = x_web.reader(self.settings)
+        if not reads or not list_id or web is None:
+            # Pinned at prepare; a run prepared without a reader reads no X.
+            status = x_list.skipped("x_no_reader")
             await store.record_sources(self.db.pool, run_id=run.id, statuses=[status])
             return {"items": 0, "sources": 1, "x": status["reason"]}
 
-        async def put(conn, items):
-            await store.put_items(conn, run_id=run.id, items=items)
+        async def put(items):
+            async with self.db.pool.acquire() as conn:
+                await store.put_items(conn, run_id=run.id, items=items)
 
-        # The host's X connection reads the List; receipts and items are the client run's.
         status = await x_list.read_list(
-            self.db,
-            self.integrations.x,
-            run_id=run.id,
-            host_project_id=UUID(host),
+            web,
             list_id=list_id,
             window=window,
             keep_retweets=inputs.get("x_keep_retweets") is True,
