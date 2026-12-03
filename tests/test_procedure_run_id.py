@@ -18,7 +18,7 @@ from test_codex_isolation import load_sandbox_module
 from test_rollouts import base_values
 
 from tin_lite import design_rules
-from tin_lite.e2b_runtime import E2BRuntime, SandboxProcedureInput
+from tin_lite.e2b_runtime import PROCEDURE_COMMAND, E2BRuntime, SandboxProcedureInput
 from tin_lite.procedures import PinnedCodexProcedure
 
 RUN_ID = UUID("6f1c2b8e-3d4a-4e5f-9a0b-1c2d3e4f5a6b")
@@ -101,7 +101,7 @@ async def test_the_sandbox_controller_receives_tin_run_id(monkeypatch):
                 api_grant="synthetic-relay-grant",
             ),
         )
-        (envs,) = [kw["envs"] for cmd, kw in commands if cmd == "/opt/tin-lite/run-procedure"]
+        (envs,) = [kw["envs"] for cmd, kw in commands if cmd == PROCEDURE_COMMAND]
         return envs
 
     envs = await run(spec().sandbox_context(inputs={}, run_id=RUN_ID))

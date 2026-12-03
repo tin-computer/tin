@@ -39,9 +39,9 @@ Google's harness rather than its own loop.
   and as the first pass of its tool-call safety rater, and the card prices it. The rater
   escalates to Gemini 3.8 Flash with the whole trajectory, which cost about a fifth of a
   run; the relay refuses that model before admission (nothing is bought or recorded), and
-  agy carries on. The sandbox, fence and run grants are Tin's boundary, not the rater. Google Search grounding is priced per query. A request Google refuses
-  outright (HTTP 429 or 5xx) bills nothing; the harness may resend those bytes up to eight
-  times. An unconfirmed request is never bought again.
+  agy carries on. The sandbox, fence and run grants are Tin's boundary, not the rater. Google Search grounding is priced per query. See
+  [When a provider fails](#when-a-provider-fails) for what the relay does when Google refuses
+  or doesn't answer.
 - **Process.** Codex keeps its model grant in a controller process and runs commands
   through its exec-server as `tin-work`. Antigravity has no such split, so the root helper
   starts the whole harness as `tin-work` (`isolated-procedure agent`). The agent's commands
@@ -53,7 +53,7 @@ Google's harness rather than its own loop.
   not a method. The agent may search, read pages through the run's proxy, run commands,
   use subagents and work in `/home/tin-work/scratch`. It gets at least an hour. Changes
   outside the declared outputs are discarded rather than failing the run. The limits are
-  runaway guards: the ceiling at the relay, the sandbox timeout and a 20-minute idle stop.
+  runaway guards: the ceiling at the relay, the sandbox timeout and a 30-minute idle stop.
   The agent never publishes, sends or merges; Tin delivers after review.
 - **Commands that never return.** A shell command blocks the agent until it exits, so a dev
   server started in the foreground used to leave the run silent until the idle stop failed it.
@@ -68,6 +68,57 @@ Google's harness rather than its own loop.
   for a pull request) through a JSON schema. When the deliverable is missing or over its
   size, the controller sends the agent back with what to fix, up to three times, instead
   of failing the run.
+
+## When a provider fails
+
+Agent runs used to end at the first provider failure. In the 30 days to 2026-12-03, 13 of 72
+Antigravity attempts failed. Eight of those were the relay's own 200-second wait for Google's
+first answer, and three were E2B's stream to a healthy sandbox dropping. A run now carries on
+through each of these.
+
+**Google refuses or can't be reached.** A 429 or 5xx bills nothing, and neither does a request
+that never connected. The relay sends it again itself, with backoff and Google's
+`Retry-After`, for up to `UPSTREAM_RETRY_SECONDS` (3 minutes). The harness sees nothing in
+that time. After it, the harness gets a retryable 503, and its own retries go through the relay
+again. A request Google rejects as invalid (another 4xx) is not retried.
+
+**Google doesn't answer.** Neon's slowest request in those 30 days took 328 seconds, and its
+p99 was 146. The relay waits `HEADERS_SECONDS` (7 minutes) for the first answer. A request
+that gets none in that time, or whose stream breaks, may have been billed:
+
+- The relay records it as `abandoned`. Its cost stays unknown, so its billing operation is
+  absorbed at settlement, by Tin and never the founder.
+- It no longer holds one of the run's request slots.
+- The harness may send the same bytes again, which buys them again, up to `MAX_ABANDONED` (3)
+  times a run.
+- Past that, the request is refused as `model_unanswered`, and the run fails with that cause.
+
+**The harness gives up.** agy 1.5.16 retries a failed model call 4 times over about
+47 seconds and then exits, even with its input open. The controller then resumes the same
+conversation (`isolated-procedure agent --conversation <id>`):
+
+- It waits 30 s, 1, 2, 4 and 5 minutes before the five resumes.
+- It tells the agent its session was restarted.
+- The root helper copies Tin's skills in afresh for each resume, since the worker owns the
+  folder they sit in.
+
+The resumes are separate from the three turns that send the agent back to fix its deliverable.
+
+**E2B's stream drops.** The procedure's stdout also goes to
+`/home/user/.tin-lite/procedure-stdout`, and its exit status to `procedure-exit`. When the
+stream ends while the sandbox has time left, Tin follows the process through those files
+instead of killing it:
+
+- It passes each line it hadn't yet seen to progress and accounting.
+- It returns the result when the process exits.
+- It fails plainly when the process is gone with no exit status.
+
+Steps before the procedure starts (checks, file writes, unpacking references) are safe to
+repeat, and are retried for up to 2 minutes while E2B can't reach the sandbox. If E2B fails the
+start itself, Tin checks whether the stdout file exists before starting again, so a procedure
+is never started twice.
+
+A worker restart (a deploy) still ends a running attempt.
 
 Daily intelligence's judges (`intel.world_judge`, `intel.client_judge`) run on Antigravity
 only. They read the day through the image's `intel` command over a read-only file the root

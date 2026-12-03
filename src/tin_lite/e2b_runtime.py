@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpx
 from e2b import (
     AsyncCommandHandle,
     AsyncSandbox,
     CommandExitException,
+    CommandResult,
     FileType,
     NotFoundException,
     SandboxException,
@@ -41,6 +43,22 @@ from tin_lite.usage_capture import observe_sandbox
 logger = logging.getLogger(__name__)
 
 CONTEXT_PATH = "/home/user/.tin-lite/procedure-context.json"
+# The procedure's stdout, also kept in a file, and its exit status once it ends. E2B's stream to
+# a live sandbox drops now and then while the process inside runs on (prod 2026-11-30 and
+# 2026-12-03: envd logged the client's context cancelled, the sandbox was idle and healthy, and
+# Tin killed it). Tin then follows the process through these files instead.
+PROCEDURE_STDOUT_PATH = "/home/user/.tin-lite/procedure-stdout"
+PROCEDURE_EXIT_PATH = "/home/user/.tin-lite/procedure-exit"
+PROCEDURE_COMMAND = (
+    f"/opt/tin-lite/run-procedure | tee {PROCEDURE_STDOUT_PATH}; status=${{PIPESTATUS[0]}}; "
+    f"echo $status > {PROCEDURE_EXIT_PATH}.tmp && mv {PROCEDURE_EXIT_PATH}.tmp "
+    f"{PROCEDURE_EXIT_PATH}; exit $status"
+)
+PROCEDURE_STDOUT_MAX = 16 * 1024 * 1024
+# How long Tin keeps trying to reach a sandbox E2B can't reach for a moment, for a step before
+# the procedure starts (each is safe to repeat) and while it follows a running procedure.
+TRANSIENT_SECONDS = 120
+FOLLOW_POLL_SECONDS = 5
 # The intel CLI version an image must carry (sandbox/intel/intel.py VERSION), and where an intel
 # judge's snapshot lands for the root helper to load.
 INTEL_CLI_VERSION = "2"
@@ -54,6 +72,32 @@ CODE_BRIDGE_MAX_BYTES = 4_000_000
 def _being_deleted(exc: SandboxException) -> bool:
     text = str(exc)
     return text.startswith("409") and "delet" in text.lower()
+
+
+TRANSIENT_ERRORS = (TimeoutException, httpx.TransportError, ConnectionError)
+
+
+async def _pause(seconds: float) -> None:
+    """The waits between attempts to reach a sandbox (replaced in tests)."""
+    await asyncio.sleep(seconds)
+
+
+async def retry_transient(make, *, what: str, seconds: float = TRANSIENT_SECONDS):
+    """A step that is safe to repeat, retried while E2B can't reach the sandbox for a moment
+    (prod 2026-12-03: "upstream connect error ... connection timeout" 9 s into a run, before
+    anything was bought)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    delay = 2.0
+    while True:
+        try:
+            return await make()
+        except TRANSIENT_ERRORS as exc:
+            if loop.time() + delay > deadline:
+                raise
+            logger.warning("E2B step %s failed (%s); retrying", what, type(exc).__name__)
+            await _pause(delay)
+            delay = min(delay * 2, 30)
 
 
 class CodeExecutionError(RuntimeError):
@@ -577,10 +621,10 @@ class E2BRuntime:
         run_input: SandboxProcedureInput,
     ) -> SandboxProcedureResult:
         timeout = run_input.timeout_seconds or self._timeout_seconds
-        sandbox = await AsyncSandbox.connect(
-            sandbox_id,
-            timeout=timeout,
-            api_key=self._api_key,
+        started = asyncio.get_running_loop().time()
+        sandbox = await retry_transient(
+            lambda: AsyncSandbox.connect(sandbox_id, timeout=timeout, api_key=self._api_key),
+            what="connect",
         )
         envs = self._run_env(sandbox_id=sandbox_id, run_input=run_input)
         run_context = run_input.context.get("run")
@@ -631,53 +675,56 @@ class E2BRuntime:
             envs["TIN_RUN_TOOLS_GRANT"] = run_input.run_tools_grant
 
         stdout_buffer = ""
+        # Complete stdout lines handled so far, so a followed procedure resumes after them.
+        seen = {"lines": 0}
 
-        async def receive_stdout(chunk: str) -> None:
-            nonlocal stdout_buffer
+        async def receive_line(line: str) -> None:
+            seen["lines"] += 1
             # Only the isolated controller can write this stream. Legacy sandbox output
             # and worker-authored rollouts are never admitted as trusted accounting.
             if not run_input.isolated:
                 return
+            if line.startswith("TIN_CODEX_USAGE="):
+                value = json.loads(line.partition("=")[2])
+                if (
+                    not isinstance(value, dict)
+                    or value.get("source") != "isolated_codex_controller"
+                ):
+                    raise RuntimeError("invalid isolated controller observation")
+                assert run_input.usage_sink is not None
+                await run_input.usage_sink(value)
+            elif line.startswith("TIN_CODEX_PROGRESS="):
+                await _deliver_progress(line.partition("=")[2], run_input)
+
+        async def receive_stdout(chunk: str) -> None:
+            nonlocal stdout_buffer
             stdout_buffer += chunk
             if len(stdout_buffer) > 128_000:
                 raise RuntimeError("isolated controller stream exceeded its bound")
             while "\n" in stdout_buffer:
                 line, stdout_buffer = stdout_buffer.split("\n", 1)
-                if line.startswith("TIN_CODEX_USAGE="):
-                    value = json.loads(line.partition("=")[2])
-                    if (
-                        not isinstance(value, dict)
-                        or value.get("source") != "isolated_codex_controller"
-                    ):
-                        raise RuntimeError("invalid isolated controller observation")
-                    assert run_input.usage_sink is not None
-                    await run_input.usage_sink(value)
-                elif line.startswith("TIN_CODEX_PROGRESS="):
-                    await _deliver_progress(line.partition("=")[2], run_input)
+                await receive_line(line)
+
+        async def check(command: str, seconds: float):
+            return await retry_transient(
+                lambda: sandbox.commands.run(command, timeout=seconds), what="check"
+            )
 
         try:
             if run_input.context.get("output", {}).get("validator") == "content-draft.v3":
-                ready = await sandbox.commands.run(
-                    "/opt/tin-lite/run-procedure --check-editorial", timeout=15
-                )
+                ready = await check("/opt/tin-lite/run-procedure --check-editorial", 15)
                 if ready.stdout.strip() != "TIN_PROCEDURE_EDITORIAL_V1":
                     raise RuntimeError("Sandbox image lacks editorial assessment support")
             if run_input.context.get("output", {}).get("reviewed_documents"):
-                ready = await sandbox.commands.run(
-                    "/opt/tin-lite/run-procedure --check-reviewed-documents", timeout=15
-                )
+                ready = await check("/opt/tin-lite/run-procedure --check-reviewed-documents", 15)
                 if ready.stdout.strip() != "TIN_PROCEDURE_DOCUMENTS_V1":
                     raise RuntimeError("Sandbox image lacks reviewed document support")
             if companion:
-                ready = await sandbox.commands.run(
-                    "/opt/tin-lite/run-procedure --check-companion", timeout=15
-                )
+                ready = await check("/opt/tin-lite/run-procedure --check-companion", 15)
                 if ready.stdout.strip() != "TIN_PROCEDURE_COMPANION_V1":
                     raise RuntimeError("Sandbox image lacks companion document support")
             if assets:
-                ready = await sandbox.commands.run(
-                    "/opt/tin-lite/run-procedure --check-assets", timeout=15
-                )
+                ready = await check("/opt/tin-lite/run-procedure --check-assets", 15)
                 if ready.stdout.strip() != "TIN_PROCEDURE_ASSETS_V1":
                     raise RuntimeError("Sandbox image lacks article assets support")
             if run_input.isolated:
@@ -687,17 +734,15 @@ class E2BRuntime:
                     raise ValueError("isolated browser execution requires the API controller")
                 # Before any broker credential is fetched, fail closed on an old/missing
                 # image. Merely passing an env flag to the legacy runner is not isolation.
-                ready = await sandbox.commands.run(
-                    "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check", timeout=45
-                )
+                ready = await check("/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check", 45)
                 if ready.stdout.strip() != "TIN_ISOLATION_READY_V1":
                     raise RuntimeError("isolated sandbox did not confirm its runtime protocol")
                 if run_input.api_url is not None and is_agent_contract(run_input.api_contract):
                     # Another harness: the image must carry its pinned CLI and the helper that
                     # starts it as the worker. An older image fails closed before any spend.
-                    ready = await sandbox.commands.run(
+                    ready = await check(
                         "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check-agent",
-                        timeout=45,
+                        45,
                     )
                     expected = agent_ready_line(run_input.api_contract)
                     if ready.stdout.strip() != expected:
@@ -705,9 +750,9 @@ class E2BRuntime:
                     if run_input.context.get("intel"):
                         # The judge's CLI and read-only SQLite must be in the image before
                         # any spend; an older image fails closed here.
-                        ready = await sandbox.commands.run(
+                        ready = await check(
                             "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check-intel",
-                            timeout=45,
+                            45,
                         )
                         if ready.stdout.strip() != f"TIN_INTEL_READY_V1 {INTEL_CLI_VERSION}":
                             raise RuntimeError("isolated sandbox lacks the intel CLI")
@@ -719,53 +764,84 @@ class E2BRuntime:
                         "tin-codex-api-v4": 4,
                         "tin-codex-api-v5": 5,
                     }.get(protocol, 1)
-                    ready = await sandbox.commands.run(
+                    ready = await check(
                         "python3 /opt/tin-lite/codex_api_config.py "
                         + (f"--check-v{version}" if version > 1 else "--check"),
-                        timeout=15,
+                        15,
                     )
                     expected = f"TIN_CODEX_API_READY_V{version}"
                     if ready.stdout.strip() != expected:
                         raise RuntimeError("isolated sandbox lacks the Codex API protocol")
-            await sandbox.files.write(CONTEXT_PATH, context)
+            await retry_transient(
+                lambda: sandbox.files.write(CONTEXT_PATH, context), what="write context"
+            )
             if run_input.context.get("intel"):
                 if not (run_input.intel_input and run_input.intel_url and run_input.intel_grant):
                     raise ValueError("intel procedures require their snapshot and grant")
                 if not (run_input.isolated and is_agent_contract(run_input.api_contract)):
                     raise ValueError("intel procedures run on an agent harness in isolation")
-                await sandbox.files.write(INTEL_INPUT_PATH, run_input.intel_input)
+                await retry_transient(
+                    lambda: sandbox.files.write(INTEL_INPUT_PATH, run_input.intel_input),
+                    what="write intel input",
+                )
                 envs["TIN_INTEL_INPUT"] = INTEL_INPUT_PATH
                 envs["TIN_INTEL_URL"] = run_input.intel_url
                 envs["TIN_INTEL_GRANT"] = run_input.intel_grant
             if run_input.workspace_archive is not None:
                 archive = run_input.workspace_archive
-                if not isinstance(archive, bytes):
-                    # The snapshot's temporary file streams to the sandbox in chunks instead
-                    # of being read into memory (snapshots reach hundreds of MB).
-                    archive.seek(0)
-                await sandbox.files.write(
-                    "/home/user/.tin-lite/procedure-workspace.tar.gz", archive
-                )
+
+                async def write_archive():
+                    if not isinstance(archive, bytes):
+                        # The snapshot's temporary file streams to the sandbox in chunks
+                        # instead of being read into memory (snapshots reach hundreds of MB).
+                        archive.seek(0)
+                    return await sandbox.files.write(
+                        "/home/user/.tin-lite/procedure-workspace.tar.gz", archive
+                    )
+
+                await retry_transient(write_archive, what="write workspace")
                 envs["TIN_PROCEDURE_WORKSPACE_ARCHIVE"] = (
                     "/home/user/.tin-lite/procedure-workspace.tar.gz"
                 )
-            await self._unpack_references(sandbox, run_input.workspace_references)
+            await retry_transient(
+                lambda: self._unpack_references(sandbox, run_input.workspace_references),
+                what="unpack references",
+            )
             if run_input.workspace_evidence is not None:
-                await sandbox.files.write(
-                    "/home/user/.tin-lite/open-pull-requests.json",
-                    run_input.workspace_evidence,
+                await retry_transient(
+                    lambda: sandbox.files.write(
+                        "/home/user/.tin-lite/open-pull-requests.json",
+                        run_input.workspace_evidence,
+                    ),
+                    what="write evidence",
                 )
                 envs["TIN_PROCEDURE_WORKSPACE_EVIDENCE"] = (
                     "/home/user/.tin-lite/open-pull-requests.json"
                 )
-            handle = await sandbox.commands.run(
-                "/opt/tin-lite/run-procedure",
-                background=True,
-                envs=envs,
-                timeout=timeout,
-                on_stdout=receive_stdout,
+            deadline = started + timeout
+            handle = await self._start_procedure(
+                sandbox_id, sandbox, envs=envs, seconds=timeout, on_stdout=receive_stdout
             )
-            result = await handle.wait()
+            try:
+                result = await handle.wait() if handle is not None else None
+            except TRANSIENT_ERRORS as exc:
+                # The stream to the sandbox ended; the procedure inside may well run on.
+                if asyncio.get_running_loop().time() >= deadline - 60:
+                    raise  # The sandbox's own time is up; nothing is left to follow.
+                logger.warning(
+                    "E2B procedure stream dropped (%s); following sandbox=%s",
+                    type(exc).__name__,
+                    sandbox_id,
+                )
+                result = None
+            if result is None:
+                sandbox, result = await self._follow_procedure(
+                    sandbox_id,
+                    pid=handle.pid if handle is not None else None,
+                    seen=seen,
+                    receive_line=receive_line,
+                    deadline=deadline,
+                )
             commit_sha: str | None = None
             payload: dict[str, Any] | None = None
             for line in result.stdout.splitlines():
@@ -818,6 +894,84 @@ class E2BRuntime:
                 await self._capture_rollouts(sandbox, sandbox_id=sandbox_id, run_input=run_input)
             finally:
                 await self._delete_sandbox(sandbox)
+
+    async def _start_procedure(self, sandbox_id, sandbox, *, envs, seconds, on_stdout):
+        """Start the procedure once. When E2B fails the start itself, its stdout file says
+        whether the process began; a procedure that began is followed, never started twice."""
+        for tries in range(1, 4):
+            try:
+                return await sandbox.commands.run(
+                    PROCEDURE_COMMAND,
+                    background=True,
+                    envs=envs,
+                    timeout=seconds,
+                    on_stdout=on_stdout,
+                )
+            except TRANSIENT_ERRORS:
+                if tries == 3:
+                    raise
+                await _pause(3 * tries)
+                began = await retry_transient(
+                    lambda: self._procedure_began(sandbox_id), what="check start"
+                )
+                if began:
+                    return None
+        raise AssertionError("unreachable")
+
+    async def _procedure_began(self, sandbox_id) -> bool:
+        sandbox = await AsyncSandbox.connect(sandbox_id, api_key=self._api_key)
+        try:
+            await sandbox.files.get_info(PROCEDURE_STDOUT_PATH)
+        except NotFoundException:
+            return False
+        return True
+
+    async def _follow_procedure(self, sandbox_id, *, pid, seen, receive_line, deadline):
+        """Follow a procedure whose stream dropped, through its stdout and exit files, until
+        it ends or the sandbox's time is up. Lines already handled are not handled again."""
+        loop = asyncio.get_running_loop()
+        delay = FOLLOW_POLL_SECONDS
+        missing = 0
+        while True:
+            if loop.time() >= deadline:
+                raise TimeoutException("The procedure's sandbox time ran out while Tin followed it")
+            try:
+                sandbox = await AsyncSandbox.connect(sandbox_id, api_key=self._api_key)
+                try:
+                    status = (await sandbox.files.read(PROCEDURE_EXIT_PATH)).strip()
+                except NotFoundException:
+                    status = None
+                stdout = await sandbox.files.read(PROCEDURE_STDOUT_PATH)
+                if len(stdout) > PROCEDURE_STDOUT_MAX:
+                    raise RuntimeError("isolated controller stream exceeded its bound")
+                lines = stdout.split("\n")
+                # The last piece is a line still being written, unless the process ended.
+                complete = lines[:-1] if status is None or not lines[-1] else lines
+                for line in complete[seen["lines"] :]:
+                    await receive_line(line)
+                if status is not None:
+                    code = int(status) if status.lstrip("-").isdigit() else 1
+                    if code != 0:
+                        raise CommandExitException(
+                            stderr="", stdout=stdout, exit_code=code, error=None
+                        )
+                    return sandbox, CommandResult(stderr="", stdout=stdout, exit_code=0, error=None)
+                running = pid is None or any(p.pid == pid for p in await sandbox.commands.list())
+                if not running:
+                    # It may have ended between the two reads; look once more before failing.
+                    missing += 1
+                    if missing > 1:
+                        raise RuntimeError("The procedure's process ended without an exit status")
+                else:
+                    missing = 0
+                delay = FOLLOW_POLL_SECONDS
+            except SandboxNotFoundException:
+                raise RuntimeError("The procedure's sandbox ended while Tin followed it") from None
+            except TRANSIENT_ERRORS as exc:
+                # E2B still can't reach the sandbox; the procedure inside runs on.
+                logger.warning("E2B follow of %s failed (%s)", sandbox_id, type(exc).__name__)
+                delay = min(delay * 2, 30)
+            await _pause(delay)
 
     async def _unpack_references(self, sandbox, references) -> None:
         """Unpack each connected repository's snapshot read-only beside the workspace.

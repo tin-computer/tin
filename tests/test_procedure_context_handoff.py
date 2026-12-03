@@ -10,7 +10,13 @@ from unittest.mock import AsyncMock
 import pytest
 from test_codex_isolation import base_values
 
-from tin_lite.e2b_runtime import CONTEXT_ENV_MAX, CONTEXT_PATH, E2BRuntime, SandboxProcedureInput
+from tin_lite.e2b_runtime import (
+    CONTEXT_ENV_MAX,
+    CONTEXT_PATH,
+    PROCEDURE_COMMAND,
+    E2BRuntime,
+    SandboxProcedureInput,
+)
 
 
 @pytest.mark.parametrize("large", [False, True])
@@ -34,7 +40,7 @@ async def test_context_is_written_to_a_file_and_the_variable_only_when_small(
             return SimpleNamespace(stdout="TIN_PROCEDURE_COMPANION_V1\n")
         if cmd.endswith("codex_api_config.py --check"):
             return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")
-        assert cmd == "/opt/tin-lite/run-procedure"
+        assert cmd == PROCEDURE_COMMAND
         seen["envs"] = kwargs["envs"]
         return SimpleNamespace(wait=AsyncMock(return_value=SimpleNamespace(stdout=output)))
 

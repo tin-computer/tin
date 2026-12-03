@@ -561,6 +561,10 @@ class CodexAPIRelay:
                         if item["status"] != "completed":
                             continue  # In flight beside this one (parallel contracts only).
                         previous = decode_record(item["result"])
+                        if previous.get("outcome") == "abandoned":
+                            # Its cost is unknown; its operation stays pending and keeps
+                            # holding its reservation (agent_api_relay.abandon).
+                            continue
                         priced = price_response(budget["pricing"], previous)
                         if priced is None or priced[0] > budget["request_maximum_nanos"]:
                             raise HTTPException(

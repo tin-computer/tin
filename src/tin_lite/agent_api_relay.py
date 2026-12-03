@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 import re
 from datetime import UTC, datetime
 from uuid import UUID
@@ -23,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from tin_lite.agent_harness import AGENT_CARDS, CONTRACTS, is_agent_contract
+from tin_lite.codex_api import USAGE
 from tin_lite.codex_api_relay import (
     MAX_EVENT_BYTES,
     MAX_STREAM_BYTES,
@@ -70,6 +72,39 @@ _REFUSED_BODY = json.dumps(
 ALLOWED_TOOLS = frozenset({"functionDeclarations", "googleSearch", "urlContext"})
 # How often the harness may resend bytes Google refused outright (a 429 or 5xx bills nothing).
 MAX_REFUSED_RETRIES = 8
+# Google refused a request outright (a 429 or 5xx) or the relay never reached it: nothing was
+# bought, so the relay sends it again itself, with backoff, while the harness waits. Antigravity
+# retries a failed call only 4 times over about 47 s and then exits (agy 1.5.16), so a short
+# provider outage used to end the whole run. After this long the harness gets a retryable 503
+# and its own retries start; each goes through this budget again.
+UPSTREAM_RETRY_SECONDS = 180
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_DELAY = 60
+# How long Google may take to start answering a stream. Neon's slowest whole request was 328 s
+# and its p99 146 s (prod, 30 days to 2026-12-03); on 2026-12-03 15:37-16:04 eight first answers
+# took over the 200 s the relay then allowed, and each one ended its run.
+HEADERS_SECONDS = 420
+# A request the relay gave up on (no answer in time, or a stream that broke) may have been
+# billed: it is recorded as abandoned, its cost stays unconfirmed (Tin absorbs it at
+# settlement, never the founder) and it no longer holds one of the run's request slots. The
+# harness may then send the same bytes again, which buys them again, at most this many times
+# a run; past that the run stops and names why.
+MAX_ABANDONED = 3
+# The relay's own upper bound on one harness request: admission's wait for a slot, the retry
+# budget and the wait for a first answer. A runaway guard; the steps above answer first.
+REQUEST_SECONDS = 900
+
+
+def retry_delay(tries: int, retry_after: str | None) -> float:
+    """Exponential backoff with jitter, or Google's own Retry-After, capped."""
+    try:
+        asked = float(retry_after) if retry_after is not None else None
+    except ValueError:
+        asked = None
+    if asked is not None and asked >= 0:
+        return min(asked, MAX_RETRY_DELAY)
+    base = min(MAX_RETRY_DELAY, 2.0 * 2 ** (tries - 1))
+    return base * (0.5 + random.random() / 2)  # noqa: S311 — jitter, not a secret
 
 
 def _camel(key: str) -> str:
@@ -204,9 +239,10 @@ class GeminiAgentRelay(CodexAPIRelay):
     """Admission and settlement are inherited; only Gemini's transport differs."""
 
     async def fingerprint(self, run_id, model, operation, raw) -> str:
-        """Identical bytes are one purchase, except after Google refused them outright: the
-        harness retries a refused request, which bought nothing. An unconfirmed attempt or
-        received response with the same bytes is never bought again."""
+        """Identical bytes are one purchase, except after Google refused them outright (the
+        harness retries a refused request, which bought nothing) or after the relay abandoned
+        them (bounded by MAX_ABANDONED a run). A request still in flight or a received
+        response with the same bytes is never bought again."""
         digest = hashlib.sha256(model.encode() + b"\0" + operation.encode() + b"\0" + raw)
         base = digest.hexdigest()
         rows = await self.db.pool.fetch(
@@ -215,10 +251,41 @@ class GeminiAgentRelay(CodexAPIRelay):
             [f"{run_id}:codex-api:{base}:{n}" for n in range(MAX_REFUSED_RETRIES + 1)],
         )
         if len(rows) > MAX_REFUSED_RETRIES or any(
-            row["status"] != "completed" or row["outcome"] != "upstream_rejected" for row in rows
+            row["status"] != "completed" or row["outcome"] not in {"upstream_rejected", "abandoned"}
+            for row in rows
         ):
             raise HTTPException(409, "This model request was already attempted; do not repurchase")
+        if any(row["outcome"] == "abandoned" for row in rows):
+            abandoned = await self.db.pool.fetchval(
+                """SELECT count(*) FROM effect_receipts WHERE operation=$1
+                   AND result->>'run_id'=$2 AND result->>'outcome'='abandoned'""",
+                USAGE,
+                str(run_id),
+            )
+            if abandoned >= MAX_ABANDONED:
+                raise RelayRejected(
+                    409,
+                    "Google left too many of this run's model requests unanswered",
+                    reason="model_unanswered",
+                )
         return f"{base}:{len(rows)}"
+
+    async def abandon(self, key, record, reason):
+        """Give up on a request Google may have answered. Its cost stays unknown, so its
+        billing operation stays pending and is absorbed at settlement, but its receipt is
+        closed: it no longer holds one of the run's request slots, and the same bytes may be
+        bought again (fingerprint)."""
+        facts = {
+            **record,
+            "outcome": "abandoned",
+            "abandoned_reason": reason,
+            "observed_at": datetime.now(UTC).isoformat(),
+        }
+        try:
+            async with self.db.pool.acquire() as conn:
+                await self.db.complete_effect(conn, execution_key=key, result=facts)
+        except Exception:  # noqa: BLE001 — the receipt then stays unconfirmed, as before
+            logger.warning("Agent API request was not marked abandoned key=%s", key)
 
     async def settle_rejected(self, key, record, status):
         facts = {
@@ -272,42 +339,7 @@ class GeminiAgentRelay(CodexAPIRelay):
         )
         body = route.validate(raw, operation, record["contract"])
         stream = operation == "streamGenerateContent"
-        try:
-            upstream = await self.client.send(
-                self.client.build_request(
-                    "POST",
-                    f"{UPSTREAM}/{model}:{operation}",
-                    params={"alt": "sse"} if stream else None,
-                    json=body,
-                    headers={"x-goog-api-key": self._api_key, "Content-Type": "application/json"},
-                    timeout=httpx.Timeout(15, read=STREAM_IDLE_SECONDS)
-                    if stream
-                    else httpx.USE_CLIENT_DEFAULT,
-                ),
-                stream=True,
-            )
-        except httpx.HTTPError:
-            # Nothing confirms Google never received it: the intent stays unconfirmed.
-            raise RelayRejected(
-                502, "Agent model request outcome is unconfirmed", reason="upstream_unreachable"
-            ) from None
-        if upstream.status_code != 200:
-            status = upstream.status_code
-            await upstream.aclose()
-            logger.warning(
-                "Agent API upstream rejected run=%s model=%s upstream_status=%s",
-                run_id,
-                model,
-                status,
-            )
-            # Google bills nothing for a refused request; the harness may retry it.
-            await self.settle_rejected(key, record, status)
-            raise RelayRejected(
-                429 if status == 429 else 502,
-                "Google rejected the agent's model request",
-                reason="rate_limited" if status == 429 else "upstream_rejected",
-                upstream_status=status,
-            )
+        upstream = await self.send_upstream(run_id, key, record, model, operation, body, stream)
         request_id = upstream.headers.get("x-request-id")
         if not stream:
             try:
@@ -330,13 +362,111 @@ class GeminiAgentRelay(CodexAPIRelay):
                 )
                 return Response(bytes(payload), media_type="application/json")
             except (ValueError, AttributeError, httpx.HTTPError):
-                await self.note_rejection(
-                    run_id, grant, status=502, reason="stream_unconfirmed", operation=operation
-                )
-                raise HTTPException(502, "Agent model outcome is unconfirmed") from None
+                await self.abandon(key, record, "broken_response")
+                raise RelayRejected(
+                    503, "Agent model outcome is unconfirmed", reason="upstream_unanswered"
+                ) from None
             finally:
                 await upstream.aclose()
         return self.stream_response(run_id, grant, key, record, upstream, operation, request_id)
+
+    async def send_upstream(self, run_id, key, record, model, operation, body, stream):
+        """Google's answer, once it has headers and a 200. What Google refused or never
+        received is sent again (UPSTREAM_RETRY_SECONDS); what it may have received and did not
+        answer is abandoned. Either way the harness gets a retryable 503 and the run goes on."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + UPSTREAM_RETRY_SECONDS
+        state = {"sent": False, "status": 0}
+        try:
+            return await self._send_with_retries(
+                run_id, key, record, model, operation, body, stream, state, loop, deadline
+            )
+        except asyncio.CancelledError:
+            # The harness hung up or the route's guard fired: close the receipt so it doesn't
+            # hold one of the run's request slots. A request in flight may have been billed.
+            if state["sent"]:
+                await self.abandon(key, record, "cancelled")
+            else:
+                try:
+                    await self.settle_rejected(key, record, state["status"])
+                except Exception:  # noqa: BLE001 — already settled; the receipt stands
+                    logger.warning("Agent API refused request was not settled key=%s", key)
+            raise
+
+    async def _send_with_retries(
+        self, run_id, key, record, model, operation, body, stream, state, loop, deadline
+    ):
+        tries = 0
+        while True:
+            tries += 1
+            retry_after = None
+            try:
+                state["sent"] = True
+                async with asyncio.timeout(HEADERS_SECONDS if stream else None):
+                    upstream = await self.client.send(
+                        self.client.build_request(
+                            "POST",
+                            f"{UPSTREAM}/{model}:{operation}",
+                            params={"alt": "sse"} if stream else None,
+                            json=body,
+                            headers={
+                                "x-goog-api-key": self._api_key,
+                                "Content-Type": "application/json",
+                            },
+                            timeout=httpx.Timeout(15, read=STREAM_IDLE_SECONDS)
+                            if stream
+                            else httpx.USE_CLIENT_DEFAULT,
+                        ),
+                        stream=True,
+                    )
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # No connection, so Google never received the request: nothing was bought.
+                status = 0
+                state["sent"] = False
+            except (TimeoutError, httpx.HTTPError):
+                # Sent, and nothing confirms Google did not start answering it.
+                await self.abandon(key, record, "no_answer")
+                logger.warning("Agent API request abandoned run=%s model=%s", run_id, model)
+                raise RelayRejected(
+                    503,
+                    "Google did not answer the agent's model request in time",
+                    reason="upstream_unanswered",
+                ) from None
+            else:
+                status = upstream.status_code
+                if status == 200:
+                    if tries > 1:
+                        record["upstream_tries"] = tries
+                    return upstream
+                retry_after = upstream.headers.get("retry-after")
+                await upstream.aclose()
+                state["sent"] = False
+            state["status"] = status
+            delay = retry_delay(tries, retry_after)
+            if (status not in RETRY_STATUSES and status != 0) or loop.time() + delay > deadline:
+                logger.warning(
+                    "Agent API upstream rejected run=%s model=%s upstream_status=%s tries=%s",
+                    run_id,
+                    model,
+                    status,
+                    tries,
+                )
+                # Google bills nothing for a refused request; the harness may retry it.
+                await self.settle_rejected(key, {**record, "upstream_tries": tries}, status)
+                if status not in RETRY_STATUSES and status != 0:
+                    raise RelayRejected(
+                        502,
+                        "Google rejected the agent's model request",
+                        reason="upstream_rejected",
+                        upstream_status=status,
+                    )
+                raise RelayRejected(
+                    429 if status == 429 else 503,
+                    "Google is not answering the agent's model requests; retry",
+                    reason="rate_limited" if status == 429 else "upstream_rejected",
+                    upstream_status=status,
+                )
+            await asyncio.sleep(delay)
 
     def stream_response(self, run_id, grant, key, record, upstream, operation, request_id):
         # As on the Codex route, one task reads and settles the provider stream whether or not
@@ -360,9 +490,10 @@ class GeminiAgentRelay(CodexAPIRelay):
                     await read_events()
                 ended = True
             except (TimeoutError, httpx.HTTPError, ValueError, RuntimeError, RecursionError):
-                await self.note_rejection(
-                    run_id, grant, status=502, reason="stream_unconfirmed", operation=operation
-                )
+                # The harness gets an error event and sends the same request again, which the
+                # abandoned receipt allows (fingerprint, MAX_ABANDONED).
+                await self.abandon(key, record, "broken_stream")
+                logger.warning("Agent API stream abandoned run=%s", run_id)
             except Exception:  # noqa: BLE001 — e.g. settling failed; the receipt stays unconfirmed
                 logger.warning("Agent API stream was not settled run=%s", run_id)
             finally:
@@ -456,7 +587,7 @@ async def relay_gemini(run_id: UUID, target: str, request: Request):
             raise HTTPException(413, "Agent request exceeds its context bound")
     try:
         return await asyncio.wait_for(
-            relay.relay_gemini(run_id, grant, bytes(raw), target), timeout=200
+            relay.relay_gemini(run_id, grant, bytes(raw), target), timeout=REQUEST_SECONDS
         )
     except TimeoutError:
         _log_rejection(run_id, target, 504, "Agent API request outcome is unconfirmed")
@@ -467,9 +598,13 @@ async def relay_gemini(run_id: UUID, target: str, request: Request):
     except HTTPException as exc:
         reason = getattr(exc, "reason", None)
         _log_rejection(run_id, target, exc.status_code, exc.detail, reason)
-        if reason in PARALLEL_REJECTIONS or reason in {"rate_limited", "upstream_rejected"}:
-            # A subagent waiting on the others, or a refusal Google billed nothing for and the
-            # harness retries: neither is the run's cause.
+        if reason in PARALLEL_REJECTIONS or reason in {
+            "rate_limited",
+            "upstream_rejected",
+            "upstream_unanswered",
+        }:
+            # A subagent waiting on the others, a refusal Google billed nothing for, or a
+            # request the relay abandoned: the harness retries each, so none is the run's cause.
             raise
         await relay.note_rejection(
             run_id,

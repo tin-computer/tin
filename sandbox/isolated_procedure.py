@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 WORKER = "tin-work"
@@ -256,16 +257,25 @@ def agent_values() -> dict[str, str]:
     return value
 
 
-def prepare_agent(value: dict[str, str]) -> None:
-    """The worker's harness home: settings, Tin's skills (read-only) and the run's tools."""
+def prepare_agent(value: dict[str, str], *, resume: bool = False) -> None:
+    """The worker's harness home: settings, Tin's skills (read-only) and the run's tools.
+
+    A resumed harness gets them afresh: the worker owns the directory they sit in, so what
+    the first one left there is replaced, not trusted."""
     worker = pwd.getpwnam(WORKER)
     config = AGENT_HOME / ".gemini" / "config"
     cli = AGENT_HOME / ".gemini" / "antigravity-cli"
     for path in (AGENT_HOME / ".gemini", config, cli, AGENT_HOME / "scratch"):
+        if path.is_symlink():
+            raise RuntimeError("agent home is not a directory")
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, worker.pw_uid, worker.pw_gid)
         os.chmod(path, 0o755)  # noqa: S103 — the worker's own harness home
     skills = config / "skills"
+    if resume and (skills.is_symlink() or skills.is_file()):
+        skills.unlink()
+    elif resume and skills.is_dir():
+        shutil.rmtree(skills)
     if skills.exists() or skills.is_symlink():
         raise RuntimeError("agent skills already exist")
     # A copy the worker can read and not change: instructions are Tin's, not the agent's.
@@ -298,10 +308,11 @@ def prepare_agent(value: dict[str, str]) -> None:
         os.chmod(path, 0o600)
 
 
-def agent_command(value: dict[str, str]) -> list[str]:
+def agent_command(value: dict[str, str], conversation: str | None = None) -> list[str]:
     state = value.get("TIN_AGENT_STATE_DIR", "/home/user/project")
     command = [
         str(AGENT_BINARY),
+        *(["--conversation", conversation] if conversation else []),
         "--input-format",
         "stream-json",
         "--output-format",
@@ -701,12 +712,16 @@ def main() -> None:
         print(check_intel())
     elif action == "intel-load" and not args:
         intel_load()
-    elif action == "agent" and not args:
+    elif action == "agent" and (not args or (len(args) == 2 and args[0] == "--conversation")):
         # The whole harness runs as the worker; its stdin/stdout are the controller's pipes.
+        # With a conversation it resumes the one the harness left (agent_procedure.py).
+        conversation = str(uuid.UUID(args[1])) if args else None
         value = agent_values()
-        prepare_agent(value)
+        prepare_agent(value, resume=conversation is not None)
         os.chdir("/home/user/project")
-        os.execv("/usr/bin/setpriv", agent_command(value))  # noqa: S606 — drops identity first
+        os.execv(  # noqa: S606 — drops identity first
+            "/usr/bin/setpriv", agent_command(value, conversation)
+        )
     elif action == "stop-command" and len(args) == 3:
         # The controller's watchdog: one command the harness has waited on too long.
         agent, since, minutes = int(args[0]), float(args[1]), int(args[2])

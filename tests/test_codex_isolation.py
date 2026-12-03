@@ -18,7 +18,7 @@ from test_procedure_publication import publication_db as publication_db
 from test_rollouts import base_values
 
 from tin_lite.codex_usage import record_codex_attempt
-from tin_lite.e2b_runtime import E2BRuntime, SandboxProcedureInput
+from tin_lite.e2b_runtime import PROCEDURE_COMMAND, E2BRuntime, SandboxProcedureInput
 from tin_lite.procedures import SandboxProfile, _sandbox_profile
 
 ROOT = Path(__file__).parents[1]
@@ -392,7 +392,7 @@ async def test_isolated_preflight_precedes_auth_and_controller_usage_is_framed(m
             return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1" if ready else "legacy")
         if cmd.endswith("codex_api_config.py --check"):
             return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")
-        assert cmd == "/opt/tin-lite/run-procedure"
+        assert cmd == PROCEDURE_COMMAND
         assert kwargs["envs"]["TIN_PROCEDURE_ISOLATED"] == "1"
         frame = "TIN_CODEX_USAGE=" + json.dumps(observation) + "\n"
         await kwargs["on_stdout"](frame[:8])
