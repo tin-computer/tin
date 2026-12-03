@@ -38,8 +38,10 @@ LIMIT_PREFIX = "x.search.limit."
 # is refused wherever it stands, even inside a word, and a `filter:` only passes for the public
 # values below.
 OPERATOR = re.compile(r"(?i)(lists?|filter)\s*:\s*([a-z_]*)")
-# Invisible characters X may drop before parsing: format characters (Cf, from category) and
-# the other default-ignorable code points.
+# Characters a query may not hold at all (refused, not stripped, so nothing has to mirror how X
+# normalizes): unassigned, private, surrogate, format and enclosing marks by category, control
+# characters other than whitespace, and the remaining default-ignorable code points.
+REFUSED_CATEGORIES = frozenset({"Cn", "Co", "Cs", "Cf", "Me"})
 IGNORABLE = re.compile(
     "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
 )
@@ -67,10 +69,19 @@ PUBLIC_FILTERS = frozenset(
 )
 
 
-def clean(query: str) -> str:
-    """The query as checked and as sent: NFKC, invisible characters removed, trimmed."""
-    text = IGNORABLE.sub("", unicodedata.normalize("NFKC", query))
-    return "".join(char for char in text if unicodedata.category(char) != "Cf").strip()
+def clean(query: str) -> str | None:
+    """The query as checked and as sent (NFKC, trimmed), or None when it holds a character
+    X might drop or read differently."""
+    text = unicodedata.normalize("NFKC", query).strip()
+    for char in text:
+        category = unicodedata.category(char)
+        if (
+            category in REFUSED_CATEGORIES
+            or (category == "Cc" and not char.isspace())
+            or IGNORABLE.match(char)
+        ):
+            return None
+    return text
 
 
 def _account_operator(text: str) -> bool:
@@ -119,9 +130,11 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
     web = x_web.reader(settings)
     if web is None:
         raise Refused("X search is not set up here; use the web instead")
-    if not isinstance(query, str) or len(query) > MAX_QUERY or not clean(query):
+    if not isinstance(query, str) or len(query) > MAX_QUERY or not query.strip():
         raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
     query = clean(query)
+    if query is None:
+        raise Refused("the query holds invisible or unassigned characters; use plain text")
     if _account_operator(query):
         raise Refused(
             "list: isn't allowed, and filter: only for public filters (links, media, images, "

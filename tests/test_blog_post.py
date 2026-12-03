@@ -312,16 +312,11 @@ async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on(monkeypatch) 
         "mcp+list:9",
         "mcp~list:9",
         "mcp,list:9",
-        "mcp \u200blist:9",
-        "mcp \u200bfilter:follows",
         "mcp ｌｉｓｔ:9",
         "mcp lists:9",
         "mcp filter:",
         '"list: of tools"',
         "playlist:launch",
-        "mcp li\ufe0fst:9",
-        "mcp l\u034fist:9",
-        "mcp list\u200d:9",
     ],
 )
 async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_network(
@@ -352,13 +347,35 @@ async def test_the_query_sent_is_the_query_checked(monkeypatch) -> None:
     web = _Web()
     _reader(monkeypatch, web)
     result = await x_search_tools.search(
-        _runtime(_grant()), None, token=GRANT, query=" ｍｃｐ\u200b servers ", max_results=10
+        _runtime(_grant()), None, token=GRANT, query=" ｍｃｐ servers ", max_results=10
     )
     assert web.queries == [("mcp servers", 10)] and result["query"] == "mcp servers"
-    with pytest.raises(x_search_tools.Refused, match="1 to 512"):
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "mcp \u200blist:9",
+        "mcp li\ufe0fst:9",
+        "mcp l\u034fist:9",
+        "mcp list\u200d:9",
+        "mcp \U000e0041list:9",
+        "mcp \ue000list:9",
+        "mcp \u0378list:9",
+        "mcp\x00list:9",
+        "\u200b",
+    ],
+)
+async def test_invisible_or_unassigned_characters_are_refused_not_stripped(
+    monkeypatch, query
+) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    with pytest.raises(x_search_tools.Refused, match="invisible or unassigned"):
         await x_search_tools.search(
-            _runtime(_grant()), None, token=GRANT, query="\u200b\ufe0f ", max_results=10
+            _runtime(_grant()), None, token=GRANT, query=query, max_results=10
         )
+    assert web.queries == []
 
 
 async def test_x_search_says_what_x_refused_and_hides_the_rest(monkeypatch) -> None:
