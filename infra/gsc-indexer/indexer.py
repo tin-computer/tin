@@ -159,7 +159,9 @@ async def request_indexing(page: Page, prop: str, url: str, *, recrawl: bool) ->
             if error:
                 await _dismiss(page)
                 return Result("failed", verdict, f"Search Console said: {error[:250]}")
-        if not dialog or "testing if live url" in lowered:
+        # "Testing if live URL can be indexed" and then "Submitting request" (with a Cancel
+        # button) are both still in progress; only the box after them is the answer.
+        if not dialog or "testing if live url" in lowered or "submitting request" in lowered:
             continue
         if "indexing requested" in lowered:
             result = Result("requested", verdict)
