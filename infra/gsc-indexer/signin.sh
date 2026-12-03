@@ -20,8 +20,9 @@ for _ in $(seq 30); do pgrep -u "$NAME" -f chrome-profile >/dev/null || break; s
 
 if [ "${1:-}" = "--fresh" ]; then
   stamp=$(date +%Y%m%d-%H%M%S)
-  mv "$HOME_DIR/chrome-profile" "$HOME_DIR/chrome-profile.old-$stamp"
-  install -d -o "$NAME" -g "$NAME" -m 700 "$HOME_DIR/chrome-profile"
+  # Moved and made by the service user: root never touches paths inside its home.
+  sudo -u "$NAME" HOME="$HOME_DIR" STAMP="$stamp" bash -c \
+    'cd ~ && mv chrome-profile "chrome-profile.old-$STAMP" && mkdir -m 700 chrome-profile'
   echo "the old profile is in $HOME_DIR/chrome-profile.old-$stamp; delete it once the new one works"
 fi
 

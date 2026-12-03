@@ -9,6 +9,9 @@
 # behind a password; the worker drives Chrome over a pipe, so no debugging port is open. Other
 # non-root users and processes on the machine can't read, watch or drive the session. Root and
 # sudoers still can: this is separation, not a sandbox.
+#
+# Root never writes, moves or chowns a path inside the user's home: the user could have swapped
+# it for a symlink. Everything in there is written by the user itself (as_user).
 set -euo pipefail
 
 TIN_URL="${1:-https://app.tin.computer}"
@@ -20,29 +23,21 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 id "$NAME" >/dev/null 2>&1 || useradd --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin "$NAME"
 chmod 700 "$HOME_DIR"
 
+as_user() { sudo -u "$NAME" HOME="$HOME_DIR" DISPLAY_NUM="$DISPLAY_NUM" bash -c "umask 077; cd ~; $1"; }
+
 # uv for the service user, copied from the operator's when the machine has none of its own.
 if [ ! -x /usr/local/bin/uv ]; then
   install -m 755 "$(sudo -u "${SUDO_USER:-root}" bash -lc 'command -v uv')" /usr/local/bin/uv
 fi
 
-install -o "$NAME" -g "$NAME" -m 644 "$HERE/indexer.py" "$HOME_DIR/indexer.py"
-install -d -o "$NAME" -g "$NAME" -m 700 "$HOME_DIR/shots" "$HOME_DIR/chrome-profile"
-
-# The worker's bearer secret (TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN on Tin). Written once from
-# stdin of `gsc-indexer-token`, never echoed.
-[ -f "$HOME_DIR/token" ] || { install -o "$NAME" -g "$NAME" -m 600 /dev/null "$HOME_DIR/token"; }
-
+as_user 'cat > indexer.py.new && mv -f indexer.py.new indexer.py' < "$HERE/indexer.py"
+as_user 'mkdir -p shots chrome-profile; [ -e token ] || : > token'
 # The display's X cookie and VNC password, made once.
-if [ ! -s "$HOME_DIR/.Xauthority" ]; then
-  sudo -u "$NAME" HOME="$HOME_DIR" xauth -f "$HOME_DIR/.Xauthority" add ":$DISPLAY_NUM" . "$(mcookie)"
-fi
-if [ ! -s "$HOME_DIR/vnc-password" ]; then
-  umask 077
-  head -c 12 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 8 > "$HOME_DIR/vnc-password.txt"
-  vncpasswd -f < "$HOME_DIR/vnc-password.txt" > "$HOME_DIR/vnc-password"
-  chown "$NAME:$NAME" "$HOME_DIR/vnc-password" "$HOME_DIR/vnc-password.txt"
-  chmod 600 "$HOME_DIR/vnc-password" "$HOME_DIR/vnc-password.txt"
-fi
+as_user '[ -s .Xauthority ] || xauth -f .Xauthority add ":$DISPLAY_NUM" . "$(mcookie)"'
+as_user '[ -s vnc-password ] || {
+  head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9 | head -c 8 > vnc-password.txt
+  vncpasswd -f < vnc-password.txt > vnc-password
+}'
 
 cat > /etc/systemd/system/gsc-indexer-display.service <<EOF
 [Unit]
@@ -89,14 +84,14 @@ WantedBy=multi-user.target
 EOF
 
 install -m 755 "$HERE/signin.sh" /usr/local/sbin/gsc-indexer-signin
-cat > /usr/local/sbin/gsc-indexer-token <<EOF
+cat > /usr/local/sbin/gsc-indexer-token <<'EOF'
 #!/usr/bin/env bash
-# Reads the worker's bearer secret from stdin into $HOME_DIR/token.
+# Reads the worker's bearer secret from stdin into the service user's token file. The user
+# writes it; root never writes inside that home.
 set -euo pipefail
-umask 077
-tr -d '[:space:]' > $HOME_DIR/token
-chown $NAME:$NAME $HOME_DIR/token
-echo "token saved (\$(wc -c < $HOME_DIR/token) characters)"
+sudo -u gsc-indexer HOME=/home/gsc-indexer bash -c 'umask 077; cd ~
+  tr -d "[:space:]" > token.new && mv -f token.new token
+  echo "token saved ($(wc -c < token) characters)"'
 EOF
 chmod 755 /usr/local/sbin/gsc-indexer-token
 
