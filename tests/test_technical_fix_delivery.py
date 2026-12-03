@@ -121,7 +121,11 @@ async def delivery():
                 else [],
             )
         if method == "POST" and path.endswith("/git/refs"):
-            assert json.loads(request.content)["sha"] == "b" * 40
+            state["branched_from"] = json.loads(request.content)["sha"]
+            # The prepared commit, unless GitHub can't show it is history of the base branch.
+            assert state["branched_from"] == (
+                "b" * 40 if state["advance_status"] == "ahead" else state["base"]
+            )
             status = 422 if state["exists"] else 201
             state["exists"] = True
             return httpx.Response(status, json={"ref": "created"})
@@ -294,8 +298,8 @@ async def test_a_base_change_never_refuses_a_pull_request(delivery, change):
         f.state["advance_status"] = "diverged"
     result = await f.service.github_create_pull_request(**f.kwargs)
     assert result.number == 1
-    # The only comparison is Tin's own branch against the prepared commit, never the new base.
-    assert not any(path.endswith("..." + "c" * 40) for _, path in f.requests)
+    # A rewritten base branch no longer contains the prepared commit: branch from its head.
+    assert f.state["branched_from"] == ("c" * 40 if change == "rewritten" else "b" * 40)
 
 
 @pytest.mark.parametrize(

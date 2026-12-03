@@ -2331,6 +2331,15 @@ async def test_github_write_branches_from_the_read_commit_after_the_base_moves(t
             return httpx.Response(200, json={"default_branch": "main"})
         if request.method == "GET" and request.url.path.endswith("/git/ref/heads/main"):
             return httpx.Response(200, json={"object": {"sha": "new-head"}})
+        if request.method == "GET" and "/compare/" in request.url.path:
+            ancestor = request.url.path.rsplit("/", 1)[-1].split("...")[0]
+            if ancestor == "a" * 40:  # history of main
+                return httpx.Response(
+                    200, json={"status": "ahead", "merge_base_commit": {"sha": ancestor}}
+                )
+            if ancestor == "f" * 40:  # a commit main never had
+                return httpx.Response(404, json={"message": "Not Found"})
+            raise AssertionError(f"unexpected compare {request.url}")
         if request.method == "POST" and request.url.path.endswith("/git/refs"):
             branch_bases.append(json.loads(request.content)["sha"])
             raise _PastOverlapCheck
@@ -2353,19 +2362,21 @@ async def test_github_write_branches_from_the_read_commit_after_the_base_moves(t
             settings=configured,  # type: ignore[arg-type]
             client=client,
         )
-        with pytest.raises(_PastOverlapCheck):
-            await service.github_create_pull_request(
-                project_id=PROJECT_ID,
-                execution_key="run-9:github-pr",
-                title="Small health fix",
-                body="Review before merging.",
-                files=(GitHubFileChange(path="src/index.html", content="changed"),),
-                base_branch="main",
-                expected_base_sha="old-head",
-                run_id=RUN_ID,
-            )
+        for key, read in (("run-9", "a" * 40), ("run-10", "f" * 40), ("run-11", "old")):
+            with pytest.raises(_PastOverlapCheck):
+                await service.github_create_pull_request(
+                    project_id=PROJECT_ID,
+                    execution_key=f"{key}:github-pr",
+                    title="Small health fix",
+                    body="Review before merging.",
+                    files=(GitHubFileChange(path="src/index.html", content="changed"),),
+                    base_branch="main",
+                    expected_base_sha=read,
+                    run_id=RUN_ID,
+                )
 
-    assert branch_bases == ["old-head"]
+    # The read commit when it is main's history; otherwise main's head, never a foreign commit.
+    assert branch_bases == ["a" * 40, "new-head", "new-head"]
 
 
 def test_oauth_state_is_stored_only_as_a_sha256_hash() -> None:

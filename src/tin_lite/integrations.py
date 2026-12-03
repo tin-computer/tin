@@ -4393,6 +4393,24 @@ class IntegrationService:
             response.headers.get("x-github-request-id"),
         )
 
+    async def _github_is_ancestor(
+        self, *, headers: dict[str, str], repository_path: str, ancestor: str, head: str
+    ) -> bool:
+        """Whether `ancestor` is a commit of this repository's history leading to `head`."""
+        if not re.fullmatch(r"[0-9a-f]{40}", ancestor):
+            return False
+        response = await self._client.get(
+            f"https://api.github.com/repos/{repository_path}/compare/{ancestor}...{head}",
+            headers=headers,
+        )
+        if response.status_code in {404, 422}:
+            return False
+        comparison = _provider_json(response, provider="GitHub")
+        return (
+            comparison.get("status") in {"ahead", "identical"}
+            and comparison.get("merge_base_commit", {}).get("sha") == ancestor
+        )
+
     async def _github_write_pull_request(
         self,
         *,
@@ -4428,11 +4446,20 @@ class IntegrationService:
         base_sha = target.get("sha") if isinstance(target, dict) else None
         if not isinstance(base_sha, str) or not base_sha:
             raise IntegrationUpstreamError("GitHub base branch did not resolve to a commit")
-        if expected_base_sha is not None:
-            # The branch starts from the commit the run read, however far the base branch has
-            # moved since. A pull request never refuses for that: GitHub merges later commits
-            # in, or shows a conflict for the founder to resolve, and Tin merges only clean PRs.
-            base_sha = expected_base_sha
+        if expected_base_sha is not None and expected_base_sha != base_sha:
+            # The base branch moved since the run read it. A pull request never refuses for
+            # that: the branch starts from the commit the run read, so GitHub merges later
+            # commits in or shows a conflict, and Tin merges only clean PRs. The read commit
+            # comes from the run's result, so it counts only once GitHub shows it is history of
+            # the base branch; anything else (a rewritten branch, a made-up or foreign commit)
+            # branches from the current head instead and can't smuggle changes into the PR.
+            if await self._github_is_ancestor(
+                headers=headers,
+                repository_path=repository_path,
+                ancestor=expected_base_sha,
+                head=base_sha,
+            ):
+                base_sha = expected_base_sha
         # Other open PRs never block this one; the founder reconciles overlapping changes.
         if expected_binding is not None:
             await self._check_github_binding(
