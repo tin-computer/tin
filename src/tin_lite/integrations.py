@@ -3661,18 +3661,14 @@ class IntegrationService:
         run_id: UUID | None = None,
         expected_binding: GitHubRepositoryBinding | None = None,
         allow_unrelated_base_advance: bool = False,
-        blocking_paths: frozenset[str] | None = None,
         repository: str | None = None,
     ) -> GitHubPullRequestResult:
-        """Open one PR. `blocking_paths` narrows which of its files a later commit may not also
-        touch; by default every file counts. Content delivery passes its
-        page file alone, so a shared sitemap or index edited elsewhere never blocks an article.
-        A named `repository` is one of the code repositories; Tin never merges there.
+        """Open one PR on the commit the run read (`expected_base_sha`). Commits that land on
+        the base branch afterwards never refuse it. `allow_unrelated_base_advance` now only
+        marks content delivery's request (it stays in the receipt fingerprint, so delivered
+        PRs still reconcile). A named `repository` is one of the code repositories; Tin never
+        merges there.
         """
-        if blocking_paths is not None and (
-            not blocking_paths or not blocking_paths <= {item.path for item in files}
-        ):
-            raise IntegrationError("Blocking paths must name files in this pull request")
         if allow_unrelated_base_advance and (
             expected_binding is None or expected_base_sha != expected_binding.head_sha
         ):
@@ -3819,12 +3815,6 @@ class IntegrationService:
                     base_branch=base_branch,
                     expected_base_sha=expected_base_sha,
                     **({"expected_binding": expected_binding} if expected_binding else {}),
-                    **(
-                        {"allow_unrelated_base_advance": True}
-                        if allow_unrelated_base_advance
-                        else {}
-                    ),
-                    **({"blocking_paths": blocking_paths} if blocking_paths is not None else {}),
                 )
             except IntegrationError:
                 await self._database.record_integration_call(
@@ -4403,6 +4393,24 @@ class IntegrationService:
             response.headers.get("x-github-request-id"),
         )
 
+    async def _github_is_ancestor(
+        self, *, headers: dict[str, str], repository_path: str, ancestor: str, head: str
+    ) -> bool:
+        """Whether `ancestor` is a commit of this repository's history leading to `head`."""
+        if not re.fullmatch(r"[0-9a-f]{40}", ancestor):
+            return False
+        response = await self._client.get(
+            f"https://api.github.com/repos/{repository_path}/compare/{ancestor}...{head}",
+            headers=headers,
+        )
+        if response.status_code in {404, 422}:
+            return False
+        comparison = _provider_json(response, provider="GitHub")
+        return (
+            comparison.get("status") in {"ahead", "identical"}
+            and comparison.get("merge_base_commit", {}).get("sha") == ancestor
+        )
+
     async def _github_write_pull_request(
         self,
         *,
@@ -4415,14 +4423,7 @@ class IntegrationService:
         base_branch: str | None,
         expected_base_sha: str | None,
         expected_binding: GitHubRepositoryBinding | None = None,
-        allow_unrelated_base_advance: bool = False,
-        blocking_paths: frozenset[str] | None = None,
     ) -> tuple[GitHubPullRequestResult, str | None]:
-        blocking = (
-            files
-            if blocking_paths is None
-            else tuple(item for item in files if item.path in blocking_paths)
-        )
         token = await self._github_installation_token(_installation_id(connection))
         headers = self._github_headers(token)
         repository_path = quote(repository, safe="/")
@@ -4445,27 +4446,24 @@ class IntegrationService:
         base_sha = target.get("sha") if isinstance(target, dict) else None
         if not isinstance(base_sha, str) or not base_sha:
             raise IntegrationUpstreamError("GitHub base branch did not resolve to a commit")
-        if expected_base_sha is not None and base_sha != expected_base_sha:
-            if not allow_unrelated_base_advance or expected_binding is None:
-                raise IntegrationAuthorizationError(
-                    "The GitHub repository changed after analysis; start a new workflow run"
-                )
-            await self._github_validate_base_advance(
-                connection=connection,
-                binding=expected_binding,
-                current_sha=base_sha,
-                files=blocking,
-            )
-            # Keep the immutable prepared branch base. GitHub's PR merge preserves
-            # later unrelated commits; retry never rewrites the approved content.
-            base_sha = expected_base_sha
+        if expected_base_sha is not None and expected_base_sha != base_sha:
+            # The base branch moved since the run read it. A pull request never refuses for
+            # that: the branch starts from the commit the run read, so GitHub merges later
+            # commits in or shows a conflict, and Tin merges only clean PRs. The read commit
+            # comes from the run's result, so it counts only once GitHub shows it is history of
+            # the base branch; anything else (a rewritten branch, a made-up or foreign commit)
+            # branches from the current head instead and can't smuggle changes into the PR.
+            if await self._github_is_ancestor(
+                headers=headers,
+                repository_path=repository_path,
+                ancestor=expected_base_sha,
+                head=base_sha,
+            ):
+                base_sha = expected_base_sha
         # Other open PRs never block this one; the founder reconciles overlapping changes.
         if expected_binding is not None:
             await self._check_github_binding(
-                connection.project_id,
-                connection,
-                expected_binding,
-                head=not allow_unrelated_base_advance,
+                connection.project_id, connection, expected_binding, head=False
             )
         create_ref = await self._client.post(
             f"https://api.github.com/repos/{repository_path}/git/refs",

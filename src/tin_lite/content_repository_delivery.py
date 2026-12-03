@@ -446,7 +446,6 @@ async def recover_delivery(*, database, storage, integrations, run):
                 expected_base_sha=binding.head_sha,
                 expected_binding=binding,
                 allow_unrelated_base_advance=True,
-                blocking_paths=blocking_paths(proof),
             )
             result = {**asdict(result), **proof}
             async with conn.transaction():
@@ -1247,12 +1246,6 @@ def _words(text):
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)", " ", text)
     text = html.unescape(re.sub(r"</?[A-Za-z!][^>]*>", " ", text))
     return re.findall(r"[^\W_]+", text.casefold())
-
-
-def blocking_paths(proof):
-    """The page's own path, the one file a later commit must not also change; None when the
-    patch has no recognizable page, so every file blocks as for any other PR."""
-    return frozenset({proof["article_path"]}) if proof.get("article_path") else None
 
 
 def validate_patch(manifest, source):

@@ -2165,16 +2165,6 @@ async def test_another_open_pull_request_never_blocks_an_article(
                 base_branch="main",
                 expected_base_sha="base-sha",
                 run_id=RUN_ID,
-                blocking_paths=frozenset({"content/blog/new-page.md"}),
-            )
-        with pytest.raises(IntegrationError, match="Blocking paths"):
-            await service.github_create_pull_request(
-                project_id=PROJECT_ID,
-                execution_key="run-13:github-pr",
-                title="Add the new page",
-                body="A blocking path outside the PR is a caller error.",
-                files=files,
-                blocking_paths=frozenset({"content/blog/other.md"}),
             )
 
 
@@ -2296,7 +2286,9 @@ async def test_github_write_recovers_an_ambiguous_completed_pull_request(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_github_write_refuses_a_moved_base_before_creating_a_branch(tmp_path) -> None:
+async def test_github_write_branches_from_the_read_commit_after_the_base_moves(tmp_path) -> None:
+    """A commit on main after the run read it never refuses the PR (12/03: a busy monorepo
+    failed a finished blog post). The branch starts from the commit the run read."""
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     private_key_path = tmp_path / "github-app.pem"
     private_key_path.write_bytes(
@@ -2329,6 +2321,7 @@ async def test_github_write_refuses_a_moved_base_before_creating_a_branch(tmp_pa
         updated_at=now,
     )
     requests: list[tuple[str, str]] = []
+    branch_bases: list[str] = []
 
     async def github(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, request.url.path))
@@ -2338,6 +2331,18 @@ async def test_github_write_refuses_a_moved_base_before_creating_a_branch(tmp_pa
             return httpx.Response(200, json={"default_branch": "main"})
         if request.method == "GET" and request.url.path.endswith("/git/ref/heads/main"):
             return httpx.Response(200, json={"object": {"sha": "new-head"}})
+        if request.method == "GET" and "/compare/" in request.url.path:
+            ancestor = request.url.path.rsplit("/", 1)[-1].split("...")[0]
+            if ancestor == "a" * 40:  # history of main
+                return httpx.Response(
+                    200, json={"status": "ahead", "merge_base_commit": {"sha": ancestor}}
+                )
+            if ancestor == "f" * 40:  # a commit main never had
+                return httpx.Response(404, json={"message": "Not Found"})
+            raise AssertionError(f"unexpected compare {request.url}")
+        if request.method == "POST" and request.url.path.endswith("/git/refs"):
+            branch_bases.append(json.loads(request.content)["sha"])
+            raise _PastOverlapCheck
         raise AssertionError(f"unexpected GitHub request {request.method} {request.url}")
 
     configured = settings(
@@ -2357,19 +2362,21 @@ async def test_github_write_refuses_a_moved_base_before_creating_a_branch(tmp_pa
             settings=configured,  # type: ignore[arg-type]
             client=client,
         )
-        with pytest.raises(IntegrationAuthorizationError, match="repository changed"):
-            await service.github_create_pull_request(
-                project_id=PROJECT_ID,
-                execution_key="run-9:github-pr",
-                title="Small health fix",
-                body="Review before merging.",
-                files=(GitHubFileChange(path="src/index.html", content="changed"),),
-                base_branch="main",
-                expected_base_sha="old-head",
-                run_id=RUN_ID,
-            )
+        for key, read in (("run-9", "a" * 40), ("run-10", "f" * 40), ("run-11", "old")):
+            with pytest.raises(_PastOverlapCheck):
+                await service.github_create_pull_request(
+                    project_id=PROJECT_ID,
+                    execution_key=f"{key}:github-pr",
+                    title="Small health fix",
+                    body="Review before merging.",
+                    files=(GitHubFileChange(path="src/index.html", content="changed"),),
+                    base_branch="main",
+                    expected_base_sha=read,
+                    run_id=RUN_ID,
+                )
 
-    assert not any(method == "POST" and path.endswith("/git/refs") for method, path in requests)
+    # The read commit when it is main's history; otherwise main's head, never a foreign commit.
+    assert branch_bases == ["a" * 40, "new-head", "new-head"]
 
 
 def test_oauth_state_is_stored_only_as_a_sha256_hash() -> None:
