@@ -318,6 +318,10 @@ async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on(monkeypatch) 
         "mcp lists:9",
         "mcp filter:",
         '"list: of tools"',
+        "playlist:launch",
+        "mcp li\ufe0fst:9",
+        "mcp l\u034fist:9",
+        "mcp list\u200d:9",
     ],
 )
 async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_network(
@@ -335,13 +339,26 @@ async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_net
 
 @pytest.mark.parametrize(
     "query",
-    ["playlist:launch", "checklist: mcp", "mcp filter:links", "mcp -filter:replies", "a:b list"],
+    ["mcp filter:links", "mcp -filter:replies", "a:b list", "lakehouse lang:en"],
 )
 async def test_ordinary_search_operators_and_words_still_search(monkeypatch, query) -> None:
     web = _Web()
     _reader(monkeypatch, web)
     await x_search_tools.search(_runtime(_grant()), None, token=GRANT, query=query, max_results=10)
     assert web.queries == [(query, 10)]
+
+
+async def test_the_query_sent_is_the_query_checked(monkeypatch) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    result = await x_search_tools.search(
+        _runtime(_grant()), None, token=GRANT, query=" ｍｃｐ\u200b servers ", max_results=10
+    )
+    assert web.queries == [("mcp servers", 10)] and result["query"] == "mcp servers"
+    with pytest.raises(x_search_tools.Refused, match="1 to 512"):
+        await x_search_tools.search(
+            _runtime(_grant()), None, token=GRANT, query="\u200b\ufe0f ", max_results=10
+        )
 
 
 async def test_x_search_says_what_x_refused_and_hides_the_rest(monkeypatch) -> None:

@@ -34,9 +34,15 @@ class Refused(Exception):
 
 LIMIT_PREFIX = "x.search.limit."
 # Search operators whose results depend on the searching account: its Lists, its follows, its
-# network. Checked fail closed on the normalized query: any `list:` is refused wherever it
-# stands, and a `filter:` only passes for the public values below.
-OPERATOR = re.compile(r"(?i)(?<![a-z0-9_])(list|lists|filter)\s*:\s*([a-z_]*)")
+# network. Checked fail closed on the cleaned query, which is also the query sent: any `list:`
+# is refused wherever it stands, even inside a word, and a `filter:` only passes for the public
+# values below.
+OPERATOR = re.compile(r"(?i)(lists?|filter)\s*:\s*([a-z_]*)")
+# Invisible characters X may drop before parsing: format characters (Cf, from category) and
+# the other default-ignorable code points.
+IGNORABLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
 PUBLIC_FILTERS = frozenset(
     {
         "links",
@@ -61,9 +67,13 @@ PUBLIC_FILTERS = frozenset(
 )
 
 
-def _account_operator(query: str) -> bool:
-    text = unicodedata.normalize("NFKC", query)
-    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+def clean(query: str) -> str:
+    """The query as checked and as sent: NFKC, invisible characters removed, trimmed."""
+    text = IGNORABLE.sub("", unicodedata.normalize("NFKC", query))
+    return "".join(char for char in text if unicodedata.category(char) != "Cf").strip()
+
+
+def _account_operator(text: str) -> bool:
     return any(
         name.lower() != "filter" or value.lower() not in PUBLIC_FILTERS
         for name, value in OPERATOR.findall(text)
@@ -109,8 +119,9 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
     web = x_web.reader(settings)
     if web is None:
         raise Refused("X search is not set up here; use the web instead")
-    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
+    if not isinstance(query, str) or len(query) > MAX_QUERY or not clean(query):
         raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
+    query = clean(query)
     if _account_operator(query):
         raise Refused(
             "list: isn't allowed, and filter: only for public filters (links, media, images, "
@@ -124,10 +135,10 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
         raise Refused("this run has no X search; use the web instead")
     await _count(database, grant.run_id, limit)
     try:
-        page = await web.search(query.strip(), max_results)
+        page = await web.search(query, max_results)
     except x_web.XWebError as exc:
         if exc.kind == "refused":
             # X's answer to this query (bad syntax, nothing it will show) the agent can act on.
             raise Refused(f"X refused the search: {str(exc)[:300]}") from None
         raise Refused("X search is unavailable right now; use the web instead") from None
-    return {"query": query.strip(), "posts": page["posts"]}
+    return {"query": query, "posts": page["posts"]}
