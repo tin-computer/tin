@@ -122,6 +122,9 @@ TRUSTED_ACTIVITIES = frozenset(
         "intel_daily_post",
         "intel_daily_finish",
         "intel_daily_failure",
+        # A client's X List seeding: one paced write per step.
+        "intel_x_seed_create",
+        "intel_x_seed_add",
         "rb2b_record",
         "rb2b_enrich",
         "rb2b_rate",

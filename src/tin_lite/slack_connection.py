@@ -1,7 +1,8 @@
 """Project-owned Slack connection: post run summaries to the channels a founder picks.
 
-The founder adds Tin's Slack app to their workspace (OAuth v2, bot token). Tin asks only to list
-channels and to post; it never reads messages. It can post to any public channel, and to a
+The founder adds Tin's Slack app to their workspace (OAuth v2, bot token). Tin lists channels and
+posts; it reads messages only from one channel a run names (`history`, for intel.sources_seed),
+and only once the connection has the history scopes. It can post to any public channel, and to a
 private channel once someone adds the app to it: Slack shows a bot only the private channels it
 is in. The bot token is stored encrypted and
 never leaves the switchboard. Slack documents no idempotency key for chat.postMessage, so a
@@ -168,6 +169,21 @@ def message(summary: dict[str, Any], *, title: str, link: str | None) -> dict[st
     # The notification text is parsed like mrkdwn too: escaped, so a summary can never
     # mention @channel or link anywhere.
     return {"text": _cut(_escape(f"{title}: {summary['headline']}"), 3000), "blocks": blocks}
+
+
+HISTORY_PAGE = 100
+HISTORY_REPLIES = 20
+HISTORY_TEXT = 4000
+
+
+def _read_message(raw: dict) -> dict[str, Any]:
+    """A message as a reader needs it: when, who (Slack's user or bot id) and its text."""
+    text = raw.get("text") if isinstance(raw.get("text"), str) else ""
+    return {
+        "ts": str(raw.get("ts") or "")[:24],
+        "user": str(raw.get("user") or raw.get("bot_id") or raw.get("username") or "")[:40],
+        "text": _cut(text, HISTORY_TEXT),
+    }
 
 
 def _token(integrations: Any, connection: Any) -> str:
@@ -409,6 +425,80 @@ class SlackConnection:
             if not cursor:
                 break
         return sorted(options, key=lambda option: option.label)
+
+    async def history(
+        self,
+        project_id: UUID,
+        *,
+        channel_id: str,
+        oldest: float,
+        cursor: str = "",
+        limit: int = HISTORY_PAGE,
+    ) -> dict[str, Any]:
+        """One page of a channel's messages since `oldest` (Unix seconds), newest first, each
+        with up to HISTORY_REPLIES replies of its thread: `messages` [{ts, user, text,
+        replies}] and `next_cursor`. Needs the history scopes (channels:history,
+        groups:history); a connection made before them refuses with a sentence and is not
+        marked for reconnection, since its posting still works."""
+        if not CHANNEL.fullmatch(channel_id or "") or len(cursor) > 512:
+            raise IntegrationInputError("Slack channel is invalid")
+        connection = await self.connection(project_id)
+        token = _token(self.integrations, connection)
+        params = {
+            "channel": channel_id,
+            "oldest": f"{max(oldest, 0):.6f}",
+            "limit": str(min(max(limit, 1), HISTORY_PAGE)),
+        }
+        if cursor:
+            params["cursor"] = cursor
+        payload = await self._call("GET", "conversations.history", token=token, params=params)
+        if not payload["ok"]:
+            raise await self._read_refusal(connection, str(payload.get("error") or "")[:64])
+        messages: list[dict[str, Any]] = []
+        for raw in payload.get("messages") or []:
+            if not isinstance(raw, dict) or not TS.fullmatch(str(raw.get("ts") or "")):
+                continue
+            item = _read_message(raw)
+            if raw.get("reply_count") and raw.get("thread_ts") == raw.get("ts"):
+                replies = await self._call(
+                    "GET",
+                    "conversations.replies",
+                    token=token,
+                    params={
+                        "channel": channel_id,
+                        "ts": raw["ts"],
+                        "limit": str(HISTORY_REPLIES + 1),
+                    },
+                )
+                if replies["ok"]:
+                    item["replies"] = [
+                        _read_message(reply)
+                        for reply in (replies.get("messages") or [])[1 : HISTORY_REPLIES + 1]
+                        if isinstance(reply, dict)
+                    ]
+            messages.append(item)
+        metadata = payload.get("response_metadata")
+        next_cursor = metadata.get("next_cursor") if isinstance(metadata, dict) else ""
+        return {
+            "messages": messages,
+            "next_cursor": next_cursor if isinstance(next_cursor, str) else "",
+        }
+
+    async def _read_refusal(self, connection: Any, error: str) -> Exception:
+        if error == "missing_scope":
+            return IntegrationInputError(
+                "Tin's Slack app can't read this workspace's channels yet: reconnect Slack "
+                "to grant the history scopes"
+            )
+        if error in REAUTHORIZE:
+            await self._reauthorize(connection, error)
+        if error in {"channel_not_found", "not_in_channel"}:
+            return IntegrationInputError(
+                "Tin's app is not in that Slack channel; add it to the channel in Slack"
+            )
+        if error == "ratelimited":
+            return IntegrationRateLimitedError("Slack rate-limited the read", retry_after=60)
+        return IntegrationUpstreamError(f"Slack did not return the channel ({error or 'error'})")
 
     async def post(
         self, project_id: UUID, *, channel_id: str, text: str, blocks: list[dict[str, Any]]

@@ -406,7 +406,8 @@ costs the client nothing: it is read through Tin's X reader, not bought from X's
    workspace, connect Slack on the client's project and add `--client-slack`: the brief then
    posts through that connection, never the host's. A public channel needs nothing more; add
    Tin's app to a private one.
-4. Create the client's List on Tin's X account and pin it with
-   `tin-lite intel-x-list <project_id> <list_id>`. Use `none` to stop reading X.
-5. Commit `company.md` and the source configs to the client's project, and save `intel.daily`
-   on it.
+4. Commit `company.md` to the client's project and run `intel.sources_seed`
+   ([choosing a client's sources](intel-sources-seed.md)). It proposes the source configs and
+   seeds the client's X List on Tin's X account, which pins it. To pin a List made by hand
+   instead, use `tin-lite intel-x-list <project_id> <list_id>`. Use `none` to stop reading X.
+5. Apply the configs to `intel/sources/` and save `intel.daily` on the project.

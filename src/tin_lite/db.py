@@ -6327,7 +6327,8 @@ class Database:
         if not capabilities:
             raise ValueError("run tool grants require at least one capability")
         if (connection_id is None) != (
-            provider_key in {"tin.studio", "tin.services", "tin.intel", "tin.x"}
+            provider_key
+            in {"tin.studio", "tin.services", "tin.intel", "tin.x", "tin.intel_sources"}
         ):
             raise ValueError("only internal tool grants may omit an integration connection")
         token_hash = _token_hash(token)
@@ -7027,6 +7028,7 @@ class Database:
             "DELETE FROM intel_slack_posts WHERE project_id = $1",
             "DELETE FROM procedure_screenshots WHERE project_id = $1",
             "DELETE FROM intel_briefs WHERE project_id = $1",
+            "DELETE FROM intel_x_seeds WHERE project_id = $1",
             "DELETE FROM intel_projects WHERE project_id = $1",
             "UPDATE intel_stories SET continues_id = NULL WHERE project_id = $1",
             "DELETE FROM intel_stories WHERE project_id = $1",

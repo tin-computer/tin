@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 from pathlib import Path
 from uuid import UUID
 
@@ -469,6 +470,71 @@ async def _intel_x_list(project_id: UUID, list_id: str) -> None:
         print(line)
 
 
+async def _intel_x_seed(project_id: UUID) -> None:
+    """Operator-only: continue a client's X List seeding that stopped, today, when no other
+    client's List was seeded today (intel_x_seed)."""
+    from tin_lite import intel_x_seed
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        temporal = await Client.connect(
+            settings.temporal_endpoint,
+            namespace=settings.temporal_namespace,
+            api_key=settings.temporal_api_key.get_secret_value(),
+            tls=True,
+        )
+        print(await intel_x_seed.resume(database, temporal, settings, project_id))
+    finally:
+        await database.close()
+
+
+async def _intel_blocked(days: int) -> None:
+    """Operator-only: the client sources that refused Tin's servers in the last `days` days of
+    daily intelligence, worst first: what a residential proxy would be judged by."""
+    from tin_lite.intel_sources_tools import blocked
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        rows = await database.pool.fetch(
+            """SELECT f.project_id, p.name AS project, f.day, f.source_status
+               FROM intel_fetches f LEFT JOIN projects p ON p.id = f.project_id
+               WHERE f.day >= (now() AT TIME ZONE 'utc')::date - $1::int
+               ORDER BY f.day""",
+            days,
+        )
+    finally:
+        await database.close()
+    found: dict[tuple[str, str], dict] = {}
+    runs: dict[str, int] = {}
+    for row in rows:
+        project = row["project"] or "world"
+        runs[project] = runs.get(project, 0) + 1
+        statuses = row["source_status"]
+        if isinstance(statuses, str):
+            statuses = json.loads(statuses)
+        for status in statuses or []:
+            if not isinstance(status, dict) or not blocked(status):
+                continue
+            key = (project, str(status.get("id")))
+            entry = found.setdefault(key, {"days": 0, "last": None, "http": None, "error": ""})
+            entry["days"] += 1
+            entry["last"] = row["day"].isoformat()
+            entry["http"] = status.get("http")
+            entry["error"] = str(status.get("error") or "")[:120]
+    if not found:
+        print(f"no source refused Tin's servers in the last {days} days ({len(rows)} runs)")
+        return
+    for (project, source), entry in sorted(found.items(), key=lambda kv: -kv[1]["days"]):
+        print(
+            f"{project}\t{source}\t{entry['days']}/{runs[project]} runs\tlast {entry['last']}"
+            f"\t{entry['http'] or '-'}\t{entry['error']}"
+        )
+
+
 async def _x_web_list_lines(web, lists) -> list[str]:
     """One line per (project, List): whether the reader account owns it and can read it."""
     account = await web.account()
@@ -725,6 +791,16 @@ def main() -> None:
     )
     intel_x_list.add_argument("project_id", type=UUID)
     intel_x_list.add_argument("list_id", help="the X List ID, or none to stop reading X")
+    intel_x_seed = commands.add_parser(
+        "intel-x-seed",
+        help="continue a client's stopped X List seeding today (one seeding a day across Tin)",
+    )
+    intel_x_seed.add_argument("project_id", type=UUID)
+    intel_blocked = commands.add_parser(
+        "intel-blocked",
+        help="client sources that refused Tin's servers in daily intelligence's recent runs",
+    )
+    intel_blocked.add_argument("--days", type=int, default=7)
     commands.add_parser(
         "x-web-check",
         help="check the X reader session, every managed client's X List, and one X search",
@@ -785,6 +861,10 @@ def main() -> None:
         )
     elif args.command == "intel-x-list":
         asyncio.run(_intel_x_list(args.project_id, args.list_id))
+    elif args.command == "intel-x-seed":
+        asyncio.run(_intel_x_seed(args.project_id))
+    elif args.command == "intel-blocked":
+        asyncio.run(_intel_blocked(max(1, min(args.days, 60))))
     elif args.command == "x-web-check":
         asyncio.run(_x_web_check())
     elif args.command == "rollouts":

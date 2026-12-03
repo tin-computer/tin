@@ -462,10 +462,16 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     intel_daily_activities = IntelDailyActivities(
         database=database, storage=storage, settings=settings, integrations=integrations
     )
+    # A client's X List, seeded through Tin's own X session after intel.sources_seed.
+    from tin_lite.intel_x_seed import IntelXSeedActivities
+    from tin_lite.intel_x_seed import activities_of as intel_x_seed_activities_of
+
+    intel_x_seed_activities = IntelXSeedActivities(database=database, settings=settings)
     code = CodeActivities(common=activity_instance, model_router=model_router)
     activities = [
         *intel_activities_of(intel_world_activities),
         *intel_daily_activities_of(intel_daily_activities),
+        *intel_x_seed_activities_of(intel_x_seed_activities),
         collection.prepare,
         collection.poll,
         collection.publish,

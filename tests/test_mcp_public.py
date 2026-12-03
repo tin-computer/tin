@@ -670,6 +670,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         # A client's daily brief, saved by an operator, and its analyst; agent only.
         "intel.daily",
         "intel.client_judge",
+        # Choosing a managed client's sources; started by an operator, agent only.
+        "intel.sources_seed",
         # Started from the dashboard or a schedule; no dedicated public tool yet.
         "content.blog_post",
     }

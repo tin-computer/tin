@@ -199,6 +199,9 @@ def _flatten(node: dict, depth: int = 0, parent=None, out=None) -> list:
 
 
 async def _hn_thread(ctx: dict, story_id, focus_id=None) -> tuple[str, dict | None]:
+    if ctx.get("skip_threads"):
+        # A source check (intel_sources_tools) counts items; it never reads their threads.
+        return "", None
     tree = await _hn_tree(ctx, story_id)
     if not tree:
         return "", None
@@ -438,6 +441,8 @@ def _ok_body(comment: dict) -> bool:
 
 
 async def _reddit_thread(ctx: dict, link_id: str, focus_id: str | None = None) -> str:
+    if ctx.get("skip_threads"):
+        return ""
     opts = ctx.get("reddit") or {}
     most, chars = opts.get("max_comments", 10), opts.get("max_chars", 1200)
     flat = await _reddit_tree(ctx, link_id)

@@ -81,6 +81,9 @@ async def test_run_tools_expose_only_declared_run_bound_capabilities() -> None:
         "request_service",
         "call_service",
         "search_x",
+        "check_sources",
+        "read_client_slack",
+        "seed_x_list",
     }
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(

@@ -3543,6 +3543,44 @@ class TinActivities:
                         f"{self._settings.switchboard_public_url.rstrip('/')}"
                         "/internal/run-tools/mcp"
                     )
+                if procedure.intel_probes:
+                    # intel.sources_seed: source checks, X search and the client's Slack
+                    # channel on one grant (intel_sources_tools). X search is there only when
+                    # Tin has an X session; the channel only when the run names the one an
+                    # operator set for the client.
+                    if run_tools_grant is not None:
+                        raise RuntimeError("intel source checks cannot carry other run tools")
+                    from tin_lite import intel_sources_tools, intel_x_seed
+
+                    async with self._db.pool.acquire() as conn:
+                        channel = await intel_sources_tools.readable_channel(
+                            conn, run.project_id, (run.input or {}).get("slack_channel")
+                        )
+                        can_seed = x_web_configured(self._settings) and (
+                            await intel_x_seed.blocker(conn, run.project_id) is None
+                        )
+                    run_tools_grant = secrets.token_urlsafe(32)
+                    await self._db.create_run_tool_grant(
+                        run_id=run_id,
+                        sandbox_id=sandbox_id,
+                        token=run_tools_grant,
+                        connection_id=None,
+                        external_account_id="",
+                        provider_key=intel_sources_tools.PROVIDER,
+                        capabilities=intel_sources_tools.capabilities(
+                            procedure.intel_probes,
+                            max_x_searches=(
+                                procedure.x_searches if x_web_configured(self._settings) else 0
+                            ),
+                            slack_channel=channel,
+                            x_list_seed=can_seed,
+                        ),
+                        ttl_seconds=procedure.sandbox.timeout_seconds + 60,
+                    )
+                    run_tools_url = (
+                        f"{self._settings.switchboard_public_url.rstrip('/')}"
+                        "/internal/run-tools/mcp"
+                    )
                 if (
                     procedure.x_searches
                     and run_tools_grant is None
