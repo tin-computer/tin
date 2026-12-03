@@ -964,6 +964,49 @@ def test_a_harness_that_keeps_failing_ends_the_run_after_its_resumes(monkeypatch
         module.execute()
 
 
+def test_a_request_the_relay_refused_ends_the_run_without_resuming(monkeypatch, tmp_path):
+    """Prod 2026-12-03: after the relay refused a request Google had left unanswered too often,
+    each resume sent the same request, was refused again, and the run sat idle for 25 minutes.
+    agy reports the relay's 409 in its result and exits."""
+    import sys
+
+    module = controller()
+    script = tmp_path / "harness.py"
+    error = (
+        "agent executor error: generating and executing: Error 409, Message: "
+        '{"detail": "Google left too many of this run\'s model requests unanswered"}, '
+        "Status: 409 Conflict, Details: []"
+    )
+    script.write_text(
+        "import json, sys\n"
+        "open(sys.argv[0] + '.log', 'a').write('started\\n')\n"
+        "sys.stdin.readline()\n"
+        f"result = {{'status': 'ERROR', 'error': {error!r}}}\n"
+        "print(json.dumps({'event': 'result', 'result': result}), flush=True)\n"
+        "sys.exit(3)\n"
+    )
+    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
+    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
+    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
+    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
+    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
+    monkeypatch.setattr(module.pas, "_decode_context", context)
+    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
+    monkeypatch.setattr(module.pas, "_progress", lambda text: None)
+    with pytest.raises(RuntimeError, match="relay refused the agent's next request"):
+        module.execute()
+    assert (tmp_path / "harness.py.log").read_text() == "started\n"
+
+
+def test_the_idle_stop_outlasts_the_longest_wait_at_the_relay():
+    from tin_lite import agent_api_relay as relay
+
+    module = controller()
+    # agy retries an abandoned request 4 times, and each waits for a first answer again.
+    assert module.IDLE_SECONDS > 4 * relay.HEADERS_SECONDS
+    assert relay.REQUEST_SECONDS > relay.UPSTREAM_RETRY_SECONDS + relay.HEADERS_SECONDS
+
+
 def test_progress_follows_the_agents_own_plan():
     module = controller()
     info = {

@@ -82,8 +82,12 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_DELAY = 60
 # How long Google may take to start answering a stream. Neon's slowest whole request was 328 s
 # and its p99 146 s (prod, 30 days to 2026-12-03); on 2026-12-03 15:37-16:04 eight first answers
-# took over the 200 s the relay then allowed, and each one ended its run.
-HEADERS_SECONDS = 420
+# took over the 200 s the relay then allowed, and each one ended its run. On 2026-12-03
+# 17:37-18:12 Neon queued even a one-word request for over a minute and left one run's
+# requests unanswered past 7 minutes four times, while other runs' requests were answered:
+# giving up and sending the same bytes again only put the request back at the end of the
+# queue. Waiting costs nothing until Google answers.
+HEADERS_SECONDS = 15 * 60
 # A request the relay gave up on (no answer in time, or a stream that broke) may have been
 # billed: it is recorded as abandoned, its cost stays unconfirmed (Tin absorbs it at
 # settlement, never the founder) and it no longer holds one of the run's request slots. The
@@ -92,7 +96,7 @@ HEADERS_SECONDS = 420
 MAX_ABANDONED = 3
 # The relay's own upper bound on one harness request: admission's wait for a slot, the retry
 # budget and the wait for a first answer. A runaway guard; the steps above answer first.
-REQUEST_SECONDS = 900
+REQUEST_SECONDS = 25 * 60
 
 
 def retry_delay(tries: int, retry_after: str | None) -> float:

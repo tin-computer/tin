@@ -59,8 +59,9 @@ SCRATCH = Path("/home/tin-work/scratch")
 TRANSCRIPTS = Path("/home/user/.codex/sessions")
 # Runaway guards, not a pace: the sandbox timeout bounds the run; these stop a harness that
 # went silent or a loop of unfinished turns. The idle stop sits above the longest a model call
-# can wait at Tin's relay (its retries, then a first answer abandoned up to three times).
-IDLE_SECONDS = 30 * 60
+# can wait at Tin's relay: up to 15 minutes for a first answer, and agy's own retries of an
+# abandoned one each wait again.
+IDLE_SECONDS = 65 * 60
 # A shell command the harness still waits on after this long is stopped (the helper's
 # stop-command), so its tool call returns and the agent carries on instead of the whole run
 # going idle. Installs and builds finish well inside it; a dev server started in the
@@ -75,6 +76,10 @@ EXIT_SECONDS = 30
 # 47 s), even with its input open. The controller then resumes the same conversation after a
 # pause, so a provider outage of several minutes costs the run time, not its work.
 RESUME_DELAYS = (30, 60, 120, 240, 300)
+# Tin's relay answers 409 to a request it will not buy (again): Google left too many of the
+# run's requests unanswered, or the same request was already bought. A resumed conversation
+# sends that request again, so the controller stops instead of resuming.
+RELAY_REFUSED = "Error 409"
 RESUME_NOTE = (
     "Your session stopped because Tin's model connection failed for a while, and has been "
     "restarted. Continue the job from where you are and finish with the deliverable and your "
@@ -520,7 +525,7 @@ def execute() -> int:
             except queue.Empty:
                 _stop_stalled(harness.proc, watch)
                 if time.monotonic() - last_event >= IDLE_SECONDS:
-                    raise RuntimeError("The agent produced no event for 30 minutes") from None
+                    raise RuntimeError("The agent produced no event for 65 minutes") from None
                 continue
             last_event = time.monotonic()
             # Subagents may keep the stream busy while one command blocks the agent.
@@ -558,6 +563,8 @@ def execute() -> int:
                 continue
             status = body.get("status")
             if status != "SUCCESS":
+                if RELAY_REFUSED in str(body.get("error", "")):
+                    raise RuntimeError("Tin's model relay refused the agent's next request")
                 if harness.exited(EXIT_SECONDS):
                     resume()
                     continue
