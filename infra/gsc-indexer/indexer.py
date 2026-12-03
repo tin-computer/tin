@@ -50,6 +50,9 @@ LIVE_TEST_SECONDS = 240
 # Between two requests, like a person working down a list rather than a script.
 PAUSE_SECONDS = 8
 NO_ACCESS = ("don't have access", "do not have access", "don't have permission")
+# Search Console's transient refusal of a request; Tin's row ends failed with these words and
+# the page can be asked for again.
+GOOGLE_ERRORS = ("something went wrong", "had a problem submitting", "try again later")
 
 log = logging.getLogger("gsc-indexer")
 
@@ -100,13 +103,26 @@ async def _open_property(page: Page, prop: str) -> None:
 
 async def _dialog_text(page: Page) -> str:
     texts = []
-    for dialog in await page.get_by_role("dialog").all():
-        if await dialog.is_visible():
-            text = (await dialog.inner_text()).strip()
-            # The navigation drawer also has role=dialog; it's never what we wait for.
-            if text and "URL inspection" not in text:
-                texts.append(" ".join(_lines(text)))
+    # Search Console's error box ("Oops! Something went wrong") is an alertdialog.
+    for role in ("dialog", "alertdialog"):
+        for dialog in await page.get_by_role(role).all():
+            if await dialog.is_visible():
+                text = (await dialog.inner_text()).strip()
+                # The navigation drawer also has role=dialog; it's never what we wait for.
+                if text and "URL inspection" not in text:
+                    texts.append(" ".join(_lines(text)))
     return " | ".join(texts)
+
+
+async def _google_error(page: Page) -> str | None:
+    """Search Console's own error after a click, in its words, wherever it shows it."""
+    body = " ".join(_lines(await page.inner_text("body")))
+    lowered = body.lower()
+    for words in GOOGLE_ERRORS:
+        at = lowered.find(words)
+        if at >= 0:
+            return body[max(0, at - 40) : at + 160].strip()
+    return None
 
 
 async def request_indexing(page: Page, prop: str, url: str, *, recrawl: bool) -> Result:
@@ -138,6 +154,11 @@ async def request_indexing(page: Page, prop: str, url: str, *, recrawl: bool) ->
         await page.wait_for_timeout(1500)
         dialog = await _dialog_text(page)
         lowered = dialog.lower()
+        if not any(words in lowered for words in GOOGLE_ERRORS):
+            error = await _google_error(page)
+            if error:
+                await _dismiss(page)
+                return Result("failed", verdict, f"Search Console said: {error[:250]}")
         if not dialog or "testing if live url" in lowered:
             continue
         if "indexing requested" in lowered:
@@ -146,15 +167,21 @@ async def request_indexing(page: Page, prop: str, url: str, *, recrawl: bool) ->
             result = Result("quota_exceeded", verdict, dialog[:300])
         elif "rejected" in lowered or "issues were detected" in lowered:
             result = Result("not_indexable", verdict, dialog[:300])
+        elif any(words in lowered for words in GOOGLE_ERRORS):
+            result = Result("failed", verdict, f"Search Console said: {dialog[:250]}")
         else:
             result = Result("failed", verdict, dialog[:300])
-        for name in ("Dismiss", "Got it", "Close", "OK"):
-            control = page.get_by_role("button", name=name)
-            if await control.count() and await control.first.is_visible():
-                await control.first.click()
-                break
+        await _dismiss(page)
         return result
     return Result("failed", verdict, "the live test didn't finish within four minutes")
+
+
+async def _dismiss(page: Page) -> None:
+    for name in ("Dismiss", "Got it", "Close", "OK"):
+        control = page.get_by_role("button", name=name)
+        if await control.count() and await control.first.is_visible():
+            await control.first.click()
+            return
 
 
 async def signed_in_account(browser: BrowserContext) -> str | None:

@@ -130,8 +130,12 @@ that place's line. Never invent a link; a place you could not open does not go o
 Your final reply has four fields:
 
 - `title`: the pull request's title, which is the post's title.
-- `body`: the pull request's description. A short summary of the post and what a reviewer
-  should look at first. The repository may be public, so nothing private goes here.
+- `body`: the pull request's description. Open it with a line of its own giving the post's
+  address on the live site once it is merged: `Post: https://example.com/blog/the-post-slug`.
+  Work it out from the repository's routes and the site's domain, and leave the line out when
+  you can't tell; Tin asks Google to index the post from it. Then a short summary of the post
+  and what a reviewer should look at first. The repository may be public, so nothing private
+  goes here.
 - `summary`: the post's introduction paragraph, word for word. Tin shows it under the title
   when it tells the client's team the post is drafted.
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's

@@ -38,6 +38,8 @@ OUTCOMES = {
     "no_access",
     "failed",
 }
+# Who asked: a member over MCP, an operator on the CLI, or Tin itself for a blog post it merged.
+SOURCES = {"mcp", "cli", "blog"}
 QUOTA_DETAIL = (
     "Google allows about ten requests a day per property; Tin asks again after midnight "
     "Pacific time"
@@ -134,6 +136,7 @@ def request_view(row: Any) -> dict[str, Any]:
         "property": row["property"],
         "state": state,
         "recrawl": row["recrawl"],
+        "asked_by": row["source"],
         "asked_at": row["created_at"].isoformat(),
     }
     if row["finished_at"] is not None:
@@ -148,8 +151,8 @@ def request_view(row: Any) -> dict[str, Any]:
 
 
 _COLUMNS = (
-    "id, project_id, url, property, recrawl, status, not_before, outcome, verdict, detail, "
-    "created_at, finished_at"
+    "id, project_id, url, property, recrawl, source, status, not_before, outcome, verdict, "
+    "detail, created_at, finished_at"
 )
 
 
@@ -190,9 +193,13 @@ class SearchIndexing:
         requested_by: str,
         source: str,
         recrawl: bool = False,
+        delay: timedelta = timedelta(0),
     ) -> list[dict[str, Any]]:
         """Queue each URL once. A URL already waiting, or requested in the last day, returns
-        its existing receipt instead of a second request."""
+        its existing receipt instead of a second request. `delay` holds a new row back, for a
+        page whose site is still deploying it."""
+        if source not in SOURCES:
+            raise SearchIndexingError(f"unknown source {source}")
         if not urls:
             raise SearchIndexingError("give at least one page address")
         if len(urls) > MAX_URLS:
@@ -237,10 +244,10 @@ class SearchIndexing:
                     f"""INSERT INTO search_indexing_requests
                           (id, project_id, url, property, recrawl, requested_by, source,
                            not_before)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, GREATEST(COALESCE(
                           (SELECT max(not_before) FROM search_indexing_requests
                            WHERE property = $4 AND status = 'waiting'
-                             AND outcome = 'quota_exceeded'), now()))
+                             AND outcome = 'quota_exceeded'), now()), now() + $8::interval))
                         RETURNING {_COLUMNS}""",  # noqa: S608 - static column list
                     uuid4(),
                     project_id,
@@ -249,6 +256,7 @@ class SearchIndexing:
                     recrawl,
                     requested_by[:200],
                     source,
+                    delay,
                 )
                 results.append(request_view(row))
         return results

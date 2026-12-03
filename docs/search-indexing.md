@@ -11,9 +11,11 @@ queue and the receipts; the worker holds the Google session.
 
 ## How it runs
 
-1. A member asks over MCP (`request_indexing`) or an operator asks with
-   `tin-lite search-indexing request`. Tin checks each URL falls inside a Search Console
-   property an operator opened to the project, then writes a waiting row: the receipt.
+1. A member asks over MCP (`request_indexing`), an operator asks with
+   `tin-lite search-indexing request`, or Tin asks itself for a daily blog post it merged
+   (see below). Tin checks each URL falls inside a Search Console property an operator opened
+   to the project, then writes a waiting row: the receipt. Its `asked_by` says which of the
+   three (`mcp`, `cli`, `blog`).
 2. The worker (`infra/gsc-indexer/indexer.py`) asks Tin for the next row every 20 seconds
    (`POST /api/search-indexing/worker/claim`, bearer `TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN`).
    It holds the row for six minutes.
@@ -31,11 +33,22 @@ queue and the receipts; the worker holds the Google session.
 | `waiting_for_quota` | Google's daily limit for the property (about ten). The property's waiting rows go out after midnight Pacific. |
 | `not_indexable` | Google's live test found an issue; `detail` has Search Console's words. |
 | `no_access` | The signed-in account can't open the property. |
-| `failed` | Anything else, with a reason. A row the worker drops three times, or one still waiting after a week, ends here. |
+| `failed` | Anything else, with a reason, such as Search Console's own "Something went wrong" box. A row the worker drops three times, or one still waiting after a week, ends here. |
 
 A page asked for again while it waits, or within a day of being requested, returns its earlier
 receipt. A worker whose Google sign-in has gone takes no rows, so requests wait rather than
 fail; MCP says the worker isn't asking Google right now.
+
+## Daily blog posts
+
+When `content.blog_post` runs with `delivery: main` and Tin merges the post
+(`blog_indexing.py`), Tin queues the post's address on its own. The agent writes it on the
+first line of the pull request's description (`Post: https://...`). Tin takes it only when it
+falls inside a property opened to the project and its last path segment names a file the pull
+request adds, so the agent's words can't spend the property's daily requests on another page.
+The row waits ten minutes for the site to deploy. A post a person merges later isn't queued,
+and nothing about indexing fails the run; the merge activity's result records what happened
+(`queued`, `no_property`, `no_address` or `error`).
 
 ## Operator setup
 

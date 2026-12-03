@@ -2350,10 +2350,11 @@ BUILTIN_WORKFLOWS = (
         "fixes what it sees, and finds three places to share it. Tin opens a pull request "
         "with the post, tells your team with the agent's places to share it, and keeps the "
         "agent's notes in Files. Choose to merge without a review and Tin merges it once "
-        "your site's build passes. Needs company.md and a connected website repository; "
+        "your site's build passes, then asks Google to index the post when Search Console is "
+        "open to the project. Needs company.md and a connected website repository; "
         "blog.md is optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.2.1",
+        version_label="1.3.0",
         schedule_modes=("on_demand", "daily"),
         # A missed day's post is gone; one more attempt costs less than the gap.
         retry_failed_scheduled_runs=True,
@@ -2386,7 +2387,7 @@ BUILTIN_WORKFLOWS = (
                     "pull_request",
                     "surface",
                     "Pull request and Slack note",
-                    "places to share it, merged if you chose",
+                    "merged if you chose, then sent to Google",
                 ),
                 DiagramNode("receipt", "receipt", "Notes in Files", "reports/blog, PR linked"),
             ),
