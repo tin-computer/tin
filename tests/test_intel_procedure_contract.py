@@ -9,6 +9,7 @@ import pytest
 from tin_lite.catalog import BUILTIN_WORKFLOWS
 from tin_lite.procedures import (
     INTEL_NOTES_VALIDATOR,
+    settle_procedure_artifact,
     validate_codex_procedure_definition,
     validate_intel_markdown,
 )
@@ -107,6 +108,23 @@ def test_the_judges_markdown_check_is_lenient():
         validate_intel_markdown(
             b"The grant was Bearer abcdefghijklmnopqrstuvwxyz0123", limit=20_000
         )
+
+
+def test_a_credential_shape_is_redacted_from_the_judges_markdown_not_refused():
+    """Prod 2026-12-03: the judge cited a news link whose view_token was JWT-shaped, and the
+    credential check failed an hour of paid judge work. Tin keeps the report without it."""
+    spec = validate_codex_procedure_definition(world_judge())
+    link = (
+        "https://www.theverge.com/tech/1048699/instagram-ai?view_token="
+        "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6IjEyMzQ1Njc4OTAifQ.c2lnbmF0dXJlc2lnbmF0dXJl"
+    )
+    content = f"- Meta expanded its AI labels ([The Verge]({link})).\n".encode()
+    settled = settle_procedure_artifact(content, spec=spec, base=None)
+    assert b"eyJ" not in settled and b"view_token=[redacted]" in settled
+    assert settled.startswith(b"- Meta expanded its AI labels")
+    validate_intel_markdown(settled, limit=20_000)
+    clean = b"- Nothing secret here."
+    assert settle_procedure_artifact(clean, spec=spec, base=None) is clean
 
 
 def test_the_client_judges_brief_example_reports_and_never_suggests():
