@@ -149,19 +149,17 @@ the latest world day's status.
 ## Billing
 
 - Both parents are spending parents with a $15 maximum. The world parent buys nothing
-  itself; the client parent buys only its X List pages (below).
+  itself, and neither does the client parent: its X List is read for nothing (below).
 - Each judge is session-funded with a $15 ceiling. Observed days cost about $2 for the world
   and $2.30 to $3.80 for a client.
 - The world run is billed to the host project's workspace (Tin Computer in production). It is
   admitted like any paid run: the workspace needs run billing on, and credits or invoiced
   funding for the estimate, and the host project's limits must cover $15 a run. A scheduled
   world run needs a standing schedule limit of at least $15.
-- A client's X List pages are billed to the client's run at X's pay-per-use price per post
-  returned (pinned in the run's terms as `x_read_pricing`, $0.005 a post today), through the
-  same receipt and charge path as other priced provider calls. Each page reserves its ceiling
-  (100 posts) before X is asked and is charged for what X returned. A page whose answer never
-  arrived is never bought again and never counted as zero: it stays pending until the run
-  settles, like any unconfirmed paid call.
+- A client's X List is read through Tin's own X account's web session, which costs nothing
+  per post, so nothing is reserved or charged for it. Until 2026-12 the pages were bought from
+  X's paid API and charged to the client's run (`x_read_pricing` in the run's terms); runs
+  pinned then keep those receipts and charges.
 - Both parents refuse to start without API-billed Codex execution enabled.
 
 ## Operating it
@@ -170,6 +168,18 @@ Settings:
 
 - `TIN_LITE_INTEL_HOST_PROJECT_ID`: the host project. Its Slack connection must be Tin's
   own workspace.
+- `TIN_LITE_X_WEB_AUTH_TOKEN` and `TIN_LITE_X_WEB_CT0`: the X reader, the `auth_token` and
+  `ct0` cookies of Tin's own X account (`@tincomputer`) signed in at x.com. They read every
+  client's X List and the procedures' `search_x`. Unset, X is skipped with `x_no_reader` and
+  `search_x` refuses. They are a session, not an API key: signing that account out everywhere,
+  or changing its password, ends it, and X is skipped with `x_session` until new cookies are
+  set. `tin-lite x-web-check` says whether the session works, reads every pinned List's
+  ownership and newest page, and runs one search.
+- `TIN_LITE_X_WEB_QUERY_IDS` (optional): a JSON object of x.com GraphQL query IDs by operation
+  (`ListLatestTweetsTimeline`, `ListByRestId`, `SearchTimeline`), tried before the ones Tin
+  ships. X rotates them; Tin finds `SearchTimeline`'s new ID in x.com's scripts by itself, but
+  not the List operations'. When the journal shows `X reader changed` for a List, take the new
+  ID from x.com's network panel (or a current bird release) and set it here; no deploy needed.
 - `TIN_LITE_INTEL_WORLD_SLACK_CHANNEL`: the world summary's channel ID. Unset, nothing
   posts.
 - `GEMINI_API_KEY` on the switchboard, as for every Antigravity procedure.
@@ -230,8 +240,8 @@ workflow.
     "post_queries", "comment_queries"}], "thread_comments"}}`. Tin uses its own endpoints
     (Algolia for HN, Arctic Shift for Reddit), whatever the file says.
 - Optional: an X List on Tin's own X account, pinned for the client by an operator
-  (`tin-lite intel-x-list`). It is read through the X connection on the intel host project,
-  never through an X connection of the client's.
+  (`tin-lite intel-x-list`). It is read through Tin's X reader (`TIN_LITE_X_WEB_*`), never
+  through an X connection of the client's.
 
 `link_paths` and `url_paths` are path globs, not regular expressions. Configs are project files
 any member can edit, and Tin's worker never runs a pattern from one. A glob is a host (with or
@@ -259,42 +269,48 @@ of the day goes on.
 
 ### The X List
 
-Every client's List lives on one X connection: the intel host project's
-(`TIN_LITE_INTEL_HOST_PROJECT_ID`, Tin Computer in production). Connecting one X account to
-several Tin projects keeps only the newest connection, so the client's project needs no X of its
-own, and one it has is ignored.
+Every client's List lives on Tin's own X account (`@tincomputer` in production) and is read
+through that account's x.com web session, the X reader (`src/tin_lite/x_web.py`). The client's
+project needs no X of its own, and one it has is ignored.
 
 - **The List is the operator's pin, not an input.** `tin-lite intel-x-list <project> <list_id>`
   stores it on the client's `intel_projects` row; a List can be pinned for one client only.
   Members of a client project can't choose a List, so they can't point Tin's X account at
   another client's. Saved workflows from the first definition may still carry an `x_list_id`
   input: a run reads X only when it equals the pin.
-- **Ownership is checked.** Before any page, one receipted lookup asks X who owns the List; Tin
-  reads it only when Tin's own account does. The read touches nothing on the account but that
-  List.
-- **Who reads it.** The List is read as whoever connected X on the host project, through that
-  connection's own member check; who saved or started the client's workflow doesn't matter.
-- **Receipts.** The ownership lookup and every page have receipts keyed by the client's run
-  (`intel:<run>:x:<list>:owner`, `intel:<run>:x:<list>:<page>`), and so do its items. The X call
-  records carry the client's run and the host's connection. Each page's receipt is its usage
-  receipt, and the client's run is charged from it (see Billing below).
+- **Ownership is checked.** Before any page, the reader asks X who owns the List and reads it
+  only when the reader account does. The read touches nothing on the account but that List.
+- **Pages.** About a hundred posts a page, newest first, until the timeline reaches back past
+  the window (by the timeline's own times: a repost keeps its original's date) or X has no
+  more. Requests are paced a second apart and share one session per worker process; a rate
+  window that ends within a minute is waited out.
+- **No receipts.** The reads cost nothing, so nothing is reserved, receipted or charged. A
+  retried fetch reads the List again; items are upserted by URL. Runs from before 2026-12
+  (read through X's paid API) keep their page receipts and charges, and a run prepared before
+  the switch reads through the reader too.
 - **When X isn't read**, the reason is in `sources.json`, as a plain sentence beside its code
   (founders can open that file, so it never names Tin's plumbing). The brief never carries it:
-  a gap goes only in the report's Source notes, in plain words.
+  a gap goes only in the report's Source notes, in plain words. Each reader failure is also in
+  the worker's journal as `intel X List … X reader <kind>`.
 
   | Reason | When |
   |---|---|
-  | `x_no_host` | No intel host project is set |
+  | `x_no_reader` | The X reader's cookies aren't set on this deployment |
   | `x_not_enrolled` | The client has no operator setup (`intel_projects` row) |
   | `x_no_list` | No List is pinned for the client |
   | `x_list_not_enrolled` | The run's old `x_list_id` input names a different List |
-  | `x_not_connected`, `x_reauthorize` | X isn't connected on the host, or needs reconnecting |
-  | `x_list_unavailable` | X doesn't find the List, or won't serve it to Tin's account |
-  | `x_list_not_owned` | Tin's account doesn't own the List |
-  | `x_list_no_members` | The List has no members (X's member count, from the ownership lookup); no page is bought, and X is recorded as failed |
+  | `x_session` | X ended the reader's session, or locked the account: set new cookies |
+  | `x_changed` | X's web client changed (a query ID retired, an answer in a new shape): see `TIN_LITE_X_WEB_QUERY_IDS` |
+  | `x_list_unavailable` | X doesn't find the List, or won't serve it to the reader |
+  | `x_list_not_owned` | The reader account doesn't own the List |
+  | `x_list_no_members` | The List has no members; X is recorded as failed |
   | `x_list_no_posts` | X returned no posts at all for the List, not just none in the window; recorded as failed, never as a quiet day |
-  | `x_member` | X on the host was reconnected by someone else mid-read |
-  | `x_spending` | The run's budget or the project's limits had no room for another page |
+  | `x_rate_limited` | X's rate window for the reader was spent for longer than a minute; the pages read are kept |
+  | `x_unavailable` | X didn't answer after retries; the pages read are kept |
+
+  Runs from before 2026-12 can also carry `x_no_host`, `x_not_connected`, `x_reauthorize`,
+  `x_member`, `x_uncertain`, `x_invalid` and `x_spending`, from the paid API and its host
+  connection.
 
 ### How a run goes
 
@@ -304,7 +320,7 @@ own, and one it has is ignored.
      an hour of overlap, or else looks back `lookback_hours`;
    - the project revision the configs were read at;
    - the Slack destination;
-   - whether X is read: the host project and the List pinned for the client.
+   - whether X is read: the reader and the List pinned for the client.
 2. **Fetch** reads in groups, one after another: feeds, Google News, pages (html_links, sitemap,
    crossref), HN, Reddit and X.
    - Each source has a deadline, longer for a subreddit.
@@ -364,9 +380,9 @@ own, and one it has is ignored.
 |---|---|
 | A source fails, is empty or is skipped | Recorded in `sources.json`; the run goes on |
 | A whole fetch group fails or never finishes | Each of its sources is recorded as failed; the run goes on |
-| X not connected on the host project, reconnect needed, List not found, not readable or not Tin's | X skipped with the reason; the report's Source notes say X posts weren't available |
-| No host project, no operator setup, no pinned List, or an input naming another List | X skipped with the reason |
-| An X page's purchase unconfirmed | Never bought again; X stops there with what it read |
+| X ended the reader's session, X's web client changed, List not found, not readable or not Tin's | X skipped with the reason; the report's Source notes say X posts weren't available |
+| No reader set, no operator setup, no pinned List, or an input naming another List | X skipped with the reason |
+| X rate-limits or stops answering mid-read | X stops there with what it read, and the reason |
 | No usable world day at load | The run goes on; the report's Source notes say so, the brief doesn't |
 | The analyst sends no usable brief | Tin writes one from the day's high and medium stories, and the brief says so |
 | The analyst fails | The run fails with the analyst's own reason; its stories stay |
@@ -374,17 +390,17 @@ own, and one it has is ignored.
 
 ### Billing
 
-Billing is as described [above](#billing): $2.30 to $3.80 a day for the analyst. The client
-also pays for its X List pages, read through Tin's X: each page reserves 100 posts' worth
-($0.50) before X is asked and is charged $0.005 for each post X returned, on the client's run.
-A page X refused is charged nothing; a page whose answer was lost stays pending until the run
-settles. Tin's X ownership lookup, one per run, isn't charged.
+Billing is as described [above](#billing): $2.30 to $3.80 a day for the analyst. The X List
+costs the client nothing: it is read through Tin's X reader, not bought from X's API.
 
 ### Operator setup
 
 1. Set `TIN_LITE_INTEL_HOST_PROJECT_ID` to the project whose Slack connection is Tin's own app.
-2. Connect X on the host project with Tin's own account (`@tincomputer` in production). Keep
-   that account connected to the host only: connecting it to another project drops the host's.
+2. Set the X reader: sign in to x.com as Tin's own account (`@tincomputer` in production), copy
+   its `auth_token` and `ct0` cookies into `TIN_LITE_X_WEB_AUTH_TOKEN` and `TIN_LITE_X_WEB_CT0`
+   in the runtime env, restart the service and worker, and run `tin-lite x-web-check`. Don't
+   sign that browser session out: the cookies are the session. Staging and production may share
+   it.
 3. Set the client's channel with `tin-lite intel-channel <project_id> <channel_id> "<name>"`.
    Use `none` as the channel ID to stop posting. For a channel in the client's own Slack
    workspace, connect Slack on the client's project and add `--client-slack`: the brief then

@@ -46,10 +46,11 @@ stay in `company.md`; voice stays in the writing-style files.
 
 A client need not connect X. A procedure that declares `"x_search": {"max_searches": n}` gets
 the `search_x` tool on its `tin-run` server: public posts from about the last seven days,
-read through the X connection of the operator's host project
-(`TIN_LITE_INTEL_HOST_PROJECT_ID`), the same connection that reads clients' X Lists. Tin pays
-X for these reads; they are counted on the run and not charged to it. The count is a runaway
-guard. Without a host project the tool refuses in a sentence and the agent uses the web. The
+read through Tin's own X account's web session (the X reader, `TIN_LITE_X_WEB_*`; see
+[daily intelligence](daily-intelligence.md#operating-it)), the same session that reads clients'
+X Lists. The reads cost nothing; they are counted on the run, and the count is a runaway guard.
+Without a reader, or when X won't answer, the tool refuses in a sentence and the agent uses the
+web. The
 grant is the run's one run-tool grant, so such a procedure declares no services.
 
 ## Files in the pull request

@@ -1,11 +1,11 @@
-"""Public X search for a procedure, through Tin's own X connection.
+"""Public X search for a procedure, through Tin's own X account's web session.
 
 A procedure that declares `x_search` gets one run-tool grant for it (provider `tin.x`), and
-the `search_x` tool on the run's `tin-run` server. The search is made as whoever connected X on
-the operator's host project (TIN_LITE_INTEL_HOST_PROJECT_ID), the same connection that reads
-the clients' X Lists for daily intelligence, so a client that never connected X can still read
-what its market says there. The client project's own X connection is never used and nothing
-is written to X. Tin pays X for the reads; they are counted on the run, not charged to it.
+the `search_x` tool on the run's `tin-run` server. The search is made by the reader account in
+x_web.py, the same session that reads the clients' X Lists for daily intelligence, so a client
+that never connected X can still read what its market says there. The client project's own X
+connection is never used and nothing is written to X. The reads cost nothing per post; they are
+counted on the run, not charged to it.
 
 The per-run count is a runaway guard set far above a real post's research.
 """
@@ -15,15 +15,10 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from tin_lite.integrations import (
-    IntegrationAuthorizationError,
-    IntegrationError,
-    IntegrationNotConfiguredError,
-)
+from tin_lite import x_web
 
 X_SEARCH_PROVIDER = "tin.x"
 X_SEARCH_CAPABILITY = "x.search"
-PUBLIC_READ = "x.public.read"
 MAX_QUERY = 512
 
 
@@ -70,8 +65,8 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
     grant = await database.authorize_run_tool_grant(token=token, capability=X_SEARCH_CAPABILITY)
     if grant is None or grant.provider_key != X_SEARCH_PROVIDER:
         raise Refused("this run has no X search; use the web instead")
-    host = getattr(settings, "intel_host_project_id", None)
-    if host is None:
+    web = x_web.reader(settings)
+    if web is None:
         raise Refused("X search is not set up here; use the web instead")
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
@@ -81,15 +76,12 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
     limit = _limit(grant)
     if not limit:
         raise Refused("this run has no X search; use the web instead")
-    x = runtime.integrations.x
-    try:
-        connection = await x.connection(host, PUBLIC_READ)
-    except (IntegrationNotConfiguredError, IntegrationAuthorizationError):
-        raise Refused("X search is unavailable right now; use the web instead") from None
     await _count(database, grant.run_id, limit)
     try:
-        page = await x.search_recent(connection, query=query.strip(), max_results=max_results)
-    except IntegrationError as exc:
-        # X's own answer (a bad operator, a rate limit) is something the agent can act on.
-        raise Refused(f"X refused the search: {str(exc)[:300]}") from None
+        page = await web.search(query.strip(), max_results)
+    except x_web.XWebError as exc:
+        if exc.kind == "refused":
+            # X's answer to this query (bad syntax, nothing it will show) the agent can act on.
+            raise Refused(f"X refused the search: {str(exc)[:300]}") from None
+        raise Refused("X search is unavailable right now; use the web instead") from None
     return {"query": query.strip(), "posts": page["posts"]}

@@ -75,6 +75,13 @@ class Settings(BaseSettings):
     # app); any other project is refused. Unset, intel.world refuses every start. The world
     # summary's channel in that Slack workspace; unset, the summary is not posted.
     intel_host_project_id: UUID | None = Field(default=None, alias="TIN_LITE_INTEL_HOST_PROJECT_ID")
+    # Public X reads (clients' X Lists, procedures' X search) through Tin's own X account's
+    # x.com session (x_web.py): its auth_token and ct0 cookies. Unset, X isn't read.
+    # TIN_LITE_X_WEB_QUERY_IDS (JSON, operation name to query ID) puts newer IDs first when X
+    # moves an operation before a deploy can.
+    x_web_auth_token: SecretStr | None = Field(default=None, alias="TIN_LITE_X_WEB_AUTH_TOKEN")
+    x_web_ct0: SecretStr | None = Field(default=None, alias="TIN_LITE_X_WEB_CT0")
+    x_web_query_ids: dict[str, str] | None = Field(default=None, alias="TIN_LITE_X_WEB_QUERY_IDS")
     intel_world_slack_channel: str | None = Field(
         default=None, alias="TIN_LITE_INTEL_WORLD_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
     )

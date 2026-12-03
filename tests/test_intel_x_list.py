@@ -1,28 +1,15 @@
-"""The client's X List: read through the host's X, paid pages under the client run's receipts,
-retweets dropped, the window respected."""
+"""The client's X List: read through Tin's own X account's web session, owned Lists only,
+retweets dropped, the window respected, and each way X can fail named."""
 
 from __future__ import annotations
-
-import contextlib
-from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from intel_client_fakes import WINDOW
 
-from tin_lite.billing_contracts import BillingError
-from tin_lite.integrations import (
-    IntegrationAuthorizationError,
-    IntegrationDeliveryUnknownError,
-    IntegrationProviderError,
-    IntegrationRateLimitedError,
-    IntegrationUpstreamError,
-)
 from tin_lite.intel_fetch import x_list
-from tin_lite.provider_errors import ProviderErrorDetail
-from tin_lite.service_pricing import service_terms
+from tin_lite.x_web import XWebError
 
-MEMBER = "user_xconnector"
+READER = "2079610460933165056"
 LIST = "2125213001850495223"
 
 
@@ -58,6 +45,7 @@ PAGES = {
             post("27", "2026-11-24T09:00:00.000Z", reposted_by={"username": "member"}),
         ],
         "next_token": "page2",
+        "oldest_at": "2026-11-24T09:00:00Z",
     },
     "page2": {
         "posts": [
@@ -65,142 +53,75 @@ PAGES = {
             post("25", "2026-11-23T12:00:00.000Z"),  # before the window: the read stops here
         ],
         "next_token": "page3",
+        "oldest_at": "2026-11-23T12:00:00Z",
     },
-    "page3": {"posts": [post("24", "2026-11-22T12:00:00.000Z")], "next_token": None},
+    "page3": {
+        "posts": [post("24", "2026-11-22T12:00:00.000Z")],
+        "next_token": None,
+        "oldest_at": "2026-11-22T12:00:00Z",
+    },
 }
 
 
-class Receipt(SimpleNamespace):
-    pass
+class FakeWeb:
+    """x_web.XWeb as the reader account sees it: who it is, the List, and its pages."""
 
-
-class FakeBilling:
-    """The client run's budget: reservations before dispatch and charges after."""
-
-    def __init__(self, refuse=None):
-        self.terms = service_terms({"executor": "intel.daily", "key": "intel.daily"})
-        self.reserved: dict[str, int] = {}
-        self.charged: dict[str, int] = {}
-        self.refuse = refuse
-
-    async def begin_operation(self, conn, *, run_id, operation_id, kind, maximum):
-        assert kind == "tool"
-        if self.refuse:
-            raise BillingError(self.refuse, "No room.")
-        self.reserved[operation_id] = maximum(self.terms)
-
-    async def observe_operation(self, conn, *, operation_id, nanos, observation):
-        assert operation_id in self.reserved
-        self.charged[operation_id] = nanos
-
-
-class FakeConn:
-    def __init__(self, db):
-        self.db = db
-
-    async def fetchval(self, sql, run_id):
-        assert "billing_run_budgets" in sql
-        return self.db.billing.terms if self.db.billing else None
-
-
-class FakeDb:
-    """Effect receipts as Database keeps them: started, completed or forgotten."""
-
-    def __init__(self, billing=None):
-        self.effects: dict[str, Receipt] = {}
-        self.calls: list[dict] = []
-        self.billing = billing
-
-    @contextlib.asynccontextmanager
-    async def effect_lock(self, key, operation):
-        yield FakeConn(self), self.effects.get(key)
-
-    async def start_effect(self, conn, *, execution_key, operation):
-        self.effects.setdefault(execution_key, Receipt(status="started", result=None))
-
-    async def save_effect_progress(self, conn, *, execution_key, result):
-        self.effects[execution_key].result = result
-
-    async def complete_effect(self, conn, *, execution_key, result):
-        self.effects[execution_key] = Receipt(status="completed", result=result)
-
-    async def discard_started_effect(self, conn, *, execution_key):
-        if self.effects.get(execution_key, Receipt(status="")).status == "started":
-            del self.effects[execution_key]
-
-    async def record_integration_call(self, **kwargs):
-        self.calls.append(kwargs)
-
-
-class FakeX:
-    """The host project's X connection; `projects` records which project each call named."""
-
-    def __init__(self, *, fail=None, connector=MEMBER, owned=True, members=None, pages=None):
-        self.fail = fail or {}
-        self.owned = owned
-        self.member_count = members
+    def __init__(self, *, pages=None, owner=READER, members=12, info=True, fail=None):
         self.pages = PAGES if pages is None else pages
-        self.owner_asked: list[str] = []
-        self.asked: list[str | None] = []
-        self.projects: list = []
-        self.members: list = []
-        self.connected = SimpleNamespace(
-            id=uuid4(),
-            project_id=uuid4(),
-            provider_key="social.x",
-            connected_by_clerk_user_id=connector,
-        )
+        self.owner = owner
+        self.members = members
+        self.info = info
+        self.fail = fail or {}
+        self.asked: list = []
 
-    async def connection(self, project_id, capability=None):
-        self.projects.append(project_id)
-        if "connection" in self.fail:
-            raise self.fail["connection"]
-        return self.connected
+    def _maybe_fail(self, where):
+        if where in self.fail:
+            raise self.fail[where]
 
-    async def list_owner(self, project_id, member, *, list_id):
-        self.projects.append(project_id)
-        self.owner_asked.append(list_id)
-        if "owner" in self.fail:
-            raise self.fail["owner"]
+    async def account(self):
+        self._maybe_fail("account")
+        return {"id": READER, "username": "tincomputer"}
+
+    async def list_info(self, list_id):
+        self._maybe_fail("list_info")
+        if not self.info:
+            return None
         return {
-            "list_id": list_id,
-            "owner_id": "1",
-            "owned": self.owned,
-            "member_count": self.member_count,
+            "id": list_id,
+            "owner_id": self.owner,
+            "private": True,
+            "member_count": self.members,
         }
 
-    async def list_posts(self, project_id, member, *, list_id, max_results, pagination_token):
-        self.projects.append(project_id)
-        self.members.append(member)
-        self.asked.append(pagination_token)
-        if pagination_token in self.fail:
-            raise self.fail[pagination_token]
-        return {"list_id": list_id, **self.pages[pagination_token]}
+    async def list_page(self, list_id, cursor=None):
+        assert list_id == LIST
+        self.asked.append(cursor)
+        self._maybe_fail(cursor or "page1")
+        return {"left_out_protected": 0, **self.pages[cursor]}
 
 
-async def read(db, x, run_id, *, keep_retweets=False):
+async def read(web, *, keep_retweets=False):
     kept: list = []
+    beats: list = []
 
-    async def put(conn, items):
+    async def put(items):
         kept.extend(items)
 
     status = await x_list.read_list(
-        db,
-        x,
-        run_id=run_id,
-        host_project_id=x.connected.project_id,
+        web,
         list_id=LIST,
         window=WINDOW,
         keep_retweets=keep_retweets,
         put=put,
+        heartbeat=beats.append,
     )
     return status, kept
 
 
 async def test_pages_until_the_window_with_retweets_dropped_and_quotes_kept():
-    db, x, run_id = FakeDb(), FakeX(), uuid4()
-    status, kept = await read(db, x, run_id)
-    assert x.asked == [None, "page2"]  # page 2 ends before the window, so page 3 isn't bought
+    web = FakeWeb()
+    status, kept = await read(web)
+    assert web.asked == [None, "page2"]  # page 2 reaches back before the window: no page 3
     assert [item["url"].rsplit("/", 1)[-1] for item in kept] == ["30", "28", "26"]
     quote = next(item for item in kept if item["url"].endswith("/28"))
     assert "[quoting @vendor]: Our pricing changed today." in quote["text"]
@@ -209,271 +130,135 @@ async def test_pages_until_the_window_with_retweets_dropped_and_quotes_kept():
     assert quote["source_url"] == f"https://x.com/i/lists/{LIST}"
     assert status["status"] == "ok" and status["pages"] == 2
     assert status["retweets_dropped"] == 2 and status["items_in_window"] == 3
-    # One receipt and one provider call record per page, with the estimated supplier cost.
-    assert sorted(db.effects) == sorted(
-        [x_list.owner_key(run_id, LIST)] + [x_list.page_key(run_id, LIST, n) for n in (1, 2)]
-    )
-    assert all(r.status == "completed" for r in db.effects.values())
-    assert db.calls[0]["response_summary"] == {"owned": True, "member_count": None}
-    assert [c["response_summary"]["est_supplier_usd"] for c in db.calls[1:]] == [
-        "0.020",
-        "0.010",
-    ]
-    assert {c["capability"] for c in db.calls} == {"x.lists.manage"}
-    # integration_call_receipts takes started, completed, failed or unknown.
-    assert {c["status"] for c in db.calls} == {"completed"}
+    # The web session reads for nothing.
+    assert status["est_supplier_usd"] == 0.0
 
 
 async def test_retweets_kept_when_the_saved_workflow_asks():
-    status, kept = await read(FakeDb(), FakeX(), uuid4(), keep_retweets=True)
+    status, kept = await read(FakeWeb(), keep_retweets=True)
     assert len(kept) == 5 and status["retweets_dropped"] == 0
     assert any(item["text"].startswith("[reposted by @member]") for item in kept)
 
 
-async def test_a_retry_reuses_completed_pages_without_buying_them_again():
-    db, x, run_id = FakeDb(), FakeX(), uuid4()
-    await read(db, x, run_id)
-    again = FakeX()
-    again.connected = x.connected
-    status, kept = await read(db, again, run_id)
-    assert again.asked == [] and again.owner_asked == [] and kept == []
-    assert status["pages"] == 2 and status["items_in_window"] == 3
-
-
-async def test_an_unconfirmed_page_is_never_bought_again():
-    db, run_id = FakeDb(), uuid4()
-    x = FakeX(fail={"page2": IntegrationDeliveryUnknownError("X's answer was lost")})
-    status, kept = await read(db, x, run_id)
-    assert status["reason"] == "x_uncertain" and status["status"] == "ok"
-    assert len(kept) == 2  # page 1's posts stay
-    assert db.effects[x_list.page_key(run_id, LIST, 2)].status == "started"
-    retry = FakeX()
-    retry.connected = x.connected
-    status, _ = await read(db, retry, run_id)
-    assert retry.asked == []  # page 1 reused, page 2 never asked for again
-    assert status["reason"] == "x_uncertain"
-
-
-@pytest.mark.parametrize(
-    ("failure", "reason"),
-    [
-        (IntegrationRateLimitedError("X asked to wait"), "x_rate_limited"),
-        (
-            IntegrationAuthorizationError("Reconnect X to restore access"),
-            "x_reauthorize",
-        ),
-    ],
-)
-async def test_a_refusal_before_anything_was_sold_is_recorded_and_charged_nothing(failure, reason):
-    db, run_id = FakeDb(FakeBilling()), uuid4()
-    x = FakeX(fail={None: failure})
-    status, kept = await read(db, x, run_id)
-    assert status["reason"] == reason and kept == []
-    assert status["status"] in {"failed", "skipped"}
-    key = x_list.page_key(run_id, LIST, 1)
-    assert db.effects[key].status == "completed" and db.effects[key].result["refused"] == reason
-    assert db.billing.charged == {key: 0}
-    assert len(db.calls) == 1  # the ownership lookup only
-    # A retried fetch sees the refusal and asks X nothing again.
-    again = FakeX()
-    again.connected = x.connected
-    status, _ = await read(db, again, run_id)
-    assert status["reason"] == reason and again.asked == []
-
-
-async def test_the_list_is_read_as_whoever_connected_x_on_the_host():
-    """Who saved or started the client's run doesn't matter: the host connection's member."""
-    db, x = FakeDb(), FakeX(connector="user_host_connector")
-    status, kept = await read(db, x, uuid4())
-    assert status["status"] == "ok" and kept
-    assert set(x.projects) == {x.connected.project_id}
-    assert set(x.members) == {"user_host_connector"}
-
-
-async def test_the_host_reconnected_by_someone_else_mid_read_is_skipped():
-    refused = IntegrationAuthorizationError(
-        "Only the member who connected X in this project can act as its account."
-    )
-    db, run_id = FakeDb(), uuid4()
-    status, kept = await read(db, FakeX(fail={None: refused}), run_id)
-    assert status["status"] == "skipped" and status["reason"] == "x_member"
-    assert db.effects[x_list.page_key(run_id, LIST, 1)].result["refused"] == "x_member"
-    assert kept == []
-
-
-def _forbidden(kind):
-    exc = IntegrationAuthorizationError("X rejected this access; reconnect or check your X plan")
-    exc.provider_error = ProviderErrorDetail(provider="X", status=403, type=kind)
-    return exc
-
-
-@pytest.mark.parametrize(
-    ("failure", "reason"),
-    [
-        # An unknown or private List: X answers with errors and no posts.
-        (IntegrationUpstreamError(x_list.NO_POSTS_ANSWER), "x_list_unavailable"),
-        (
-            IntegrationProviderError(
-                "X refused this request (HTTP 404)",
-                provider_error=ProviderErrorDetail(provider="X", status=404),
-            ),
-            "x_list_unavailable",
-        ),
-        (_forbidden("not-authorized-for-resource"), "x_list_unavailable"),
-        # X's plan or app refusal is the connection's problem, not the List's.
-        (_forbidden("client-forbidden"), "x_reauthorize"),
-    ],
-)
-@pytest.mark.parametrize("where", ["owner", None])
-async def test_a_list_x_wont_serve_is_skipped_with_its_reason(failure, reason, where):
-    """Refused at the ownership lookup (where an unknown List shows first) or at a page."""
-    db, run_id = FakeDb(), uuid4()
-    x = FakeX(fail={where: failure})
-    status, kept = await read(db, x, run_id)
-    assert status["status"] == "skipped" and status["reason"] == reason
-    assert status["error"] == x_list.REASONS[reason]
-    assert kept == []
-    if where == "owner":
-        assert db.effects == {} and db.calls == [] and x.asked == []
-    else:
-        assert db.effects[x_list.page_key(run_id, LIST, 1)].result["refused"] == reason
-        assert len(db.calls) == 1  # the ownership lookup only
-
-
-async def test_a_list_tins_account_doesnt_own_is_never_read():
-    db, run_id = FakeDb(), uuid4()
-    x = FakeX(owned=False)
-    status, kept = await read(db, x, run_id)
-    assert status["status"] == "skipped" and status["reason"] == "x_list_not_owned"
-    assert x.asked == [] and kept == []
-    assert db.effects[x_list.owner_key(run_id, LIST)].result == {
-        "owned": False,
-        "member_count": None,
+async def test_paging_follows_the_timelines_own_times_not_a_reposts_date():
+    """A repost carries its original's date; the timeline entry's time decides the stop."""
+    pages = {
+        None: {
+            "posts": [post("40", "2026-11-24T12:00:00Z", reposted_by={"username": "m"})],
+            "next_token": "more",
+            # The repost's original is from last month, but it was reposted inside the window.
+            "oldest_at": "2026-11-24T11:00:00Z",
+        },
+        "more": {
+            "posts": [post("39", "2026-11-24T10:00:00Z")],
+            "next_token": None,
+            "oldest_at": "2026-11-24T10:00:00Z",
+        },
     }
-    # A retry reuses the answer rather than asking X again.
-    again = FakeX()
-    again.connected = x.connected
-    status, _ = await read(db, again, run_id)
-    assert status["reason"] == "x_list_not_owned" and again.owner_asked == []
-
-
-async def test_an_unconfirmed_ownership_lookup_is_never_asked_again():
-    db, run_id = FakeDb(), uuid4()
-    x = FakeX(fail={"owner": IntegrationDeliveryUnknownError("X's answer was lost")})
-    status, _ = await read(db, x, run_id)
-    assert status["reason"] == "x_uncertain" and x.asked == []
-    assert db.effects[x_list.owner_key(run_id, LIST)].status == "started"
-    retry = FakeX()
-    retry.connected = x.connected
-    status, _ = await read(db, retry, run_id)
-    assert status["reason"] == "x_uncertain" and retry.owner_asked == []
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        IntegrationUpstreamError("X could not be reached; try again"),
-        IntegrationProviderError(
-            "X could not complete the request",
-            provider_error=ProviderErrorDetail(provider="X", status=503),
-        ),
-    ],
-)
-async def test_a_lost_or_failed_answer_stays_uncertain(failure):
-    db, run_id = FakeDb(), uuid4()
-    status, _ = await read(db, FakeX(fail={None: failure}), run_id)
-    assert status["reason"] == "x_uncertain" and status["status"] == "failed"
-    assert db.effects[x_list.page_key(run_id, LIST, 1)].status == "started"
+    pages[None]["posts"][0]["created_at"] = "2026-10-01T00:00:00Z"
+    web = FakeWeb(pages=pages)
+    status, kept = await read(web)
+    assert web.asked == [None, "more"]
+    assert [item["url"].rsplit("/", 1)[-1] for item in kept] == ["39"]
 
 
 def test_every_unread_reason_is_a_skip_with_wording():
-    for reason in ("x_no_list", "x_no_host", "x_not_enrolled", "x_list_not_enrolled"):
+    for reason in ("x_no_list", "x_no_reader", "x_not_enrolled", "x_list_not_enrolled"):
         status = x_list.skipped(reason)
         assert status["status"] == "skipped" and status["error"] == x_list.REASONS[reason]
     assert x_list.SKIPPED <= set(x_list.REASONS)
+    assert set(x_list.KIND_REASONS.values()) <= set(x_list.REASONS)
+    assert not x_list.OLD_REASONS & set(x_list.REASONS)
 
 
-async def test_a_list_with_no_members_fails_with_its_reason_and_buys_nothing():
+async def test_a_list_the_reader_doesnt_own_is_never_read():
+    web = FakeWeb(owner="44196397")
+    status, kept = await read(web)
+    assert status["status"] == "skipped" and status["reason"] == "x_list_not_owned"
+    assert web.asked == [] and kept == []
+
+
+async def test_a_list_x_doesnt_know_is_skipped():
+    """Deleted, or never the reader's: ListByRestId answers with the id alone."""
+    web = FakeWeb(info=False)
+    status, _ = await read(web)
+    assert status["status"] == "skipped" and status["reason"] == "x_list_unavailable"
+    assert web.asked == []
+
+
+async def test_a_list_with_no_members_fails_with_its_reason():
     """Prod 2026-11-26: Paloma's and Tin's Lists came back `empty` every day and the analysts
     blamed Thanksgiving. A List with no members is a failure with a named reason."""
-    db, run_id = FakeDb(), uuid4()
-    x = FakeX(members=0)
-    status, kept = await read(db, x, run_id)
+    web = FakeWeb(members=0)
+    status, kept = await read(web)
     assert status["status"] == "failed" and status["reason"] == "x_list_no_members"
     assert status["error"] == x_list.REASONS["x_list_no_members"]
-    assert x.asked == [] and kept == []
-    assert x_list.page_key(run_id, LIST, 1) not in db.effects
-    # A retry reads the member count from the lookup's receipt and still buys nothing.
-    again = FakeX(members=5)
-    again.connected = x.connected
-    status, _ = await read(db, again, run_id)
-    assert status["reason"] == "x_list_no_members" and again.asked == []
+    assert web.asked == [] and kept == []
 
 
 async def test_a_list_x_returns_no_posts_for_fails_rather_than_reads_as_quiet():
-    """Plausible but unusable: X answers page 1 with no posts at all (no member count given)."""
-    x = FakeX(pages={None: {"posts": [], "next_token": None}})
-    status, kept = await read(FakeDb(), x, uuid4())
+    """Plausible but unusable: X answers page 1 with no posts at all."""
+    web = FakeWeb(pages={None: {"posts": [], "next_token": None, "oldest_at": None}})
+    status, kept = await read(web)
     assert status["status"] == "failed" and status["reason"] == "x_list_no_posts"
     assert status["pages"] == 1 and kept == []
     # Posts that all fall outside the window are a quiet day, still `empty`.
-    old = {
-        "id": "9",
-        "text": "old",
-        "created_at": "2026-01-01T00:00:00Z",
-        "author": {"username": "a", "id": "1"},
-    }
-    quiet = FakeX(pages={None: {"posts": [old], "next_token": None}})
-    status, _ = await read(FakeDb(), quiet, uuid4())
+    old = post("9", "2026-01-01T00:00:00Z")
+    quiet = FakeWeb(pages={None: {"posts": [old], "next_token": None, "oldest_at": None}})
+    status, _ = await read(quiet)
     assert status["status"] == "empty" and status["reason"] is None
 
 
-async def test_x_not_connected_is_skipped():
-    x = FakeX(
-        fail={"connection": IntegrationAuthorizationError("Connect or reconnect X in this project")}
+async def test_only_protected_posts_are_not_an_empty_list():
+    """Every post on the page was from a protected account: the List works, the day is quiet."""
+    web = FakeWeb(
+        pages={None: {"posts": [], "next_token": None, "oldest_at": None, "left_out_protected": 3}}
     )
-    status, _ = await read(FakeDb(), x, uuid4())
-    assert status["status"] == "skipped" and status["reason"] == "x_not_connected"
-
-
-async def test_each_page_is_charged_to_the_client_run_for_the_posts_x_returned():
-    """User decision 2026-11-25: the client pays for its List reads at X's per-post price."""
-    db, run_id = FakeDb(FakeBilling()), uuid4()
-    status, _ = await read(db, FakeX(), run_id)
-    pages = [x_list.page_key(run_id, LIST, n) for n in (1, 2)]
-    # Each page reserved its 100-post ceiling ($0.50) before X was asked...
-    assert db.billing.reserved == dict.fromkeys(pages, 500_000_000)
-    # ...and is charged for what X returned: 4 posts, then 2, at $0.005.
-    assert db.billing.charged == {pages[0]: 20_000_000, pages[1]: 10_000_000}
-    receipt = db.effects[pages[0]].result
-    assert receipt["provider"] == "x" and receipt["category"] == "tool"
-    assert receipt["run_id"] == str(run_id) and receipt["usage"] == {"posts_returned": 4}
-    assert status["est_supplier_usd"] == 0.03
-
-
-async def test_an_unconfirmed_page_is_never_charged_as_zero():
-    db, run_id = FakeDb(FakeBilling()), uuid4()
-    x = FakeX(fail={"page2": IntegrationDeliveryUnknownError("X's answer was lost")})
-    status, _ = await read(db, x, run_id)
-    second = x_list.page_key(run_id, LIST, 2)
-    assert status["reason"] == "x_uncertain"
-    assert second in db.billing.reserved and second not in db.billing.charged
-    assert db.effects[second].status == "started"
-    assert db.effects[second].result["outcome"] == "unconfirmed"
+    status, _ = await read(web)
+    assert status["status"] == "empty" and status["reason"] is None
 
 
 @pytest.mark.parametrize(
-    ("refusal", "reason"),
+    ("kind", "reason", "outcome"),
     [
-        ("project_limit", "x_spending"),
-        ("insufficient_funds", "x_spending"),
-        # An earlier reservation without a receipt: never bought again.
-        ("operation_already_attempted", "x_uncertain"),
+        ("session", "x_session", "skipped"),
+        ("changed", "x_changed", "skipped"),
+        ("refused", "x_list_unavailable", "skipped"),
+        ("rate_limited", "x_rate_limited", "failed"),
+        ("unavailable", "x_unavailable", "failed"),
     ],
 )
-async def test_no_room_in_the_budget_stops_x_before_it_is_asked(refusal, reason):
-    db, run_id = FakeDb(FakeBilling(refuse=refusal)), uuid4()
-    x = FakeX()
-    status, kept = await read(db, x, run_id)
-    assert status["reason"] == reason and kept == []
-    assert x.asked == [] and x_list.page_key(run_id, LIST, 1) not in db.effects
+async def test_a_reader_failure_before_any_page_names_its_reason(kind, reason, outcome):
+    web = FakeWeb(fail={"list_info": XWebError(kind, "X said no")})
+    status, _ = await read(web)
+    assert status["status"] == outcome and status["reason"] == reason
+    assert status["error"] == x_list.REASONS[reason]
+    # Founders read the sentence: never X's words or Tin's plumbing.
+    assert "X said no" not in status["error"]
+
+
+async def test_a_failure_mid_read_keeps_the_pages_already_read():
+    web = FakeWeb(fail={"page2": XWebError("rate_limited", "429")})
+    status, kept = await read(web)
+    assert status["reason"] == "x_rate_limited" and status["pages"] == 1
+    assert status["status"] == "ok" and len(kept) == 2
+    # Nothing in the window on the pages read: empty, still with its reason.
+    web = FakeWeb(fail={"page2": XWebError("unavailable", "502")})
+    web.pages = {**PAGES, None: {**PAGES[None], "posts": [post("1", "2026-01-01T00:00:00Z")]}}
+    status, kept = await read(web)
+    assert status["status"] == "empty" and status["reason"] == "x_unavailable" and kept == []
+
+
+async def test_the_read_stops_at_the_runaway_guard(monkeypatch):
+    monkeypatch.setattr(x_list, "X_MAX_PAGES", 3)
+    endless = {
+        cursor: {
+            "posts": [post(str(n), "2026-11-24T12:00:00Z")],
+            "next_token": f"p{n + 1}",
+            "oldest_at": "2026-11-24T12:00:00Z",
+        }
+        for n, cursor in enumerate([None, "p1", "p2", "p3"])
+    }
+    web = FakeWeb(pages=endless)
+    status, _ = await read(web)
+    assert web.asked == [None, "p1", "p2"] and status["pages"] == 3
