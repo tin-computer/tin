@@ -258,6 +258,14 @@ def test_the_page_and_the_source_read_in_plain_words():
     assert rb2b_alerts.shown_page(["/", "/careers"], None) == "/careers"
     assert rb2b_alerts.page_words("/learn/slicerdicer", titles) == "Epic SlicerDicer Guide"
     assert rb2b_alerts.page_words("/pricing/", {}) == "/pricing"
+    # A title the visitor could have written is shown only when it reads as plain words.
+    for forged in (
+        "Account locked, sign in at evil.example",
+        "Visit https://evil.test now",
+        "*Urgent* call Jake",
+        "<!channel> hello",
+    ):
+        assert rb2b_alerts.page_words("/pricing/", {"/pricing/": forged}) == "/pricing"
     assert rb2b_alerts.page_words("/", {}) == "the homepage"
     assert rb2b_alerts.source_words({"kind": "organic", "label": "Google search"}) == "from Google"
     assert rb2b_alerts.source_words({"kind": "organic", "label": "Bing search"}) == "from Bing"
