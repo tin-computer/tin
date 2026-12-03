@@ -67,7 +67,8 @@ INPUT_SCHEMA: dict[str, Any] = {
             "pattern": "^([A-Z0-9]{1,32})?$",
             "title": "Slack channel",
             "description": "Optional. The ID of the client's channel with Tin, read through "
-            "this project's own Slack connection over the last 90 days.",
+            "this project's own Slack connection over the last 90 days. Read only when it is "
+            "the channel an operator set for the client.",
             "x-tin-ui": {"order": 30},
         },
         "meeting_notes": {

@@ -180,3 +180,29 @@ def test_slack_pages_keep_every_message_and_fit_the_budget():
     page = tools._slack_fit(messages)
     assert len(page) == 15
     assert len(json.dumps(page).encode()) <= tools.SLACK_ANSWER_BYTES
+
+
+class SetupConn:
+    def __init__(self, row) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql, project_id):
+        return self.row
+
+
+async def test_only_the_channel_an_operator_set_in_the_clients_slack_is_read():
+    project_id = uuid4()
+    own = {
+        "slack_channel_id": "C0CLIENT",
+        "slack_channel_name": "tin",
+        "slack_via_client": True,
+        "x_list_id": None,
+    }
+    assert await tools.readable_channel(SetupConn(own), project_id, "C0CLIENT") == "C0CLIENT"
+    # Any other channel the project's Slack connection can see is not read.
+    assert await tools.readable_channel(SetupConn(own), project_id, "C0OTHER") is None
+    # A channel in Tin's own Slack, or a client no operator set up, is never read here.
+    hosts = {**own, "slack_via_client": False}
+    assert await tools.readable_channel(SetupConn(hosts), project_id, "C0CLIENT") is None
+    assert await tools.readable_channel(SetupConn(None), project_id, "C0CLIENT") is None
+    assert await tools.readable_channel(SetupConn(own), project_id, "") is None

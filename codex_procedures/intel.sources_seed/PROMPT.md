@@ -48,7 +48,7 @@ about, over general business and politics.
 - `meeting_notes` and `competitor_research` in the inputs: paths in the project files, possibly
   empty. Read what they name. A path that doesn't exist is noted in the summary, not a reason to
   stop.
-- `read_client_slack`, when the run names the client's Slack channel with Tin. It covers the
+- `read_client_slack`, when the run has the client's Slack channel with Tin. It covers the
   last 90 days. Read it for what the client's team keeps raising, the competitors and customers
   they name, the questions their buyers ask, and what they liked or disliked in Tin's work.
 - `context/` and `wiki/` in the project files may hold more background. Skim what bears on

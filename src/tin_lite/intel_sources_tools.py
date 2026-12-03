@@ -26,7 +26,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tin_lite import intel_daily
+from tin_lite import intel_daily, intel_store
 from tin_lite.intel_fetch import config as source_config
 from tin_lite.intel_fetch import group, run_sources
 from tin_lite.intel_fetch.http import PublicReader
@@ -72,6 +72,18 @@ CHALLENGE = re.compile(
 
 class Refused(Exception):
     """A refusal the agent can act on, in one sentence."""
+
+
+async def readable_channel(conn, project_id, requested: Any) -> str | None:
+    """The Slack channel this run may read, or None. Only the channel an operator set for the
+    client in its own workspace (`tin-lite intel-channel --client-slack`), so a project member
+    can't point the run at another channel the project's Slack connection can see."""
+    if not isinstance(requested, str) or not requested:
+        return None
+    setup = await intel_store.client_setup(conn, project_id)
+    if not setup or not setup.get("slack_via_client"):
+        return None
+    return requested if setup.get("slack_channel_id") == requested else None
 
 
 def capabilities(

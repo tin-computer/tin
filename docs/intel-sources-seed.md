@@ -16,7 +16,7 @@ config as an example.
 |---|---|
 | `direction` | Required. The operator's direction: what the client's content should be known for, what to stress and what to avoid. It wins over everything else. |
 | `website` | Optional when company.md names the site. |
-| `slack_channel` | Optional. The ID of the client's channel with Tin. It is read through **this project's own** Slack connection over the last 90 days, never through Tin's workspace. It needs the history scopes. |
+| `slack_channel` | Optional. The ID of the client's channel with Tin. It is read through **this project's own** Slack connection over the last 90 days, never through Tin's workspace, and only when it is the channel an operator set for the client with `tin-lite intel-channel --client-slack`. Any other channel is not read, so a project member can't point the run at another channel the connection can see. It needs the history scopes. |
 | `meeting_notes` | Optional. Project file paths or folders. |
 | `competitor_research` | Optional. Project file paths or folders. Without it, the agent has a subagent research 8–15 competitors first. |
 
@@ -39,7 +39,7 @@ definition as `"intel_sources": {"max_probes": 400}` and `"x_search": {"max_sear
   (`x_search_tools.py`).
 - **`seed_x_list(list_name, user_ids)`** is granted only when Tin's X session is configured and
   the client can seed (see below).
-- **`read_client_slack(cursor)`** is granted only when the run names a channel.
+- **`read_client_slack(cursor)`** is granted only when the run names the client's operator-set channel (`intel_sources_tools.readable_channel`).
 
 ## Blocked sources
 
@@ -117,7 +117,8 @@ then pin the List with `tin-lite intel-x-list` or delete the row.
    this, the run still proposes sources, but the X List isn't seeded.
 2. Commit `company.md` to the client's project.
 3. If the run should read the client's Slack channel, connect the client's Slack on the project
-   with the history scopes.
+   with the history scopes, and set that channel with `tin-lite intel-channel <project_id>
+   <channel_id> "<name>" --client-slack` before the run.
 4. Start `intel.sources_seed` with the direction and the optional inputs.
 5. Read the summary. Apply the configs to `intel/sources/`, then save `intel.daily` on the
    project.

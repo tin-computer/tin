@@ -66,7 +66,7 @@ Put the reason in the summary. The accounts stay in x-candidates.json for an ope
 ### read_client_slack(cursor="")
 
 The client's channel with Tin over the last 90 days, a page at a time, newest first. Pass
-`next_cursor` to go further back. It exists only when the run names a channel. Messages are
+`next_cursor` to go further back. It exists only when the run has the client's channel. Messages are
 private: they help you choose and never appear in anything you write.
 
 ## 2. rss.json
