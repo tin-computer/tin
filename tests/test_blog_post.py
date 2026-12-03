@@ -306,6 +306,18 @@ async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on(monkeypatch) 
         "mcp filter:lists",
         "mcp Filter:Social",
         "mcp filter: trusted",
+        "mcp filter:followers_only",
+        '"lakehouse"list:9',
+        "mcp)list:9",
+        "mcp+list:9",
+        "mcp~list:9",
+        "mcp,list:9",
+        "mcp \u200blist:9",
+        "mcp \u200bfilter:follows",
+        "mcp ｌｉｓｔ:9",
+        "mcp lists:9",
+        "mcp filter:",
+        '"list: of tools"',
     ],
 )
 async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_network(
@@ -314,7 +326,7 @@ async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_net
     """The reader owns every client's private List: one client's run must not search another's."""
     web = _Web()
     _reader(monkeypatch, web)
-    with pytest.raises(x_search_tools.Refused, match="searching account"):
+    with pytest.raises(x_search_tools.Refused, match="list: isn't allowed"):
         await x_search_tools.search(
             _runtime(_grant()), None, token=GRANT, query=query, max_results=10
         )
@@ -322,7 +334,8 @@ async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_net
 
 
 @pytest.mark.parametrize(
-    "query", ["playlist:launch", "checklist: mcp", "filter:links mcp", '"list: of tools"']
+    "query",
+    ["playlist:launch", "checklist: mcp", "mcp filter:links", "mcp -filter:replies", "a:b list"],
 )
 async def test_ordinary_search_operators_and_words_still_search(monkeypatch, query) -> None:
     web = _Web()

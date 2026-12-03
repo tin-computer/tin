@@ -17,6 +17,7 @@ procedure for one client must never read another client's List through the searc
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 from uuid import UUID
 
@@ -33,10 +34,40 @@ class Refused(Exception):
 
 LIMIT_PREFIX = "x.search.limit."
 # Search operators whose results depend on the searching account: its Lists, its follows, its
-# network. Matched anywhere in the query, negated or not, in any case.
-ACCOUNT_OPERATORS = re.compile(
-    r"(?i)(?:^|[\s(\-])(?:list\s*:|filter\s*:\s*(?:follows|lists|social|trusted)\b)"
+# network. Checked fail closed on the normalized query: any `list:` is refused wherever it
+# stands, and a `filter:` only passes for the public values below.
+OPERATOR = re.compile(r"(?i)(?<![a-z0-9_])(list|lists|filter)\s*:\s*([a-z_]*)")
+PUBLIC_FILTERS = frozenset(
+    {
+        "links",
+        "media",
+        "images",
+        "videos",
+        "native_video",
+        "twimg",
+        "replies",
+        "self_threads",
+        "quote",
+        "retweets",
+        "nativeretweets",
+        "hashtags",
+        "mentions",
+        "news",
+        "safe",
+        "spaces",
+        "verified",
+        "blue_verified",
+    }
 )
+
+
+def _account_operator(query: str) -> bool:
+    text = unicodedata.normalize("NFKC", query)
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return any(
+        name.lower() != "filter" or value.lower() not in PUBLIC_FILTERS
+        for name, value in OPERATOR.findall(text)
+    )
 
 
 def capabilities(limit: int) -> tuple[str, ...]:
@@ -80,10 +111,10 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
         raise Refused("X search is not set up here; use the web instead")
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
-    if ACCOUNT_OPERATORS.search(query):
+    if _account_operator(query):
         raise Refused(
-            "search operators about the searching account (list:, filter:follows, "
-            "filter:lists, filter:social, filter:trusted) aren't allowed; search public posts"
+            "list: isn't allowed, and filter: only for public filters (links, media, images, "
+            "videos, replies, quote, retweets, verified and the like); search public posts"
         )
     if isinstance(max_results, bool) or not isinstance(max_results, int):
         raise Refused("max_results must be a whole number from 10 to 100")
