@@ -227,6 +227,42 @@ async def _rb2b_channel(project_id: UUID, channel: str, name: str) -> None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _search_indexing(args) -> None:
+    """Operator-only: open a Search Console property to a project, queue pages for indexing,
+    or read the queue and the worker (search_indexing.py)."""
+    from tin_lite.search_indexing import SearchIndexing, SearchIndexingError
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    service = SearchIndexing(database.pool)
+    try:
+        if args.action == "property":
+            if not args.values:
+                print("\n".join(await service.properties(args.project_id)) or "no properties")
+                return
+            for value in args.values:
+                prop = await service.set_property(args.project_id, value, remove=args.remove)
+                print(f"{'removed' if args.remove else 'opened'} {prop} for {args.project_id}")
+        elif args.action == "request":
+            rows = await service.request(
+                args.project_id,
+                args.values,
+                requested_by="operator-cli",
+                source="cli",
+                recrawl=args.recrawl,
+            )
+            print(json.dumps(rows, indent=2))
+        else:
+            rows = await service.recent(args.project_id, args.values or None)
+            worker = await service.worker_status()
+            print(json.dumps({"worker": worker, "requests": rows}, indent=2))
+    except SearchIndexingError as exc:
+        raise SystemExit(str(exc)) from None
+    finally:
+        await database.close()
+
+
 async def _rb2b_alerts(
     project_id: UUID,
     *,
@@ -763,6 +799,22 @@ def main() -> None:
     rb2b_alerts.add_argument(
         "--pages", help="path prefixes that count, comma-separated (/pricing/,/learn/), or all"
     )
+    search_indexing = commands.add_parser(
+        "search-indexing",
+        help="ask Google to index pages through the operator's Search Console worker",
+    )
+    search_indexing.add_argument("action", choices=["property", "request", "status"])
+    search_indexing.add_argument("project_id", type=UUID)
+    search_indexing.add_argument(
+        "values",
+        nargs="*",
+        help="property: sc-domain:example.com or https://www.example.com/ (none lists them); "
+        "request/status: page addresses",
+    )
+    search_indexing.add_argument("--remove", action="store_true", help="property: close it")
+    search_indexing.add_argument(
+        "--recrawl", action="store_true", help="request: ask even if the page is on Google"
+    )
     intel_world_cmd = commands.add_parser(
         "intel-world", help="daily intelligence's world feed on the host project"
     )
@@ -853,6 +905,8 @@ def main() -> None:
                 pages=args.pages,
             )
         )
+    elif args.command == "search-indexing":
+        asyncio.run(_search_indexing(args))
     elif args.command == "intel-world":
         asyncio.run(_intel_world_enable(args.created_by, paused=args.paused))
     elif args.command == "intel-channel":
