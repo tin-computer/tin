@@ -53,7 +53,8 @@ Google's harness rather than its own loop.
   not a method. The agent may search, read pages through the run's proxy, run commands,
   use subagents and work in `/home/tin-work/scratch`. It gets at least an hour. Changes
   outside the declared outputs are discarded rather than failing the run. The limits are
-  runaway guards: the ceiling at the relay, the sandbox timeout and a 30-minute idle stop.
+  runaway guards: the ceiling at the relay, the sandbox timeout and a 65-minute idle stop,
+  above the longest a model call can wait at the relay.
   The agent never publishes, sends or merges; Tin delivers after review.
 - **Commands that never return.** A shell command blocks the agent until it exits, so a dev
   server started in the foreground used to leave the run silent until the idle stop failed it.
@@ -83,8 +84,13 @@ that time. After it, the harness gets a retryable 503, and its own retries go th
 again. A request Google rejects as invalid (another 4xx) is not retried.
 
 **Google doesn't answer.** Neon's slowest request in those 30 days took 328 seconds, and its
-p99 was 146. The relay waits `HEADERS_SECONDS` (7 minutes) for the first answer. A request
-that gets none in that time, or whose stream breaks, may have been billed:
+p99 was 146. On 2026-12-03 Neon queued even a one-word request for over a minute and left one
+run's requests unanswered past 7 minutes four times while other runs got answers, and sending a
+request again only put it back at the end of the queue. So the relay waits `HEADERS_SECONDS`
+(15 minutes) for the first answer; waiting bills nothing. The relay's guard on one request
+(`REQUEST_SECONDS`, 25 minutes) sits above that wait and the retries before it. The run's own
+time limit still applies: a request can't wait past the end of its sandbox. A request
+that gets no answer in that time, or whose stream breaks, may have been billed:
 
 - The relay records it as `abandoned`. Its cost stays unknown, so its billing operation is
   absorbed at settlement, by Tin and never the founder.
@@ -92,6 +98,8 @@ that gets none in that time, or whose stream breaks, may have been billed:
 - The harness may send the same bytes again, which buys them again, up to `MAX_ABANDONED` (3)
   times a run.
 - Past that, the request is refused as `model_unanswered`, and the run fails with that cause.
+  The controller stops at once on that refusal, or on any other 409 from the relay, since a
+  resumed conversation would send the same refused request again.
 
 **The harness gives up.** agy 1.5.16 retries a failed model call 4 times over about
 47 seconds and then exits, even with its input open. The controller then resumes the same
