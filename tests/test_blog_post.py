@@ -294,6 +294,43 @@ async def test_x_search_refuses_in_a_sentence_the_agent_can_act_on(monkeypatch) 
             await x_search_tools.search(runtime, None, token=GRANT, query=query, max_results=10)
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "list:2125213001850495223",
+        "pricing list:123",
+        "(lakehouse OR list:9)",
+        "LIST : 9",
+        "mcp filter:follows",
+        "mcp -filter:follows",
+        "mcp filter:lists",
+        "mcp Filter:Social",
+        "mcp filter: trusted",
+    ],
+)
+async def test_x_search_never_reads_through_the_reader_accounts_own_lists_or_network(
+    monkeypatch, query
+) -> None:
+    """The reader owns every client's private List: one client's run must not search another's."""
+    web = _Web()
+    _reader(monkeypatch, web)
+    with pytest.raises(x_search_tools.Refused, match="searching account"):
+        await x_search_tools.search(
+            _runtime(_grant()), None, token=GRANT, query=query, max_results=10
+        )
+    assert web.queries == []
+
+
+@pytest.mark.parametrize(
+    "query", ["playlist:launch", "checklist: mcp", "filter:links mcp", '"list: of tools"']
+)
+async def test_ordinary_search_operators_and_words_still_search(monkeypatch, query) -> None:
+    web = _Web()
+    _reader(monkeypatch, web)
+    await x_search_tools.search(_runtime(_grant()), None, token=GRANT, query=query, max_results=10)
+    assert web.queries == [(query, 10)]
+
+
 async def test_x_search_says_what_x_refused_and_hides_the_rest(monkeypatch) -> None:
     from tin_lite.x_web import XWebError
 

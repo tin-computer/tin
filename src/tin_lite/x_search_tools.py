@@ -8,10 +8,15 @@ connection is never used and nothing is written to X. The reads cost nothing per
 counted on the run, not charged to it.
 
 The per-run count is a runaway guard set far above a real post's research.
+
+The reader account owns every client's private X List and follows what Tin follows, so a query
+whose results depend on the searcher (`list:`, `filter:follows` and the like) is refused: a
+procedure for one client must never read another client's List through the search.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from uuid import UUID
 
@@ -27,6 +32,11 @@ class Refused(Exception):
 
 
 LIMIT_PREFIX = "x.search.limit."
+# Search operators whose results depend on the searching account: its Lists, its follows, its
+# network. Matched anywhere in the query, negated or not, in any case.
+ACCOUNT_OPERATORS = re.compile(
+    r"(?i)(?:^|[\s(\-])(?:list\s*:|filter\s*:\s*(?:follows|lists|social|trusted)\b)"
+)
 
 
 def capabilities(limit: int) -> tuple[str, ...]:
@@ -70,6 +80,11 @@ async def search(runtime, settings, *, token: str, query: Any, max_results: Any)
         raise Refused("X search is not set up here; use the web instead")
     if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
         raise Refused(f"query must be 1 to {MAX_QUERY} characters of X search syntax")
+    if ACCOUNT_OPERATORS.search(query):
+        raise Refused(
+            "search operators about the searching account (list:, filter:follows, "
+            "filter:lists, filter:social, filter:trusted) aren't allowed; search public posts"
+        )
     if isinstance(max_results, bool) or not isinstance(max_results, int):
         raise Refused("max_results must be a whole number from 10 to 100")
     max_results = min(max(max_results, 10), 100)
