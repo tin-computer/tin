@@ -3552,12 +3552,13 @@ class TinActivities:
                         raise RuntimeError("intel source checks cannot carry other run tools")
                     from tin_lite import intel_sources_tools, intel_x_seed
 
-                    async with self._db.pool.acquire() as conn:
+                    # Its own connection, named apart: `conn` is the activity's, used below.
+                    async with self._db.pool.acquire() as setup_conn:
                         channel = await intel_sources_tools.readable_channel(
-                            conn, run.project_id, (run.input or {}).get("slack_channel")
+                            setup_conn, run.project_id, (run.input or {}).get("slack_channel")
                         )
                         can_seed = x_web_configured(self._settings) and (
-                            await intel_x_seed.blocker(conn, run.project_id) is None
+                            await intel_x_seed.blocker(setup_conn, run.project_id) is None
                         )
                     run_tools_grant = secrets.token_urlsafe(32)
                     await self._db.create_run_tool_grant(
