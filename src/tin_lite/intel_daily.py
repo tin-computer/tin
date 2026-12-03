@@ -43,7 +43,7 @@ INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "project_id": {"type": "string", "format": "uuid"},
         "post_brief": {"type": "boolean", "default": True},
-        "x_keep_retweets": {"type": "boolean", "default": False},
+        "x_keep_retweets": {"type": "boolean", "default": True},
         "lookback_hours": {"type": "integer", "minimum": 12, "maximum": 72, "default": 24},
     },
     "required": ["project_id"],

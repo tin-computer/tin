@@ -18,9 +18,12 @@ What X does decides the rest of the day's X, never the day: a session X ended, a
 spent, an answer in a shape the reader doesn't know, each stops the read with a named reason
 and keeps the pages already read.
 
-Plain retweets are dropped unless the saved workflow keeps them: on Databasin's first day they
-were a quarter of the volume, arrived truncated, and one in 113 was worth reading. A quote post
-keeps the quoted text. Links come from the post's `urls`.
+Reposts are kept unless the saved workflow drops them (`x_keep_retweets`, on by default since
+2026-12-03). Through the paid API they arrived truncated and one in 113 was worth reading; the
+web session gives the whole post, and on Databasin's 12-03 day 53 of 62 reposts brought in
+accounts outside the List, about one in twelve relevant. A repost is dated and windowed by when
+it was reposted (`reposted_at`), with the original's date in its text. A quote post keeps the
+quoted text. Links come from the post's `urls`.
 """
 
 from __future__ import annotations
@@ -93,6 +96,11 @@ def is_retweet(post: dict) -> bool:
     return bool(post.get("reposted_by")) or (post.get("text") or "").startswith("RT @")
 
 
+def timeline_time(post: dict):
+    """When the post reached the List's timeline: a repost's own time, else the post's."""
+    return parse_iso(post.get("reposted_at")) or parse_iso(post.get("created_at"))
+
+
 def to_item(post: dict, list_id: str, fetched_at: str) -> Item | None:
     """One post as a contract item (the prototype's x.py to_item)."""
     author = post.get("author") or {}
@@ -108,13 +116,15 @@ def to_item(post: dict, list_id: str, fetched_at: str) -> Item | None:
     ]
     if links:
         text += "\n\n[links] " + " ".join(links)
+    posted = parse_iso(post.get("created_at"))
     if post.get("reposted_by"):
         by = (post["reposted_by"] or {}).get("username")
-        text = f"[reposted by @{by}]\n\n{text}" if by else text
+        first = f"; first posted {posted.date().isoformat()}" if posted else ""
+        text = f"[reposted by @{by}{first}]\n\n{text}" if by else text
     metrics = post.get("public_metrics") or {}
     user = author.get("username")
     url = f"https://x.com/{user}/status/{post['id']}" if user else post.get("url")
-    published = parse_iso(post.get("created_at"))
+    published = timeline_time(post)
     if not url or published is None:
         return None
     return Item(
@@ -149,11 +159,11 @@ def page_items(
     items: list[Item] = []
     for post in posts:
         counts["posts_read"] += 1
-        # A repost carries its original's date, so it is sorted out before the window is.
         if not keep_retweets and is_retweet(post):
             counts["retweets_dropped"] += 1
             continue
-        created = parse_iso(post.get("created_at"))
+        # A repost is in the window when it was reposted there, whenever the post was made.
+        created = timeline_time(post)
         if created is None or not window.since <= created <= window.until:
             counts["out_of_window"] += 1
             continue

@@ -264,7 +264,7 @@ of the day goes on.
 | Input | Default | Meaning |
 |---|---|---|
 | `post_brief` | `true` | Post the brief in Slack when a channel is set |
-| `x_keep_retweets` | `false` | Keep plain retweets (dropped by default: mostly truncated copies) |
+| `x_keep_retweets` | `true` | Keep reposts: how List members point at accounts outside the List. Each is dated by when it was reposted, with the original's date in its text |
 | `lookback_hours` | 24 | 12 to 72; used when there is no recent run to continue from |
 
 ### The X List
