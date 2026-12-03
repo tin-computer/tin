@@ -204,12 +204,11 @@ async def test_bound_delivery_and_lost_responses_create_one_exact_unmerged_pr(
     assert not any("/merge" in path for _, path in f.requests)
 
 
-@pytest.mark.parametrize("change", ["base", "repository", "installation", "id", "revoked"])
+@pytest.mark.parametrize("change", ["repository", "installation", "id", "revoked"])
 async def test_target_changes_fail_before_any_github_write(delivery, change):
+    """A different repository or installation still refuses; a moved base branch does not."""
     f = delivery
-    if change == "base":
-        f.state["base"] = "d" * 40
-    elif change == "repository":
+    if change == "repository":
         f.connection.configuration["selected_repository"] = "other/site"
     elif change == "installation":
         f.connection.external_account_id = "99"
@@ -273,7 +272,9 @@ async def test_new_markdown_delivery_survives_unrelated_commits_and_closed_pr(de
 @pytest.mark.parametrize(
     "change", ["same_path", "renamed_path", "parent", "truncated", "rewritten"]
 )
-async def test_content_delivery_rejects_material_base_changes(delivery, change):
+async def test_a_base_change_never_refuses_a_pull_request(delivery, change):
+    """Since 12/03 no commit on the base branch refuses a PR, even one on the same file: the
+    branch starts from the prepared commit and GitHub shows any conflict for review."""
     f = delivery
     f.kwargs.update(allow_unrelated_base_advance=True)
     f.state["base"] = "c" * 40
@@ -285,14 +286,16 @@ async def test_content_delivery_rejects_material_base_changes(delivery, change):
         ]
     elif change == "parent":
         f.kwargs["files"] = (GitHubFileChange("content/new.md", "# New"),)
+        f.state.update(path="content/new.md", html=None, change_status="added")
         f.state["advanced_files"] = [{"filename": "content"}]
     elif change == "truncated":
         f.state["advanced_files"] = [{"filename": f"other/{i}.txt"} for i in range(300)]
     else:
         f.state["advance_status"] = "diverged"
-    with pytest.raises(IntegrationAuthorizationError):
-        await f.service.github_create_pull_request(**f.kwargs)
-    assert not any(method in {"POST", "PUT", "PATCH"} for method, _ in f.requests)
+    result = await f.service.github_create_pull_request(**f.kwargs)
+    assert result.number == 1
+    # The only comparison is Tin's own branch against the prepared commit, never the new base.
+    assert not any(path.endswith("..." + "c" * 40) for _, path in f.requests)
 
 
 @pytest.mark.parametrize(

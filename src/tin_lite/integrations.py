@@ -3661,18 +3661,14 @@ class IntegrationService:
         run_id: UUID | None = None,
         expected_binding: GitHubRepositoryBinding | None = None,
         allow_unrelated_base_advance: bool = False,
-        blocking_paths: frozenset[str] | None = None,
         repository: str | None = None,
     ) -> GitHubPullRequestResult:
-        """Open one PR. `blocking_paths` narrows which of its files a later commit may not also
-        touch; by default every file counts. Content delivery passes its
-        page file alone, so a shared sitemap or index edited elsewhere never blocks an article.
-        A named `repository` is one of the code repositories; Tin never merges there.
+        """Open one PR on the commit the run read (`expected_base_sha`). Commits that land on
+        the base branch afterwards never refuse it. `allow_unrelated_base_advance` now only
+        marks content delivery's request (it stays in the receipt fingerprint, so delivered
+        PRs still reconcile). A named `repository` is one of the code repositories; Tin never
+        merges there.
         """
-        if blocking_paths is not None and (
-            not blocking_paths or not blocking_paths <= {item.path for item in files}
-        ):
-            raise IntegrationError("Blocking paths must name files in this pull request")
         if allow_unrelated_base_advance and (
             expected_binding is None or expected_base_sha != expected_binding.head_sha
         ):
@@ -3819,12 +3815,6 @@ class IntegrationService:
                     base_branch=base_branch,
                     expected_base_sha=expected_base_sha,
                     **({"expected_binding": expected_binding} if expected_binding else {}),
-                    **(
-                        {"allow_unrelated_base_advance": True}
-                        if allow_unrelated_base_advance
-                        else {}
-                    ),
-                    **({"blocking_paths": blocking_paths} if blocking_paths is not None else {}),
                 )
             except IntegrationError:
                 await self._database.record_integration_call(
@@ -4415,14 +4405,7 @@ class IntegrationService:
         base_branch: str | None,
         expected_base_sha: str | None,
         expected_binding: GitHubRepositoryBinding | None = None,
-        allow_unrelated_base_advance: bool = False,
-        blocking_paths: frozenset[str] | None = None,
     ) -> tuple[GitHubPullRequestResult, str | None]:
-        blocking = (
-            files
-            if blocking_paths is None
-            else tuple(item for item in files if item.path in blocking_paths)
-        )
         token = await self._github_installation_token(_installation_id(connection))
         headers = self._github_headers(token)
         repository_path = quote(repository, safe="/")
@@ -4445,27 +4428,15 @@ class IntegrationService:
         base_sha = target.get("sha") if isinstance(target, dict) else None
         if not isinstance(base_sha, str) or not base_sha:
             raise IntegrationUpstreamError("GitHub base branch did not resolve to a commit")
-        if expected_base_sha is not None and base_sha != expected_base_sha:
-            if not allow_unrelated_base_advance or expected_binding is None:
-                raise IntegrationAuthorizationError(
-                    "The GitHub repository changed after analysis; start a new workflow run"
-                )
-            await self._github_validate_base_advance(
-                connection=connection,
-                binding=expected_binding,
-                current_sha=base_sha,
-                files=blocking,
-            )
-            # Keep the immutable prepared branch base. GitHub's PR merge preserves
-            # later unrelated commits; retry never rewrites the approved content.
+        if expected_base_sha is not None:
+            # The branch starts from the commit the run read, however far the base branch has
+            # moved since. A pull request never refuses for that: GitHub merges later commits
+            # in, or shows a conflict for the founder to resolve, and Tin merges only clean PRs.
             base_sha = expected_base_sha
         # Other open PRs never block this one; the founder reconciles overlapping changes.
         if expected_binding is not None:
             await self._check_github_binding(
-                connection.project_id,
-                connection,
-                expected_binding,
-                head=not allow_unrelated_base_advance,
+                connection.project_id, connection, expected_binding, head=False
             )
         create_ref = await self._client.post(
             f"https://api.github.com/repos/{repository_path}/git/refs",

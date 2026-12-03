@@ -437,15 +437,11 @@ SITEMAP = {"path": "src/app/sitemap.ts", "content": "export default [];\n"}
 
 
 def refuse_shared_files(**call):
-    """The gateway's file check: any file a later commit edits blocks, unless the caller names
-    its blocking paths. A later commit edited the sitemap here."""
-    from tin_lite.integrations import GitHubPullRequestResult, IntegrationAuthorizationError
+    """The gateway since 12/03: later commits on the base branch, even one that edited the
+    sitemap, never refuse a pull request; GitHub shows any conflict."""
+    from tin_lite.integrations import GitHubPullRequestResult
 
-    blocking = call.get("blocking_paths") or {item.path for item in call["files"]}
-    if SITEMAP["path"] in blocking:
-        raise IntegrationAuthorizationError(
-            "A later commit changed src/app/sitemap.ts in GitHub; review its changes first"
-        )
+    assert "blocking_paths" not in call
     return GitHubPullRequestResult(
         "owner/site", "tin/test", 42, "https://github.com/owner/site/pull/42"
     )
@@ -459,7 +455,7 @@ async def test_a_sitemap_a_later_commit_edits_does_not_block_the_article(
     f.runtime.integrations.github_create_pull_request.side_effect = refuse_shared_files
     await f.activities.commit_codex_procedure_artifact(str(run.id))
     call = f.runtime.integrations.github_create_pull_request.call_args.kwargs
-    assert call["blocking_paths"] == frozenset({"posts/article.md"})
+    assert call["allow_unrelated_base_advance"] is True
     proof = await f.db.get_effect(f"{run.id}:procedure_canonical_commit")
     assert proof.result["external_url"] == "https://github.com/owner/site/pull/42"
 
@@ -507,7 +503,7 @@ async def test_retry_after_the_other_pr_merged_runs_again(publication_db, monkey
     assert recovered["url"] == "https://github.com/owner/site/pull/42"
     assert f.runtime.integrations.github_create_pull_request.await_count == 2
     call = f.runtime.integrations.github_create_pull_request.call_args.kwargs
-    assert call["blocking_paths"] == frozenset({"posts/article.md"})
+    assert call["allow_unrelated_base_advance"] is True
 
 
 async def test_prepare_pr_after_a_refusal_starts_a_fresh_adaptation(publication_db, monkeypatch):

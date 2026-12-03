@@ -474,8 +474,7 @@ async def apply(spec: PatchSource, *, database, storage, integrations, run, slee
             expected_base_sha=binding.head_sha,
             run_id=run.id,
             expected_binding=binding,
-            # Commits that touch none of the plan's files since admission don't block it;
-            # one that changes a plan file still does.
+            # Later commits on the base branch never block the PR; GitHub shows any conflict.
             allow_unrelated_base_advance=True,
         )
     except IntegrationAuthorizationError as exc:
