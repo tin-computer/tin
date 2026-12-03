@@ -196,3 +196,45 @@ def test_the_world_feed_runs_before_the_earliest_client_brief_without_the_guardi
     )
     guardian = [s for s in config["sources"] if s["id"].startswith("guardian_")]
     assert guardian and all(s.get("enabled") is False for s in guardian)
+
+
+async def test_a_redacted_judge_report_can_be_staged_at_its_own_path():
+    """Prod 2026-12-03, after the redaction fix: Tin staged the redacted report as its own
+    checkpoint, but staging accepted only a memory index, so the brief failed with "invalid
+    native output checkpoint". A judge's run-owned file stages; any other path still doesn't."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from tin_lite.code_storage import CodeStorage
+    from tin_lite.domain import CODEX_PROCEDURE_EXECUTOR
+
+    storage = object.__new__(CodeStorage)
+    storage.procedure_checkpoint_revision = AsyncMock(return_value=None)
+    builder = SimpleNamespace(send=AsyncMock(return_value={"commit_sha": "c" * 40}))
+    builder.add_file = lambda *args: builder
+    storage.get_repo = AsyncMock(return_value=SimpleNamespace(create_commit=lambda **_: builder))
+    args = dict(
+        repo_id="project",
+        branch="main",
+        run_id=str(uuid4()),
+        generation=0,
+        content=b"- A story.\n",
+        executor=CODEX_PROCEDURE_EXECUTOR,
+    )
+    for path in (
+        "intel/runs/2026-12-03-b789069c/report.md",
+        "intel/world/runs/2026-12-03-8f2c5d38/NOTES.md",
+    ):
+        assert await storage.stage_native_output(path=path, **args)
+    for path in (
+        "intel/runs/../company.md/report.md",
+        "intel/runs/2026-12-03-b789069c/other.md",
+        "company.md",
+    ):
+        with pytest.raises(ValueError, match="invalid native output"):
+            await storage.stage_native_output(path=path, **args)
+    with pytest.raises(ValueError, match="invalid native output"):
+        await storage.stage_native_output(
+            path="intel/world/runs/x/NOTES.md", **{**args, "content": b"x" * 20_001}
+        )
