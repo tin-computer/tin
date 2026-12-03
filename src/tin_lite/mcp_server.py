@@ -6053,6 +6053,82 @@ def create_mcp_app(
         return {"project_id": str(parsed_project_id), "period": period, **stored}
 
     @server.tool()
+    async def request_indexing(
+        project_id: str, urls: list[str], recrawl: bool = False
+    ) -> dict[str, Any]:
+        """Ask Google to index pages of the project's site, as Search Console's Request
+        indexing button does. Use it for a page that just went live or changed and should be
+        on Google today: a new article, a trend post, a page Google is slow to pick up.
+
+        Up to 20 page addresses, each inside a Search Console property a Tin operator opened
+        to this project. Tin queues each one and its Search Console worker asks Google in the
+        next minutes; read the outcome with get_indexing_requests. A page already on Google is
+        skipped unless `recrawl` is true (use that for a page whose content changed). A page
+        asked for in the last day, or still waiting, returns its earlier request instead of a
+        second one. Google allows about ten requests a day per property; past that a request
+        waits for Google's daily reset. Asking puts the page in Google's crawl queue; it does
+        not promise Google will index it.
+        """
+        from tin_lite.search_indexing import SearchIndexing, SearchIndexingError
+
+        token = await caller()
+        parsed_project_id = _mcp_uuid(project_id, field="project_id")
+        await require_project(parsed_project_id, token, tool_name="request_indexing")
+        service = SearchIndexing(runtime().database.pool)
+        try:
+            requests = await service.request(
+                parsed_project_id,
+                list(urls or []),
+                requested_by=token.subject,
+                source="mcp",
+                recrawl=bool(recrawl),
+            )
+        except SearchIndexingError as exc:
+            raise ToolError(str(exc)) from None
+        worker = await service.worker_status()
+        relay = []
+        if worker["state"] != "ready":
+            relay.append(
+                "Tin's Search Console worker isn't asking Google right now; the requests are "
+                "kept and go out once it is back."
+            )
+        return {
+            "project_id": str(parsed_project_id),
+            "requests": requests,
+            "worker": worker["state"],
+            "relay": relay,
+        }
+
+    @server.tool()
+    async def get_indexing_requests(
+        project_id: str, urls: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Read what came of request_indexing: the latest request for each page given, or the
+        project's latest 50 requests. `state` is waiting or working (queued), requested (in
+        Google's crawl queue), already_indexed (on Google, so nothing was sent),
+        waiting_for_quota (Google's daily limit for the property; `next_try_at` says when),
+        not_indexable (Google's live test says it can't index the page; `detail` says why),
+        no_access or failed (`detail` says why). `google_says` is Search Console's own line about
+        the page, such as "URL is on Google".
+        """
+        from tin_lite.search_indexing import SearchIndexing, SearchIndexingError
+
+        token = await caller()
+        parsed_project_id = _mcp_uuid(project_id, field="project_id")
+        await require_project(parsed_project_id, token, tool_name="get_indexing_requests")
+        service = SearchIndexing(runtime().database.pool)
+        try:
+            requests = await service.recent(parsed_project_id, list(urls) if urls else None)
+        except SearchIndexingError as exc:
+            raise ToolError(str(exc)) from None
+        return {
+            "project_id": str(parsed_project_id),
+            "properties": await service.properties(parsed_project_id),
+            "requests": requests,
+            "worker": (await service.worker_status())["state"],
+        }
+
+    @server.tool()
     async def get_analytics_install(project_id: str) -> dict[str, Any]:
         """What putting Tin Analytics on the founder's site takes, for a coding agent that makes
         the change itself: the script line and where it goes, the CSP entries, the request
