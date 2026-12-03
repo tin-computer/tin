@@ -38,6 +38,10 @@ OUTCOMES = {
     "no_access",
     "failed",
 }
+QUOTA_DETAIL = (
+    "Google allows about ten requests a day per property; Tin asks again after midnight "
+    "Pacific time"
+)
 _DOMAIN = re.compile(r"^sc-domain:([a-z0-9-]+(?:\.[a-z0-9-]+)+)$")
 _PREFIX = re.compile(r"^https?://[^\s/?#]+(?:/[^\s?#]*)?/$")
 
@@ -366,13 +370,13 @@ class SearchIndexing:
                     """UPDATE search_indexing_requests
                        SET status = 'waiting', lease_until = NULL, attempts = 0,
                            not_before = $3, outcome = 'quota_exceeded', verdict = $4,
-                           detail = 'Google allows about ten requests a day per property; '
-                                    || 'Tin asks again after midnight Pacific time'
+                           detail = $5
                        WHERE (id = $1 OR (property = $2 AND status = 'waiting'))""",
                     request_id,
                     row["property"],
                     resume,
                     verdict,
+                    QUOTA_DETAIL,
                 )
                 return True
             await conn.execute(

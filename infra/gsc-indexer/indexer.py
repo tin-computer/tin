@@ -5,20 +5,25 @@
 """Tin's Search Console worker: asks Google to index pages Tin queued.
 
 Search Console's Request indexing button has no API, so this drives the real page in a Chrome
-that an operator signed in to once (see README.md). It pulls one queued page at a time from Tin
+that an operator signed in to once (see README.md). The worker starts that Chrome itself and
+talks to it over a pipe: no debugging port is open, so nothing else on the machine can drive
+the Google account through it. It pulls one queued page at a time from Tin
 (`/api/search-indexing/worker/*`), inspects it in Search Console, clicks Request indexing and
 reports what Search Console said. It never holds a Tin credential beyond its own bearer secret
 and never sends Google's cookies anywhere.
 
     uv run infra/gsc-indexer/indexer.py run       # the loop
+    uv run infra/gsc-indexer/indexer.py signin    # a plain Chrome on the profile, for a person
+                                                  # to sign in; returns when it is closed
     uv run infra/gsc-indexer/indexer.py check     # is the browser signed in, as whom
     uv run infra/gsc-indexer/indexer.py try sc-domain:example.com https://example.com/page
                                                   # one request (skipped if already on Google),
                                                   # printed, nothing reported
 
 Environment: TIN_URL (https://app.tin.computer), TIN_WORKER_TOKEN_FILE (the bearer secret,
-TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN on Tin), CDP_URL (http://127.0.0.1:9333),
-SHOTS_DIR (screenshots of failures; optional).
+TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN on Tin), CHROME_PROFILE (the Chrome user-data directory,
+~/.config/gsc-indexer/chrome-profile), DISPLAY (Chrome runs headed: Google refuses headless
+sessions), SHOTS_DIR (screenshots of failures; optional).
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-from playwright.async_api import Browser, Page, async_playwright
+from playwright.async_api import BrowserContext, Page, async_playwright
 
 GSC = "https://search.google.com/search-console"
 POLL_SECONDS = 20
@@ -152,9 +157,9 @@ async def request_indexing(page: Page, prop: str, url: str, *, recrawl: bool) ->
     return Result("failed", verdict, "the live test didn't finish within four minutes")
 
 
-async def signed_in_account(browser: Browser) -> str | None:
+async def signed_in_account(browser: BrowserContext) -> str | None:
     """The Google account Search Console shows, or None when it wants a sign-in."""
-    page = await browser.contexts[0].new_page()
+    page = await browser.new_page()
     try:
         await page.goto(f"{GSC}?hl=en", wait_until="domcontentloaded")
         account = page.locator('a[aria-label^="Google Account"]').first
@@ -217,7 +222,7 @@ class Tin:
             response.raise_for_status()
 
 
-async def run(browser: Browser, tin: Tin) -> None:
+async def run(browser: BrowserContext, tin: Tin) -> None:
     account: str | None = None
     checked = 0.0
     while True:
@@ -236,7 +241,7 @@ async def run(browser: Browser, tin: Tin) -> None:
             await asyncio.sleep(POLL_SECONDS)
             continue
         log.info("requesting %s (%s)", job["url"], job["property"])
-        page = await browser.contexts[0].new_page()
+        page = await browser.new_page()
         try:
             result = await request_indexing(
                 page, job["property"], job["url"], recrawl=job["recrawl"]
@@ -263,30 +268,60 @@ async def run(browser: Browser, tin: Tin) -> None:
         await asyncio.sleep(PAUSE_SECONDS)
 
 
+def _profile() -> Path:
+    default = Path.home() / ".config/gsc-indexer/chrome-profile"
+    return Path(os.environ.get("CHROME_PROFILE", default))
+
+
+async def signin() -> int:
+    """A plain Chrome (no automation, no debugging port) on the worker's profile: Google lets
+    a person sign in there. The worker must be stopped first; Chrome locks its profile."""
+    process = await asyncio.create_subprocess_exec(
+        os.environ.get("CHROME", "google-chrome"),
+        f"--user-data-dir={_profile()}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        f"{GSC}?hl=en",
+    )
+    return await process.wait()
+
+
 async def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     command = argv[0] if argv else "run"
+    if command == "signin":
+        return await signin()
+    if command not in {"run", "check", "try"} or (command == "try" and len(argv) != 3):
+        print(__doc__)
+        return 2
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.connect_over_cdp(
-            os.environ.get("CDP_URL", "http://127.0.0.1:9333")
+        browser = await playwright.chromium.launch_persistent_context(
+            str(_profile()),
+            channel="chrome",
+            headless=False,
+            no_viewport=True,
+            # Chrome as a person runs it: no automation banner or webdriver flag for Google
+            # to read off the page.
+            ignore_default_args=["--enable-automation"],
+            args=["--disable-blink-features=AutomationControlled", "--no-first-run"],
         )
-        if command == "check":
-            print(await signed_in_account(browser) or "signed out")
-            return 0
-        if command == "try" and len(argv) == 3:
-            page = await browser.contexts[0].new_page()
-            try:
-                result = await request_indexing(page, argv[1], argv[2], recrawl=False)
-            finally:
-                await page.close()
-            print(json.dumps(result.__dict__, indent=2))
-            return 0
-        if command != "run":
-            print(__doc__)
-            return 2
-        token_file = Path(os.environ["TIN_WORKER_TOKEN_FILE"])
-        token = (await asyncio.to_thread(token_file.read_text)).strip()
-        await run(browser, Tin(os.environ.get("TIN_URL", "https://app.tin.computer"), token))
+        try:
+            if command == "check":
+                print(await signed_in_account(browser) or "signed out")
+                return 0
+            if command == "try":
+                page = await browser.new_page()
+                try:
+                    result = await request_indexing(page, argv[1], argv[2], recrawl=False)
+                finally:
+                    await page.close()
+                print(json.dumps(result.__dict__, indent=2))
+                return 0
+            token_file = Path(os.environ["TIN_WORKER_TOKEN_FILE"])
+            token = (await asyncio.to_thread(token_file.read_text)).strip()
+            await run(browser, Tin(os.environ.get("TIN_URL", "https://app.tin.computer"), token))
+        finally:
+            await browser.close()
     return 0
 
 

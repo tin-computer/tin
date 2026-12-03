@@ -7023,6 +7023,9 @@ class Database:
             "DELETE FROM rb2b_slack_posts WHERE project_id = $1",
             "DELETE FROM rb2b_visits WHERE project_id = $1",
             "DELETE FROM rb2b_hooks WHERE project_id = $1",
+            # Request indexing: the pages asked for and the properties an operator opened.
+            "DELETE FROM search_indexing_requests WHERE project_id = $1",
+            "DELETE FROM search_indexing_properties WHERE project_id = $1",
             # Daily intelligence: the client's fetched items, stories, briefs and posts. World
             # rows (project_id NULL) are Tin's and stay.
             "DELETE FROM intel_slack_posts WHERE project_id = $1",
