@@ -308,14 +308,15 @@ def public_post(result: Any) -> dict[str, Any] | None:
 def timeline_post(result: Any) -> tuple[dict[str, Any] | None, bool]:
     """A timeline entry as x_connection's list-post shape (with `quoted` and `reposted_by`),
     and whether it was left out for a protected author. A repost is replaced by the post it
-    reposts, with `reposted_by`; a quote keeps the quoted post when X returned it."""
+    reposts, with `reposted_by` and `reposted_at` (the repost's own time); a quote keeps the
+    quoted post when X returned it."""
     tweet = _unwrap(result)
     post = public_post(tweet)
     if post is None:
         author = _user(tweet) if tweet else None
         return None, bool(author and author["protected"])
     legacy = tweet.get("legacy") or {}
-    reposted_by = None
+    reposted_by = reposted_at = None
     original = _unwrap((legacy.get("retweeted_status_result") or {}).get("result"))
     if original is not None:
         kept = public_post(original)
@@ -324,10 +325,12 @@ def timeline_post(result: Any) -> tuple[dict[str, Any] | None, bool]:
             if author and author["protected"]:
                 return None, True
         else:
-            reposted_by, post, tweet = post["author"], kept, original
+            # The repost's own time: when it reached the timeline, not when the post was made.
+            reposted_by, reposted_at = post["author"], post["created_at"]
+            post, tweet = kept, original
     quoted_result = _unwrap((tweet.get("quoted_status_result") or {}).get("result"))
     quoted = public_post(quoted_result) if quoted_result is not None else None
-    return {**post, "quoted": quoted, "reposted_by": reposted_by}, False
+    return {**post, "quoted": quoted, "reposted_by": reposted_by, "reposted_at": reposted_at}, False
 
 
 def _entries(instructions: Any):

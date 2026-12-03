@@ -149,6 +149,8 @@ def test_a_timeline_page_reads_reposts_quotes_long_posts_threads_and_wrappers():
     assert posts["49"]["reposted_by"]["username"] == "member"
     assert posts["49"]["author"]["username"] == "vendor"
     assert posts["49"]["created_at"] == "2026-10-01T08:00:00Z"
+    assert posts["49"]["reposted_at"] == "2026-11-24T12:00:00Z"
+    assert posts["48"]["reposted_at"] is None
     assert posts["48"]["quoted"]["text"] == "Pricing update"
     assert posts["48"]["urls"][0]["expanded_url"] == "https://vendor.example/p"
     assert posts["47"]["text"] == long_text

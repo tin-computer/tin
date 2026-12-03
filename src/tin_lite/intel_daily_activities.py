@@ -365,7 +365,7 @@ class IntelDailyActivities(IntelActivities):
             web,
             list_id=list_id,
             window=window,
-            keep_retweets=inputs.get("x_keep_retweets") is True,
+            keep_retweets=inputs.get("x_keep_retweets") is not False,
             put=put,
             heartbeat=heartbeat,
         )

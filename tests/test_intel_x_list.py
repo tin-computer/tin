@@ -137,7 +137,7 @@ async def test_pages_until_the_window_with_retweets_dropped_and_quotes_kept():
 async def test_retweets_kept_when_the_saved_workflow_asks():
     status, kept = await read(FakeWeb(), keep_retweets=True)
     assert len(kept) == 5 and status["retweets_dropped"] == 0
-    assert any(item["text"].startswith("[reposted by @member]") for item in kept)
+    assert any(item["text"].startswith("[reposted by @member; first posted") for item in kept)
 
 
 async def test_paging_follows_the_timelines_own_times_not_a_reposts_date():
@@ -160,6 +160,20 @@ async def test_paging_follows_the_timelines_own_times_not_a_reposts_date():
     status, kept = await read(web)
     assert web.asked == [None, "more"]
     assert [item["url"].rsplit("/", 1)[-1] for item in kept] == ["39"]
+
+
+async def test_a_repost_of_an_older_post_counts_when_it_was_reposted():
+    """12-03, Databasin's List: 24 of 62 reposts were of posts older than a day."""
+    repost = post("70", "2026-10-01T08:00:00Z", reposted_by={"username": "member"})
+    repost["reposted_at"] = "2026-11-24T08:00:00Z"
+    stale = post("71", "2026-10-01T08:00:00Z", reposted_by={"username": "member"})
+    stale["reposted_at"] = "2026-11-20T08:00:00Z"
+    pages = {None: {"posts": [repost, stale], "next_token": None, "oldest_at": None}}
+    status, kept = await read(FakeWeb(pages=pages), keep_retweets=True)
+    (item,) = kept
+    assert item["url"].endswith("/70") and item["published_at"] == "2026-11-24T08:00:00Z"
+    assert item["text"].startswith("[reposted by @member; first posted 2026-10-01]")
+    assert status["items_in_window"] == 1
 
 
 def test_every_unread_reason_is_a_skip_with_wording():
