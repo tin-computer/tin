@@ -259,6 +259,38 @@ async def test_a_good_fit_on_a_page_that_counts_is_posted(collection_db, monkeyp
     assert posted == 0
 
 
+async def test_a_good_fit_counts_by_any_page_of_the_visit_not_only_the_last(
+    collection_db, monkeypatch
+):
+    """PostHog saw the pricing page, then the visitor left from the homepage: the visit's
+    every page is kept on its event, so the good fit is posted, named by the page's title."""
+
+    from tin_lite import rb2b
+
+    async def posthog_visit(self, run, found):
+        seen = rb2b.unmatched(found, 1)
+        return {
+            **seen,
+            "stopped_at": "/",
+            "pages": ["/pricing/", "/"],
+            "titles": {"/pricing/": "Pricing | Acme", "/": "Acme"},
+        }
+
+    monkeypatch.setattr(RB2BActivities, "_posthog_visit", posthog_visit)
+    f = await rb2b_fixture(collection_db)
+    slack = Slack(f.db)
+    work, run_id = await visit(f, monkeypatch, slack, pages=PAGES)
+    await rate(f, 3)
+    detail = await f.db.pool.fetchval("SELECT detail FROM record_events WHERE kind = 'visited'")
+    detail = json.loads(detail) if isinstance(detail, str) else detail
+    assert detail["pages"] == ["/pricing/", "/"]
+    assert detail["titles"]["/pricing/"] == "Pricing | Acme"
+    await work.notify(run_id)
+    (body,) = slack.bodies
+    assert text_of(body).splitlines()[1].startswith("Read Pricing")
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 1
+
+
 async def test_a_strong_fit_rb2b_named_counts_whatever_page_they_read(collection_db, monkeypatch):
     f = await rb2b_fixture(collection_db)
     slack = Slack(f.db)
