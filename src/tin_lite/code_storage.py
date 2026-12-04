@@ -181,6 +181,23 @@ class _PinnedReadCache:
             self._bytes -= self._entries.pop(key)[1]
 
 
+def _intel_output_limit(path: str) -> int | None:
+    """An intel judge's run-owned file (INTEL_SCOPES) and its byte bound, or None."""
+    import re
+
+    from tin_lite.procedures import INTEL_MAX_BYTES, INTEL_SCOPES
+
+    for _key, validator, template in INTEL_SCOPES.values():
+        prefix, suffix = template.split("{run_folder}")
+        if (
+            path.startswith(prefix)
+            and path.endswith(suffix)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", path[len(prefix) : -len(suffix)])
+        ):
+            return INTEL_MAX_BYTES[validator]
+    return None
+
+
 class CodeStorage:
     _http: httpx.AsyncClient | None = None
     _http_loop: asyncio.AbstractEventLoop | None = None
@@ -584,10 +601,13 @@ class CodeStorage:
             valid_path = path == GROWTH_ONBOARDING_PLAN_PATH
             limit, target = 40_000, f"native-plan/{run_id}/{generation}"
         elif executor == CODEX_PROCEDURE_EXECUTOR:
-            # A section-owning procedure's index, re-assembled by Tin from the pinned base and
-            # the procedure's own section. The sandbox's checkpoint keeps the raw output.
-            valid_path = path == MEMORY_INDEX_PATH
-            limit, target = MAX_MEMORY_BYTES, f"memory-sections/{run_id}/{generation}"
+            # Output Tin settled from a procedure's raw file, which the sandbox's checkpoint
+            # keeps: a section-owning procedure's index re-assembled from the pinned base and
+            # its own section, or an intel judge's Markdown with credential-shaped text redacted.
+            intel = _intel_output_limit(path)
+            valid_path = path == MEMORY_INDEX_PATH or intel is not None
+            limit = intel or MAX_MEMORY_BYTES
+            target = f"memory-sections/{run_id}/{generation}"
         elif executor == "social.x_style":
             valid_path = path == ".agents/skills/x-writing-style/SKILL.md"
             limit, target = 24_000, f"native-x-style/{run_id}/{generation}"
