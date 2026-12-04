@@ -6,6 +6,9 @@ reads who the client is, maps what its content could be about, and finds candida
 checks every source live from Tin's own servers and proposes the two configs `intel.daily`
 reads. It also finds the client's X accounts and seeds its X List.
 
+A run may spend up to $50 (`PROCEDURE_KEY_MAXIMUMS` in `codex_api_pricing.py`). The first
+complete run cost over $10. A project whose limits or wallet hold less gets what they cover.
+
 The brief is `codex_procedures/intel.sources_seed/PROMPT.md`. Its skill (`skills/intel-sources/`)
 covers the tools, the config formats and the summary. It ships a trimmed copy of Tin's own
 config as an example.
