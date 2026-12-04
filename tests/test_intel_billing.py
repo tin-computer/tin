@@ -57,3 +57,7 @@ def test_x_list_pages_are_free_now_and_runs_that_paid_keep_their_price():
 def test_both_judges_have_a_fifteen_dollar_session_ceiling():
     for key in ("intel.world_judge", "intel.client_judge"):
         assert codex_api_pricing.PROCEDURE_KEY_MAXIMUMS[key] == 15 * NANOS_PER_DOLLAR
+
+
+def test_choosing_sources_has_a_fifty_dollar_session_ceiling():
+    assert codex_api_pricing.PROCEDURE_KEY_MAXIMUMS["intel.sources_seed"] == 50 * NANOS_PER_DOLLAR
