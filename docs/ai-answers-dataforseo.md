@@ -55,7 +55,7 @@ follow the cloro column below.
 They need `CLORO_API_KEY` on the trusted worker, next to the DataForSEO credentials the
 activity already requires. Get a key at
 <https://dashboard.cloro.dev/api-keys?utm_source=tin&utm_medium=byok>. The Free plan
-includes 500 credits a month. Without the key, their rows fail with `provider_rejected` and
+has up to 3,000 free credits a month. Without the key, their rows fail with `provider_rejected` and
 nothing is sent.
 
 How the cloro rows differ from the DataForSEO rows:
@@ -194,7 +194,7 @@ as released (see [the audit notes](organic-audit-implementation.md)):
 - Whether the live AI Overview response already nets out the refund when Google shows no
   overview is not stated; the reported cost is charged as given.
 - cloro's credit rate depends on the plan: $0.0008 on Lite, lower on larger plans, and the
-  Free plan's 500 credits cost nothing. The conversion is an upper bound, not the operator's
+  Free plan's credits (up to 3,000 a month) cost nothing. The conversion is an upper bound, not the operator's
   real cost.
 - AI Mode links that cloro has not resolved come back as `google.com/goto` redirects and are
   not counted as citations. Resolving one costs a credit; this module does not do it.
