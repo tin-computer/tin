@@ -104,7 +104,8 @@ where posts like it are shared, Hacker News when technical readers would care, a
 that would include it, an X post to quote, a forum. Open each one and check it is current and
 allows a link. `$blog-post` says how.
 
-Finish with the pull request's title, a short summary of the post for its body, and your notes
+Finish with the pull request's title, the post's live address and a short summary of the post
+for its body, and your notes
 on the run: the subject and why you chose it over the day's other stories, the three places to
 share it, what you found that
 the coverage got wrong or left out, your sources, anything you are unsure of, and which checks

@@ -4042,7 +4042,20 @@ class TinActivities:
             ),
             details={"stage": "blog_post_merge"},
         )
-        return {"outcome": (result or {}).get("status") or "no_pull_request"}
+        outcome = {"outcome": (result or {}).get("status") or "no_pull_request"}
+        if (result or {}).get("status") == "merged":
+            # A merged news post is live within minutes: ask Google to index it (blog_indexing).
+            from tin_lite import blog_indexing
+            from tin_lite.content_repository_delivery import saved_manifest
+
+            try:
+                manifest = await saved_manifest(self._db, self._storage, run) or {}
+            except Exception:  # noqa: BLE001 - the post is merged; indexing is a bonus
+                manifest = {}
+            outcome["indexing"] = await blog_indexing.request_after_merge(
+                self._db.pool, run=run, manifest=manifest
+            )
+        return outcome
 
     @activity.defn(name="announce_codex_procedure_result")
     async def announce_codex_procedure_result(self, run_id_text: str) -> dict:

@@ -76,6 +76,10 @@ Anything else leaves the pull request open; Activity and the Slack note say why,
 still succeeds. The choice is the saved input a project member made. The agent and the
 project's files can't make it, and the merge reads nothing from `blog.md`.
 
+Once Tin merged a post, it asks Google to index it when an operator has opened the site's
+Search Console property to the project. The address comes from the `Post:` line the agent puts
+first in the pull request's description; see [request indexing](search-indexing.md#daily-blog-posts).
+
 ## The Slack note
 
 Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
