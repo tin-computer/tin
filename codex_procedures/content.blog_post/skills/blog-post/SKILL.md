@@ -62,6 +62,29 @@ You can reach any public site. Some things that work well:
   Installing a site's dependencies takes several minutes, so start it in the background as
   soon as you have read `blog.md`, and carry on with the research while it runs.
 
+## Reddit
+
+reddit.com refuses this sandbox: it answers 403, "blocked by network security", to every
+data-center address. That is Reddit's block, not a rule of this run, so don't leave Reddit
+out of the research or the places to share. Read it through Arctic Shift, a public archive
+of Reddit that keeps up with new posts, at `https://arctic-shift.photon-reddit.com/api`:
+
+- Threads on a subject: a web search for `site:reddit.com <subject>` finds them across
+  Reddit. Within one subreddit, search the last two weeks:
+  `/posts/search?subreddit=<name>&query=<words>&after=<yyyy-mm-dd>&limit=25&fields=id,title,created_utc,num_comments`.
+  Always give a subreddit and `after`, and use `query=`; a `title=` search times out.
+- Comments that mention it: `/comments/search?subreddit=<name>&body=<words>&after=<yyyy-mm-dd>&limit=25`.
+- One thread: `/posts/ids?ids=<post id>&fields=id,title,subreddit,created_utc,num_comments,score`
+  for the post, and `/comments/tree?link_id=t3_<post id>&limit=50` for its comments (long;
+  save it to a file). The post id is the part after `/comments/` in a Reddit address.
+- A subreddit's rules, for what it allows on self-promotion and links:
+  `/subreddits/rules?subreddits=<name>`.
+
+It often answers "Timeout. Maybe slow down a bit" to a new search. Send the same request
+again after a few seconds, one request at a time; the second try usually answers. In the
+list of places, link the thread on reddit.com (`https://www.reddit.com/r/<name>/comments/<post id>/`).
+A thread you read through Arctic Shift counts as opened.
+
 ## X
 
 If the `tin-run` tools include `search_x`, use it to read what people in the client's market
