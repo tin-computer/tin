@@ -8,6 +8,7 @@ import secrets
 from datetime import UTC, date, datetime, time, timedelta
 from html import escape
 from pathlib import Path, PurePosixPath
+from time import monotonic
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
 
 from tin_lite import analytics, project_task_control
 from tin_lite.agent_api_relay import router as agent_api_router
@@ -1727,6 +1729,34 @@ async def health(request: Request) -> dict[str, str]:
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE) from exc
     if not healthy:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return {"status": "ok"}
+
+
+# An outside uptime check watches this. On 6 December 2026 the service answered while the
+# worker could not reach Temporal for eleven hours, so /healthz alone stayed quiet. The answer
+# is cached so a public endpoint never turns into a stream of calls to Temporal.
+TEMPORAL_HEALTH_CACHE_SECONDS = 30.0
+TEMPORAL_HEALTH_TIMEOUT = timedelta(seconds=5)
+
+
+@router.get("/healthz/temporal")
+async def temporal_health(request: Request) -> dict[str, str]:
+    now = monotonic()
+    cached = getattr(request.app.state, "temporal_health", None)
+    if cached is None or now - cached[0] > TEMPORAL_HEALTH_CACHE_SECONDS:
+        # GetSystemInfo, not the gRPC health service: Temporal Cloud refuses that one for
+        # API-key clients ("Request unauthorized").
+        try:
+            await request.app.state.runtime.temporal.workflow_service.get_system_info(
+                GetSystemInfoRequest(), timeout=TEMPORAL_HEALTH_TIMEOUT
+            )
+            healthy = True
+        except Exception:
+            healthy = False
+        cached = (now, healthy)
+        request.app.state.temporal_health = cached
+    if not cached[1]:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
     return {"status": "ok"}
 

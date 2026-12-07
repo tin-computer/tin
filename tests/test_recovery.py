@@ -148,3 +148,39 @@ async def test_e2b_outage_is_not_misreported_as_sandbox_absence(
         await runtime.is_running("sandbox-1")
     with pytest.raises(ConnectionError, match="control plane unavailable"):
         await runtime.kill("sandbox-1")
+
+
+@pytest.mark.asyncio
+async def test_temporal_health_answers_from_the_service_and_caches_it() -> None:
+    calls: list[object] = []
+    healthy = [True]
+
+    class WorkflowService:
+        async def get_system_info(self, request: object, **kwargs: object) -> object:
+            calls.append(kwargs.get("timeout"))
+            if healthy[0] is None:
+                raise ConnectionError("dns error for the namespace host")
+            if not healthy[0]:
+                raise RuntimeError("unavailable")
+            return SimpleNamespace(server_version="cloud")
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.runtime = SimpleNamespace(
+        temporal=SimpleNamespace(workflow_service=WorkflowService())
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get("/healthz/temporal")).status_code == 200
+        healthy[0] = False
+        # Within the cache window the answer is reused, so the public endpoint asks once.
+        assert (await client.get("/healthz/temporal")).status_code == 200
+        assert len(calls) == 1
+        app.state.temporal_health = None
+        assert (await client.get("/healthz/temporal")).status_code == 503
+        healthy[0] = None
+        app.state.temporal_health = None
+        response = await client.get("/healthz/temporal")
+
+    assert response.status_code == 503
+    assert "dns error" not in response.text

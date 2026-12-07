@@ -47,6 +47,9 @@ goes through `infra/activate_release.sh` on the host:
   restarts instead. `/healthz` alone is not proof: the old process answers during the drain.
 - It keeps the newest 20 releases.
 
+`/healthz/temporal` answers 503 when the service can't reach Temporal (cached for 30
+seconds). An outside uptime check on production watches it and `/healthz`.
+
 A failed deploy stops and reports; nothing rolls back on its own. Staging's database is
 long-lived and never reset, so it applies every migration and catalog change in the order
 production will, and a release that would crash production's boot (a changed executor, a
