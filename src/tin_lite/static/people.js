@@ -33,9 +33,12 @@ window.TinPeople = (() => {
     { key: "invited", label: "Invited" },
     // Shown once someone's last visit came from an ad click.
     { key: "ads", label: "From ads" },
+    // Everyone with a universe tag ("universe: Agency"), imported connections included, with
+    // the universe in its own column. One tab for all of them, so the row reads the same everywhere.
+    { key: "universe", label: "Universe" },
   ];
   // Segments that show only while someone is in them (or they're open).
-  const WHEN_ANY = ["visitors", "hot", "social", "connections", "invited", "ads"];
+  const WHEN_ANY = ["visitors", "hot", "social", "connections", "invited", "ads", "universe"];
   // How much interest a person shows now, as the ICP rating judged it; sorted hot first.
   const INTENT = { hot: ["🔥", "hot"], warm: ["🌤", "warm"], cold: ["🧊", "cold"] };
   const INTENT_RANK = { hot: 3, warm: 2, cold: 1 };
@@ -55,9 +58,10 @@ window.TinPeople = (() => {
     touch: (a, b) => touchOf(a) - touchOf(b),
     // Descending reads ads first, then organic search, AI, social, referral, direct, unknown.
     source: (a, b) => sourceRank(b) - sourceRank(a),
+    universe: (a, b) => collate(universeOf(a), universeOf(b)),
   };
   // Sorts that start A to Z; the rest start highest first.
-  const ASCENDING = ["name", "company"];
+  const ASCENDING = ["name", "company", "universe"];
   const NOT_A_FIT = "none";
   const RATING_VALUES = [4, 3, 2, 1];
   // "4 · Contact this week", with the label the server sends for each rating.
@@ -226,8 +230,16 @@ window.TinPeople = (() => {
     if (current.openId) renderPanel();
   }
 
+  // A universe is a tag written "universe: <name>": the group a CRM list put the person in.
+  const UNIVERSE = "universe: ";
+  function universeOf(person) {
+    const names = (person.tags || []).filter((tag) => tag.startsWith(UNIVERSE) && tag.length > UNIVERSE.length).map((tag) => tag.slice(UNIVERSE.length));
+    return names.sort(collate).join(", ");
+  }
+
   function segmentPeople(key) {
     const everyone = view.people || [];
+    if (key === "universe") return everyone.filter((person) => universeOf(person));
     if (key === "connections") return everyone.filter((person) => person.imported);
     const people = everyone.filter((person) => !person.imported);
     if (key === "visitors") return people.filter(isVisitor);
@@ -360,11 +372,12 @@ window.TinPeople = (() => {
     const pick = picking();
     const pickable = visible.filter((person) => person.requestable);
     const sources = hasSources();
+    const universe = view.segment === "universe";
     const ticked = pickable.filter((person) => view.picked.has(person.id)).length;
     const barBefore = body.querySelector(".people-grid > .people-picked:not(.is-leaving)");
     body.innerHTML = `
       <div class="workflow-sections system-sections people-sections" role="tablist" aria-label="People segments">
-        ${SEGMENTS.map((segment) => ({ ...segment, count: segmentPeople(segment.key).length })).filter((segment) => !WHEN_ANY.includes(segment.key) || view.segment === segment.key || segment.count).map((segment) => `<button class="workflow-section ${view.segment === segment.key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.segment === segment.key}" data-people-segment="${segment.key}">${segment.label} <span>${segment.count.toLocaleString("en-US")}</span></button>`).join("")}
+        ${SEGMENTS.map((segment) => ({ ...segment, count: segmentPeople(segment.key).length })).filter((segment) => !WHEN_ANY.includes(segment.key) || view.segment === segment.key || segment.count).map((segment) => `<button class="workflow-section ${view.segment === segment.key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.segment === segment.key}" data-people-segment="${escape(segment.key)}">${segment.label} <span>${segment.count.toLocaleString("en-US")}</span></button>`).join("")}
       </div>
       <div class="people-grid">
         ${pickedBar(!barBefore)}
@@ -372,6 +385,7 @@ window.TinPeople = (() => {
           <thead><tr>
             ${pick ? `<th class="is-pick" scope="col"><input type="checkbox" data-people-pick-all aria-label="Tick everyone on this page you can ask to connect" ${pickable.length ? "" : "disabled"} ${pickable.length && ticked === pickable.length ? "checked" : ""} /></th>` : ""}
             ${header("name", "Name")}
+            ${universe ? header("universe", "Category") : ""}
             ${header("company", "Company")}
             <th class="is-headline" scope="col">Headline</th>
             <th class="is-icp" scope="col">ICP</th>
@@ -380,7 +394,7 @@ window.TinPeople = (() => {
             ${sources ? header("source", "Came from") : ""}
             ${header("touch", "Last touch")}
           </tr></thead>
-          <tbody>${visible.length ? visible.map((person) => row(person, pick, sources)).join("") : `<tr class="is-none"><td colspan="${8 + (pick ? 1 : 0) + (sources ? 1 : 0)}">${view.query.trim() ? `No one matches “${escape(view.query.trim())}”.` : "No one here yet."}</td></tr>`}</tbody>
+          <tbody>${visible.length ? visible.map((person) => row(person, pick, sources, universe)).join("") : `<tr class="is-none"><td colspan="${8 + (pick ? 1 : 0) + (sources ? 1 : 0) + (universe ? 1 : 0)}">${view.query.trim() ? `No one matches “${escape(view.query.trim())}”.` : "No one here yet."}</td></tr>`}</tbody>
         </table>
       </div>
       <footer class="people-pager">
@@ -455,7 +469,7 @@ window.TinPeople = (() => {
     </th>`;
   }
 
-  function row(person, pick = false, sources = false) {
+  function row(person, pick = false, sources = false, universe = false) {
     const source = field(person, "web_source");
     const icp = field(person, "icp");
     const fit = field(person, "icp_fit");
@@ -473,6 +487,7 @@ window.TinPeople = (() => {
       : "";
     return `<tr tabindex="0" data-person="${escape(person.id)}" class="${person.id === view.openId ? "is-selected" : ""} ${picked ? "is-picked" : ""}" aria-label="${escape(person.name || "Unnamed")}">
       ${box}<td class="is-name">${nameCell(person, relationship)}</td>
+      ${universe ? `<td class="is-universe" title="${escape(universeOf(person))}"><span>${escape(universeOf(person))}</span></td>` : ""}
       <td class="is-company ${person.company ? "" : "is-muted"}" title="${escape(person.company || "")}"><span>${escape(person.company || "—")}</span></td>
       <td class="is-headline"><span>${escape(person.headline || field(person, "web_summary")?.value || "")}</span></td>
       <td class="is-icp ${icpLabel.muted ? "is-muted" : ""}" title="${escape(icpLabel.muted ? "" : icpLabel.text)}"><span class="is-short">${escape(icpLabel.short)}</span><span class="is-full">${escape(icpLabel.text)}</span></td>
@@ -486,6 +501,9 @@ window.TinPeople = (() => {
   function bindBody(body, pickable = []) {
     body.querySelectorAll("[data-people-segment]").forEach((button) => button.addEventListener("click", () => {
       view.segment = button.dataset.peopleSegment;
+      // The Universe tab opens grouped by universe; the other tabs have no such column.
+      if (view.segment === "universe") view.sort = { key: "universe", descending: false };
+      else if (view.sort.key === "universe") view.sort = { key: "fit", descending: true };
       view.page = 0;
       renderBody();
     }));

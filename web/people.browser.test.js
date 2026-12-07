@@ -558,6 +558,42 @@ test("a teammate's connection is named, not called yours", {timeout: 120000}, as
   }
 });
 
+test("one Universe tab lists everyone with a universe, named in a Category column", {timeout: 120000}, async () => {
+  const people = [...syntheticPeople(), ...visitorPeople()];
+  // The shared fixtures hold no imported connection, so this test brings one.
+  const imported = {...structuredClone(people[4]), id: "p-universe-conn", name: "Imported Investor", fields: {}, imported: true, tags: []};
+  people.push(imported);
+  // Two ordinary people in Agency, one imported connection in VCs, one plain tag that is not a universe.
+  people[0].tags = ["universe: Agency", "tier 08"];
+  people[1].tags = ["universe: Agency"];
+  imported.tags = ["universe: VCs"];
+  people[2].tags = ["batch 1"];
+  const {server, base} = await serveApp({engagers: true, people});
+  const browser = await chromium.launch({headless: true});
+  try {
+    const {page, context, errors} = await openApp(browser, base, {url: "/people"});
+    await page.locator(".people-table").waitFor();
+    const tabs = await page.locator(".people-sections .workflow-section").allTextContents();
+    // One tab for every universe, so the tab row reads the same on every project.
+    assert.equal(tabs.at(-1), "Universe 3");
+    assert.ok(!tabs.some(t => /^(Agency|VCs|batch 1)\b/.test(t)));
+    // All people still leaves imported connections out, and has no Universe column.
+    assert.equal(tabs.find(t => t.startsWith("All people")), `All people ${people.filter(p => !p.imported).length}`);
+    assert.equal(await page.locator(".people-table th.is-universe").count(), 0);
+    await page.getByRole("tab", {name: "Universe 3"}).click();
+    assert.equal(await page.locator(".people-table th.is-universe").innerText(), "Category");
+    // Sorted A to Z by universe first; the imported connection counts here.
+    const universes = await page.locator(".people-table tbody td.is-universe").allInnerTexts();
+    assert.deepEqual(universes, ["Agency", "Agency", "VCs"]);
+    assert.equal(await page.locator(".people-table tbody tr").last().locator("td.is-name").innerText(), imported.name);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
 // Ten thousand imported connections: they wait under Connections, out of All people, and the grid
 // shows fifty at a time and stays quick to sort and search.
 test("a list of ten thousand people stays paged and quick", {timeout: 120000}, async () => {
