@@ -112,12 +112,13 @@ project's blog runs send nothing and post nothing to Tin's channel:
 - each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
   (an address that account may send as, for example `Ege Demir <egedemir@tin.computer>`),
   only when the page the agent cites (`found_on`) shows the address;
-- each X reply from that project's X connection;
 - one message in that project's Slack channel `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`: what was
-  sent, and every draft that wasn't, with the places only a person can post to.
+  sent, and every draft that wasn't, with the X replies and the places only a person can post
+  to. X replies stay drafts: since February 2026 X's API takes a reply only to a post that
+  mentions or quotes the replying account, and a reply carrying a link is its priciest post.
 
 Nothing goes out before the post is live: Tin merged it (`delivery: main`) and the `Post:`
 address answers within 20 minutes. A post left in its pull request gets the Slack message with
-every draft and nothing sent. Each email and X post has a receipt before it is sent and is
-never sent twice; one whose outcome is unknown says so and is left for a person to check. With
-the three settings unset, nothing is sent or posted and the pitches stay in the run's notes.
+every draft and nothing sent. Each email has a receipt before it is sent and is never sent
+twice; one whose outcome is unknown says so and is left for a person to check. With the
+settings unset, nothing is sent or posted and the pitches stay in the run's notes.

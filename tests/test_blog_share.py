@@ -4,16 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import uuid4
 
 from tin_lite import blog_announce, blog_share
-from tin_lite.integrations import (
-    IntegrationDeliveryRefusedError,
-    IntegrationDeliveryUnknownError,
-)
 
 POST = "https://www.zerotb.ai/blogs/miou-malicious-mcp-servers/"
 EMAIL_BODY = (
@@ -116,59 +111,22 @@ class Reader:
         return self.pages.get(url, Page(404, b""))
 
 
-class Effects:
-    """effect_receipts in memory."""
+class Integrations:
+    """Gmail only: X replies are drafts in Tin's channel, never posted."""
 
     def __init__(self) -> None:
-        self.rows: dict[str, SimpleNamespace] = {}
-
-    @asynccontextmanager
-    async def effect_lock(self, key, operation):
-        yield None, self.rows.get(key)
-
-    async def start_effect(self, _conn, *, execution_key, operation):
-        self.rows.setdefault(
-            execution_key, SimpleNamespace(status="started", result=None, error_message=None)
-        )
-
-    async def complete_effect(self, _conn, *, execution_key, result):
-        self.rows[execution_key] = SimpleNamespace(
-            status="completed", result=result, error_message=None
-        )
-
-    async def fail_effect(self, _conn, *, execution_key, error_message):
-        self.rows[execution_key].status, self.rows[execution_key].error_message = (
-            "failed",
-            error_message,
-        )
-
-
-class X:
-    def __init__(self, fail: Exception | None = None) -> None:
-        self.posts, self.fail = [], fail
-
-    async def connection(self, project_id, capability):
-        return SimpleNamespace(project_id=project_id, capability=capability)
-
-    async def create_post(self, connection, *, text, reply_to=None):
-        self.posts.append({"text": text, "reply_to": reply_to})
-        if self.fail:
-            raise self.fail
-        return {"post_id": "99", "url": "https://x.com/i/web/status/99"}
-
-
-class Integrations:
-    def __init__(self, x: X) -> None:
-        self.x, self.emails = x, []
+        self.emails = []
 
     async def workspace_send_message(self, **kwargs):
         self.emails.append(kwargs)
         return {"message_id": "m1"}
 
+    def __getattr__(self, name):
+        raise AssertionError(f"blog_share must not call integrations.{name}")
 
-def run_share(*, merged=True, reader=None, x=None, block=PLAN, body=f"Post: {POST}\n"):
-    integrations = Integrations(x or X())
-    effects = Effects()
+
+def run_share(*, merged=True, reader=None, block=PLAN, body=f"Post: {POST}\n"):
+    integrations = Integrations()
     outreach, run = uuid4(), SimpleNamespace(id=uuid4())
     reader = reader or Reader(
         {
@@ -185,7 +143,6 @@ def run_share(*, merged=True, reader=None, x=None, block=PLAN, body=f"Post: {POS
 
     outcome = asyncio.run(
         blog_share.share(
-            db=effects,
             integrations=integrations,
             reader=reader,
             outreach_project_id=outreach,
@@ -199,11 +156,11 @@ def run_share(*, merged=True, reader=None, x=None, block=PLAN, body=f"Post: {POS
             sleep=no_sleep,
         )
     )
-    return outcome, integrations, effects, outreach, run
+    return outcome, integrations, outreach, run
 
 
-def test_a_live_post_sends_each_email_its_page_shows_and_posts_on_x() -> None:
-    (plan, outcomes, url, held), integrations, _effects, outreach, run = run_share()
+def test_a_live_post_sends_each_email_its_page_shows_and_drafts_the_x_reply() -> None:
+    (plan, outcomes, url, held), integrations, outreach, run = run_share()
 
     assert held is None and url == POST
     # Only the address its page shows is written to; the guessed one is left for a person.
@@ -216,10 +173,7 @@ def test_a_live_post_sends_each_email_its_page_shows_and_posts_on_x() -> None:
     assert sent["body"] == EMAIL_BODY and sent["execution_key"].startswith(
         f"blog-share:{run.id}:email:"
     )
-    assert integrations.x.posts == [
-        {"text": PLAN["x"][0]["text"], "reply_to": "2128716458159190202"}
-    ]
-    assert outcomes["x"] == [{"status": "sent", "url": "https://x.com/i/web/status/99"}]
+    assert set(outcomes) == {"emails"}
 
     body = blog_share.message(
         client_name="ZeroTB", title="MIOU", url=url, held=held, plan=plan, outcomes=outcomes
@@ -231,7 +185,12 @@ def test_a_live_post_sends_each_email_its_page_shows_and_posts_on_x() -> None:
         "*Email to `pulse@pragmaticengineer.com`*" in text and "Please let me know" in text
         for text in texts
     )
-    assert any("https://x.com/i/web/status/99|posted" in text for text in texts)
+    # The X reply is a draft for Tin's team, linked to the post it answers.
+    assert any(
+        "*Reply on X to <https://x.com/someone/status/2128716458159190202|" in text
+        and "```ZeroTB wrote it up: " + POST + "```" in text
+        for text in texts
+    )
     assert any(
         "news.ycombinator.com/item?id=50740535" in text and "A reply." in text for text in texts
     )
@@ -241,7 +200,7 @@ def test_a_post_waiting_for_review_sends_nothing_and_shows_every_draft() -> None
     (plan, outcomes, _url, held), integrations, *_ = run_share(merged=False)
 
     assert held == "the post is waiting for review in its pull request"
-    assert integrations.emails == [] and integrations.x.posts == []
+    assert integrations.emails == []
     body = blog_share.message(
         client_name="ZeroTB", title="MIOU", url=POST, held=held, plan=plan, outcomes=outcomes
     )
@@ -254,43 +213,11 @@ def test_a_post_that_never_goes_live_sends_nothing() -> None:
     (_plan, _outcomes, _url, held), integrations, *_ = run_share(reader=reader)
 
     assert held == "the post wasn't live 20 minutes after Tin merged it"
-    assert integrations.emails == [] and integrations.x.posts == []
+    assert integrations.emails == []
     assert set(reader.calls) == {POST}
     # No address, nothing to wait for.
     (_plan, _outcomes, _url, held), *_ = run_share(body="A summary.")
     assert held == "the run gave no address for the post"
-
-
-def test_an_x_post_is_never_sent_twice_and_an_unknown_one_waits_for_a_person() -> None:
-    x = X(fail=IntegrationDeliveryUnknownError("X post result is uncertain"))
-    (_plan, outcomes, *_), integrations, effects, *_ = run_share(x=x)
-
-    assert outcomes["x"][0]["status"] == "unknown"
-    [receipt] = effects.rows.values()
-    assert receipt.status == "started"
-
-    async def again():
-        connection = await x.connection(None, "x.posts.publish")
-        return await blog_share.post_x(
-            effects,
-            x,
-            connection,
-            run_id=_run_id(effects),
-            item=blog_share.pitches(notes(PLAN))["x"][0],
-        )
-
-    # The same item in a later attempt is reported, not posted again.
-    assert asyncio.run(again())["status"] == "unknown"
-    assert len(x.posts) == 1
-
-    refused = X(fail=IntegrationDeliveryRefusedError("X refused the post", status=403))
-    (_plan, outcomes, *_), *_ = run_share(x=refused)
-    assert outcomes["x"] == [{"status": "not_sent", "reason": "X refused the post"}]
-
-
-def _run_id(effects: Effects) -> str:
-    [key] = effects.rows
-    return key.split(":")[1]
 
 
 def test_the_agents_words_never_become_links_or_markup_in_tins_channel() -> None:
@@ -308,7 +235,7 @@ def test_the_agents_words_never_become_links_or_markup_in_tins_channel() -> None
         url=None,
         held=None,
         plan=plan,
-        outcomes={"emails": [], "x": []},
+        outcomes={"emails": []},
     )
     text = json.dumps(body)
     assert "<https://evil.example|safe>" not in text
@@ -378,7 +305,7 @@ def test_tins_accounts_speak_only_for_the_clients_an_operator_named() -> None:
         return SimpleNamespace(id=run_id, project_id=other, workflow_id=uuid4())
 
     activities._db = Db()
-    activities._integrations = Integrations(X())
+    activities._integrations = Integrations()
     activities._require_run = require_run
     activities._settings = SimpleNamespace(
         outreach_project_id=uuid4(),

@@ -143,8 +143,8 @@ that fit this post; you need not use every kind:
   self-promotion;
 - a Slack, Discord or LinkedIn community where the readers meet.
 
-Once the post is live, Tin sends the emails from Ege Demir's address and posts the X replies
-from Tin's own X account. Everything else goes to Tin's team to post by hand. Never
+Once the post is live, Tin sends the emails from Ege Demir's address. The X replies and
+everything else go to Tin's team to post by hand. Never
 invent an address or a link: Tin emails an address only when the page you name shows it, and a
 place you could not open does not go on the list. Follow `company.md`: where it says a
 community bans promotion or asks for disclosure, write the text to fit.
@@ -196,7 +196,7 @@ Ege Demir
 
 ### The X reply
 
-Tin's account posts it as a reply to the post you name; it never quotes. One or two plain
+Tin's team posts it from Tin's X account as a reply to the post you name. One or two plain
 sentences that answer or add to the post, then the post's address; for a client's post, say
 whose it is ("ZeroTB wrote it up: <address>").
 

@@ -4167,9 +4167,9 @@ class TinActivities:
 
     @activity.defn(name="share_codex_procedure_result")
     async def share_codex_procedure_result(self, run_id_text: str) -> dict:
-        """Send a live blog post's pitches from Tin's own accounts and post the rest to Tin's
-        channel (blog_share). Any other procedure does nothing here. Never fails the run: the
-        post is delivered either way."""
+        """Email a live blog post's pitches from Tin's own mailbox and post the rest, X replies
+        included, to Tin's channel (blog_share). Any other procedure does nothing here. Never
+        fails the run: the post is delivered either way."""
         try:
             return await self._share_blog_post(UUID(run_id_text))
         except ApplicationError:
@@ -4213,7 +4213,6 @@ class TinActivities:
         merged = bool(merge and merge.get("status") == "merged")
         async with PublicReader(user_agent=blog_share.USER_AGENT) as reader:
             plan, outcomes, url, held = await blog_share.share(
-                db=self._db,
                 integrations=self._integrations,
                 reader=reader,
                 outreach_project_id=outreach,

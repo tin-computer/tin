@@ -2,20 +2,21 @@
 
 `content.blog_post`'s agent ends its notes with a `share` JSON block (the blog-post skill's
 "Where to share"): emails to editors, X posts to reply to, and places only a person
-can post to (Hacker News, Reddit, forums). After the client's note (blog_announce), Tin sends
-what it can from its own accounts, all on one project an operator names
-(`TIN_LITE_OUTREACH_PROJECT_ID`), the way Tin's X reader serves every client:
+can post to (Hacker News, Reddit, forums). After the client's note (blog_announce), Tin works
+from one project an operator names (`TIN_LITE_OUTREACH_PROJECT_ID`), the way Tin's X reader
+serves every client:
 
-- each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
-  (an address that account may send as);
-- each X reply from that project's X connection;
-- then one message in that project's Slack, `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`: what was
-  sent, and everything else with its text, ready to post.
+- each email goes from that project's Google Workspace connection, as
+  `TIN_LITE_OUTREACH_SENDER` (an address that account may send as);
+- then one message in that project's Slack, `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`, says what was
+  sent and gives everything else with its text, ready to post: the X replies too, since X has
+  accepted an API reply only to a post that mentions or quotes the replying account since
+  February 2026.
 
 Nothing goes out before the post is live: Tin merged it (blog_publish) and its address
 answers. A post waiting for review in its pull request gets the Slack message with every
 draft. An email goes only to an address the page the agent found it on shows, so a guessed
-address is never written to. Each send is receipted before dispatch and never repeated, and
+address is never written to. Each email is receipted before dispatch and never repeated, and
 nothing here fails the run: the post is delivered either way.
 """
 
@@ -39,7 +40,6 @@ MAX_ITEMS = 10
 MAX_SUBJECT = 200
 MAX_BODY = 5000
 MAX_TEXT = 3000
-X_OPERATION = "blog_share_x_v1"
 # A browser's, as the intel feeds send: many editors' contact pages refuse a bot's.
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -170,35 +170,6 @@ async def send_email(integrations, reader, *, project_id, run_id, sender: str, i
     return {"status": "sent"}
 
 
-async def post_x(db, x, connection, *, run_id, item: dict) -> dict:
-    """Post one reply, once. A reply X may have taken is never sent again."""
-    from tin_lite.integrations import IntegrationDeliveryUnknownError, IntegrationError
-
-    key = _key(run_id, "x", item["post"], item["text"])
-    async with db.effect_lock(key, X_OPERATION) as (conn, receipt):
-        if receipt and receipt.status == "completed":
-            return {"status": "sent", "url": (receipt.result or {}).get("url")}
-        if receipt and receipt.status == "started":
-            return {"status": "unknown", "reason": "X may have posted it; check the account"}
-        if receipt and receipt.status == "failed":
-            return {"status": "not_sent", "reason": receipt.error_message or "X refused it"}
-        await db.start_effect(conn, execution_key=key, operation=X_OPERATION)
-        try:
-            value = await x.create_post(
-                connection,
-                text=item["text"],
-                reply_to=item["post_id"],
-            )
-        except IntegrationDeliveryUnknownError:
-            return {"status": "unknown", "reason": "X didn't confirm it; check the account"}
-        except IntegrationError as exc:
-            await db.fail_effect(conn, execution_key=key, error_message=str(exc)[:200])
-            return {"status": "not_sent", "reason": str(exc)[:200]}
-        result = {"url": value.get("url"), "post_id": value.get("post_id")}
-        await db.complete_effect(conn, execution_key=key, result=result)
-        return {"status": "sent", "url": result["url"]}
-
-
 def _shown(url: str) -> str:
     """The address as a reader sees it: host and path, so a link can't pose as another."""
     return intel_slack.cut(url.removeprefix("https://").removeprefix("www."), 70)
@@ -241,14 +212,9 @@ def message(
         lead = f"*Email to {to}*{reason}, found on {page}"
         draft = _quoted(f"To: {item['to']}\nSubject: {item['subject']}\n\n{item['body']}")
         blocks.append(intel_slack.section(intel_slack.cut(f"{lead}\n{draft}", limit)))
-    for item, outcome in zip(plan["x"], outcomes["x"], strict=True):
+    for item in plan["x"]:
         target = intel_slack.link(item["post"], _shown(item["post"]))
-        if outcome["status"] == "sent" and outcome.get("url"):
-            posted = intel_slack.link(outcome["url"], "posted")
-            blocks.append(intel_slack.section(f"X reply to {target}: {posted}"))
-            continue
-        reason = f" ({intel_slack.plain(outcome['reason'])})" if outcome.get("reason") else ""
-        text = f"*X reply to {target}*{reason}\n{_quoted(item['text'])}"
+        text = f"*Reply on X to {target}*\n{_quoted(item['text'])}"
         blocks.append(intel_slack.section(intel_slack.cut(text, limit)))
     for item in plan["manual"]:
         lead = f"*Post on {intel_slack.link(item['where'], _shown(item['where']))}*"
@@ -260,7 +226,6 @@ def message(
 
 async def share(
     *,
-    db,
     integrations,
     reader,
     outreach_project_id,
@@ -281,14 +246,11 @@ async def share(
         held = held_reason or "the post is waiting for review in its pull request"
     elif url is None:
         held = "the run gave no address for the post"
-    elif (plan["emails"] or plan["x"]) and not await wait_until_live(
-        reader, url, beat=beat, sleep=sleep
-    ):
+    elif plan["emails"] and not await wait_until_live(reader, url, beat=beat, sleep=sleep):
         held = "the post wasn't live 20 minutes after Tin merged it"
-    outcomes: dict[str, list[dict]] = {"emails": [], "x": []}
+    outcomes: dict[str, list[dict]] = {"emails": []}
     if held:
         outcomes["emails"] = [{"status": "not_sent"} for _ in plan["emails"]]
-        outcomes["x"] = [{"status": "not_sent"} for _ in plan["x"]]
         return plan, outcomes, url, held
     for item in plan["emails"]:
         outcomes["emails"].append(
@@ -302,18 +264,4 @@ async def share(
             )
         )
         beat()
-    if plan["x"]:
-        from tin_lite.integrations import IntegrationError
-
-        try:
-            connection = await integrations.x.connection(outreach_project_id, "x.posts.publish")
-        except IntegrationError as exc:
-            reason = str(exc)[:200]
-            outcomes["x"] = [{"status": "not_sent", "reason": reason} for _ in plan["x"]]
-        else:
-            for item in plan["x"]:
-                outcomes["x"].append(
-                    await post_x(db, integrations.x, connection, run_id=run.id, item=item)
-                )
-                beat()
     return plan, outcomes, url, held
