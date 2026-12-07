@@ -1781,7 +1781,16 @@ class XConnection:
             raise IntegrationDeliveryUnknownError("X image description result is uncertain")
         return {"media_id": media_id}
 
-    async def create_post(self, connection: Any, *, text: str, media_ids: list[str] | None = None):
+    async def create_post(
+        self,
+        connection: Any,
+        *,
+        text: str,
+        media_ids: list[str] | None = None,
+        reply_to: str | None = None,
+        quote: str | None = None,
+    ):
+        """Publish one post; `reply_to` or `quote` names the post it answers or quotes."""
         # Publication service owns weighted character validation and exact approval.
         if not isinstance(text, str) or not text or len(text.encode()) > 4000:
             raise IntegrationInputError("X post text is invalid")
@@ -1789,9 +1798,15 @@ class XConnection:
             not isinstance(media_ids, list) or not 1 <= len(media_ids) <= 4
         ):
             raise IntegrationInputError("X attachments are invalid")
+        if reply_to is not None and quote is not None:
+            raise IntegrationInputError("An X post replies to or quotes one post, not both")
         body: dict[str, Any] = {"text": text}
         if media_ids:
             body["media"] = {"media_ids": [_id(item, name="media ID") for item in media_ids]}
+        if reply_to is not None:
+            body["reply"] = {"in_reply_to_tweet_id": _id(reply_to, name="post ID")}
+        if quote is not None:
+            body["quote_tweet_id"] = _id(quote, name="post ID")
         result = await self._request(
             connection,
             "x.posts.publish",

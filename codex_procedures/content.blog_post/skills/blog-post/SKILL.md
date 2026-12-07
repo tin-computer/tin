@@ -132,21 +132,77 @@ background, wait until the page answers, and stop it when you have finished look
 ## Where to share
 
 Before you finish, find the three places where the people this post is for would most welcome
-it, and open each one in this run to check it is real, current and allows a link. Mix the kinds that
-fit this post; you need not use every kind:
-- a live thread from the last two weeks, on Reddit or another forum, asking about the post's
-  subject, where a reply carrying the post answers the question;
+it, and open each one in this run to check it is real, current and allows a link. Mix the kinds
+that fit this post; you need not use every kind:
+- a newsletter or publication whose editor features posts like this one, with the editor's
+  email address as their own page shows it;
+- a recent X post on the subject, by someone the post's readers follow, to reply to or quote;
+- a live thread from the last two weeks, on Reddit, Hacker News or a forum, asking about the
+  post's subject, where a reply carrying the post answers the question;
 - a subreddit or community where posts like this one are shared, after reading its rules on
   self-promotion;
-- Hacker News, only when the post matters to technical readers there: a primary-source
-  finding, or a change engineers have to act on;
-- a newsletter whose editor includes posts like this one, with its submission page or the
-  editor's contact page;
-- a recent X post to quote, by someone the post's readers follow;
-- a Slack, Discord or LinkedIn community, or a forum, where the readers meet.
+- a Slack, Discord or LinkedIn community where the readers meet.
 
-Follow `company.md`: where it says a community bans promotion or asks for disclosure, say so on
-that place's line. Never invent a link; a place you could not open does not go on the list.
+Once the post is live, Tin sends the emails from Ege Demir's address and posts the X replies
+and quotes from Tin's own X account. Everything else goes to Tin's team to post by hand. Never
+invent an address or a link: Tin emails an address only when the page you name shows it, and a
+place you could not open does not go on the list. Follow `company.md`: where it says a
+community bans promotion or asks for disclosure, write the text to fit.
+
+### The email
+
+Write it as Ege Demir. He works with the client; for Tin's own posts, he works at Tin. Editors
+get a hundred of these a day, so it is dead simple: why you're writing, what the post is about,
+why their readers would want it. Nothing from inside the post, no numbers, no offers.
+
+- Subject: `Post for <their newsletter or site>: <topic in a few words>`.
+- Body: "Hi,", then three short sentences:
+  1. "I'd like to suggest a post for <their newsletter or site>."
+  2. What it's about: "<Client>, who I work with, wrote about <topic>." For Tin's own posts:
+     "We wrote about <topic>."
+  3. Why their readers would want it.
+- Then the post's address, then "Please let me know if this is a good fit for you and if you
+  accept pitches like this," and "Ege Demir" on its own line.
+
+For Tin's own post:
+
+```
+Subject: Post for Frontend Focus: tracking pixels and California's privacy rules
+
+Hi,
+
+I'd like to suggest a post for Frontend Focus. We wrote about which tracking pixels respect the browser privacy setting California now enforces. It could help your readers who look after tracking on their sites.
+
+https://tin.computer/blog/sec-gpc-b2b-tracking-pixels
+
+Please let me know if this is a good fit for you and if you accept pitches like this,
+Ege Demir
+```
+
+For a client's post:
+
+```
+Subject: Story for Risky Business News: malware MCP servers still online
+
+Hi,
+
+I'd like to suggest a story for Risky Business News. ZeroTB, who I work with, wrote about the MIOU malware MCP servers that are still online after GitHub's takedown. It's relevant for your readers who use AI coding tools.
+
+https://www.zerotb.ai/blogs/miou-malicious-mcp-servers-pre-approval-execution/
+
+Please let me know if this is a good fit for you and if you accept pitches like this,
+Ege Demir
+```
+
+### The X post
+
+Tin's account posts it. One or two plain sentences that add to the conversation, then the
+post's address; for a client's post, say whose it is ("ZeroTB wrote it up: <address>").
+
+### Everything else
+
+Write what to post there, ready to paste and fitted to the place's rules: a reply that answers
+the thread's question, a title for Hacker News, a post for the community.
 
 ## Finishing
 
@@ -164,9 +220,19 @@ Your final reply has four fields:
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
   files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
   subject over the day's other stories: Tin shows that paragraph to the client's team with
-  the title. Then a section headed `## Where to share` with exactly three bullet points, one
-  per place: the place as a Markdown link (`[r/devops thread on X](https://...)`), then a
-  colon and what to post there in a few words (a reply that answers the question, a quote
-  with the finding, a pitch to the editor). Tin shows these three lines to the team too. Then
-  what you found that the coverage got wrong or left out; your sources; anything you are
-  unsure of; and which checks you ran and what they showed.
+  the title. Then a section headed `## Where to share` holding one code block fenced as
+  `json share`, with each place in it:
+
+  ```json share
+  {
+    "emails": [{"to": "editor@example.com", "found_on": "https://example.com/contact",
+                "subject": "Post for ...", "body": "Hi,\n\n..."}],
+    "x": [{"post": "https://x.com/someone/status/123", "kind": "reply", "text": "..."}],
+    "manual": [{"where": "https://news.ycombinator.com/item?id=123", "text": "..."}]
+  }
+  ```
+
+  `found_on` is the page that shows the email address, `kind` is `reply` or `quote`, and a
+  list with nothing in it stays empty. Then what you found that the coverage got wrong or left
+  out; your sources; anything you are unsure of; and which checks you ran and what they
+  showed.

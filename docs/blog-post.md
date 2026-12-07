@@ -89,14 +89,33 @@ first in the pull request's description; see [request indexing](search-indexing.
 Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
 in the client's channel. The header reads "Blog published: <title>" once Tin merged the post,
 and "Blog ready for review: <title>" while its pull request is open. Then come the
-introduction in italics, why the agent chose the subject, three places to share the post, two
+introduction in italics, why the agent chose the subject, two
 desktop screenshots (the top of the page and the one part most worth seeing; phone shots are
 left out), and buttons to the pull request and the preview.
 
-The three places come from the `## Where to share` section of the agent's notes
-(`blog_announce.share_places`): a live thread asking about the subject, a community where
-posts like it are shared, Hacker News when technical readers would care, a newsletter, an X
-post to quote or a forum, each opened in the run. Each line keeps its first https link as a
-Slack link, labelled with its own address so the agent's words can't disguise where it
-goes; the rest is shown as written. A run whose notes have no such section posts the
-note without it.
+Where to share the post is no longer in the client's note; it goes to Tin's own channel.
+
+## Where to share
+
+The agent ends its notes with a `## Where to share` section holding one code block fenced as
+`json share`: emails to newsletter editors, X posts to reply to or quote, and places only a
+person can post to (Hacker News, Reddit, forums, communities), each with its text written. The
+skill gives the email's shape and two examples: why Ege is writing, what the post is about, why
+the editor's readers would want it, the link, and "Please let me know if this is a good fit
+for you and if you accept pitches like this".
+
+After the client's note, `blog_share.py` sends what it can from Tin's own accounts, all on the
+project an operator names (`TIN_LITE_OUTREACH_PROJECT_ID`), so no client connects anything:
+
+- each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
+  (an address that account may send as, for example `Ege Demir <egedemir@tin.computer>`),
+  only when the page the agent cites (`found_on`) shows the address;
+- each X reply or quote from that project's X connection;
+- one message in that project's Slack channel `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`: what was
+  sent, and every draft that wasn't, with the places only a person can post to.
+
+Nothing goes out before the post is live: Tin merged it (`delivery: main`) and the `Post:`
+address answers within 20 minutes. A post left in its pull request gets the Slack message with
+every draft and nothing sent. Each email and X post has a receipt before it is sent and is
+never sent twice; one whose outcome is unknown says so and is left for a person to check. With
+the three settings unset, nothing is sent or posted and the pitches stay in the run's notes.
