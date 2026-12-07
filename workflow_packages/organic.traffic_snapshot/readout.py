@@ -391,7 +391,8 @@ def build(d):
         lines += [
             "## Where people came from",
             f"Ranked by first-touch {ranking}. Sessions and signup sessions from PostHog, "
-            f"{now_span} vs {before_span}; first-touch signups by the person's first referrer.",
+            f"{now_span} vs {before_span}; first-touch signups by the person's first referrer, or "
+            "by the signup's own visit when PostHog keeps no person record.",
         ]
         if channels:
             lines += [
@@ -645,6 +646,13 @@ def build(d):
                 + ". Self-reported answers break ties and never make a total. Last-touch "
                 "attribution is not read."
             )
+            from_visit = (answers or {}).get("from_visit") or 0
+            if from_visit:
+                lines.append(
+                    f"{from_visit} of these signups had no PostHog person record (the site does "
+                    "not identify visitors), so their channel is the visit they signed up in, "
+                    "not their first visit."
+                )
         else:
             lines.append(
                 "Unknown: "
