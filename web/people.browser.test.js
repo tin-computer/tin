@@ -558,7 +558,7 @@ test("a teammate's connection is named, not called yours", {timeout: 120000}, as
   }
 });
 
-test("universe tabs count imported connections", {timeout: 120000}, async () => {
+test("one Universe tab lists everyone with a universe, named in its own column", {timeout: 120000}, async () => {
   const people = [...syntheticPeople(), ...visitorPeople()];
   // The shared fixtures hold no imported connection, so this test brings one.
   const imported = {...structuredClone(people[4]), id: "p-universe-conn", name: "Imported Investor", fields: {}, imported: true, tags: []};
@@ -574,13 +574,18 @@ test("universe tabs count imported connections", {timeout: 120000}, async () => 
     const {page, context, errors} = await openApp(browser, base, {url: "/people"});
     await page.locator(".people-table").waitFor();
     const tabs = await page.locator(".people-sections .workflow-section").allTextContents();
-    assert.deepEqual(tabs.slice(-2), ["Agency 2", "VCs 1"]);
-    assert.ok(!tabs.some(t => t.startsWith("batch 1")));
-    await page.getByRole("tab", {name: "VCs 1"}).click();
-    assert.deepEqual(await page.locator(".people-table tbody td.is-name").allInnerTexts(), [imported.name]);
-    // All people still leaves imported connections out.
-    const all = tabs.find(t => t.startsWith("All people"));
-    assert.equal(all, `All people ${people.filter(p => !p.imported).length}`);
+    // One tab for every universe, so the tab row reads the same on every project.
+    assert.equal(tabs.at(-1), "Universe 3");
+    assert.ok(!tabs.some(t => /^(Agency|VCs|batch 1)\b/.test(t)));
+    // All people still leaves imported connections out, and has no Universe column.
+    assert.equal(tabs.find(t => t.startsWith("All people")), `All people ${people.filter(p => !p.imported).length}`);
+    assert.equal(await page.locator(".people-table th.is-universe").count(), 0);
+    await page.getByRole("tab", {name: "Universe 3"}).click();
+    assert.equal(await page.locator(".people-table th.is-universe").innerText(), "Universe");
+    // Sorted A to Z by universe first; the imported connection counts here.
+    const universes = await page.locator(".people-table tbody td.is-universe").allInnerTexts();
+    assert.deepEqual(universes, ["Agency", "Agency", "VCs"]);
+    assert.equal(await page.locator(".people-table tbody tr").last().locator("td.is-name").innerText(), imported.name);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
