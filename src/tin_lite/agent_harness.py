@@ -50,10 +50,8 @@ _ANTIGRAVITY_BOUNDS = {
 # Per-request reservations need lifetime stops; session-funded runs are bounded by their
 # ceiling. Both are far above a real run: they stop a loop, not work.
 _ANTIGRAVITY_OPERATION_STOPS = {"max_requests": 4000, "max_observed_tokens": 200_000_000}
-# Antigravity runs get at least this long when their definition declares less: the longest
-# sandbox a procedure may have (procedures.MAX_SANDBOX_TIMEOUT_SECONDS). An hour stopped a
-# blog post on its last check on 7 December 2026, and a slow day takes about 50 minutes.
-MIN_TIMEOUT_SECONDS = 7200
+# Antigravity runs get at least this long when their definition declares less.
+MIN_TIMEOUT_SECONDS = 3600
 
 
 @dataclass(frozen=True)

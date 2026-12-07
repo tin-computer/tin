@@ -252,7 +252,7 @@ def test_agent_is_pinned_in_the_definition_with_an_isolated_hour(tmp_path):
     assert value["procedure"]["agent"] == NEON.definition()
     spec = validate_codex_procedure_definition(value)
     assert spec.agent == NEON
-    assert spec.sandbox.isolated and spec.sandbox.timeout_seconds == 7200
+    assert spec.sandbox.isolated and spec.sandbox.timeout_seconds == 3600
     longer = definition(
         tmp_path / "long",
         NEON,
