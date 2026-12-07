@@ -79,6 +79,7 @@ SIGNUPS = [
     "paid",
     "answered",
     "ai_answers",
+    "from_visit",
 ]
 READING = [
     "path",
@@ -476,6 +477,43 @@ async def test_truncated_prior_read_is_never_a_zero(monkeypatch):
     assert pricing["search"]["prior"] is None
     assert pricing["search"]["prior_note"].startswith("The prior read ended at 140 clicks")
     assert "new_in_search" not in pricing["flags"]
+
+
+async def test_signups_without_a_person_record_take_their_visit_as_first_touch(monkeypatch):
+    """A site that never identifies visitors keeps no $initial_* person properties.
+
+    P3 read every such signup as Unknown (ZeroTB: posthog-js with person_profiles
+    'identified_only'). The signup's own session entry now stands in, all four fields together,
+    and only when the person has no first referrer.
+    """
+    _, ctx = await snapshot(monkeypatch)
+    sql = {c["step"]: c["arguments"].get("query", "") for c in ctx.services.calls}["P3"]
+    assert "person.properties.$initial_referring_domain IS NULL AS anon" in sql
+    for person, entry in (
+        ("pathname", "pathname"),
+        ("utm_medium", "utm_medium"),
+        ("referring_domain", "referring_domain"),
+        ("utm_source", "utm_source"),
+    ):
+        assert f"if(anon, session.$entry_{entry}, person.properties.$initial_{person})" in sql, (
+            person
+        )
+    # The visit is the signup's: anon is taken at the signup event, like path and channel.
+    assert "argMinIf(anon, timestamp, event = 'signed_up') AS anon" in sql
+    assert "AND anon) AS from_visit" in sql
+
+
+async def test_the_readout_says_when_a_channel_came_from_the_signup_visit(monkeypatch):
+    rows = [signup_row("/", "Search", 3, 0, 1, 0, from_visit=2)]
+    data, _ = await snapshot(monkeypatch, P3=hogql(SIGNUPS, rows))
+    search = data["definitions"]["channels"].index("Search")
+    assert data["totals"]["signups"]["by_channel"]["current"][search] == 3
+    text = readout(data)
+    assert "2 of these signups had no PostHog person record" in text
+    assert "or by the signup's own visit when PostHog keeps no person record" in text
+    # Identified signups only: no such line.
+    data, _ = await snapshot(monkeypatch)
+    assert "had no PostHog person record" not in readout(data)
 
 
 async def test_unseen_signup_event_stays_null(monkeypatch):

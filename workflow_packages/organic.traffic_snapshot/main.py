@@ -278,26 +278,37 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
     )
     active, bought = quote(activation or "__none__"), quote(paid or "__none__")
     first = quote(signup)
+
+    # First touch is the person's first visit ($initial_*). A site that never identifies its
+    # visitors (posthog-js person_profiles: 'identified_only') keeps no person properties, so
+    # every signup read as Unknown. Then the signup's own visit stands in: the entry of its
+    # PostHog session. The four fields switch together, so one visit's utm never joins
+    # another visit's referrer; an event with no session stays Unknown.
+    def touch(person, entry):
+        return f"toString(if(anon, session.$entry_{entry}, person.properties.$initial_{person}))"
+
     signups = (
         "WITH r AS (SELECT person_id, timestamp, event, "
-        "person.properties.$initial_pathname AS path, "
-        "toString(person.properties.$initial_utm_medium) AS um, "
-        "toString(person.properties.$initial_referring_domain) AS rd, "
-        "toString(person.properties.$initial_utm_source) AS us, "
+        "person.properties.$initial_referring_domain IS NULL AS anon, "
+        f"{touch('pathname', 'pathname')} AS path, "
+        f"{touch('utm_medium', 'utm_medium')} AS um, "
+        f"{touch('referring_domain', 'referring_domain')} AS rd, "
+        f"{touch('utm_source', 'utm_source')} AS us, "
         "lowerUTF8(trim(ifNull(toString(person.properties.signup_source), "
         "ifNull(toString(person.properties.self_reported_source), '')))) AS answer "
         f"FROM events WHERE event IN ({first}, {active}, {bought}) AND {excluded} "
         "AND timestamp >= now() - INTERVAL 180 DAY), "
-        f"x AS (SELECT person_id, timestamp, event, path, answer, {channel} AS channel, "
+        f"x AS (SELECT person_id, timestamp, event, anon, path, answer, {channel} AS channel, "
         "replaceRegexpOne(lowerUTF8(ifNull(rd, '')), '^www\\\\.', '') AS ref FROM r), "
         f"s AS (SELECT person_id, minIf(timestamp, event = {first}) AS signup_at, "
         f"minIf(timestamp, event = {active}) AS active_at, "
         f"minIf(timestamp, event = {bought}) AS paid_at, "
+        f"argMinIf(anon, timestamp, event = {first}) AS anon, "
         f"argMinIf(path, timestamp, event = {first}) AS path, "
         f"argMinIf(channel, timestamp, event = {first}) AS channel, "
         f"argMinIf(ref, timestamp, event = {first}) AS ref, any(answer) AS answer "
         "FROM x GROUP BY person_id), "
-        f"t AS (SELECT path, channel, ref, answer, {bucket(day('signup_at'))} AS w, "
+        f"t AS (SELECT path, channel, ref, answer, anon, {bucket(day('signup_at'))} AS w, "
         f"active_at >= signup_at AND active_at <= signup_at + INTERVAL {days} DAY AS act, "
         f"active_at < signup_at AND now() < signup_at + INTERVAL {days} DAY AS pending, "
         "paid_at >= signup_at AND paid_at <= signup_at + INTERVAL 28 DAY AS bought "
@@ -311,7 +322,8 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
         "countIf(w = 'w1' AND act) AS week_prior_activated, "
         f"countIf(w IN {CURRENT} AND bought) AS paid, "
         f"countIf(w IN {CURRENT} AND answer != '') AS answered, "
-        f"countIf(w IN {CURRENT} AND match(answer, {quote(AI_ANSWER)})) AS ai_answers "
+        f"countIf(w IN {CURRENT} AND match(answer, {quote(AI_ANSWER)})) AS ai_answers, "
+        f"countIf(w IN {CURRENT} AND anon) AS from_visit "
         "FROM t WHERE w != '' GROUP BY path, channel, assistant "
         "ORDER BY signups + signups_prior DESC LIMIT 400"
     )
@@ -1034,7 +1046,7 @@ async def run(ctx, inputs):
                     "activated": [0, 0] if activation else [None, None],
                     "open": 0 if activation else None,
                 }
-            signups_week, touch, answers = [0, 0], {}, {"answered": 0, "ai": 0}
+            signups_week, touch, answers = [0, 0], {}, {"answered": 0, "ai": 0, "from_visit": 0}
             for row in rows:
                 channel = row.get("channel")
                 count = {
@@ -1052,6 +1064,7 @@ async def run(ctx, inputs):
                         "paid",
                         "answered",
                         "ai_answers",
+                        "from_visit",
                     )
                 }
                 signup_totals["current"] += count["signups"]
@@ -1078,6 +1091,7 @@ async def run(ctx, inputs):
                 signups_week[1] += count["week_prior"]
                 answers["answered"] += count["answered"]
                 answers["ai"] += count["ai_answers"]
+                answers["from_visit"] += count["from_visit"]
                 cell = touch.setdefault(
                     label(channel, row.get("assistant")),
                     dict.fromkeys(
