@@ -174,6 +174,21 @@ reads. For per-universe tracking to show anything, this list's LinkedIn invites 
 (`send_connection_requests`), not through Cruvo's own scripts. This is Cruvo's call; v1 assumes
 it.
 
+## Before Kaan sends invites
+
+From Cruvo's own files in Tin (read 2026-12-07). The import doesn't wait on these; invites do.
+
+- **Agency invites are held.** Cruvo's ICP disqualifies contingent and rec-to-rec agencies and
+  search firms over about 5 people (`company.md` §3, `context/icp-and-positioning.md` §1.3).
+  `universe: Agency` (559 people, mostly Attio tier 08 "Agency recruiter") is imported and
+  tracked, and not invited until Kaan says agencies are a target.
+- **One sender on his LinkedIn.** Tin's earlier run on Kaan's account was paused on 30 Oct so
+  Tin and his own sends stay under LinkedIn's limit; Alp runs outbound through Unipile.
+- **No note.** Cruvo's drafts carry a connection note; Tin's request has none.
+- **First invites:** In-house TA/Frac-TA, VCs, Exec search; skip the person at a current
+  customer (Hummingbird) and anyone Kaan names. Exec search targets boutiques of 1 to 5,
+  which the list doesn't record; Frac-TA needs its own wording.
+
 ## Later
 
 - Widen Cruvo's mapping to the remaining tiers, then other lists (Cruvo Outreach Contacts as
