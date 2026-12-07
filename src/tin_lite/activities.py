@@ -4148,7 +4148,6 @@ class TinActivities:
             title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
             intro=str(result.get("summary") or ""),
             why=blog_announce.why(result.get("message")),
-            share=blog_announce.share_places(result.get("message")),
             pull_request_url=pull_request_url,
             preview=preview,
             images=images,
@@ -4165,6 +4164,92 @@ class TinActivities:
         )
         intel_slack.retry_refused(outcome)
         return {"outcome": outcome, "screenshots": len(images), "preview": bool(preview)}
+
+    @activity.defn(name="share_codex_procedure_result")
+    async def share_codex_procedure_result(self, run_id_text: str) -> dict:
+        """Email a live blog post's pitches from Tin's own mailbox and post the rest, X replies
+        included, to Tin's channel (blog_share). Any other procedure does nothing here. Never
+        fails the run: the post is delivered either way."""
+        try:
+            return await self._share_blog_post(UUID(run_id_text))
+        except ApplicationError:
+            raise  # Slack refused; Temporal tries again (intel_slack.retry_refused).
+        except Exception as exc:  # noqa: BLE001 — the post is delivered either way
+            logging.getLogger(__name__).warning(
+                "The blog post's pitches were not handled: %s", type(exc).__name__
+            )
+            return {"outcome": "error"}
+
+    async def _share_blog_post(self, run_id: UUID) -> dict:
+        from tin_lite import blog_publish, blog_share, intel_slack
+        from tin_lite.catalog import BLOG_POST_KEY
+        from tin_lite.content_repository_delivery import saved_manifest
+        from tin_lite.intel_fetch.http import PublicReader
+
+        run = await self._require_run(run_id)
+        key = await self._db.pool.fetchval(
+            "SELECT key FROM workflows WHERE id = $1", run.workflow_id
+        )
+        if key != BLOG_POST_KEY or self._integrations is None:
+            return {"outcome": "off"}
+        settings = self._settings
+        outreach = getattr(settings, "outreach_project_id", None)
+        sender = getattr(settings, "outreach_sender", None)
+        channel = getattr(settings, "outreach_slack_channel_id", None)
+        if outreach is None or not sender or not channel:
+            return {"outcome": "off"}
+        # Tin's own email and X speak only for the clients an operator named.
+        if run.project_id not in getattr(settings, "outreach_client_projects", frozenset()):
+            return {"outcome": "off"}
+        published = await self._db.get_effect(f"{run_id}:procedure_canonical_commit")
+        result = (published.result or {}) if published else {}
+        if not isinstance(result.get("external_url"), str):
+            return {"outcome": "no_pull_request"}
+        notes = result.get("message")
+        if not any(blog_share.pitches(notes).values()):
+            return {"outcome": "no_pitches"}
+        manifest = await saved_manifest(self._db, self._storage, run) or {}
+        merge = await blog_publish.merge_result(self._db, run_id)
+        merged = bool(merge and merge.get("status") == "merged")
+        async with PublicReader(user_agent=blog_share.USER_AGENT) as reader:
+            plan, outcomes, url, held = await blog_share.share(
+                integrations=self._integrations,
+                reader=reader,
+                outreach_project_id=outreach,
+                sender=sender,
+                run=run,
+                notes=notes,
+                body=manifest.get("body"),
+                merged=merged,
+                held_reason=(
+                    f"the post wasn't merged: {merge['reason']}"
+                    if merge and merge.get("reason")
+                    else None
+                ),
+                beat=activity.heartbeat,
+            )
+        project = await self._db.get_project(run.project_id)
+        body = blog_share.message(
+            client_name=project.name,
+            title=str(manifest.get("title") or "Today's blog post"),
+            url=url,
+            held=held,
+            plan=plan,
+            outcomes=outcomes,
+        )
+        await intel_slack.recover(self._db)
+        posted = await intel_slack.send(
+            self._db,
+            self._integrations.slack,
+            poster_project_id=outreach,
+            project_id=run.project_id,
+            key=f"blog-share:{run_id}",
+            channel_id=channel,
+            body=body,
+        )
+        intel_slack.retry_refused(posted)
+        sent = sum(item["status"] == "sent" for items in outcomes.values() for item in items)
+        return {"outcome": posted, "sent": sent, "held": bool(held)}
 
     @activity.defn(name="commit_codex_procedure_artifact")
     async def commit_codex_procedure_artifact(self, run_id_text: str) -> None:

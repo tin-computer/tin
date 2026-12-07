@@ -3283,7 +3283,11 @@ class IntegrationService:
         body: str,
         thread_id: str | None = None,
         in_reply_to: str | None = None,
+        sender: str | None = None,
     ) -> dict[str, str]:
+        """Send one email from the project's Google Workspace account, once per execution key.
+        `sender` is an operator-set From line for an address that account may send as (an
+        alias); Gmail itself refuses or rewrites one it doesn't allow."""
         if not execution_key or len(execution_key) > 200:
             raise IntegrationError("Gmail send execution key is invalid")
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient_email):
@@ -3303,7 +3307,7 @@ class IntegrationService:
             raise IntegrationAuthorizationError("Google Workspace account email is unavailable")
         rfc_message_id = campaign_message_id(execution_key)
         message = build_email_message(
-            sender_email=sender_email,
+            sender_email=sender or sender_email,
             recipient_email=recipient_email,
             recipient_name=recipient_name,
             subject=subject.strip(),

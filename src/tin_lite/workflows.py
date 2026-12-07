@@ -736,6 +736,20 @@ class CodexProcedureWorkflow:
                     )
                 except ActivityError:
                     pass
+            if workflow.patched("procedure-share-v1"):
+                # A live blog post's pitches go out from Tin's own accounts, and what is left
+                # for a person goes to Tin's channel (blog_share); every other procedure returns
+                # at once. The post is delivered, so nothing here fails it.
+                try:
+                    await workflow.execute_activity(
+                        "share_codex_procedure_result",
+                        run_id,
+                        start_to_close_timeout=timedelta(minutes=40),
+                        heartbeat_timeout=timedelta(minutes=2),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                except ActivityError:
+                    pass
             review_required = await workflow.execute_activity(
                 "request_codex_procedure_review",
                 run_id,

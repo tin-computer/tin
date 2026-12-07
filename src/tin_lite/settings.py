@@ -75,6 +75,21 @@ class Settings(BaseSettings):
     # app); any other project is refused. Unset, intel.world refuses every start. The world
     # summary's channel in that Slack workspace; unset, the summary is not posted.
     intel_host_project_id: UUID | None = Field(default=None, alias="TIN_LITE_INTEL_HOST_PROJECT_ID")
+    # Blog post outreach (blog_share.py): the project whose connections send a daily post's
+    # pitches for every client. Its Google Workspace connection sends the emails, from
+    # TIN_LITE_OUTREACH_SENDER (an address that account may send as, such as
+    # "Ege Demir <egedemir@tin.computer>"); its X connection posts the replies and quotes; and its
+    # Slack posts what was sent and what is left for a person to
+    # TIN_LITE_OUTREACH_SLACK_CHANNEL_ID. It runs only for the client projects listed in
+    # TIN_LITE_OUTREACH_CLIENT_PROJECTS (comma-separated IDs): Tin's own accounts never speak
+    # for a project an operator didn't name. Unset, nothing is sent and the pitches stay in the
+    # run's notes.
+    outreach_project_id: UUID | None = Field(default=None, alias="TIN_LITE_OUTREACH_PROJECT_ID")
+    outreach_client_projects_raw: str = Field(default="", alias="TIN_LITE_OUTREACH_CLIENT_PROJECTS")
+    outreach_sender: str | None = Field(default=None, alias="TIN_LITE_OUTREACH_SENDER")
+    outreach_slack_channel_id: str | None = Field(
+        default=None, alias="TIN_LITE_OUTREACH_SLACK_CHANNEL_ID"
+    )
     # Public X reads (clients' X Lists, procedures' X search) through Tin's own X account's
     # x.com session (x_web.py): its auth_token and ct0 cookies. Unset, X isn't read.
     # TIN_LITE_X_WEB_QUERY_IDS (JSON, operation name to query ID) puts newer IDs first when X
@@ -447,6 +462,16 @@ class Settings(BaseSettings):
         return frozenset(
             UUID(value.strip())
             for value in self.private_workflow_projects_raw.split(",")
+            if value.strip()
+        )
+
+    @property
+    def outreach_client_projects(self):
+        from uuid import UUID
+
+        return frozenset(
+            UUID(value.strip())
+            for value in self.outreach_client_projects_raw.split(",")
             if value.strip()
         )
 
