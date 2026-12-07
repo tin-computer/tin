@@ -136,7 +136,7 @@ it, and open each one in this run to check it is real, current and allows a link
 that fit this post; you need not use every kind:
 - a newsletter or publication whose editor features posts like this one, with the editor's
   email address as their own page shows it;
-- a recent X post on the subject, by someone the post's readers follow, to reply to or quote;
+- a recent X post on the subject, by someone the post's readers follow, to reply to;
 - a live thread from the last two weeks, on Reddit, Hacker News or a forum, asking about the
   post's subject, where a reply carrying the post answers the question;
 - a subreddit or community where posts like this one are shared, after reading its rules on
@@ -144,7 +144,7 @@ that fit this post; you need not use every kind:
 - a Slack, Discord or LinkedIn community where the readers meet.
 
 Once the post is live, Tin sends the emails from Ege Demir's address and posts the X replies
-and quotes from Tin's own X account. Everything else goes to Tin's team to post by hand. Never
+from Tin's own X account. Everything else goes to Tin's team to post by hand. Never
 invent an address or a link: Tin emails an address only when the page you name shows it, and a
 place you could not open does not go on the list. Follow `company.md`: where it says a
 community bans promotion or asks for disclosure, write the text to fit.
@@ -194,10 +194,11 @@ Please let me know if this is a good fit for you and if you accept pitches like 
 Ege Demir
 ```
 
-### The X post
+### The X reply
 
-Tin's account posts it. One or two plain sentences that add to the conversation, then the
-post's address; for a client's post, say whose it is ("ZeroTB wrote it up: <address>").
+Tin's account posts it as a reply to the post you name; it never quotes. One or two plain
+sentences that answer or add to the post, then the post's address; for a client's post, say
+whose it is ("ZeroTB wrote it up: <address>").
 
 ### Everything else
 
@@ -227,12 +228,12 @@ Your final reply has four fields:
   {
     "emails": [{"to": "editor@example.com", "found_on": "https://example.com/contact",
                 "subject": "Post for ...", "body": "Hi,\n\n..."}],
-    "x": [{"post": "https://x.com/someone/status/123", "kind": "reply", "text": "..."}],
+    "x": [{"post": "https://x.com/someone/status/123", "text": "..."}],
     "manual": [{"where": "https://news.ycombinator.com/item?id=123", "text": "..."}]
   }
   ```
 
-  `found_on` is the page that shows the email address, `kind` is `reply` or `quote`, and a
+  `found_on` is the page that shows the email address, `post` is the X post to reply to, and a
   list with nothing in it stays empty. Then what you found that the coverage got wrong or left
   out; your sources; anything you are unsure of; and which checks you ran and what they
   showed.

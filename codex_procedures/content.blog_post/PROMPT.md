@@ -111,7 +111,7 @@ rules and the style files and fix every miss. If you edit after a check, run tha
 ## Finishing
 
 Then find the three best places to share the post and write what goes there: an email to a
-newsletter editor who features posts like it, an X post to reply to or quote, a live thread
+newsletter editor who features posts like it, an X post to reply to, a live thread
 asking about its subject, a community where posts like it are shared, Hacker News when
 technical readers would care. Open each one and check it is current and allows a link. Tin
 sends the emails and X posts once the post is live. `$blog-post` says how and gives the email

@@ -98,7 +98,7 @@ Where to share the post is no longer in the client's note; it goes to Tin's own 
 ## Where to share
 
 The agent ends its notes with a `## Where to share` section holding one code block fenced as
-`json share`: emails to newsletter editors, X posts to reply to or quote, and places only a
+`json share`: emails to newsletter editors, X posts to reply to, and places only a
 person can post to (Hacker News, Reddit, forums, communities), each with its text written. The
 skill gives the email's shape and two examples: why Ege is writing, what the post is about, why
 the editor's readers would want it, the link, and "Please let me know if this is a good fit
@@ -112,7 +112,7 @@ project's blog runs send nothing and post nothing to Tin's channel:
 - each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
   (an address that account may send as, for example `Ege Demir <egedemir@tin.computer>`),
   only when the page the agent cites (`found_on`) shows the address;
-- each X reply or quote from that project's X connection;
+- each X reply from that project's X connection;
 - one message in that project's Slack channel `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`: what was
   sent, and every draft that wasn't, with the places only a person can post to.
 

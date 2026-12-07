@@ -1,14 +1,14 @@
 """Sending a daily blog post's pitches once the post is live.
 
 `content.blog_post`'s agent ends its notes with a `share` JSON block (the blog-post skill's
-"Where to share"): emails to editors, X posts to reply to or quote, and places only a person
+"Where to share"): emails to editors, X posts to reply to, and places only a person
 can post to (Hacker News, Reddit, forums). After the client's note (blog_announce), Tin sends
 what it can from its own accounts, all on one project an operator names
 (`TIN_LITE_OUTREACH_PROJECT_ID`), the way Tin's X reader serves every client:
 
 - each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
   (an address that account may send as);
-- each X reply or quote from that project's X connection;
+- each X reply from that project's X connection;
 - then one message in that project's Slack, `TIN_LITE_OUTREACH_SLACK_CHANNEL_ID`: what was
   sent, and everything else with its text, ready to post.
 
@@ -89,10 +89,10 @@ def pitches(notes: Any) -> dict[str, list[dict]]:
         ):
             plan["emails"].append({"to": to, "found_on": page, "subject": subject, "body": body})
     for item in _items(data.get("x")):
-        post, kind, text = _text(item.get("post")), _text(item.get("kind")), _text(item.get("text"))
+        post, text = _text(item.get("post")), _text(item.get("text"))
         match = X_POST.fullmatch(post)
-        if match and kind in ("reply", "quote") and 0 < len(text) <= MAX_TEXT:
-            plan["x"].append({"post": post, "post_id": match.group(1), "kind": kind, "text": text})
+        if match and 0 < len(text) <= MAX_TEXT:
+            plan["x"].append({"post": post, "post_id": match.group(1), "text": text})
     for item in _items(data.get("manual")):
         where, text = _text(item.get("where")), _text(item.get("text"))
         if _HTTPS.fullmatch(where) and len(text) <= MAX_TEXT:
@@ -171,10 +171,10 @@ async def send_email(integrations, reader, *, project_id, run_id, sender: str, i
 
 
 async def post_x(db, x, connection, *, run_id, item: dict) -> dict:
-    """Post one reply or quote, once. A post X may have taken is never sent again."""
+    """Post one reply, once. A reply X may have taken is never sent again."""
     from tin_lite.integrations import IntegrationDeliveryUnknownError, IntegrationError
 
-    key = _key(run_id, "x", item["post"], item["kind"], item["text"])
+    key = _key(run_id, "x", item["post"], item["text"])
     async with db.effect_lock(key, X_OPERATION) as (conn, receipt):
         if receipt and receipt.status == "completed":
             return {"status": "sent", "url": (receipt.result or {}).get("url")}
@@ -187,8 +187,7 @@ async def post_x(db, x, connection, *, run_id, item: dict) -> dict:
             value = await x.create_post(
                 connection,
                 text=item["text"],
-                reply_to=item["post_id"] if item["kind"] == "reply" else None,
-                quote=item["post_id"] if item["kind"] == "quote" else None,
+                reply_to=item["post_id"],
             )
         except IntegrationDeliveryUnknownError:
             return {"status": "unknown", "reason": "X didn't confirm it; check the account"}
@@ -246,10 +245,10 @@ def message(
         target = intel_slack.link(item["post"], _shown(item["post"]))
         if outcome["status"] == "sent" and outcome.get("url"):
             posted = intel_slack.link(outcome["url"], "posted")
-            blocks.append(intel_slack.section(f"X {item['kind']} to {target}: {posted}"))
+            blocks.append(intel_slack.section(f"X reply to {target}: {posted}"))
             continue
         reason = f" ({intel_slack.plain(outcome['reason'])})" if outcome.get("reason") else ""
-        text = f"*X {item['kind']} to {target}*{reason}\n{_quoted(item['text'])}"
+        text = f"*X reply to {target}*{reason}\n{_quoted(item['text'])}"
         blocks.append(intel_slack.section(intel_slack.cut(text, limit)))
     for item in plan["manual"]:
         lead = f"*Post on {intel_slack.link(item['where'], _shown(item['where']))}*"

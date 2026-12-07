@@ -48,7 +48,6 @@ PLAN = {
     "x": [
         {
             "post": "https://x.com/someone/status/2128716458159190202",
-            "kind": "quote",
             "text": "ZeroTB wrote it up: " + POST,
         }
     ],
@@ -67,8 +66,8 @@ def test_the_share_block_is_read_and_items_that_do_not_fit_are_left_out() -> Non
     block["emails"].append(
         {"to": "a@b.example", "found_on": "https://a.example/c", "subject": "", "body": "B"}
     )
-    block["x"].append({"post": "https://evil.example/status/1", "kind": "reply", "text": "t"})
-    block["x"].append({"post": "https://x.com/a/status/1", "kind": "like", "text": "t"})
+    block["x"].append({"post": "https://evil.example/status/1", "text": "t"})
+    block["x"].append({"post": "https://x.com/a/status/1", "text": ""})
     block["manual"].append({"where": "not a link", "text": "t"})
     plan = blog_share.pitches(notes(block))
 
@@ -151,8 +150,8 @@ class X:
     async def connection(self, project_id, capability):
         return SimpleNamespace(project_id=project_id, capability=capability)
 
-    async def create_post(self, connection, *, text, reply_to=None, quote=None):
-        self.posts.append({"text": text, "reply_to": reply_to, "quote": quote})
+    async def create_post(self, connection, *, text, reply_to=None):
+        self.posts.append({"text": text, "reply_to": reply_to})
         if self.fail:
             raise self.fail
         return {"post_id": "99", "url": "https://x.com/i/web/status/99"}
@@ -218,7 +217,7 @@ def test_a_live_post_sends_each_email_its_page_shows_and_posts_on_x() -> None:
         f"blog-share:{run.id}:email:"
     )
     assert integrations.x.posts == [
-        {"text": PLAN["x"][0]["text"], "reply_to": None, "quote": "2128716458159190202"}
+        {"text": PLAN["x"][0]["text"], "reply_to": "2128716458159190202"}
     ]
     assert outcomes["x"] == [{"status": "sent", "url": "https://x.com/i/web/status/99"}]
 
