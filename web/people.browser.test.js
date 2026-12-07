@@ -558,7 +558,7 @@ test("a teammate's connection is named, not called yours", {timeout: 120000}, as
   }
 });
 
-test("one Universe tab lists everyone with a universe, named in its own column", {timeout: 120000}, async () => {
+test("one Universe tab lists everyone with a universe, named in a Category column", {timeout: 120000}, async () => {
   const people = [...syntheticPeople(), ...visitorPeople()];
   // The shared fixtures hold no imported connection, so this test brings one.
   const imported = {...structuredClone(people[4]), id: "p-universe-conn", name: "Imported Investor", fields: {}, imported: true, tags: []};
@@ -581,7 +581,7 @@ test("one Universe tab lists everyone with a universe, named in its own column",
     assert.equal(tabs.find(t => t.startsWith("All people")), `All people ${people.filter(p => !p.imported).length}`);
     assert.equal(await page.locator(".people-table th.is-universe").count(), 0);
     await page.getByRole("tab", {name: "Universe 3"}).click();
-    assert.equal(await page.locator(".people-table th.is-universe").innerText(), "Universe");
+    assert.equal(await page.locator(".people-table th.is-universe").innerText(), "Category");
     // Sorted A to Z by universe first; the imported connection counts here.
     const universes = await page.locator(".people-table tbody td.is-universe").allInnerTexts();
     assert.deepEqual(universes, ["Agency", "Agency", "VCs"]);

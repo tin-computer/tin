@@ -146,7 +146,7 @@ tools share `people_service.People`.
 
 A universe is a tag that starts `universe: `, such as `universe: Agency`: the group a CRM list
 put the person in. One Universe tab, last in the row and shown only while someone has a universe,
-lists everyone with one, imported connections included, with the universe in its own column. It
+lists everyone with one, imported connections included, with the universe in a Category column. It
 opens sorted by universe. `list_people(tag=...)` and `connection_request_results(tag=...)` read
 the same tag.
 

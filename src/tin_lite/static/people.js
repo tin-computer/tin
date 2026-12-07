@@ -385,7 +385,7 @@ window.TinPeople = (() => {
           <thead><tr>
             ${pick ? `<th class="is-pick" scope="col"><input type="checkbox" data-people-pick-all aria-label="Tick everyone on this page you can ask to connect" ${pickable.length ? "" : "disabled"} ${pickable.length && ticked === pickable.length ? "checked" : ""} /></th>` : ""}
             ${header("name", "Name")}
-            ${universe ? header("universe", "Universe") : ""}
+            ${universe ? header("universe", "Category") : ""}
             ${header("company", "Company")}
             <th class="is-headline" scope="col">Headline</th>
             <th class="is-icp" scope="col">ICP</th>
