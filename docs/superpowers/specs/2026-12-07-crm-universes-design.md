@@ -88,6 +88,18 @@ out 07, 09, 10, 11. Measured 2026-12-07:
 | VCs | 75 |
 | **Total** | **1,481** |
 
+### Widened the same day (v2)
+
+After v1 went in, the founder widened the tier filter to 01–08 and 10: tier 07 (fractional and
+exec-search partners without a signal yet) and tier 10 (agency recruiters without a signal).
+Measured 2026-12-07: 3,603 people (In-house TA/Frac-TA 1,159, Agency 2,060, Exec search 309,
+VCs 75), plus one without a LinkedIn profile or email. Still left out: tier 09 (1,996 in-house
+people whose company was judged too large, too early or unknown; Attio holds no employee counts,
+so that judgement was checked by hand: of 50 randomly chosen "too large" companies, 42 are over
+200 employees, 4 are 20–200 and 4 couldn't be identified) and tier 11 (142, role unclear).
+Agency invites stay held. Imported into Cruvo's live project the same day: 3,603 people, every
+universe and tier count in Tin matching the plan.
+
 ## What the list holds (measured 2026-12-07)
 
 - 5,742 entries, one per person, no repeats. 99.9% have a LinkedIn URL; 6 have an email;
