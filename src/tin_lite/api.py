@@ -26,6 +26,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
 
 from tin_lite import analytics, project_task_control
 from tin_lite.agent_api_relay import router as agent_api_router
@@ -1744,13 +1745,16 @@ async def temporal_health(request: Request) -> dict[str, str]:
     now = monotonic()
     cached = getattr(request.app.state, "temporal_health", None)
     if cached is None or now - cached[0] > TEMPORAL_HEALTH_CACHE_SECONDS:
+        # GetSystemInfo, not the gRPC health service: Temporal Cloud refuses that one for
+        # API-key clients ("Request unauthorized").
         try:
-            healthy = await request.app.state.runtime.temporal.service_client.check_health(
-                timeout=TEMPORAL_HEALTH_TIMEOUT
+            await request.app.state.runtime.temporal.workflow_service.get_system_info(
+                GetSystemInfoRequest(), timeout=TEMPORAL_HEALTH_TIMEOUT
             )
+            healthy = True
         except Exception:
             healthy = False
-        cached = (now, bool(healthy))
+        cached = (now, healthy)
         request.app.state.temporal_health = cached
     if not cached[1]:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)

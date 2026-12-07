@@ -155,16 +155,20 @@ async def test_temporal_health_answers_from_the_service_and_caches_it() -> None:
     calls: list[object] = []
     healthy = [True]
 
-    class ServiceClient:
-        async def check_health(self, **kwargs: object) -> bool:
+    class WorkflowService:
+        async def get_system_info(self, request: object, **kwargs: object) -> object:
             calls.append(kwargs.get("timeout"))
             if healthy[0] is None:
                 raise ConnectionError("dns error for the namespace host")
-            return healthy[0]
+            if not healthy[0]:
+                raise RuntimeError("unavailable")
+            return SimpleNamespace(server_version="cloud")
 
     app = FastAPI()
     app.include_router(router)
-    app.state.runtime = SimpleNamespace(temporal=SimpleNamespace(service_client=ServiceClient()))
+    app.state.runtime = SimpleNamespace(
+        temporal=SimpleNamespace(workflow_service=WorkflowService())
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         assert (await client.get("/healthz/temporal")).status_code == 200
