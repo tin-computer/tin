@@ -356,6 +356,49 @@ async def test_sessions_are_counted_by_posthog_session_not_by_person(monkeypatch
         assert f"IN ('{SITE}', 'www.{SITE}')" in queries[step]
 
 
+def select_lists(query):
+    """Every SELECT list in a HogQL query, split into its top-level items."""
+    lists, start = [], 0
+    while (at := query.find("SELECT ", start)) != -1:
+        depth, i, items, item = 0, at + len("SELECT "), [], ""
+        while i < len(query):
+            if depth == 0 and query.startswith(" FROM ", i):
+                break
+            ch = query[i]
+            depth += ch == "("
+            depth -= ch == ")"
+            if ch == "," and depth == 0:
+                items.append(item.strip())
+                item = ""
+            else:
+                item += ch
+            i += 1
+        lists.append([*items, item.strip()])
+        start = at + 1
+    return lists
+
+
+async def test_no_select_column_reads_another_columns_alias(monkeypatch):
+    """PostHog refused P1 with "An aggregate is nested inside" (ZeroTB, 3 and 4 Dec 2026).
+
+    HogQL resolves a name to an alias of the same SELECT before a column of the table it
+    reads, so `sumIf(pageviews, ...) AS pageviews, sumIf(pageviews, ...) AS pageviews_prior`
+    put the first sum inside the second. A column may still read its own name.
+    """
+    _, ctx = await snapshot(monkeypatch)
+    queries = {c["step"]: c["arguments"].get("query", "") for c in ctx.services.calls}
+    assert set(queries) >= {"P1", "P2", "P4"}
+    for step, query in queries.items():
+        for items in select_lists(query):
+            named = [re.match(r"(.*) AS (\w+)$", item, re.S) for item in items]
+            aliases = {m.group(2) for m in named if m}
+            for m in named:
+                if not m:
+                    continue
+                for alias in aliases - {m.group(2)}:
+                    assert not re.search(rf"\b{alias}\b", m.group(1)), (step, alias, m.group(0))
+
+
 async def test_worst_case_queries_fit_posthogs_8000_byte_limit(monkeypatch):
     module = load(KEY, monkeypatch)
     window = module.windows(LAST, False)

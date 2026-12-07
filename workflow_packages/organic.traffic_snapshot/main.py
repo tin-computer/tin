@@ -227,7 +227,8 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
     # One row per PostHog session ($session_id), as PostHog counts sessions. Grouping by
     # (distinct_id, session) counted a session twice when a visitor signed in mid-session and
     # their distinct ID changed. A session belongs to the bucket and landing page of its first
-    # pageview. Pageviews without a session ID count as pageviews, never as sessions.
+    # pageview. Pageviews without a session ID count as pageviews, never as sessions. The
+    # session's count is `views`: named pageviews, P1's pageviews_prior read P1's own sum.
     def sessions(with_host=False):
         return (
             "WITH r AS (SELECT if(ifNull(toString(properties.$session_id), '') = '', "
@@ -248,16 +249,16 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
             "AS w, argMinIf(path, timestamp, event = '$pageview') AS path, "
             "argMinIf(channel, timestamp, event = '$pageview') AS channel, "
             + ("argMinIf(host, timestamp, event = '$pageview') AS host, " if with_host else "")
-            + "countIf(event = '$pageview') AS pageviews, "
+            + "countIf(event = '$pageview') AS views, "
             f"countIf({signed}) > 0 AS signed_up, startsWith(session, '~') AS sessionless "
-            "FROM v GROUP BY session HAVING pageviews > 0) "
+            "FROM v GROUP BY session HAVING views > 0) "
         )
 
     landing = sessions() + (
         f"SELECT path, channel, countIf(NOT sessionless AND w IN {CURRENT}) AS sessions, "
         "countIf(NOT sessionless AND w = 'p') AS sessions_prior, "
-        f"sumIf(pageviews, w IN {CURRENT}) AS pageviews, "
-        "sumIf(pageviews, w = 'p') AS pageviews_prior, "
+        f"sumIf(views, w IN {CURRENT}) AS pageviews, "
+        "sumIf(views, w = 'p') AS pageviews_prior, "
         "countIf(NOT sessionless AND w = 'w0') AS week, "
         "countIf(NOT sessionless AND w = 'w1') AS week_prior, "
         "countIf(NOT sessionless AND w = 'w0' AND signed_up) AS week_signups, "
