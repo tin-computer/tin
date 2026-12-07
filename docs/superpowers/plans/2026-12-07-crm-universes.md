@@ -21,6 +21,8 @@
 - Tin UI: no eyebrows (AGENTS.md "No eyebrows").
 - Tin: work on a branch; run the People change on staging before merging; merging to main deploys to production and needs the founder's go-ahead (AGENTS.md, `docs/staging.md`).
 - tin-clients: branch first; it holds no credentials.
+- `company` is sent only when parsed from `company_fit`; otherwise left out, so Tin fills it from a "Title at Company" headline itself (`people_records.fill_company`).
+- Imported people get no ICP or fit until they react, view a profile or visit (`people_icp.unscored`); the universe tab is what groups them. Nothing in this plan starts a rating run.
 - Cruvo v1 mapping and tier filter exactly as the spec's "Cruvo v1 mapping"; expected v1 total **1,481** (In-house TA/Frac-TA 793, Agency 559, Exec search 54, VCs 75).
 
 ## Review Focus
@@ -287,7 +289,7 @@ git commit -m "crm_universes: read mapped Attio lists"
 - Produces:
   - State file `scripts/crm_universes/.state/<project_slug>.json` (gitignored): `{"<list slug>": {"<crm_id>": {"person_id": "<uuid>", "tags": [...]}}}`. Only CRM record ids, Tin person ids and tags; no names, links or emails.
   - `load_state(path: Path) -> dict` (empty dict when missing) and `save_state(path: Path, state: dict) -> None` (write to a temp file, then rename).
-  - `record(state: dict, list_slug: str, planned: list[Planned], person_ids: list[str | None]) -> tuple[dict, list[dict]]`: `person_ids` is `add_people`'s `person_ids` for the same people in the same order (`None` where Tin skipped or the person is forgotten). Returns the new state and the removals: `[{"person_ids": [...], "remove": [...]}]`, people grouped by identical remove sets, each group at most 1,000 ids (for `tag_people`).
+  - `record(state: dict, list_slug: str, planned: list[Planned], person_ids: list[str | None]) -> tuple[dict, list[dict]]`: `person_ids` has one entry per planned person, in plan order, `None` where Tin kept nobody; Task 5's `align` builds it from the raw `add_people` responses. Returns the new state and the removals: `[{"person_ids": [...], "remove": [...]}]`, people grouped by identical remove sets, each group at most 1,000 ids (for `tag_people`).
 
 Rules: for a person still on the list, remove = their previous managed tags not in their new tags. For a person in the previous state but absent from `planned`, remove = all their previous managed tags, and they leave the state. Tags not starting with a `MANAGED` prefix are never removed. A `None` person id keeps nothing in state.
 
@@ -325,14 +327,17 @@ git commit -m "crm_universes: remember each run and work out tag removals"
 
 **Interfaces:**
 - Consumes: Tasks 2–4.
+- Produces `align(batch: list[dict], response: dict) -> list[str | None]` in `__main__.py`: one entry per person in the batch. `add_people` returns `person_ids` only for people it added or matched, in order; people it skipped come back in `skipped` with their `index`; people a member asked Tin to forget are counted in `forgotten` and come back **with no index** (`people_service.py:380-403`). So: positions in `skipped` get `None`, the remaining positions take `person_ids` in order. If `forgotten > 0`, or the count of remaining positions differs from `len(person_ids)`, raise `ValueError` naming the batch file and the counts: the IDs can't be placed safely.
 - Produces two commands (`cd scripts && uv run --with pyyaml python -m crm_universes ...`):
   - `plan --mapping FILE --project SLUG --out DIR [--env-file PATH]`: reads the CRM, writes `DIR/plan.json` (list slug → planned people, kept for `record`) and `DIR/add-<list>-<NN>.json` (each one `add_people` `people` array), prints per list: kept per universe, skipped per reason, LinkedIn coverage (share of kept with a profile link). One universe per person: a person (same CRM record id, or same profile link) kept by an earlier list in the mapping is skipped in later lists with the reason `"in an earlier list"`, and the report names how many. Exit 0.
-  - `record --project SLUG --plan DIR --results FILE [FILE ...]`: each results file is one `add_people` response saved by the agent, in batch order; updates the state file and writes `DIR/tag-removals.json` (Task 4's groups). Prints added / matched / moved / left counts. Exit 1 if the number of `person_ids` doesn't match the plan, without touching state.
+  - `record --project SLUG --plan DIR --results FILE [FILE ...]`: each results file is one `add_people` response saved by the agent, in batch order; updates the state file and writes `DIR/tag-removals.json` (Task 4's groups). Prints added / matched / moved / left counts. Uses `align` per batch; exit 1 with its message if any batch can't be aligned, without touching state (the founder decides: a forgotten person stays forgotten; drop them from the CRM list or the mapping and run again).
 - `SKILL.md` steps for the agent: (1) read the project's `crm/universes.yaml` with `read_project_file` and save it to a scratch path; (2) `plan`; show the founder the printed counts and wait for a go-ahead; (3) for each `add-*.json`, call `add_people(project_id, people)` and save each response to scratch; (4) `record`; (5) for each group in `tag-removals.json`, call `tag_people(project_id, person_ids, remove=...)`; (6) report counts only. Never paste batches or responses into the conversation; never call `forget_person`.
 
 - [ ] **Step 1: Write the failing tests** using a fake `Attio` (patch `attio.Attio`) and `tmp_path`:
   - `test_plan_writes_batches_and_counts`: two mapped entries, one unmapped → one `add-*.json` with one person; stdout names `"segment not mapped": 1`.
   - `test_record_rejects_mismatched_results_without_touching_state`.
+  - `test_align_puts_none_at_skipped_positions`: batch of 3, response `{"added": 1, "matched": 1, "forgotten": 0, "skipped": [{"index": 1, "reason": "..."}], "person_ids": ["a", "c"]}` → `["a", None, "c"]`.
+  - `test_align_refuses_when_someone_was_forgotten`: batch of 2, response `{"added": 1, "matched": 0, "forgotten": 1, "skipped": [], "person_ids": ["a"]}` → `ValueError` mentioning `forgotten`.
   - `test_first_list_wins`: the same record in two mapped lists → planned once, under the first list; the second list's report shows `"in an earlier list": 1`.
   - `test_record_then_rerun_writes_removals`: run `plan`/`record` twice with the second fake moving a segment → `tag-removals.json` holds that person's old universe.
 
@@ -366,5 +371,5 @@ No code. Every step that writes to Cruvo's Tin project waits for the founder.
 - [ ] **Step 3: Commit the mapping** to Cruvo's project as `crm/universes.yaml` with `commit_project_changes` (list files first for the revision).
 - [ ] **Step 4: Import** with the skill's steps 3–5. Expected `record` output: added + matched = 1,481 minus Tin's skips, each skip named.
 - [ ] **Step 5: Check** `list_people(tag="universe: VCs")` returns 75 (MCP caps a page at 500, so check the larger universes with `connection_request_results(tag=...)` totals or the People tabs once Task 1 is deployed).
-- [ ] **Step 6: Invites are Kaan's.** Sending connection requests to these people is done later from Kaan's own Tin login with his LinkedIn connected (spec decision 6); this plan sends nothing.
+- [ ] **Step 6: Invites are Kaan's.** Sending connection requests to these people is done later from Kaan's own Tin login with his LinkedIn connected (spec decision 6); this plan sends nothing. Before Kaan starts, tell him what `docs/linkedin-requests.md` sets: Tin's request carries **no note**; pace defaults to 15 a day and 60 a week (halved in the first week, at most 25 and 100), across all his projects, so 1,481 people take about 15–25 weeks; acceptances are read only while his profile viewers or engagers reading runs on Cruvo's project, and for 3 weeks after each request.
 - [ ] **Step 7: Clean up** the scratch Attio pull from brainstorming: `/private/tmp/claude-502/s/534994888172/scratchpad/attio/data`.
