@@ -70,6 +70,15 @@ scan and spend the words on what they can act on. The title is one sentence. The
 is two or three sentences and about 50 words at most: a reason to keep reading, then what the
 post covers. Its details belong in the body.
 
+Write the search result too, whatever `blog.md` or the earlier posts do. Google shows about 60
+characters of a page's title and about 155 of its description, then cuts the rest or writes
+its own. So the title, as the page renders it with any brand suffix the site's template adds,
+is 60 characters at most: the subject and the reason to click first, and cut clauses rather
+than squeeze them in. Where the post format has a separate field for the search title, the
+heading on the page may run longer, but the search title keeps to 60. Give the post its own
+description of 120 to 155 characters: one plain sentence on what the reader gets, not the
+introduction cut short.
+
 Keep the body easy to scan. A paragraph is about 50 words at most, and a section about three
 paragraphs; when a section needs more, part of it is a list, a chart or a table. Points you
 would count off (first, second, third) are a list, never one paragraph. A table cell holds one
@@ -93,9 +102,10 @@ Then look at your work. Run the site locally as `blog.md` says, open the post in
 phone width (390 px) and desktop width, take screenshots and look at them: the top of the page,
 every chart, figure and table, the sources, the end. Look at the header on its own at about 350 px wide; if you
 can't tell what it is, redraw it. Fix what you find by changing the content, and look again.
-Run the repository's own lint and type checks and fix what they report. Read the finished post
-once against `company.md`'s hard rules and the style files and fix every miss. If you edit
-after a check, run that check again.
+In the browser, read the page's `document.title` and its meta description and count their
+characters; fix either one outside the limits above. Run the repository's own lint and type
+checks and fix what they report. Read the finished post once against `company.md`'s hard
+rules and the style files and fix every miss. If you edit after a check, run that check again.
 
 ## Finishing
 

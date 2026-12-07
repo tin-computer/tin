@@ -110,6 +110,9 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "Every run ends with a post" in prompt
     assert "subagents" in prompt and "390 px" in prompt
     assert "never past 5,000" in prompt
+    # Search snippets: every client's title and description fit what Google shows.
+    assert "60 characters at most" in prompt and "120 to 155 characters" in prompt
+    assert "`document.title`" in prompt
     # A weak, lagging signal: it may inform, never decide.
     assert "Keyword search volume is a weak signal" in prompt
     assert "intel/reports/<day>/report.md" in skill
