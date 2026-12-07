@@ -117,6 +117,8 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "Keyword search volume is a weak signal" in prompt
     assert "intel/reports/<day>/report.md" in skill
     assert "search_x" in skill and "PLAYWRIGHT_BROWSERS_PATH" in skill
+    # reddit.com refuses data-center readers; the agent reads Reddit through Arctic Shift.
+    assert "arctic-shift.photon-reddit.com/api" in skill and "query=" in skill
 
 
 @pytest.mark.parametrize(

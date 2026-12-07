@@ -38,7 +38,8 @@ or the client's own data.
 - The writing-style files. They govern every sentence.
 - The website repository, with every earlier post and header.
 - The client's connected analytics, if any, through `tin-run`.
-- The web: search, any public page or API, Hacker News, X search, the Wayback Machine.
+- The web: search, any public page or API, Hacker News, Reddit through an archive, X search,
+  the Wayback Machine.
 - A shell and a browser in your sandbox, and subagents you can start.
 
 `$blog-post` says where each of these is in this sandbox and how to reach it.

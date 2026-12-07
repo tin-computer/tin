@@ -16,6 +16,8 @@ the inputs and where things are, and chooses its own method:
 2. It picks the subject and angle. Every run ends with a post.
 3. It writes down what the post has to establish and hands the research to subagents: the
    primary source, every practical option, what people said, when things changed.
+   reddit.com refuses the sandbox, so the agent reads Reddit through Arctic Shift, as
+   [daily intelligence](daily-intelligence.md) does.
 4. It writes the post in the site's own code, the way the newest posts are built, and draws
    the header where the client's posts have one. The title as the page renders it, brand
    suffix included, keeps to 60 characters and the description to 120–155, so Google shows
