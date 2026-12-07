@@ -154,12 +154,22 @@ accounts:
     segment_field: segment
 """
 
+
 def row(**kw):
-    base = dict(crm_id="r1", linkedin_url="https://uk.linkedin.com/in/jane-roe?trk=x", email=None,
-                name="Jane Roe", headline="Head of Talent", company=None, company_id=None,
-                segment="In-house TA", tier="03 Buyer: company fits and is hiring (to confirm)",
-                signal="Complained")
+    base = dict(
+        crm_id="r1",
+        linkedin_url="https://uk.linkedin.com/in/jane-roe?trk=x",
+        email=None,
+        name="Jane Roe",
+        headline="Head of Talent",
+        company=None,
+        company_id=None,
+        segment="In-house TA",
+        tier="03 Buyer: company fits and is hiring (to confirm)",
+        signal="Complained",
+    )
     return PersonRow(**{**base, **kw})
+
 
 def test_load_mapping_reads_cruvo():
     m = load_mapping(CRUVO)
@@ -167,52 +177,91 @@ def test_load_mapping_reads_cruvo():
     assert m.lists[0].tier_prefixes == ("01", "02", "03", "04", "05", "06", "08")
     assert m.accounts[0].list == "kaan_alp_s_target_accounts"
 
+
 def test_load_mapping_rejects_segment_in_two_universes():
     with pytest.raises(ValueError, match="Agency"):
         load_mapping(CRUVO.replace("VCs: [VC talent]", "VCs: [VC talent, Agency]"))
 
-@pytest.mark.parametrize("text,expected", [
-    ("Too large at Anthropic", "Anthropic"), ("at Talentful", "Talentful"),
-    ("employer unknown", None), ("no current employer", None),
-    ("Borderline at unknown", None), (None, None)])
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Too large at Anthropic", "Anthropic"),
+        ("at Talentful", "Talentful"),
+        ("employer unknown", None),
+        ("no current employer", None),
+        ("Borderline at unknown", None),
+        (None, None),
+    ],
+)
 def test_company_from_fit(text, expected):
     assert company_from_fit(text) == expected
 
+
 def test_profile_url_normalises_and_refuses_non_profiles():
-    assert profile_url("uk.linkedin.com/in/Jane-Roe/?trk=1") == "https://www.linkedin.com/in/Jane-Roe"
+    assert (
+        profile_url("uk.linkedin.com/in/Jane-Roe/?trk=1") == "https://www.linkedin.com/in/Jane-Roe"
+    )
     assert profile_url("https://www.linkedin.com/sales/lead/ACwAA,NAME") is None
     assert profile_url("https://www.linkedin.com/company/acme") is None
 
+
 def test_select_maps_filters_and_tags():
     rule = load_mapping(CRUVO).lists[0]
-    kept, skipped = select(rule, [row(), row(crm_id="r2", segment="Role unclear"),
-                                  row(crm_id="r3", tier="09 In-house: company too large (to confirm)")],
-                           accounts={"talentful": "In-house TA"})
+    kept, skipped = select(
+        rule,
+        [
+            row(),
+            row(crm_id="r2", segment="Role unclear"),
+            row(crm_id="r3", tier="09 In-house: company too large (to confirm)"),
+        ],
+        accounts={"talentful": "In-house TA"},
+    )
     assert [p.row.crm_id for p in kept] == ["r1"]
-    assert kept[0].tags == ("universe: In-house TA/Frac-TA", "tier 03", "signal: Complained",
-                            "from: attio/hr_complaint_signal_wave_1")
+    assert kept[0].tags == (
+        "universe: In-house TA/Frac-TA",
+        "tier 03",
+        "signal: Complained",
+        "from: attio/hr_complaint_signal_wave_1",
+    )
     assert skipped == Counter({"segment not mapped": 1, "tier not included": 1})
+
 
 def test_select_adds_account_tag_by_company_name():
     rule = load_mapping(CRUVO).lists[0]
     kept, _ = select(rule, [row(company="Talentful")], accounts={"talentful": "In-house TA"})
     assert kept[0].tags[-1] == "account: In-house TA"
 
+
 def test_normalise_skips_without_identifier():
     rule = load_mapping(CRUVO).lists[0]
-    kept, skipped = select(rule, [row(linkedin_url="https://www.linkedin.com/sales/lead/x"),
-                                  row(crm_id="r2", linkedin_url=None)], accounts={})
+    kept, skipped = select(
+        rule,
+        [
+            row(linkedin_url="https://www.linkedin.com/sales/lead/x"),
+            row(crm_id="r2", linkedin_url=None),
+        ],
+        accounts={},
+    )
     assert kept == [] and skipped == Counter({"no LinkedIn profile or email": 2})
+
 
 def test_tags_never_exceed_60():
     rule = load_mapping(CRUVO).lists[0]
     kept, _ = select(rule, [row(signal="x" * 80)], accounts={})
     assert all(len(t) <= 60 for t in kept[0].tags)
 
+
 def test_to_batches_chunks_and_omits_empty():
     rule = load_mapping(CRUVO).lists[0]
-    kept, _ = select(rule, [row(crm_id=f"r{i}", linkedin_url=f"https://www.linkedin.com/in/p{i}")
-                            for i in range(1001)], accounts={})
+    kept, _ = select(
+        rule,
+        [
+            row(crm_id=f"r{i}", linkedin_url=f"https://www.linkedin.com/in/p{i}")
+            for i in range(1001)
+        ],
+        accounts={},
+    )
     batches = to_batches(kept)
     assert [len(b) for b in batches] == [1000, 1]
     assert "email" not in batches[0][0] and batches[0][0]["headline"] == "Head of Talent"
