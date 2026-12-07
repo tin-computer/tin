@@ -17,7 +17,9 @@ the inputs and where things are, and chooses its own method:
 3. It writes down what the post has to establish and hands the research to subagents: the
    primary source, every practical option, what people said, when things changed.
 4. It writes the post in the site's own code, the way the newest posts are built, and draws
-   the header where the client's posts have one.
+   the header where the client's posts have one. The title as the page renders it, brand
+   suffix included, keeps to 60 characters and the description to 120–155, so Google shows
+   both whole; this holds for every client, whatever `blog.md` says.
 5. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
    width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
 6. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
