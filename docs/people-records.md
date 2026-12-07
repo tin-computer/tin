@@ -144,6 +144,11 @@ imported connections never push visitors out. `people_records.people` reads each
 the whole list (no per-person scans), so ten thousand connections list in about two seconds. The HTTP routes (`people_api.py`) and the MCP
 tools share `people_service.People`.
 
+A universe is a tag that starts `universe: `, such as `universe: Agency`. Each universe gets a tab
+after the built-in ones, named for what follows the prefix and counting everyone who carries the
+tag, imported connections included. Without universe tags the tab row is unchanged.
+`list_people(tag=...)` and `connection_request_results(tag=...)` read the same tag.
+
 - **Grid:** name, company, headline, ICP, Fit, intent ("🔥 hot", "🌤 warm", "🧊 cold";
   sorted hot first, then people without one), came from and last touch. Notes live in the
   panel and in search. A visit's last touch is its day alone; the segment and Came from say what it was.

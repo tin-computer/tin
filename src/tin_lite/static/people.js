@@ -226,8 +226,17 @@ window.TinPeople = (() => {
     if (current.openId) renderPanel();
   }
 
+  // A universe is a tag written "universe: <name>"; each gets a tab after the built-in ones.
+  const UNIVERSE = "universe: ";
+  function universesOf(people) {
+    const names = new Set();
+    for (const person of people || []) for (const tag of person.tags || []) if (tag.startsWith(UNIVERSE) && tag.length > UNIVERSE.length) names.add(tag.slice(UNIVERSE.length));
+    return [...names].sort(collate);
+  }
+
   function segmentPeople(key) {
     const everyone = view.people || [];
+    if (key.startsWith("universe:")) return everyone.filter((person) => (person.tags || []).includes(UNIVERSE + key.slice("universe:".length)));
     if (key === "connections") return everyone.filter((person) => person.imported);
     const people = everyone.filter((person) => !person.imported);
     if (key === "visitors") return people.filter(isVisitor);
@@ -364,7 +373,7 @@ window.TinPeople = (() => {
     const barBefore = body.querySelector(".people-grid > .people-picked:not(.is-leaving)");
     body.innerHTML = `
       <div class="workflow-sections system-sections people-sections" role="tablist" aria-label="People segments">
-        ${SEGMENTS.map((segment) => ({ ...segment, count: segmentPeople(segment.key).length })).filter((segment) => !WHEN_ANY.includes(segment.key) || view.segment === segment.key || segment.count).map((segment) => `<button class="workflow-section ${view.segment === segment.key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.segment === segment.key}" data-people-segment="${segment.key}">${segment.label} <span>${segment.count.toLocaleString("en-US")}</span></button>`).join("")}
+        ${[...SEGMENTS, ...universesOf(view.people).map((name) => ({ key: `universe:${name}`, label: escape(name) }))].map((segment) => ({ ...segment, count: segmentPeople(segment.key).length })).filter((segment) => !WHEN_ANY.includes(segment.key) || view.segment === segment.key || segment.count).map((segment) => `<button class="workflow-section ${view.segment === segment.key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.segment === segment.key}" data-people-segment="${escape(segment.key)}">${segment.label} <span>${segment.count.toLocaleString("en-US")}</span></button>`).join("")}
       </div>
       <div class="people-grid">
         ${pickedBar(!barBefore)}

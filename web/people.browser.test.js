@@ -558,6 +558,37 @@ test("a teammate's connection is named, not called yours", {timeout: 120000}, as
   }
 });
 
+test("universe tabs count imported connections", {timeout: 120000}, async () => {
+  const people = [...syntheticPeople(), ...visitorPeople()];
+  // The shared fixtures hold no imported connection, so this test brings one.
+  const imported = {...structuredClone(people[4]), id: "p-universe-conn", name: "Imported Investor", fields: {}, imported: true, tags: []};
+  people.push(imported);
+  // Two ordinary people in Agency, one imported connection in VCs, one plain tag that is not a universe.
+  people[0].tags = ["universe: Agency", "tier 08"];
+  people[1].tags = ["universe: Agency"];
+  imported.tags = ["universe: VCs"];
+  people[2].tags = ["batch 1"];
+  const {server, base} = await serveApp({engagers: true, people});
+  const browser = await chromium.launch({headless: true});
+  try {
+    const {page, context, errors} = await openApp(browser, base, {url: "/people"});
+    await page.locator(".people-table").waitFor();
+    const tabs = await page.locator(".people-sections .workflow-section").allTextContents();
+    assert.deepEqual(tabs.slice(-2), ["Agency 2", "VCs 1"]);
+    assert.ok(!tabs.some(t => t.startsWith("batch 1")));
+    await page.getByRole("tab", {name: "VCs 1"}).click();
+    assert.deepEqual(await page.locator(".people-table tbody td.is-name").allInnerTexts(), [imported.name]);
+    // All people still leaves imported connections out.
+    const all = tabs.find(t => t.startsWith("All people"));
+    assert.equal(all, `All people ${people.filter(p => !p.imported).length}`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
 // Ten thousand imported connections: they wait under Connections, out of All people, and the grid
 // shows fifty at a time and stays quick to sort and search.
 test("a list of ten thousand people stays paged and quick", {timeout: 120000}, async () => {
