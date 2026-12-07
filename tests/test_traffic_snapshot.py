@@ -356,6 +356,30 @@ async def test_sessions_are_counted_by_posthog_session_not_by_person(monkeypatch
         assert f"IN ('{SITE}', 'www.{SITE}')" in queries[step]
 
 
+async def test_no_query_nests_an_aggregate_through_its_alias(monkeypatch):
+    """PostHog refused P1 with illegal_aggregation: sumIf(pageviews, ...) AS pageviews, reused.
+
+    ClickHouse resolves a SELECT's aliases inside its other aggregates, so an aggregate's alias
+    may not appear inside a different aggregate of the same SELECT.
+    """
+    _, ctx = await snapshot(monkeypatch)
+    queries = {c["step"]: c["arguments"].get("query", "") for c in ctx.services.calls}
+    aggregate = re.compile(
+        r"\b(?:count|sum|any|min|max|median|argMin|argMax|uniqExact)(?:If)?"
+        r"(\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)) AS (\w+)"
+    )
+    for step in ("P1", "P2", "P3", "P4"):
+        found = 0
+        # CTE bodies split off as SELECTs of their own; string literals are data.
+        for select in re.split(r"\bSELECT\b", re.sub(r"'(?:[^'\\]|\\.)*'", "''", queries[step])):
+            terms = aggregate.findall(select)
+            found += len(terms)
+            for _, alias in terms:
+                clash = [a for a, name in terms if name != alias and re.search(rf"\b{alias}\b", a)]
+                assert not clash, f"{step}: aggregate alias {alias} is used inside {clash}"
+        assert found > 3, step
+
+
 async def test_worst_case_queries_fit_posthogs_8000_byte_limit(monkeypatch):
     module = load(KEY, monkeypatch)
     window = module.windows(LAST, False)
