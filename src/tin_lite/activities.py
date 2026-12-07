@@ -4198,6 +4198,9 @@ class TinActivities:
         channel = getattr(settings, "outreach_slack_channel_id", None)
         if outreach is None or not sender or not channel:
             return {"outcome": "off"}
+        # Tin's own email and X speak only for the clients an operator named.
+        if run.project_id not in getattr(settings, "outreach_client_projects", frozenset()):
+            return {"outcome": "off"}
         published = await self._db.get_effect(f"{run_id}:procedure_canonical_commit")
         result = (published.result or {}) if published else {}
         if not isinstance(result.get("external_url"), str):

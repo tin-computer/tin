@@ -105,7 +105,9 @@ the editor's readers would want it, the link, and "Please let me know if this is
 for you and if you accept pitches like this".
 
 After the client's note, `blog_share.py` sends what it can from Tin's own accounts, all on the
-project an operator names (`TIN_LITE_OUTREACH_PROJECT_ID`), so no client connects anything:
+project an operator names (`TIN_LITE_OUTREACH_PROJECT_ID`), so no client connects anything. It
+runs only for the client projects listed in `TIN_LITE_OUTREACH_CLIENT_PROJECTS`; any other
+project's blog runs send nothing and post nothing to Tin's channel:
 
 - each email from that project's Google Workspace connection, as `TIN_LITE_OUTREACH_SENDER`
   (an address that account may send as, for example `Ege Demir <egedemir@tin.computer>`),

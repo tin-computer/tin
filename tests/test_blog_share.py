@@ -356,3 +356,35 @@ def test_the_skill_gives_the_share_block_and_the_email_to_write() -> None:
     assert (
         blog_share.pitches(example.replace("...", "x"))["emails"][0]["to"] == "editor@example.com"
     )
+
+
+def test_tins_accounts_speak_only_for_the_clients_an_operator_named() -> None:
+    from tin_lite.activities import TinActivities
+    from tin_lite.catalog import BLOG_POST_KEY
+
+    named, other = uuid4(), uuid4()
+    activities = TinActivities.__new__(TinActivities)
+
+    class Pool:
+        async def fetchval(self, *_args):
+            return BLOG_POST_KEY
+
+    class Db:
+        pool = Pool()
+
+        async def get_effect(self, _key):
+            raise AssertionError("an unnamed project must not get this far")
+
+    async def require_run(run_id):
+        return SimpleNamespace(id=run_id, project_id=other, workflow_id=uuid4())
+
+    activities._db = Db()
+    activities._integrations = Integrations(X())
+    activities._require_run = require_run
+    activities._settings = SimpleNamespace(
+        outreach_project_id=uuid4(),
+        outreach_sender="Ege Demir <egedemir@tin.computer>",
+        outreach_slack_channel_id="C0B5W5325JP",
+        outreach_client_projects=frozenset({named}),
+    )
+    assert asyncio.run(activities._share_blog_post(uuid4())) == {"outcome": "off"}

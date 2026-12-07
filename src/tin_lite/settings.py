@@ -80,9 +80,12 @@ class Settings(BaseSettings):
     # TIN_LITE_OUTREACH_SENDER (an address that account may send as, such as
     # "Ege Demir <egedemir@tin.computer>"); its X connection posts the replies and quotes; and its
     # Slack posts what was sent and what is left for a person to
-    # TIN_LITE_OUTREACH_SLACK_CHANNEL_ID. Unset, nothing is sent and the pitches stay in the
+    # TIN_LITE_OUTREACH_SLACK_CHANNEL_ID. It runs only for the client projects listed in
+    # TIN_LITE_OUTREACH_CLIENT_PROJECTS (comma-separated IDs): Tin's own accounts never speak
+    # for a project an operator didn't name. Unset, nothing is sent and the pitches stay in the
     # run's notes.
     outreach_project_id: UUID | None = Field(default=None, alias="TIN_LITE_OUTREACH_PROJECT_ID")
+    outreach_client_projects_raw: str = Field(default="", alias="TIN_LITE_OUTREACH_CLIENT_PROJECTS")
     outreach_sender: str | None = Field(default=None, alias="TIN_LITE_OUTREACH_SENDER")
     outreach_slack_channel_id: str | None = Field(
         default=None, alias="TIN_LITE_OUTREACH_SLACK_CHANNEL_ID"
@@ -459,6 +462,16 @@ class Settings(BaseSettings):
         return frozenset(
             UUID(value.strip())
             for value in self.private_workflow_projects_raw.split(",")
+            if value.strip()
+        )
+
+    @property
+    def outreach_client_projects(self):
+        from uuid import UUID
+
+        return frozenset(
+            UUID(value.strip())
+            for value in self.outreach_client_projects_raw.split(",")
             if value.strip()
         )
 
