@@ -124,26 +124,85 @@ until started; do
 done
 echo "release ${release_sha} started after $((SECONDS - restart_began))s"
 
-# The webhook intake moves to the release only now, while the main process answers webhooks
-# in its place (Caddy falls back to it). Its failing to start is reported, not fatal: the main
-# process serves webhooks meanwhile.
-if systemctl cat tin-lite-intake.service >/dev/null 2>&1; then
-  intake_at="$(date '+%Y-%m-%d %H:%M:%S')"
-  systemctl restart tin-lite-intake
-  intake_deadline=$((SECONDS + 120))
-  intake_started() {
-    local count
-    count="$(journalctl -u tin-lite-intake --since "${intake_at}" --no-pager -q |
-      grep -c "Application startup complete" || true)"
-    (( count > 0 ))
-  }
-  until intake_started; do
-    if (( SECONDS > intake_deadline )); then
-      echo "the webhook intake did not report startup; webhooks go to the main process" >&2
-      break
+# The intake (webhooks, and the relays running sandboxes call for every model request) moves to
+# the release without a gap. A new slot starts on a free port while the old one keeps serving;
+# once it answers, Caddy is pointed at it (a reload keeps proxied requests running) and the old
+# slot is stopped without waiting. It stops listening at once and finishes the requests it
+# holds within its drain (tin-lite-intake@.service). Any failure here is reported, not fatal:
+# the old slot, or the main process behind it, keeps answering.
+intake_upstream=/etc/caddy/tin-lite-intake.caddy
+if systemctl cat tin-lite-intake@.service >/dev/null 2>&1 && [[ -f "${intake_upstream}" ]]; then
+  old_slots=()
+  while read -r unit _; do
+    [[ "${unit}" =~ ^tin-lite-intake@([0-9]+)\.service$ ]] && old_slots+=("${BASH_REMATCH[1]}")
+  done < <(systemctl list-units 'tin-lite-intake@*.service' --all --plain --no-legend \
+    --state=active,activating,reloading)
+  slot=""
+  for port in 8001 8002 8003 8004 8005 8006; do
+    unit="tin-lite-intake@${port}.service"
+    state="$(systemctl show -p ActiveState --value "${unit}")"
+    if [[ "${state}" != inactive && "${state}" != failed ]]; then
+      continue  # serving, or still finishing an older release's requests
     fi
-    sleep 3
+    if ss -Hltn "sport = :${port}" | grep -q .; then
+      continue  # the older single intake unit, or anything else, listens here
+    fi
+    slot="${port}"
+    break
   done
+  if [[ -z "${slot}" ]]; then
+    echo "every intake slot is still finishing requests; the intake stays on its release" >&2
+  else
+    systemctl reset-failed "tin-lite-intake@${slot}.service" 2>/dev/null || true
+    systemctl start "tin-lite-intake@${slot}.service" || true
+    intake_deadline=$((SECONDS + 180))
+    until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${slot}/healthz"; do
+      if (( SECONDS > intake_deadline )) ||
+        [[ "$(systemctl show -p ActiveState --value "tin-lite-intake@${slot}.service")" == failed ]]; then
+        echo "intake slot ${slot} did not answer; the intake stays on its release" >&2
+        journalctl -u "tin-lite-intake@${slot}.service" --since "-5min" --no-pager -q |
+          tail -n 20 >&2
+        systemctl stop --no-block "tin-lite-intake@${slot}.service"
+        slot=""
+        break
+      fi
+      sleep 2
+    done
+  fi
+  if [[ -n "${slot}" ]]; then
+    cp -p "${intake_upstream}" "${intake_upstream}.previous"
+    cat > "${intake_upstream}.next" <<EOF
+reverse_proxy 127.0.0.1:${slot} 127.0.0.1:8000 {
+    lb_policy first
+    lb_try_duration 30s
+    lb_try_interval 250ms
+    fail_duration 10s
+}
+EOF
+    mv "${intake_upstream}.next" "${intake_upstream}"
+    if systemctl reload caddy; then
+      echo "intake moved to slot ${slot}"
+      systemctl enable "tin-lite-intake@${slot}.service" 2>/dev/null || true
+      for port in "${old_slots[@]}"; do
+        if [[ "${port}" != "${slot}" ]]; then
+          systemctl disable "tin-lite-intake@${port}.service" 2>/dev/null || true
+          systemctl stop --no-block "tin-lite-intake@${port}.service"
+        fi
+      done
+      # The older single intake unit (port 8001) is replaced by the slots.
+      if [[ -f /etc/systemd/system/tin-lite-intake.service ]]; then
+        systemctl disable tin-lite-intake.service 2>/dev/null || true
+        systemctl stop --no-block tin-lite-intake.service
+        rm -f /etc/systemd/system/tin-lite-intake.service
+        systemctl daemon-reload
+      fi
+    else
+      echo "Caddy did not take the new intake slot; it stays on the previous one" >&2
+      mv "${intake_upstream}.previous" "${intake_upstream}"
+      systemctl reload caddy || true
+      systemctl stop --no-block "tin-lite-intake@${slot}.service"
+    fi
+  fi
 fi
 
 # Keep the newest 20 releases, plus whatever current and the previous release point at.

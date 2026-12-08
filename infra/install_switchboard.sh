@@ -80,6 +80,7 @@ fi
 if [[ -n "${legacy_url}" && "${legacy_url}" != "https://${product_host}" && "${legacy_url}" != "${app_url}" ]]; then
   public_hosts="${public_hosts}, ${legacy_url#https://}"
 fi
+intake_upstream=/etc/caddy/tin-lite-intake.caddy
 cat > /etc/caddy/Caddyfile <<EOF
 http://${proxy_host} {
     handle /.well-known/acme-challenge/* {
@@ -108,17 +109,14 @@ ${technical_host} {
 
 ${public_hosts} {
     encode zstd gzip
-    # Webhooks (RB2B, Stripe, GitHub, Twilio) go to the webhook intake first, a web-only
-    # process a deploy restarts only once the main one is back, and to the main process
-    # while the intake restarts: a sender always gets an answer.
-    @webhooks path /webhooks/*
-    handle @webhooks {
-        reverse_proxy 127.0.0.1:8001 127.0.0.1:8000 {
-            lb_policy first
-            lb_try_duration 10s
-            lb_try_interval 250ms
-            fail_duration 10s
-        }
+    # Webhooks (RB2B, Stripe, GitHub, Twilio) and the relays that running sandboxes call for
+    # their model requests go to the intake: a web-only slot that a deploy replaces without a
+    # gap (activate_release.sh writes the upstream into ${intake_upstream}). The main process
+    # answers when no slot does. A procedure never retries a refused model request, so the
+    # relays must never be without a listener.
+    @intake path /webhooks/* /internal/codex-api/* /internal/agent-api/*
+    handle @intake {
+        import ${intake_upstream}
     }
     handle {
         reverse_proxy 127.0.0.1:8000
@@ -134,6 +132,18 @@ ${public_hosts} {
     }
 }
 EOF
+# The intake's upstream lives in its own file; each deploy points it at the new slot. A new
+# host starts with the slot on 8001.
+if [[ ! -f "${intake_upstream}" ]]; then
+  cat > "${intake_upstream}" <<'EOF'
+reverse_proxy 127.0.0.1:8001 127.0.0.1:8000 {
+    lb_policy first
+    lb_try_duration 30s
+    lb_try_interval 250ms
+    fail_duration 10s
+}
+EOF
+fi
 caddy validate --config /etc/caddy/Caddyfile
 touch /var/log/caddy/tin-lite-access.log
 chown caddy:caddy /var/log/caddy/tin-lite-access.log
@@ -228,12 +238,14 @@ ReadWritePaths=/var/cache/tin-lite-uv /var/lib/tin-lite-proxy-grants
 WantedBy=multi-user.target
 EOF
 
-# The webhook intake: the same release, web-only (no Temporal worker, no background loops),
-# on its own port with two database connections. activate_release.sh restarts it after the
-# main process is up.
-cat > /etc/systemd/system/tin-lite-intake.service <<'UNIT'
+# The intake: the same release, web-only (no Temporal worker, no background loops), one slot
+# per port. activate_release.sh starts a slot on a free port for each release, points Caddy at
+# it, then stops the old slot without waiting: the old slot stops listening at once and gets
+# TIN_LITE_HTTP_DRAIN_SECONDS to finish the requests it holds. An agent's relay request can
+# take 25 minutes (agent_api_relay.REQUEST_SECONDS).
+cat > /etc/systemd/system/tin-lite-intake@.service <<'UNIT'
 [Unit]
-Description=Tin Lite webhook intake (web-only)
+Description=Tin Lite intake on port %i (webhooks and sandbox relays, web-only)
 After=network-online.target caddy.service
 Wants=network-online.target
 
@@ -245,12 +257,13 @@ WorkingDirectory=/opt/tin-lite/current
 EnvironmentFile=/etc/tin-lite/clerk.env
 EnvironmentFile=/etc/tin-lite/runtime.env
 Environment=TIN_LITE_WEB_ONLY=true
-Environment=TIN_LITE_PORT=8001
-Environment=TIN_LITE_DB_POOL_MAX=2
+Environment=TIN_LITE_PORT=%i
+Environment=TIN_LITE_DB_POOL_MAX=3
+Environment=TIN_LITE_HTTP_DRAIN_SECONDS=1560
 ExecStart=/usr/local/bin/uv run --frozen --no-dev tin-lite serve
 Restart=always
 RestartSec=5
-TimeoutStopSec=60
+TimeoutStopSec=1620
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -262,9 +275,16 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-systemctl enable tin-lite-intake
+# A new host has no intake slot yet; the first release activation starts one. A host with the
+# older single intake unit keeps it until activate_release.sh replaces it.
 systemctl enable caddy
-systemctl restart caddy
+# A reload keeps proxied requests running (a sandbox's model request among them); a restart
+# would cut them.
+if systemctl is-active --quiet caddy; then
+  systemctl reload caddy
+else
+  systemctl restart caddy
+fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 bash "${source_dir}/install_forward_proxy.sh"
 # Old values may remain in root-owned runtime backups, but no service accepts them.

@@ -22,7 +22,7 @@ def test_serve_bounds_connection_drain_without_logging_oauth_urls(monkeypatch):
     assert server.config.host == "0.0.0.0"  # noqa: S104
     assert server.config.port == 8000
     assert server.config.access_log is False
-    assert server.config.timeout_graceful_shutdown == 20
+    assert server.config.timeout_graceful_shutdown == 20  # TIN_LITE_HTTP_DRAIN_SECONDS default
     assert server._drain_timeout == 360
 
     asyncio.run(server._drain())  # before startup there is no worker to drain

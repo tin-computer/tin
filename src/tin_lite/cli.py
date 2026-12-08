@@ -715,8 +715,9 @@ def _serve() -> None:
         port=getattr(settings, "port", 8000),
         access_log=False,
         # Persistent MCP/SSE connections must not hold shutdown until systemd
-        # kills the process. This applies after the worker drain below.
-        timeout_graceful_shutdown=20,
+        # kills the process. This applies after the worker drain below. An intake slot
+        # sets it long enough for its relay requests to finish (activate_release.sh).
+        timeout_graceful_shutdown=getattr(settings, "http_drain_seconds", 20),
     )
     DrainingServer(
         config,
