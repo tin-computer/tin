@@ -114,8 +114,8 @@ Then find the three best places to share the post and write what goes there: an 
 newsletter editor who features posts like it, an X post to reply to, a live thread
 asking about its subject, a community where posts like it are shared, Hacker News when
 technical readers would care. Open each one and check it is current and allows a link. Tin
-sends the emails once the post is live. `$blog-post` says how and gives the email
-to write.
+sends the emails once the post is live. `$blog-post` says how and gives the email and
+the replies to write: each makes one point and sends readers to the post.
 
 Finish with the pull request's title, the post's live address and a short summary of the post
 for its body, and your notes
