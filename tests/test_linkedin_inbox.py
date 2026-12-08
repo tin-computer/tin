@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 import httpx
@@ -40,253 +41,263 @@ def _ms(dt: datetime) -> int:
     return int(dt.timestamp() * 1000)
 
 
-def _member_entities(member_id: str, first: str, last: str, *, slug: str, headline: str):
-    mini_urn = f"urn:li:fs_miniProfile:{member_id}"
-    mm_urn = f"urn:li:fs_messagingMember:{member_id}"
-    return mm_urn, [
-        {
-            "entityUrn": mini_urn,
-            "firstName": first,
-            "lastName": last,
-            "publicIdentifier": slug,
-            "occupation": headline,
+def _thread(name: str) -> str:
+    """A thread ID shaped like LinkedIn's: "2-" and base64 with "=" padding."""
+    return f"2-{name}Zm9v=="
+
+
+def _participant(
+    member_id: str, first: str, last: str, *, headline: str = "", distance="DISTANCE_1"
+):
+    return {
+        "hostIdentityUrn": f"urn:li:fsd_profile:{member_id}",
+        "entityUrn": f"urn:li:msg_messagingParticipant:urn:li:fsd_profile:{member_id}",
+        "participantType": {
+            "member": {
+                "profileUrl": f"https://www.linkedin.com/in/{member_id}",
+                "firstName": {"text": first, "attributes": []},
+                "lastName": {"text": last, "attributes": []},
+                "headline": {"text": headline, "attributes": []},
+                "distance": distance,
+            },
+            "agent": None,
+            "custom": None,
+            "organization": None,
         },
-        {
-            "entityUrn": mm_urn,
-            "*miniProfile": mini_urn,
-        },
-    ]
+    }
+
+
+SELF = _participant(OWNER, "Ada", "Owner", headline="Founder at Tin", distance="SELF")
 
 
 def _conversation_payload(entries: list[dict]) -> dict:
-    """Build normalized Voyager JSON for /voyager/api/messaging/conversations."""
-    included = []
-    refs = []
-    self_mm, self_ents = _member_entities(
-        OWNER, "Ada", "Owner", slug="owner", headline="Founder at Tin"
-    )
-    included.extend(self_ents)
+    """GraphQL JSON for find-conversations-by-category (messengerConversationsByCategory)."""
+    elements = []
     for entry in entries:
-        conv_urn = entry.get("urn") or f"urn:li:fs_conversation:{entry['id']}"
-        part_refs = [self_mm]
-        for person in entry.get("participants", []):
-            mm_urn, ents = _member_entities(
-                person["id"],
-                person["first"],
-                person["last"],
-                slug=person["slug"],
-                headline=person.get("headline", ""),
-            )
-            included.extend(ents)
-            part_refs.append(mm_urn)
-        conv_obj = {
-            "entityUrn": conv_urn,
+        thread = entry["id"]
+        conv = {
+            "entityUrn": entry.get("urn")
+            or f"urn:li:msg_conversation:(urn:li:fsd_profile:{OWNER},{thread})",
+            "backendUrn": f"urn:li:messagingThread:{thread}",
+            "conversationUrl": f"https://www.linkedin.com/messaging/thread/{thread}/",
             "lastActivityAt": entry["last_activity_ms"],
             "unreadCount": entry.get("unread_count", 0),
             "read": entry.get("read", entry.get("unread_count", 0) == 0),
-            "muted": entry.get("muted", False),
+            "notificationStatus": "MUTE" if entry.get("muted") else "ACTIVE",
             "groupChat": entry.get("group_chat", False),
-            "*participants": part_refs,
+            "categories": ["INBOX", "PRIMARY_INBOX"],
+            "title": {"text": entry["title"]} if entry.get("title") else None,
+            "conversationParticipants": [SELF]
+            + [
+                _participant(p["id"], p["first"], p["last"], headline=p.get("headline", ""))
+                for p in entry.get("participants", [])
+            ],
         }
-        if entry.get("title"):
-            conv_obj["title"] = entry["title"]
-        included.append(conv_obj)
-        refs.append(conv_urn)
-    return {"data": {"*elements": refs}, "included": included}
+        elements.append(conv)
+    return {
+        "data": {
+            "messengerConversationsByCategory": {
+                "metadata": {"nextCursor": "c"},
+                "elements": elements,
+            }
+        }
+    }
 
 
-def _events_payload(conv_id: str, messages: list[dict]) -> dict:
-    """Build normalized Voyager JSON for /voyager/api/messaging/conversations/<id>/events."""
-    included = []
-    refs = []
-    for index, msg in enumerate(messages):
+def _messages_payload(messages: list[dict]) -> dict:
+    """GraphQL JSON for get-messages-by-timestamp (messengerMessagesByAnchorTimestamp),
+    oldest first as LinkedIn answers."""
+    elements = []
+    for index, msg in enumerate(sorted(messages, key=lambda m: m["created_ms"])):
         sender = msg.get("sender")
-        from_ref = None
-        if sender is not None:
-            from_ref, ents = _member_entities(
-                sender["id"],
-                sender["first"],
-                sender["last"],
-                slug=sender["slug"],
-                headline=sender.get("headline", ""),
-            )
-            included.extend(ents)
-        ev_urn = f"urn:li:fs_event:({conv_id},{msg.get('id', f'm-{index}')})"
-        content = msg.get("content")
-        if content is None:
-            inner = {"attributedBody": {"text": msg["body"]}}
-            if msg.get("subject"):
-                inner["subject"] = msg["subject"]
-            if msg.get("attachments"):
-                inner["attachments"] = msg["attachments"]
-            content = {"com.linkedin.voyager.messaging.event.MessageEvent": inner}
-        ev_obj = {
-            "entityUrn": ev_urn,
-            "createdAt": msg["created_ms"],
-            "subtype": msg.get("subtype", "MEMBER_TO_MEMBER"),
-            "eventContent": content,
+        raw_sender = _participant(sender["id"], sender["first"], sender["last"]) if sender else None
+        element = {
+            "backendUrn": f"urn:li:messagingMessage:{msg.get('id', f'2-m{index}==')}",
+            "entityUrn": f"urn:li:msg_message:(urn:li:fsd_profile:{OWNER},{msg.get('id')})",
+            "deliveredAt": msg["created_ms"],
+            "body": {"text": msg.get("body", ""), "attributes": []},
+            "subject": msg.get("subject"),
+            "renderContent": msg.get("render", []),
+            "renderContentFallbackText": msg.get("fallback"),
+            "actor": raw_sender,
+            "sender": raw_sender,
         }
-        if from_ref is not None:
-            ev_obj["*from"] = from_ref
-        included.append(ev_obj)
-        refs.append(ev_urn)
-    return {"data": {"*elements": refs}, "included": included}
+        elements.append(element)
+    return {
+        "data": {
+            "messengerMessagesByAnchorTimestamp": {
+                "metadata": {"nextCursor": None, "prevCursor": "p"},
+                "elements": elements,
+            }
+        }
+    }
 
 
-def test_conversations_page_parses_normalized_and_msg_urns_and_excludes_self():
+def _variables(request) -> dict:
+    """The (key:value,...) variables a GraphQL request carried."""
+    query = dict(part.split("=", 1) for part in request.url.query.decode().split("&"))
+    raw = query["variables"]
+    assert raw.startswith("(") and raw.endswith(")")
+    # Values are percent-encoded, so a raw comma always separates two variables.
+    return {
+        key: unquote(value) for key, value in (part.split(":", 1) for part in raw[1:-1].split(","))
+    }
+
+
+def test_conversations_page_parses_graphql_and_excludes_self():
+    one, two = _thread("one"), _thread("two")
     payload = _conversation_payload(
         [
             {
-                "id": "2-conv-one",
+                "id": one,
                 "last_activity_ms": _ms(NOW - timedelta(hours=2)),
                 "unread_count": 2,
                 "participants": [
-                    {
-                        "id": OTHER_ID,
-                        "first": "Grace",
-                        "last": "Hopper",
-                        "slug": "grace-hopper",
-                        "headline": "VP Engineering",
-                    }
+                    {"id": OTHER_ID, "first": "Grace", "last": "Hopper", "headline": "VP Eng"}
                 ],
             },
             {
-                "id": "2-conv-two",
-                "urn": f"urn:li:msg_conversation:(urn:li:fsd_profile:{OWNER},2-conv-two)",
+                "id": two,
                 "last_activity_ms": _ms(NOW - timedelta(days=3)),
                 "title": "Launch planning",
                 "group_chat": True,
+                "muted": True,
                 "participants": [
-                    {"id": OTHER_ID, "first": "Grace", "last": "Hopper", "slug": "grace-hopper"},
-                    {"id": SECOND_ID, "first": "Alan", "last": "Turing", "slug": "alan-turing"},
+                    {"id": OTHER_ID, "first": "Grace", "last": "Hopper"},
+                    {"id": SECOND_ID, "first": "Alan", "last": "Turing"},
                 ],
             },
         ]
     )
-    # Add one malformed entry to verify skipped counting without failing the page.
-    payload["data"]["*elements"].append("urn:li:fs_conversation:missing")
+    # One conversation without a usable URN is counted as skipped, not guessed at.
+    payload["data"]["messengerConversationsByCategory"]["elements"].append(
+        {"entityUrn": "urn:li:fs_conversation:old-style", "lastActivityAt": _ms(NOW)}
+    )
 
     items, skipped, oldest = reader.conversations_page(payload, profile_id=OWNER)
     assert skipped == 1
     assert len(items) == 2
     assert oldest == _ms(NOW - timedelta(days=3))
     first = items[0][1]
-    assert first["id"] == "2-conv-one"
-    assert first["url"] == "https://www.linkedin.com/messaging/thread/2-conv-one/"
+    assert first["id"] == one
+    assert first["url"] == f"https://www.linkedin.com/messaging/thread/{one}/"
     assert first["unread_count"] == 2 and first["read"] is False and first["group_chat"] is False
     assert [p["name"] for p in first["participants"]] == ["Grace Hopper"]
-    assert first["participants"][0]["url"] == "https://www.linkedin.com/in/grace-hopper/"
+    grace = first["participants"][0]
+    assert grace["member"] == OTHER_ID and grace["headline"] == "VP Eng"
+    # A member-ID profile link is kept as the URL but isn't a public slug.
+    assert grace["url"] == f"https://www.linkedin.com/in/{OTHER_ID}" and grace["slug"] is None
     second = items[1][1]
-    assert second["id"] == "2-conv-two" and second["group_chat"] is True
+    assert second["id"] == two and second["group_chat"] is True and second["muted"] is True
     assert second["title"] == "Launch planning"
     assert len(second["participants"]) == 2
 
     with pytest.raises(CollectionError, match="unsupported_contract"):
         reader.conversations_page({"data": {"unexpected": True}})
+    # The old REST shape is not mistaken for an inbox.
+    with pytest.raises(CollectionError, match="unsupported_contract"):
+        reader.conversations_page({"data": {"*elements": []}, "included": []})
 
 
-def test_events_page_parses_directions_attachments_and_skips_empty_system_events():
-    conv_id = "2-conv-one"
-    payload = _events_payload(
-        conv_id,
+def test_messages_page_parses_directions_attachments_and_skips_empty_messages():
+    payload = _messages_payload(
         [
             {
-                "id": "m-2",
+                "id": "2-mNew==",
                 "created_ms": _ms(NOW - timedelta(hours=1)),
                 "body": "Sounds great, let's talk Thursday.",
-                "sender": {"id": OWNER, "first": "Ada", "last": "Owner", "slug": "owner"},
+                "sender": {"id": OWNER, "first": "Ada", "last": "Owner"},
             },
             {
-                "id": "m-1",
+                "id": "2-mOld==",
                 "created_ms": _ms(NOW - timedelta(hours=3)),
                 "body": "Hey Ada, saw your post!",
                 "subject": "Quick question",
-                "subtype": "INMAIL",
-                "attachments": [
+                "render": [
                     {
-                        "name": "deck.pdf",
-                        "mediaType": "application/pdf",
-                        "reference": "https://www.linkedin.com/dms/deck.pdf?sig=1",
-                    }
+                        "file": {
+                            "name": "deck.pdf",
+                            "mediaType": "application/pdf",
+                            "url": "https://www.linkedin.com/dms/deck.pdf?sig=1",
+                            "byteSize": 1000,
+                        }
+                    },
+                    {"hostUrnData": {"hostUrn": "urn:li:fsd_update:1", "type": "FEED_UPDATE"}},
                 ],
-                "sender": {
-                    "id": OTHER_ID,
-                    "first": "Grace",
-                    "last": "Hopper",
-                    "slug": "grace-hopper",
-                },
+                "sender": {"id": OTHER_ID, "first": "Grace", "last": "Hopper"},
             },
             {
-                "id": "m-sys",
-                "created_ms": _ms(NOW - timedelta(hours=4)),
+                "id": "2-mAd==",
+                "created_ms": _ms(NOW - timedelta(hours=5)),
                 "body": "",
-                "content": {"com.linkedin.voyager.messaging.event.ParticipantChangeEvent": {}},
+                "fallback": "Sponsored: try our product",
+                "render": [{"conversationAdsMessageContent": {"sponsoredMessageTrackingId": "t"}}],
+                "sender": {"id": SECOND_ID, "first": "Alan", "last": "Turing"},
             },
+            {"id": "2-mSys==", "created_ms": _ms(NOW - timedelta(hours=6)), "body": ""},
         ],
     )
-    items, oldest, raw_count = reader.events_page(payload, profile_id=OWNER)
-    assert raw_count == 3
-    assert len(items) == 2
-    assert oldest == _ms(NOW - timedelta(hours=4))
-    assert items[0][1]["direction"] == "outbound"
-    assert items[0][1]["sender"]["member"] == OWNER
-    assert items[1][1]["direction"] == "inbound"
-    assert items[1][1]["subject"] == "Quick question"
-    assert items[1][1]["subtype"] == "INMAIL"
-    assert items[1][1]["attachments"] == [
+    items, oldest, raw_count = reader.messages_page(payload, profile_id=OWNER)
+    assert raw_count == 4
+    assert oldest == _ms(NOW - timedelta(hours=6))
+    by_id = {msg["id"]: msg for _, msg in items}
+    assert set(by_id) == {"2-mNew==", "2-mOld==", "2-mAd=="}
+    assert by_id["2-mNew=="]["direction"] == "outbound"
+    assert by_id["2-mNew=="]["sender"]["member"] == OWNER
+    old = by_id["2-mOld=="]
+    assert old["direction"] == "inbound" and old["subject"] == "Quick question"
+    assert old["attachments"] == [
         {
             "name": "deck.pdf",
             "media_type": "application/pdf",
             "url": "https://www.linkedin.com/dms/deck.pdf",
-        }
+        },
+        {"name": "FEED_UPDATE", "media_type": "linkedin/shared", "url": None},
     ]
+    ad = by_id["2-mAd=="]
+    assert ad["subtype"] == "sponsored" and ad["body"] == "Sponsored: try our product"
 
 
 async def test_read_conversations_stops_at_14_day_cutoff():
     session = validate_session(session_envelope())
     since_ms = reader.since_timestamp_ms(14, now=NOW)
-    seen_before = []
+    seen = []
+    full_page = [
+        {
+            "id": _thread(f"recent{index}"),
+            "last_activity_ms": _ms(NOW - timedelta(days=1, minutes=index)),
+            "participants": [{"id": OTHER_ID, "first": "Grace", "last": "H"}],
+        }
+        for index in range(reader.CONVERSATIONS_PAGE)
+    ]
+    oldest_first_page = _ms(NOW - timedelta(days=1, minutes=reader.CONVERSATIONS_PAGE - 1))
 
     def respond(request):
         if request.url.path == "/voyager/api/me":
             return httpx.Response(200, json=me())
-        assert request.url.path == reader.CONVERSATIONS_PATH
-        assert request.url.params["keyVersion"] == "LEGACY_INBOX"
-        before = request.url.params.get("createdBefore")
-        seen_before.append(before)
-        if before is None:
-            return httpx.Response(
-                200,
-                json=_conversation_payload(
-                    [
-                        {
-                            "id": "2-recent-1",
-                            "last_activity_ms": _ms(NOW - timedelta(days=1)),
-                            "participants": [
-                                {"id": OTHER_ID, "first": "Grace", "last": "H", "slug": "grace"}
-                            ],
-                        },
-                        {
-                            "id": "2-recent-2",
-                            "last_activity_ms": _ms(NOW - timedelta(days=10)),
-                            "participants": [
-                                {"id": SECOND_ID, "first": "Alan", "last": "T", "slug": "alan"}
-                            ],
-                        },
-                    ]
-                ),
-            )
+        assert request.url.path == reader.GRAPHQL_PATH
+        assert request.url.params["queryId"] == reader.CONVERSATIONS_QUERY
+        assert request.headers["accept"] == "application/graphql"
+        variables = _variables(request)
+        assert variables["category"] == "INBOX"
+        assert variables["mailboxUrn"] == f"urn:li:fsd_profile:{OWNER}"
+        seen.append(int(variables["lastUpdatedBefore"]))
+        if len(seen) == 1:
+            return httpx.Response(200, json=_conversation_payload(full_page))
         return httpx.Response(
             200,
             json=_conversation_payload(
                 [
                     {
-                        "id": "2-too-old",
+                        "id": _thread("tenDays"),
+                        "last_activity_ms": _ms(NOW - timedelta(days=10)),
+                        "participants": [{"id": SECOND_ID, "first": "Alan", "last": "T"}],
+                    },
+                    {
+                        "id": _thread("tooOld"),
                         "last_activity_ms": _ms(NOW - timedelta(days=20)),
-                        "participants": [
-                            {"id": OTHER_ID, "first": "Old", "last": "Thread", "slug": "old"}
-                        ],
-                    }
+                        "participants": [{"id": OTHER_ID, "first": "Old", "last": "Thread"}],
+                    },
                 ]
             ),
         )
@@ -295,85 +306,75 @@ async def test_read_conversations_stops_at_14_day_cutoff():
         result = await reader.read_conversations(
             session, ACTOR, client=client, since_ms=since_ms, gap=(0, 0), sleep=no_wait, now=NOW
         )
-    assert [c["id"] for c in result["conversations"]] == ["2-recent-1", "2-recent-2"]
+    ids = [c["id"] for c in result["conversations"]]
+    assert len(ids) == reader.CONVERSATIONS_PAGE + 1
+    assert ids[-1] == _thread("tenDays") and _thread("tooOld") not in ids
     assert result["pages"] == 2
     assert result["next_before"] is None
-    assert seen_before == [None, str(_ms(NOW - timedelta(days=10)))]
+    assert seen == [_ms(NOW) + 60_000, oldest_first_page]
 
 
 async def test_read_messages_filters_window_orders_chronologically_and_isolates_bad_thread():
     session = validate_session(session_envelope())
     since_ms = reader.since_timestamp_ms(14, now=NOW)
+    good, broken = _thread("good"), _thread("broken")
 
     def respond(request):
         if request.url.path == "/voyager/api/me":
             return httpx.Response(200, json=me())
-        if request.url.path.endswith("/2-conv-good/events"):
+        assert request.url.path == reader.GRAPHQL_PATH
+        assert request.url.params["queryId"] == reader.MESSAGES_QUERY
+        variables = _variables(request)
+        assert variables["countBefore"] == str(reader.MESSAGES_PAGE)
+        assert variables["countAfter"] == "0"
+        if variables["conversationUrn"] == reader.conversation_urn(OWNER, good):
             return httpx.Response(
                 200,
-                json=_events_payload(
-                    "2-conv-good",
+                json=_messages_payload(
                     [
                         {
-                            "id": "m-new",
+                            "id": "2-mNew==",
                             "created_ms": _ms(NOW - timedelta(hours=2)),
                             "body": "Second message",
-                            "sender": {
-                                "id": OWNER,
-                                "first": "Ada",
-                                "last": "Owner",
-                                "slug": "owner",
-                            },
+                            "sender": {"id": OWNER, "first": "Ada", "last": "Owner"},
                         },
                         {
-                            "id": "m-old-in-window",
+                            "id": "2-mInWindow==",
                             "created_ms": _ms(NOW - timedelta(days=5)),
                             "body": "First message",
-                            "sender": {
-                                "id": OTHER_ID,
-                                "first": "Grace",
-                                "last": "H",
-                                "slug": "grace",
-                            },
+                            "sender": {"id": OTHER_ID, "first": "Grace", "last": "H"},
                         },
                         {
-                            "id": "m-outside-window",
+                            "id": "2-mOutside==",
                             "created_ms": _ms(NOW - timedelta(days=30)),
                             "body": "Ancient message",
-                            "sender": {
-                                "id": OTHER_ID,
-                                "first": "Grace",
-                                "last": "H",
-                                "slug": "grace",
-                            },
+                            "sender": {"id": OTHER_ID, "first": "Grace", "last": "H"},
                         },
-                    ],
+                    ]
                 ),
             )
-        if request.url.path.endswith("/2-conv-broken/events"):
+        if variables["conversationUrn"] == reader.conversation_urn(OWNER, broken):
             return httpx.Response(500, text="oops")
-        raise AssertionError(f"Unexpected path {request.url.path}")
+        raise AssertionError(f"Unexpected variables {variables}")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         result = await reader.read_messages(
             session,
             ACTOR,
             client=client,
-            conversation_ids=["2-conv-good", "2-conv-broken"],
+            conversation_ids=[good, broken],
             since_ms=since_ms,
             gap=(0, 0),
             sleep=no_wait,
             now=NOW,
         )
     by_id = {c["id"]: c for c in result["conversations"]}
-    assert [m["body"] for m in by_id["2-conv-good"]["messages"]] == [
-        "First message",
-        "Second message",
-    ]
-    assert by_id["2-conv-good"]["unread"] is None
-    assert by_id["2-conv-broken"]["unread"] == "cloud_failed"
+    assert [m["body"] for m in by_id[good]["messages"]] == ["First message", "Second message"]
+    assert [m["direction"] for m in by_id[good]["messages"]] == ["inbound", "outbound"]
+    assert by_id[good]["unread"] is None
+    assert by_id[broken]["unread"] == "cloud_failed"
 
-    # Rate limit aborts the whole batch immediately.
+    # A rate limit stops the whole batch at once.
     def respond_429(request):
         if request.url.path == "/voyager/api/me":
             return httpx.Response(200, json=me())
@@ -385,12 +386,69 @@ async def test_read_messages_filters_window_orders_chronologically_and_isolates_
                 session,
                 ACTOR,
                 client=client,
-                conversation_ids=["2-conv-good"],
+                conversation_ids=[good],
                 since_ms=since_ms,
                 gap=(0, 0),
                 sleep=no_wait,
                 now=NOW,
             )
+
+
+async def test_read_messages_pages_back_until_the_window_starts():
+    session = validate_session(session_envelope())
+    since_ms = reader.since_timestamp_ms(14, now=NOW)
+    thread = _thread("long")
+    anchors = []
+
+    def respond(request):
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json=me())
+        anchor = int(_variables(request)["deliveredAt"])
+        anchors.append(anchor)
+        if len(anchors) == 1:
+            # A full page, all inside the window: Tin reads the page before it.
+            page = [
+                {
+                    "id": f"2-mRecent{index}==",
+                    "created_ms": _ms(NOW - timedelta(hours=index + 1)),
+                    "body": f"Recent {index}",
+                    "sender": {"id": OTHER_ID, "first": "Grace", "last": "H"},
+                }
+                for index in range(reader.MESSAGES_PAGE)
+            ]
+            return httpx.Response(200, json=_messages_payload(page))
+        return httpx.Response(
+            200,
+            json=_messages_payload(
+                [
+                    {
+                        "id": "2-mEarlier==",
+                        "created_ms": _ms(NOW - timedelta(days=2)),
+                        "body": "Earlier",
+                        "sender": {"id": OTHER_ID, "first": "Grace", "last": "H"},
+                    }
+                ]
+            ),
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await reader.read_messages(
+            session,
+            ACTOR,
+            client=client,
+            conversation_ids=[thread],
+            since_ms=since_ms,
+            gap=(0, 0),
+            sleep=no_wait,
+            now=NOW,
+        )
+    messages = result["conversations"][0]["messages"]
+    assert len(messages) == reader.MESSAGES_PAGE + 1
+    assert messages[0]["body"] == "Earlier"
+    assert anchors == [
+        _ms(NOW) + 60_000,
+        _ms(NOW - timedelta(hours=reader.MESSAGES_PAGE)),
+    ]
 
 
 def test_store_options_and_render_produce_json_and_markdown():

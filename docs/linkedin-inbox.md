@@ -18,15 +18,18 @@ exposes them directly over MCP via `read_linkedin_inbox`.
 1. **Prepare (`linkedin_inbox_prepare`):** verifies the saved LinkedIn session and pins the run's
    window start (`since = run.created_at - days`).
 2. **List conversations (`linkedin_inbox_conversations`):** pages through
-   `GET /voyager/api/messaging/conversations` (`keyVersion=LEGACY_INBOX`, newest first, paused
-   between requests) until conversations fall older than `since`, upserting conversation metadata
-   into `linkedin_inbox_conversations`.
+   LinkedIn's messenger GraphQL query `messengerConversations` (category `INBOX`, newest first,
+   paged by `lastUpdatedBefore`, paused between requests) until conversations fall older than
+   `since`, upserting conversation metadata into `linkedin_inbox_conversations`.
 3. **Read messages (`linkedin_inbox_messages`):** picks conversations in the window that are new,
    have activity since their last sync, or were synced with a narrower window, and fetches
-   `GET /voyager/api/messaging/conversations/<id>/events` inside bounded sandbox batches
+   them with the `messengerMessages` query (paged back by `deliveredAt`) inside bounded sandbox batches
    (chronological messages stored in `linkedin_inbox_messages`). Auth, challenge, rate-limit or
    access-denied errors stop the run; an error on one conversation marks only that thread unread
    and continues.
+   Both queries go to `/voyager/api/voyagerMessagingGraphQL/graphql`; the older REST messaging
+   endpoints now answer 403. The query IDs are pinned in `linkedin_inbox.py` and change when
+   LinkedIn ships a new messaging client; the module docstring says how to find the current ones.
 4. **Publish (`linkedin_inbox_publish`):** renders the window's conversations and messages as
    `social/linkedin/inbox/<date>-<run>.json` (`tin.social.linkedin_inbox.v1`) and
    `social/linkedin/inbox/<date>-<run>.md` in project Files.
