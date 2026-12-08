@@ -69,6 +69,7 @@ from tin_lite.growth_onboarding_control import OnboardingPickError, ensure_onboa
 from tin_lite.integrations import (
     ADS_PROVIDER,
     AGENT_TRAFFIC_PROVIDER,
+    ATTIO_PROVIDER,
     GITHUB_PROVIDER,
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
@@ -1610,6 +1611,7 @@ async def authentication_ui(request: Request) -> HTMLResponse:
 @router.get("/integrations/callback/posthog", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/x", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/slack", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/integrations/callback/attio", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/linkedin", response_class=HTMLResponse, include_in_schema=False)
 @router.get(
     "/integrations/callback/github-account", response_class=HTMLResponse, include_in_schema=False
@@ -2083,6 +2085,27 @@ async def complete_x_integration(
     except IntegrationError as exc:
         raise _integration_http_error(exc) from None
     return _integration_view(service._definition(X_PROVIDER), connection, configured=True)
+
+
+@router.post("/api/integrations/attio/complete", response_model=IntegrationView)
+async def complete_attio_integration(
+    payload: GoogleIntegrationComplete,
+    request: Request,
+    user: AuthContext = AUTHENTICATED_USER,
+) -> IntegrationView:
+    """Finish adding Tin's Attio app after verifying the member and state."""
+    service = request.app.state.runtime.integrations
+    try:
+        project_id = await service.attio.pending_project(
+            state=payload.state, clerk_user_id=user.clerk_user_id
+        )
+        await _require_project_access(project_id, request, user)
+        connection = await service.attio.complete(
+            state=payload.state, code=payload.code, clerk_user_id=user.clerk_user_id
+        )
+    except IntegrationError as exc:
+        raise _integration_http_error(exc) from None
+    return _integration_view(service._definition(ATTIO_PROVIDER), connection, configured=True)
 
 
 @router.post("/api/integrations/slack/complete", response_model=IntegrationView)
