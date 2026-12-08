@@ -74,6 +74,8 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "people.rb2b_visitor": "tin-funded-rb2b-visitors-v1",
     # Tin pays the same ICP rating when it rates a project's earlier people in one go.
     "people.rate": "tin-funded-people-rate-v1",
+    # Reading a project's own Attio lists into People buys no provider work and no model call.
+    "people.crm_sync": "tin-connected-crm-sync-v1",
 }
 # Spending limits a new hosted project starts with, in nanodollars. Saved policies keep
 # their own limits: these apply only where a project has no policy yet.

@@ -22,9 +22,19 @@ from uuid import UUID
 import yaml
 
 from tin_lite import people_records as records
+from tin_lite.domain import CRM_SYNC_WORKFLOW_NAME
 from tin_lite.workflow_inputs import WorkflowInputError
 
+KEY = CRM_SYNC_WORKFLOW_NAME
+WORKFLOW_ID = UUID("b3f1c2d4-5e6a-4b7c-8d9e-0f1a2b3c4d5e")
+INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {"project_id": {"type": "string", "format": "uuid"}},
+    "required": ["project_id"],
+}
 PATH = "crm/universes.yaml"
+REPORT = "crm/sync.md"
 CRMS = frozenset({"attio"})
 MANAGED = ("universe: ", "tier ", "signal: ", "from: attio/", "account: ")
 MAX_TAG = 60
@@ -369,3 +379,23 @@ async def apply(
     counts["universes"] = dict(universes)
     counts["skipped"] = dict(skipped)
     return counts
+
+
+def report(counts: dict[str, Any]) -> str:
+    """The run's counts as a short Markdown file: no names or other details of people."""
+
+    lines = [
+        "# Attio lists in People",
+        "",
+        summary(counts),
+        "",
+        "| Universe | People |",
+        "| --- | --- |",
+    ]
+    for name, n in sorted((counts.get("universes") or {}).items()):
+        lines.append(f"| {name} | {n:,} |")
+    skipped = counts.get("skipped") or {}
+    if skipped:
+        lines += ["", "Left out:", ""]
+        lines += [f"- {reason}: {n:,}" for reason, n in sorted(skipped.items())]
+    return "\n".join(lines) + "\n"

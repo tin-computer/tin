@@ -15,6 +15,7 @@ from tin_lite import (
     content_plan_editorial,
     content_refresh,
     content_repository_delivery,
+    crm_sync,
     growth_onboarding,
     growth_plan,
     intel_daily,
@@ -78,6 +79,7 @@ from tin_lite.domain import (
 )
 from tin_lite.integrations import (
     ADS_PROVIDER,
+    ATTIO_PROVIDER,
     GITHUB_PROVIDER,
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
@@ -1956,6 +1958,43 @@ BUILTIN_WORKFLOWS = (
         agent_only=True,
         input_schema=people_rate.INPUT_SCHEMA,
         model_route=people_icp.ROUTE,
+    ),
+    BuiltinWorkflow(
+        id=crm_sync.WORKFLOW_ID,
+        key=crm_sync.KEY,
+        title="Bring your Attio lists into People",
+        description=(
+            "Read the Attio lists crm/universes.yaml maps and keep People in step with them: "
+            "everyone selected is added or matched by LinkedIn profile or email and tagged with "
+            "their universe, tier and signal. People who move universe or leave a list lose "
+            "those tags; nobody is deleted, and Tin never writes to Attio. A list the file "
+            "doesn't name is never read. Counts go to crm/sync.md."
+        ),
+        executor=crm_sync.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("map", "store", "crm/universes.yaml", "the lists and universes"),
+                DiagramNode("attio", "store", "Attio", "the mapped lists, read only"),
+                DiagramNode("select", "step", "Choose who goes where", "segment, tier, identifier"),
+                DiagramNode("people", "step", "Keep People in step", "add, match, move, untag"),
+                DiagramNode("files", "receipt", "Counts, in Files", "crm/sync.md"),
+            ),
+            edges=(
+                DiagramEdge("map", "select"),
+                DiagramEdge("attio", "select"),
+                DiagramEdge("select", "people"),
+                DiagramEdge("people", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "07:00"},
+        system=OUTREACH_SYSTEM,
+        input_schema=crm_sync.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(provider_key=ATTIO_PROVIDER, capabilities=("lists.read",)),
+        ),
     ),
     BuiltinWorkflow(
         id=intel_world.WORKFLOW_ID,

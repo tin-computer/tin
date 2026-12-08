@@ -99,6 +99,9 @@ TRUSTED_ACTIVITIES = frozenset(
         "people_rate_phones",
         "people_rate_publish",
         "people_rate_failure",
+        "crm_sync_run",
+        "crm_sync_publish",
+        "crm_sync_failure",
         # Daily intelligence's world feed: long paced reads and the judge's bookkeeping.
         "intel_world_prepare",
         "intel_world_fetch",
