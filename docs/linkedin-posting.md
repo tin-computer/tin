@@ -26,6 +26,8 @@ each member's own session) are two connections, but Integrations shows them as r
 
 1. **Connect** finds the project's Zernio profile by its name, or makes it. There is one
    profile per project, named `tin:<project id>`, with the project ID as its `externalId`.
+   Zernio refuses a second profile with that name, so making it sends no `Idempotency-Key`:
+   a fixed key would be answered for 24 hours with the profile a disconnect just deleted.
 2. The founder signs in to LinkedIn through Zernio's hosted connect and picks where Tin may
    post: themselves, the pages they administer, or both. Each pick is its own Zernio
    account in the project's profile. The consent covers posting, analytics and comments,
