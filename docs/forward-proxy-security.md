@@ -57,8 +57,11 @@ seconds (maximum 7260 seconds; 3660 before October 2, 2026, and the proxy host's
 `proxy_grants.py` must be reinstalled before it accepts the longer grants) and are deleted on
 return, exception or cancellation,
 including failed sandbox cleanup. Failure to create a grant kills the already-created
-sandbox without starting a command. Worker startup removes orphaned grants. A
-crashed worker's grants remain bounded by expiry until that cleanup runs.
+sandbox without starting a command. The one exception is a procedure Tin lets go of while its
+worker stops for a deploy: it runs on in its sandbox, keeps its grant, and the next worker
+follows it and deletes the grant when it ends (see
+[procedures across restarts](procedure-restarts.md)). Worker startup removes only grants older
+than any grant can live (125 minutes), so a crashed worker's grants remain bounded by expiry.
 
 Squid checks the grant helper with a maximum one-second authentication cache. Zero
 seconds does not work with the supported Squid 5 Basic-auth implementation. New

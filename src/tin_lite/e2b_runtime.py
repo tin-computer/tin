@@ -6,8 +6,9 @@ import json
 import logging
 import re
 import shlex
+import time
 from collections.abc import Awaitable, Callable
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ from e2b import (
 
 from tin_lite.agent_harness import agent_ready_line, is_agent_contract
 from tin_lite.procedures import RUN_ID_ENV, SandboxProfile, procedure_state_dir
-from tin_lite.proxy_grants import proxy_grant
+from tin_lite.proxy_grants import grant_digest, proxy_grant, revoke_proxy_grant
 from tin_lite.rollouts import (
     RolloutCapture,
     RolloutFile,
@@ -55,6 +56,38 @@ PROCEDURE_COMMAND = (
     f"{PROCEDURE_EXIT_PATH}; exit $status"
 )
 PROCEDURE_STDOUT_MAX = 16 * 1024 * 1024
+
+
+class ProcedureDetached(Exception):  # noqa: N818 — an outcome, not an error
+    """Tin's worker is stopping (a deploy): Tin let go of a procedure that runs on in its sandbox.
+
+    The sandbox and its proxy grant stay for the next worker, which follows the procedure from
+    the line this worker had reached (ProcedureFollow). Nothing is killed and nothing is bought
+    again; the paid attempt is the same one.
+    """
+
+    keeps_proxy_grant = True
+
+    def __init__(self, lines_seen: int) -> None:
+        super().__init__("Tin let go of a running procedure while its worker stopped")
+        self.lines_seen = lines_seen
+
+
+@dataclass(frozen=True)
+class ProcedureFollow:
+    """What a worker needs to follow a procedure an earlier worker let go of."""
+
+    pid: int | None
+    lines_seen: int
+    # The run's secrets as the sandbox holds them, so its result and rollouts are redacted
+    # exactly as the worker that started it would have.
+    secrets: tuple[str, ...]
+    # Epoch seconds when the attempt's own time ends.
+    deadline: float
+    # The proxy grant file the procedure uses, revoked when it ends.
+    proxy_grant: str | None = None
+
+
 # How long Tin keeps trying to reach a sandbox E2B can't reach for a moment, for a step before
 # the procedure starts (each is safe to repeat) and while it follows a running procedure.
 TRANSIENT_SECONDS = 120
@@ -228,6 +261,14 @@ class SandboxProcedureInput(SandboxRunInput):
     failure_sink: Callable[[BaseException], Awaitable[None]] | None = None
     interrupted_output_sink: Callable[[bytes], Awaitable[None]] | None = None
     progress_sink: Callable[[str], Awaitable[None]] | None = None
+    # Resolves when Tin's worker is stopping: the procedure is let go of (ProcedureDetached),
+    # never killed, so the next worker can follow it.
+    detach_when: Callable[[], Awaitable[None]] | None = None
+    # Told once the procedure has started: its pid, the secrets the sandbox holds and the
+    # digest of its proxy grant, which a later worker needs to follow it.
+    started_sink: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    # Set when this worker follows a procedure an earlier worker let go of.
+    follow: ProcedureFollow | None = None
 
 
 @dataclass(frozen=True)
@@ -514,9 +555,16 @@ class E2BRuntime:
     async def run_procedure_and_kill(
         self, *, sandbox_id: str, run_input: SandboxProcedureInput
     ) -> SandboxProcedureResult:
-        if not run_input.isolated or not run_input.api_url or not run_input.api_grant:
+        if (
+            not run_input.isolated
+            or not run_input.api_url
+            or (not run_input.api_grant and run_input.follow is None)
+        ):
             await self.kill(sandbox_id)
             raise ValueError("Codex procedures require a protected controller")
+        if run_input.follow is not None:
+            # The procedure is already running under its own grants; nothing is started.
+            return await self._follow_procedure_and_kill(sandbox_id=sandbox_id, run_input=run_input)
         async with self._proxy_input(sandbox_id=sandbox_id, run_input=run_input) as scoped:
             return await self._run_procedure_and_kill(sandbox_id=sandbox_id, run_input=scoped)
 
@@ -677,24 +725,8 @@ class E2BRuntime:
         stdout_buffer = ""
         # Complete stdout lines handled so far, so a followed procedure resumes after them.
         seen = {"lines": 0}
-
-        async def receive_line(line: str) -> None:
-            seen["lines"] += 1
-            # Only the isolated controller can write this stream. Legacy sandbox output
-            # and worker-authored rollouts are never admitted as trusted accounting.
-            if not run_input.isolated:
-                return
-            if line.startswith("TIN_CODEX_USAGE="):
-                value = json.loads(line.partition("=")[2])
-                if (
-                    not isinstance(value, dict)
-                    or value.get("source") != "isolated_codex_controller"
-                ):
-                    raise RuntimeError("invalid isolated controller observation")
-                assert run_input.usage_sink is not None
-                await run_input.usage_sink(value)
-            elif line.startswith("TIN_CODEX_PROGRESS="):
-                await _deliver_progress(line.partition("=")[2], run_input)
+        receive_line = _line_reader(run_input, seen)
+        detached = False
 
         async def receive_stdout(chunk: str) -> None:
             nonlocal stdout_buffer
@@ -822,60 +854,46 @@ class E2BRuntime:
             handle = await self._start_procedure(
                 sandbox_id, sandbox, envs=envs, seconds=timeout, on_stdout=receive_stdout
             )
-            try:
-                result = await handle.wait() if handle is not None else None
-            except TRANSIENT_ERRORS as exc:
-                # The stream to the sandbox ended; the procedure inside may well run on.
-                if asyncio.get_running_loop().time() >= deadline - 60:
-                    raise  # The sandbox's own time is up; nothing is left to follow.
-                logger.warning(
-                    "E2B procedure stream dropped (%s); following sandbox=%s",
-                    type(exc).__name__,
-                    sandbox_id,
-                )
-                result = None
-            if result is None:
-                sandbox, result = await self._follow_procedure(
-                    sandbox_id,
-                    pid=handle.pid if handle is not None else None,
-                    seen=seen,
-                    receive_line=receive_line,
-                    deadline=deadline,
-                )
-            commit_sha: str | None = None
-            payload: dict[str, Any] | None = None
-            for line in result.stdout.splitlines():
-                if line.startswith("TIN_PROCEDURE_COMMIT_SHA="):
-                    commit_sha = line.partition("=")[2]
-                elif line.startswith("TIN_PROCEDURE_RESULT="):
-                    raw = base64.b64decode(line.partition("=")[2], validate=True)
-                    value = json.loads(raw)
-                    if isinstance(value, dict):
-                        payload = value
-            if not commit_sha or payload is None:
-                raise RuntimeError("sandbox completed without a valid procedure result")
-            summary = payload.get("summary")
-            message = payload.get("message")
-            if not isinstance(summary, str) or not summary.strip():
-                raise RuntimeError("sandbox procedure result has no summary")
-            if not isinstance(message, str) or not message.strip():
-                raise RuntimeError("sandbox procedure result has no message")
-            secrets = _run_secrets(run_input)
-            return SandboxProcedureResult(
-                ephemeral_commit_sha=commit_sha,
-                summary=_redact(summary.strip()[:1000], secrets),
-                message=_redact(message.strip()[:32000], secrets),
-                diagram_review=(
-                    payload.get("diagram_review")
-                    if run_input.context.get("output", {}).get("validator")
-                    in {
-                        "tin-diagram.reviewed.v1",
-                        "tin-diagram.branded.v1",
-                        "tin-diagram.branded.v2",
+            if run_input.started_sink is not None:
+                await run_input.started_sink(
+                    {
+                        "pid": handle.pid if handle is not None else None,
+                        "secrets": _run_secrets(run_input),
+                        "proxy_grant": (
+                            grant_digest(run_input.proxy_url) if run_input.proxy_url else None
+                        ),
                     }
-                    else None
-                ),
-            )
+                )
+
+            async def outcome():
+                try:
+                    result = await handle.wait() if handle is not None else None
+                except TRANSIENT_ERRORS as exc:
+                    # The stream to the sandbox ended; the procedure inside may well run on.
+                    if asyncio.get_running_loop().time() >= deadline - 60:
+                        raise  # The sandbox's own time is up; nothing is left to follow.
+                    logger.warning(
+                        "E2B procedure stream dropped (%s); following sandbox=%s",
+                        type(exc).__name__,
+                        sandbox_id,
+                    )
+                    result = None
+                if result is None:
+                    return await self._follow_procedure(
+                        sandbox_id,
+                        pid=handle.pid if handle is not None else None,
+                        seen=seen,
+                        receive_line=receive_line,
+                        deadline=deadline,
+                    )
+                return sandbox, result
+
+            sandbox, result = await _until_detached(outcome(), run_input, seen, handle)
+            return _procedure_result(result, run_input, _run_secrets(run_input))
+        except ProcedureDetached:
+            detached = True
+            logger.info("Let go of a running procedure for the next worker sandbox=%s", sandbox_id)
+            raise
         except BaseException as exc:
             # Close the paid capability first, then salvage only a frozen file.
             # Neither failed retention nor cleanup may replace the original cause.
@@ -890,10 +908,79 @@ class E2BRuntime:
                 pass
             raise
         finally:
+            if not detached:
+                try:
+                    await self._capture_rollouts(
+                        sandbox, sandbox_id=sandbox_id, run_input=run_input
+                    )
+                finally:
+                    await self._delete_sandbox(sandbox)
+
+    async def _follow_procedure_and_kill(
+        self, *, sandbox_id: str, run_input: SandboxProcedureInput
+    ) -> SandboxProcedureResult:
+        """Follow a procedure an earlier worker let go of, through its stdout and exit files, to
+        the same result, cleanup and failure handling as the worker that started it."""
+        follow = run_input.follow
+        assert follow is not None
+        seen = {"lines": follow.lines_seen}
+        receive_line = _line_reader(run_input, seen)
+        detached = False
+        sandbox = None
+        try:
+            remaining = follow.deadline - time.time()
+            if remaining <= 0:
+                raise TimeoutException("The procedure's time ran out while Tin restarted")
+            sandbox = await retry_transient(
+                lambda: AsyncSandbox.connect(sandbox_id, api_key=self._api_key), what="connect"
+            )
+            followed = self._follow_procedure(
+                sandbox_id,
+                pid=follow.pid,
+                seen=seen,
+                receive_line=receive_line,
+                deadline=asyncio.get_running_loop().time() + remaining,
+            )
+            sandbox, result = await _until_detached(followed, run_input, seen)
+            return _procedure_result(result, run_input, follow.secrets)
+        except ProcedureDetached:
+            detached = True
+            logger.info("Let go of a followed procedure for the next worker sandbox=%s", sandbox_id)
+            raise
+        except BaseException as exc:
             try:
-                await self._capture_rollouts(sandbox, sandbox_id=sandbox_id, run_input=run_input)
-            finally:
-                await self._delete_sandbox(sandbox)
+                if run_input.failure_sink is not None:
+                    await asyncio.wait_for(run_input.failure_sink(exc), timeout=5)
+                if (
+                    sandbox is not None
+                    and run_input.interrupted_output_sink is not None
+                    and run_input.isolated
+                ):
+                    await asyncio.wait_for(
+                        self._capture_interrupted_output(sandbox, run_input), timeout=45
+                    )
+            except BaseException:  # noqa: S110 — best effort; original failure remains authoritative
+                pass
+            raise
+        finally:
+            if not detached:
+                try:
+                    if sandbox is not None:
+                        await self._capture_rollouts(
+                            sandbox,
+                            sandbox_id=sandbox_id,
+                            run_input=run_input,
+                            secrets=follow.secrets,
+                        )
+                finally:
+                    try:
+                        if sandbox is not None:
+                            await self._delete_sandbox(sandbox)
+                        else:
+                            await self.kill(sandbox_id)
+                    finally:
+                        if follow.proxy_grant and self._proxy_grant_dir is not None:
+                            revoke_proxy_grant(self._proxy_grant_dir, follow.proxy_grant)
 
     async def _start_procedure(self, sandbox_id, sandbox, *, envs, seconds, on_stdout):
         """Start the procedure once. When E2B fails the start itself, its stdout file says
@@ -1154,7 +1241,12 @@ class E2BRuntime:
         )
 
     async def _capture_rollouts(
-        self, sandbox: Any, *, sandbox_id: str, run_input: SandboxRunInput
+        self,
+        sandbox: Any,
+        *,
+        sandbox_id: str,
+        run_input: SandboxRunInput,
+        secrets: tuple[str, ...] | None = None,
     ) -> None:
         """Pull Codex rollouts out of a live sandbox and hand them to the run's sink.
 
@@ -1170,7 +1262,7 @@ class E2BRuntime:
                 capture = await collect_rollouts(
                     sandbox.files,
                     sandbox_id=sandbox_id,
-                    redact=_run_secrets(run_input),
+                    redact=_run_secrets(run_input) if secrets is None else secrets,
                 )
                 await sink(capture)
         except Exception:
@@ -1397,6 +1489,94 @@ def _redact(value: str, secrets: tuple[str, ...]) -> str:
     """Sandbox text as founders read it: secrets removed, files named by their project path."""
     value = SANDBOX_PATH.sub("", SANDBOX_LINK.sub(r"\1 (\2)", value))
     return redact_text(value, secrets)[0]
+
+
+DIAGRAM_REVIEW_VALIDATORS = frozenset(
+    {"tin-diagram.reviewed.v1", "tin-diagram.branded.v1", "tin-diagram.branded.v2"}
+)
+
+
+def _procedure_result(
+    result: CommandResult, run_input: SandboxProcedureInput, secrets: tuple[str, ...]
+) -> SandboxProcedureResult:
+    """The procedure's result from its complete stdout, redacted with the run's secrets."""
+    commit_sha: str | None = None
+    payload: dict[str, Any] | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("TIN_PROCEDURE_COMMIT_SHA="):
+            commit_sha = line.partition("=")[2]
+        elif line.startswith("TIN_PROCEDURE_RESULT="):
+            raw = base64.b64decode(line.partition("=")[2], validate=True)
+            value = json.loads(raw)
+            if isinstance(value, dict):
+                payload = value
+    if not commit_sha or payload is None:
+        raise RuntimeError("sandbox completed without a valid procedure result")
+    summary = payload.get("summary")
+    message = payload.get("message")
+    if not isinstance(summary, str) or not summary.strip():
+        raise RuntimeError("sandbox procedure result has no summary")
+    if not isinstance(message, str) or not message.strip():
+        raise RuntimeError("sandbox procedure result has no message")
+    return SandboxProcedureResult(
+        ephemeral_commit_sha=commit_sha,
+        summary=_redact(summary.strip()[:1000], secrets),
+        message=_redact(message.strip()[:32000], secrets),
+        diagram_review=(
+            payload.get("diagram_review")
+            if run_input.context.get("output", {}).get("validator") in DIAGRAM_REVIEW_VALIDATORS
+            else None
+        ),
+    )
+
+
+def _line_reader(
+    run_input: SandboxProcedureInput, seen: dict[str, int]
+) -> Callable[[str], Awaitable[None]]:
+    """Handle one complete controller stdout line and count it, so a follower resumes after it."""
+
+    async def receive_line(line: str) -> None:
+        seen["lines"] += 1
+        # Only the isolated controller can write this stream. Legacy sandbox output
+        # and worker-authored rollouts are never admitted as trusted accounting.
+        if not run_input.isolated:
+            return
+        if line.startswith("TIN_CODEX_USAGE="):
+            value = json.loads(line.partition("=")[2])
+            if not isinstance(value, dict) or value.get("source") != "isolated_codex_controller":
+                raise RuntimeError("invalid isolated controller observation")
+            assert run_input.usage_sink is not None
+            await run_input.usage_sink(value)
+        elif line.startswith("TIN_CODEX_PROGRESS="):
+            await _deliver_progress(line.partition("=")[2], run_input)
+
+    return receive_line
+
+
+async def _until_detached(work, run_input: SandboxProcedureInput, seen, handle=None):
+    """Await the procedure's outcome, unless Tin's worker stops first: then let go of it.
+
+    Letting go disconnects from the command without killing it (E2B keeps a background
+    command running without its client) and raises ProcedureDetached with the lines handled.
+    """
+    if run_input.detach_when is None:
+        return await work
+    task = asyncio.ensure_future(work)
+    stop = asyncio.ensure_future(run_input.detach_when())
+    try:
+        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+    finally:
+        stop.cancel()
+        if not task.done():
+            task.cancel()
+            with suppress(BaseException):
+                await task
+    if handle is not None:
+        with suppress(Exception):
+            await handle.disconnect()
+    raise ProcedureDetached(seen["lines"])
 
 
 async def _deliver_progress(encoded: str, run_input: SandboxProcedureInput) -> None:

@@ -33,7 +33,8 @@ remain authoritative; older contract versions are retained for compatibility.
   judges' `intel` command, and how to operate them;
   [choosing a client's sources](intel-sources-seed.md) with `intel.sources_seed`.
 - [Codex API execution](codex-api-pilot.md), [isolated runtime](isolated-codex-runtime.md),
-  [Studio execution](studio-api-and-hosted-credits.md) and [worker lanes](activity-worker-lanes.md).
+  [Studio execution](studio-api-and-hosted-credits.md), [worker lanes](activity-worker-lanes.md)
+  and [procedures across restarts](procedure-restarts.md).
 - [Publication recovery](procedure-publication-recovery.md),
   [scheduled review recovery](scheduled-review-recovery.md),
   [saved-output resolution](output-resolution.md) and [font serving](font-serving.md).

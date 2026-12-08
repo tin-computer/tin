@@ -131,8 +131,12 @@ async def execute_codex_slice(payload: dict[str, str], *, cancellable: bool = Fa
         start_to_close_timeout=COMPUTE_START_TO_CLOSE,
         schedule_to_close_timeout=COMPUTE_SCHEDULE_TO_CLOSE,
         heartbeat_timeout=timedelta(seconds=20),
+        # A procedure's attempt also ends when a deploy stops its worker; the next attempt
+        # follows the same running procedure (codex_api.follow_plan). Ten attempts carry a long
+        # run across a busy day of deploys. A retry policy is not a workflow command, so
+        # recorded histories still replay.
         retry_policy=RetryPolicy(
-            maximum_attempts=5 if kind == "design" else 3,
+            maximum_attempts=5 if kind == "design" else 10,
             maximum_interval=timedelta(seconds=10),
         ),
         **options,

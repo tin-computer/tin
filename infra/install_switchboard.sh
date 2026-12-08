@@ -209,7 +209,9 @@ Group=tinlite
 WorkingDirectory=/opt/tin-lite/current
 EnvironmentFile=/etc/tin-lite/clerk.env
 EnvironmentFile=/etc/tin-lite/runtime.env
-ExecStartPre=/usr/bin/find /var/lib/tin-lite-proxy-grants -type f -delete
+# A procedure running across a restart keeps its proxy grant; only grants older than any can
+# live (proxy_grants.MAX_TTL_SECONDS, 121 minutes) are removed here.
+ExecStartPre=/usr/bin/find /var/lib/tin-lite-proxy-grants -type f -mmin +125 -delete
 ExecStart=/usr/local/bin/uv run --frozen --no-dev tin-lite serve
 Restart=always
 RestartSec=5

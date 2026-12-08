@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
 import secrets
-from dataclasses import asdict, replace
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from tin_lite.agent_harness import is_agent_contract, is_agent_session_contract
@@ -28,6 +31,121 @@ STOP_MESSAGES = {
 
 class CodexAttemptStopped(SideEffectConflictError):
     """A paid attempt has no completed checkpoint; automatic repurchase is forbidden."""
+
+
+# A procedure is followed after a restart only while this much of its time is left.
+FOLLOW_MARGIN_SECONDS = 60
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class AttemptCustody:
+    """How a procedure's paid attempt outlives the worker that started it.
+
+    A deploy stops the worker; the procedure runs on in its sandbox. ``detach_when`` resolves
+    when this worker stops, and the runtime then lets go of the procedure instead of killing
+    it. The next worker's attempt of the same activity follows it to its result
+    (``follow_plan``). The secrets the sandbox holds are kept on the attempt's receipt only
+    sealed (``seal``/``unseal``, bound to the run), so the follower redacts the result and the
+    rollouts exactly as the starting worker would have; they are dropped when the attempt ends.
+    """
+
+    seal: Callable[[str, tuple[str, ...]], str]
+    unseal: Callable[[str, str], tuple[str, ...]]
+    detach_when: Callable[[], Awaitable[None]]
+
+
+def follow_plan(existing, *, run, sandbox_id, custody):
+    """The procedure to follow when a running attempt's worker stopped, or None.
+
+    Only a procedure attempt that is still running, holds its sealed custody, belongs to this
+    run's generation, lease and sandbox, and has time left is followed. Anything else keeps
+    the established rule: the paid attempt is not repeated, and the run says why.
+    """
+    from tin_lite.e2b_runtime import ProcedureFollow
+
+    if custody is None or existing is None or existing.status != "started":
+        return None
+    record = existing.result or {}
+    held = record.get("custody")
+    if (
+        existing.operation != ATTEMPT
+        or record.get("outcome") != "running"
+        or not isinstance(held, dict)
+        or not isinstance(held.get("sealed"), str)
+        or "turn_number" in record
+        or not sandbox_id
+        or record.get("sandbox_id") != sandbox_id
+        or any(
+            str(record.get(name)) != str(getattr(run, name))
+            for name in ("generation", "fencing_token", "lease_owner", "definition_commit_sha")
+        )
+    ):
+        return None
+    try:
+        # expires_at is the attempt's start plus its timeout plus 60 seconds.
+        deadline = datetime.fromisoformat(record["expires_at"]).timestamp() - 60
+    except (KeyError, TypeError, ValueError):
+        return None
+    if deadline - time.time() < FOLLOW_MARGIN_SECONDS:
+        return None
+    try:
+        held_secrets = custody.unseal(str(run.id), held["sealed"])
+    except Exception:  # noqa: BLE001 — an unreadable seal means the attempt cannot be followed
+        return None
+    pid, lines = held.get("pid"), record.get("lines_seen", 0)
+    grant = held.get("proxy_grant")
+    return ProcedureFollow(
+        pid=pid if type(pid) is int else None,
+        lines_seen=lines if type(lines) is int and lines >= 0 else 0,
+        secrets=held_secrets,
+        deadline=deadline,
+        proxy_grant=grant if isinstance(grant, str) and _DIGEST.fullmatch(grant) else None,
+    )
+
+
+def custody_cipher(encoded_key: str):
+    """Seal and unseal a run's sandbox secrets with Tin's credential key, bound to the run."""
+    from tin_lite.integrations import CredentialCipher
+
+    cipher = CredentialCipher(encoded_key)
+
+    def context(run_id):
+        return f"procedure-custody:v1:{run_id}"
+
+    def seal(run_id, values):
+        payload = json.dumps([str(value) for value in values], separators=(",", ":"))
+        return base64.b64encode(cipher.encrypt(payload, context=context(run_id))).decode()
+
+    def unseal(run_id, sealed):
+        values = json.loads(cipher.decrypt(base64.b64decode(sealed), context=context(run_id)))
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise ValueError("sealed custody is not a list of secrets")
+        return tuple(values)
+
+    return seal, unseal
+
+
+async def record_custody(conn, key, held):
+    """Keep what a later worker needs to follow the running procedure on its attempt."""
+    await conn.execute(
+        """UPDATE effect_receipts SET result=result || jsonb_build_object('custody', $2::jsonb)
+           WHERE execution_key=$1 AND status='started' AND result->>'outcome'='running'""",
+        key,
+        json.dumps(held),
+    )
+
+
+async def record_detached(conn, key, lines_seen):
+    """The attempt keeps running in its sandbox; note where its stdout was handled to."""
+    await conn.execute(
+        """UPDATE effect_receipts SET result=result || jsonb_build_object(
+               'lines_seen', $2::int, 'detached_at', $3::text)
+           WHERE execution_key=$1 AND status='started' AND result->>'outcome'='running'""",
+        key,
+        int(lines_seen),
+        datetime.now(UTC).isoformat(),
+    )
 
 
 # Relay rejection causes are Tin's own snake_case codes (e.g. context_bound,
@@ -131,7 +249,7 @@ async def record_attempt_failure(conn, key, exc=None, *, stop_reason=None):
     # A relay stop recorded first stays authoritative; only fill a missing reason.
     await conn.execute(
         """UPDATE effect_receipts
-           SET result=result || $2::jsonb || CASE
+           SET result=(result - 'custody') || $2::jsonb || CASE
                WHEN $3::text IS NOT NULL AND NOT result ? 'stop_reason'
                THEN jsonb_build_object('stop_reason', $3::text) ELSE '{}'::jsonb END
            WHERE execution_key=$1 AND status='started' AND result->>'outcome'='running'""",
@@ -385,131 +503,218 @@ async def pinned_contract(db, run_id, *, conn, create_operation="procedure_sandb
     raise ValueError("Unknown pinned Codex authentication contract")
 
 
-async def run_api_attempt(*, db, conn, run, sandbox_id, run_input, call, turn_number=None):
-    """A retry must recover a durable checkpoint before it can reach this function."""
+async def run_api_attempt(
+    *, db, conn, run, sandbox_id, run_input, call, turn_number=None, custody=None
+):
+    """A retry must recover a durable checkpoint before it can reach this function.
+
+    The one exception is a procedure whose worker stopped while it ran: with ``custody``, the
+    next attempt follows that same paid attempt to its result (``follow_plan``).
+    """
     key = attempt_key(run.id, turn_number)
     async with db.effect_lock(key, ATTEMPT, conn=conn) as (locked, existing):
+        follow = None
         if existing is not None:
-            raise attempt_failure(existing.result or {})
-        contract = await pinned_contract(
-            db,
-            run.id,
-            conn=locked,
-            create_operation=(
-                "task_codex_auth"
-                if turn_number is not None
-                else "sandbox_create"
-                if run.executor == "content.design_md"
-                else "procedure_sandbox_create"
-            ),
-        )
-        if not is_api_contract(contract) or not run_input.isolated:
-            raise ValueError("Codex API requires its pinned isolated execution contract")
-        grant = secrets.token_urlsafe(32)
-        from tin_lite.agent_harness import GEMINI_AGENT_CARD
-        from tin_lite.codex_api_pricing import RATE_CARD
-
-        terms = decode_record(
-            await locked.fetchval("SELECT terms FROM billing_run_budgets WHERE run_id=$1", run.id)
-        )
-        if not terms:
-            from tin_lite.free_workflows import api_terms_for_included
-
-            terms = await api_terms_for_included(db, run.id, conn=locked) or {}
-        record = {
-            "version": 1,
-            "execution_kind": (
-                "agent_gemini_api" if is_agent_contract(contract) else "codex_openai_api"
-            ),
-            "run_id": str(run.id),
-            "project_id": str(run.project_id),
-            "generation": run.generation,
-            "fencing_token": run.fencing_token,
-            "sandbox_id": sandbox_id,
-            "thread_id": str(run.thread_id),
-            "lease_owner": run.lease_owner,
-            "definition_commit_sha": run.definition_commit_sha,
-            "grant_sha256": token_hash(grant),
-            "expires_at": (
-                datetime.now(UTC) + timedelta(seconds=run_input.timeout_seconds + 60)
-            ).isoformat(),
-            "contract": contract,
-            "pricing": terms.get(
-                "pricing", GEMINI_AGENT_CARD if is_agent_contract(contract) else RATE_CARD
-            ),
-            "outcome": "running",
-            "attempted_at": datetime.now(UTC).isoformat(),
-        }
-        if turn_number is not None:
-            if run.executor != "project.task" or turn_number != run.task_turn_number + 1:
-                raise ValueError("Codex API task attempt must match the next active turn")
-            record["turn_number"] = turn_number
-        await db.start_effect(locked, execution_key=key, operation=ATTEMPT)
-        await db.save_effect_progress(locked, execution_key=key, result=record)
-
-        controller_stop = {}
-
-        async def controller_usage(value):
-            # The isolated stream is still checked by E2BRuntime. API response receipts,
-            # not this overlapping thread total, are the supplier usage authority. Its
-            # limit flag only explains why the controller interrupted the turn.
-            if value.get("limit_reached") is True:
-                controller_stop["reason"] = "token_limit"
-
-        async def failed(exc):
-            # Revoke admission before salvage/cleanup. Merge in SQL so a relay's
-            # independently recorded budget stop cannot be overwritten here.
-            await record_attempt_failure(
-                locked, key, exc, stop_reason=controller_stop.get("reason")
-            )
-
-        if is_agent_contract(contract) and getattr(run_input, "api_url", None):
-            # The run's model requests go to its harness's provider route on the same relay.
-            from tin_lite.agent_harness import relay_url
-
-            public = run_input.api_url.split("/internal/", 1)[0]
-            run_input = replace(run_input, api_url=relay_url(public, run.id, contract))
-        try:
-            result = await call(
-                replace(
-                    run_input,
-                    api_grant=grant,
-                    api_contract=contract,
-                    usage_sink=controller_usage,
-                    **(
-                        {"failure_sink": failed}
-                        if turn_number is None and hasattr(run_input, "failure_sink")
-                        else {}
-                    ),
-                )
-            )
-        except BaseException as exc:
-            try:
-                await asyncio.wait_for(failed(exc), timeout=5)
-            except BaseException:  # noqa: S110 — retain original error; never log raw transport
-                pass
-            raise
+            if turn_number is None:
+                follow = follow_plan(existing, run=run, sandbox_id=sandbox_id, custody=custody)
+            if follow is None:
+                raise attempt_failure(existing.result or {})
+        if follow is not None:
+            record = dict(existing.result or {})
+            contract = record["contract"]
+            grant = None
         else:
-            latest = await db.get_effect(key, conn=locked)
-            record = latest.result or record
-            record.update(outcome="checkpoint_returned", finished_at=datetime.now(UTC).isoformat())
-            if turn_number is not None:
-                # A completed turn can replay its sanitized result/projection without
-                # buying another response or needing its already-deleted sandbox.
-                result = replace(
-                    result,
-                    delivered_entry_ids=tuple(
-                        sorted(
-                            set(result.delivered_entry_ids) | set(run_input.context_delivery_ids)
-                        )
-                    ),
+            contract, grant, record = await _start_attempt(
+                db,
+                locked,
+                key,
+                run=run,
+                sandbox_id=sandbox_id,
+                run_input=run_input,
+                turn_number=turn_number,
+            )
+        return await _run_attempt(
+            db,
+            locked,
+            key,
+            run=run,
+            run_input=run_input,
+            call=call,
+            turn_number=turn_number,
+            contract=contract,
+            grant=grant,
+            record=record,
+            follow=follow,
+            custody=custody,
+        )
+
+
+async def _start_attempt(db, locked, key, *, run, sandbox_id, run_input, turn_number):
+    """Pin the attempt's contract and receipt it as running, before any paid work."""
+    contract = await pinned_contract(
+        db,
+        run.id,
+        conn=locked,
+        create_operation=(
+            "task_codex_auth"
+            if turn_number is not None
+            else "sandbox_create"
+            if run.executor == "content.design_md"
+            else "procedure_sandbox_create"
+        ),
+    )
+    if not is_api_contract(contract) or not run_input.isolated:
+        raise ValueError("Codex API requires its pinned isolated execution contract")
+    grant = secrets.token_urlsafe(32)
+    from tin_lite.agent_harness import GEMINI_AGENT_CARD
+    from tin_lite.codex_api_pricing import RATE_CARD
+
+    terms = decode_record(
+        await locked.fetchval("SELECT terms FROM billing_run_budgets WHERE run_id=$1", run.id)
+    )
+    if not terms:
+        from tin_lite.free_workflows import api_terms_for_included
+
+        terms = await api_terms_for_included(db, run.id, conn=locked) or {}
+    record = {
+        "version": 1,
+        "execution_kind": (
+            "agent_gemini_api" if is_agent_contract(contract) else "codex_openai_api"
+        ),
+        "run_id": str(run.id),
+        "project_id": str(run.project_id),
+        "generation": run.generation,
+        "fencing_token": run.fencing_token,
+        "sandbox_id": sandbox_id,
+        "thread_id": str(run.thread_id),
+        "lease_owner": run.lease_owner,
+        "definition_commit_sha": run.definition_commit_sha,
+        "grant_sha256": token_hash(grant),
+        "expires_at": (
+            datetime.now(UTC) + timedelta(seconds=run_input.timeout_seconds + 60)
+        ).isoformat(),
+        "contract": contract,
+        "pricing": terms.get(
+            "pricing", GEMINI_AGENT_CARD if is_agent_contract(contract) else RATE_CARD
+        ),
+        "outcome": "running",
+        "attempted_at": datetime.now(UTC).isoformat(),
+    }
+    if turn_number is not None:
+        if run.executor != "project.task" or turn_number != run.task_turn_number + 1:
+            raise ValueError("Codex API task attempt must match the next active turn")
+        record["turn_number"] = turn_number
+    await db.start_effect(locked, execution_key=key, operation=ATTEMPT)
+    await db.save_effect_progress(locked, execution_key=key, result=record)
+    return contract, grant, record
+
+
+async def _run_attempt(
+    db,
+    locked,
+    key,
+    *,
+    run,
+    run_input,
+    call,
+    turn_number,
+    contract,
+    grant,
+    record,
+    follow,
+    custody,
+):
+    from tin_lite.e2b_runtime import ProcedureDetached
+
+    controller_stop = {}
+
+    async def controller_usage(value):
+        # The isolated stream is still checked by E2BRuntime. API response receipts,
+        # not this overlapping thread total, are the supplier usage authority. Its
+        # limit flag only explains why the controller interrupted the turn.
+        if value.get("limit_reached") is True:
+            controller_stop["reason"] = "token_limit"
+
+    async def failed(exc):
+        # Revoke admission before salvage/cleanup. Merge in SQL so a relay's
+        # independently recorded budget stop cannot be overwritten here.
+        await record_attempt_failure(locked, key, exc, stop_reason=controller_stop.get("reason"))
+
+    if is_agent_contract(contract) and getattr(run_input, "api_url", None):
+        # The run's model requests go to its harness's provider route on the same relay.
+        from tin_lite.agent_harness import relay_url
+
+        public = run_input.api_url.split("/internal/", 1)[0]
+        run_input = replace(run_input, api_url=relay_url(public, run.id, contract))
+    custody_inputs = {}
+    if custody is not None and turn_number is None and hasattr(run_input, "follow"):
+        custody_inputs["detach_when"] = custody.detach_when
+        if follow is not None:
+            custody_inputs["follow"] = follow
+        else:
+
+            async def started(facts):
+                # Sealed before the procedure can be let go of, so a later worker can
+                # follow it; a failure here stops the attempt like any other.
+                await record_custody(
+                    locked,
+                    key,
+                    {
+                        "sealed": custody.seal(str(run.id), tuple(facts["secrets"])),
+                        "pid": facts.get("pid"),
+                        "proxy_grant": facts.get("proxy_grant"),
+                    },
                 )
-                record["task_result"] = asdict(result)
-            elif run.executor == "codex.procedure":
-                # Immutable recovery does not depend on the discovery branch remaining visible.
-                record["procedure_revision"] = result.ephemeral_commit_sha
-            await db.complete_effect(locked, execution_key=key, result=record)
-            return result
+
+            custody_inputs["started_sink"] = started
+    try:
+        result = await call(
+            replace(
+                run_input,
+                api_grant=grant,
+                api_contract=contract,
+                usage_sink=controller_usage,
+                **(
+                    {"failure_sink": failed}
+                    if turn_number is None and hasattr(run_input, "failure_sink")
+                    else {}
+                ),
+                **custody_inputs,
+            )
+        )
+    except ProcedureDetached as exc:
+        # Not a failure: the procedure runs on and the next worker follows it.
+        try:
+            await asyncio.wait_for(record_detached(locked, key, exc.lines_seen), timeout=5)
+        except Exception:  # noqa: BLE001, S110 — the follower then replays narration only
+            pass
+        raise
+    except BaseException as exc:
+        try:
+            await asyncio.wait_for(failed(exc), timeout=5)
+        except BaseException:  # noqa: S110 — retain original error; never log raw transport
+            pass
+        raise
+    else:
+        latest = await db.get_effect(key, conn=locked)
+        record = latest.result or record
+        record.pop("custody", None)
+        record.update(outcome="checkpoint_returned", finished_at=datetime.now(UTC).isoformat())
+        if turn_number is not None:
+            # A completed turn can replay its sanitized result/projection without
+            # buying another response or needing its already-deleted sandbox.
+            result = replace(
+                result,
+                delivered_entry_ids=tuple(
+                    sorted(set(result.delivered_entry_ids) | set(run_input.context_delivery_ids))
+                ),
+            )
+            record["task_result"] = asdict(result)
+        elif run.executor == "codex.procedure":
+            # Immutable recovery does not depend on the discovery branch remaining visible.
+            record["procedure_revision"] = result.ephemeral_commit_sha
+        await db.complete_effect(locked, execution_key=key, result=record)
+        return result
 
 
 def decode_record(value):
