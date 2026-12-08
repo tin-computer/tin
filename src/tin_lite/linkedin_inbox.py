@@ -1,13 +1,20 @@
 """Read a member's LinkedIn inbox conversations and messages with their saved session.
 
 Each read starts with the same /me check the other readers make, then GETs on
-www.linkedin.com, the requests LinkedIn's web messaging client makes:
-- the inbox list, `GET /voyager/api/messaging/conversations` (`keyVersion=LEGACY_INBOX`),
-  newest activity first, paged with `createdBefore` until conversations fall older than the
-  requested window;
-- each active conversation's messages, `GET /voyager/api/messaging/conversations/<id>/events`
-  (`keyVersion=LEGACY_INBOX`), newest first, paged with `createdBefore` until messages fall
-  older than the requested window.
+www.linkedin.com, the GraphQL queries LinkedIn's web messaging client makes
+(`/voyager/api/voyagerMessagingGraphQL/graphql`, `accept: application/graphql`):
+- the inbox list, `find-conversations-by-category` (`messengerConversations.<id>`, variables
+  `category:INBOX,count,mailboxUrn,lastUpdatedBefore`), newest activity first, paged by the
+  oldest `lastActivityAt` until conversations fall older than the requested window;
+- each active conversation's messages, `get-messages-by-timestamp`
+  (`messengerMessages.<id>`, variables `deliveredAt,conversationUrn,countBefore,countAfter`),
+  oldest first, paged back by the oldest `deliveredAt` until messages fall older than the
+  window.
+
+The REST endpoint `/voyager/api/messaging/conversations` answers 403 since LinkedIn moved its
+web client to these queries. The query IDs are the ones LinkedIn's web bundle declares for
+those names; when LinkedIn rotates them, the read is refused as `unsupported_contract` and the
+IDs here need updating from the bundle (search it for `name:"find-conversations-by-category"`).
 
 A conversation without a valid ID or activity timestamp is counted as skipped, not guessed at.
 A list page Tin can't recognise at all is refused as `unsupported_contract`. Within a message
@@ -36,7 +43,6 @@ from tin_lite.linkedin_engagement import (
     GAP_SECONDS,
     MEMBER_ID,
     _headers,
-    _index,
     _me,
     _sleep,
 )
@@ -45,7 +51,10 @@ from tin_lite.linkedin_session import _get
 ORIGIN = "https://www.linkedin.com"
 REFERER = f"{ORIGIN}/messaging/"
 PAGE = "d_flagship3_messaging"
-CONVERSATIONS_PATH = "/voyager/api/messaging/conversations"
+GRAPHQL_PATH = "/voyager/api/voyagerMessagingGraphQL/graphql"
+# LinkedIn's web bundle: name:"find-conversations-by-category" and "get-messages-by-timestamp".
+CONVERSATIONS_QUERY = "messengerConversations.2c3a2692a54a7f639492597d66214aeb"
+MESSAGES_QUERY = "messengerMessages.1fa287944f845fac3c97c31780d94b1a"
 CONVERSATIONS_PAGE = 20
 # Pages of conversations per sandbox read (up to 100 conversations).
 CONVERSATIONS_PAGES_PER_READ = 5
@@ -55,8 +64,9 @@ MAX_PAGES_PER_CONVERSATION = 5
 # Total HTTP requests per message batch read, with pauses: stays well within five minutes.
 MESSAGE_REQUESTS = 24
 CONVERSATIONS_PER_BATCH = 12
-CONVERSATION_ID = re.compile(r"[A-Za-z0-9_.~:-]{1,200}")
-MESSAGE_ID = re.compile(r"[A-Za-z0-9_.~:,()-]{1,250}")
+# Thread and message IDs are "2-" plus base64 with "=" padding (2-MTc0...==).
+CONVERSATION_ID = re.compile(r"[A-Za-z0-9_.~:=+-]{1,200}")
+MESSAGE_ID = re.compile(r"[A-Za-z0-9_.~:,()=+-]{1,250}")
 SLUG = re.compile(r"[^\s/?#\\%]{1,100}")
 BODY_MAX = 4000
 ATTACHMENTS_MAX = 10
@@ -198,96 +208,92 @@ def _iso(ms: int) -> str:
 
 
 def _conversation_id(urn) -> str | None:
-    """Extract the path-safe conversation ID from a LinkedIn conversation URN."""
-    if not isinstance(urn, str) or not urn:
+    """The thread ID (2-...==) from urn:li:msg_conversation:(urn:li:fsd_profile:ACo...,2-...==)."""
+    if not isinstance(urn, str) or not (
+        urn.startswith("urn:li:msg_conversation:(") and urn.endswith(")")
+    ):
         return None
-    # urn:li:fs_conversation:2-abc... -> 2-abc...
-    if urn.startswith("urn:li:fs_conversation:"):
-        ident = urn.removeprefix("urn:li:fs_conversation:")
-    # urn:li:msg_conversation:(urn:li:fsd_profile:ACo...,2-abc...) -> 2-abc...
-    elif urn.startswith("urn:li:msg_conversation:(") and urn.endswith(")"):
-        inner = urn[len("urn:li:msg_conversation:(") : -1]
-        ident = inner.rsplit(",", 1)[-1]
-    else:
-        return None
+    ident = urn[len("urn:li:msg_conversation:(") : -1].rsplit(",", 1)[-1]
     return ident if CONVERSATION_ID.fullmatch(ident) else None
 
 
-def _event_id(urn) -> str | None:
-    if not isinstance(urn, str) or not urn:
+def conversation_urn(profile_id: str, conversation_id: str) -> str:
+    return f"urn:li:msg_conversation:(urn:li:fsd_profile:{profile_id},{conversation_id})"
+
+
+def _message_id(message: dict) -> str | None:
+    """The message ID (2-...==) from backendUrn urn:li:messagingMessage:2-...==."""
+    urn = message.get("backendUrn")
+    if not isinstance(urn, str) or not urn.startswith("urn:li:messagingMessage:"):
         return None
-    for prefix in ("urn:li:fs_event:", "urn:li:msg_message:"):
-        if urn.startswith(prefix):
-            ident = urn.removeprefix(prefix)
-            if MESSAGE_ID.fullmatch(ident):
-                return ident
-    return None
+    ident = urn.removeprefix("urn:li:messagingMessage:")
+    return ident if MESSAGE_ID.fullmatch(ident) else None
 
 
 def _member_from_urn(urn) -> str | None:
-    if not isinstance(urn, str):
+    if not isinstance(urn, str) or not urn.startswith("urn:li:fsd_profile:"):
         return None
-    for prefix in ("urn:li:fs_miniProfile:", "urn:li:fsd_profile:"):
-        if urn.startswith(prefix):
-            member = urn.removeprefix(prefix)
-            if MEMBER_ID.fullmatch(member):
-                return member
+    member = urn.removeprefix("urn:li:fsd_profile:")
+    return member if MEMBER_ID.fullmatch(member) else None
+
+
+def _words(value) -> str:
+    """A GraphQL text value: {"text": "..."} or a plain string."""
+    if isinstance(value, dict):
+        value = value.get("text")
+    return value if isinstance(value, str) else ""
+
+
+def _participant(raw) -> Participant | None:
+    """One messaging participant: a member, or an organization (company pages, sponsored)."""
+    if not isinstance(raw, dict):
+        return None
+    member = _member_from_urn(raw.get("hostIdentityUrn"))
+    kind = raw.get("participantType")
+    kind = kind if isinstance(kind, dict) else {}
+    person = kind.get("member")
+    if isinstance(person, dict):
+        first = _line(_words(person.get("firstName")), 150)
+        last = _line(_words(person.get("lastName")), 150)
+        url = _clean_url(person.get("profileUrl"))
+        slug = None
+        if url and url.startswith(f"{ORIGIN}/in/"):
+            candidate = url.removeprefix(f"{ORIGIN}/in/").strip("/")
+            # Member-ID links (/in/ACo...) aren't a public slug.
+            if SLUG.fullmatch(candidate) and not MEMBER_ID.fullmatch(candidate):
+                slug = candidate
+        return Participant(
+            member=member,
+            slug=slug,
+            name=(" ".join(p for p in (first, last) if p) or "LinkedIn member")[:300],
+            headline=_line(_words(person.get("headline")), 1000),
+            url=url,
+        )
+    for key in ("organization", "custom", "agent"):
+        other = kind.get(key)
+        if isinstance(other, dict):
+            name = _line(_words(other.get("name")), 300)
+            return Participant(member=member, name=name or "LinkedIn")
     return None
 
 
-def _resolve(value, by_urn: dict[str, dict]) -> dict | None:
-    if isinstance(value, str):
-        found = by_urn.get(value)
-        return found if isinstance(found, dict) else None
-    return value if isinstance(value, dict) else None
+def _is_self(raw, profile_id: str | None) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    person = (raw.get("participantType") or {}).get("member") or {}
+    if isinstance(person, dict) and person.get("distance") == "SELF":
+        return True
+    return bool(profile_id) and _member_from_urn(raw.get("hostIdentityUrn")) == profile_id
 
 
-def _participant(raw, by_urn: dict[str, dict]) -> Participant | None:
-    """Resolve one MessagingMember (or miniProfile) into a Participant."""
-    item = _resolve(raw, by_urn)
-    if not item:
-        return None
-    # Unwrap union wrapper like {"com.linkedin.voyager.messaging.MessagingMember": {...}}.
-    if "com.linkedin.voyager.messaging.MessagingMember" in item:
-        item = _resolve(item["com.linkedin.voyager.messaging.MessagingMember"], by_urn)
-        if not item:
-            return None
-    mini = _resolve(item.get("*miniProfile") or item.get("miniProfile"), by_urn)
-    if mini is None and (
-        isinstance(item.get("firstName"), str) or isinstance(item.get("lastName"), str)
-    ):
-        mini = item
-    if not mini:
-        # Handle company/organization senders if present.
-        company = _resolve(item.get("*miniCompany") or item.get("miniCompany"), by_urn)
-        if company and isinstance(company.get("name"), str) and company["name"].strip():
-            return Participant(name=_line(company["name"], 300))
-        return None
-    member = _member_from_urn(mini.get("entityUrn"))
-    first = _line(mini.get("firstName"), 150)
-    last = _line(mini.get("lastName"), 150)
-    name = " ".join(part for part in (first, last) if part) or "LinkedIn member"
-    raw_slug = mini.get("publicIdentifier")
-    slug = (
-        raw_slug
-        if isinstance(raw_slug, str) and raw_slug != "UNKNOWN" and SLUG.fullmatch(raw_slug)
-        else None
-    )
-    url = f"{ORIGIN}/in/{slug}/" if slug else None
-    headline = _line(mini.get("occupation") or mini.get("headline") or "", 1000)
-    return Participant(member=member, slug=slug, name=name[:300], headline=headline, url=url)
-
-
-def _elements(payload) -> tuple[list, dict[str, dict]]:
-    """Return the page's elements list and URN lookup table, refusing unrecognised shapes."""
-    data, by_urn = _index(payload)
-    refs = data.get("*elements")
-    if isinstance(refs, list):
-        return refs, by_urn
-    inline = data.get("elements")
-    if isinstance(inline, list):
-        return inline, by_urn
-    raise CollectionError("unsupported_contract")
+def _finder(payload, name: str) -> list:
+    """The elements of one GraphQL finder answer, refusing shapes Tin doesn't recognise."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise CollectionError("unsupported_contract")
+    found = payload["data"].get(name)
+    if not isinstance(found, dict) or not isinstance(found.get("elements"), list):
+        raise CollectionError("unsupported_contract")
+    return found["elements"]
 
 
 def conversations_page(
@@ -295,17 +301,15 @@ def conversations_page(
     *,
     profile_id: str | None = None,
 ) -> tuple[list[tuple[int, dict]], int, int | None]:
-    """Parse one inbox conversations page.
+    """Parse one inbox conversations page (messengerConversationsByCategory).
 
     Returns ([(last_activity_ms, Conversation dict), ...], skipped_count, oldest_ms).
     """
-    refs, by_urn = _elements(payload)
     found: list[tuple[int, dict]] = []
     skipped = 0
     oldest_ms: int | None = None
-    for ref in refs:
-        item = _resolve(ref, by_urn)
-        if not item:
+    for item in _finder(payload, "messengerConversationsByCategory"):
+        if not isinstance(item, dict):
             skipped += 1
             continue
         conv_id = _conversation_id(item.get("entityUrn"))
@@ -315,39 +319,34 @@ def conversations_page(
             continue
         if oldest_ms is None or activity_ms < oldest_ms:
             oldest_ms = activity_ms
-        raw_participants = item.get("*participants")
-        if not isinstance(raw_participants, list):
-            raw_participants = item.get("participants")
         participants: list[Participant] = []
-        seen_members: set[str] = set()
-        if isinstance(raw_participants, list):
-            for part_ref in raw_participants:
-                person = _participant(part_ref, by_urn)
-                if person is None:
-                    continue
-                if profile_id and person.member == profile_id:
-                    continue
-                if person.member and person.member in seen_members:
-                    continue
-                if person.member:
-                    seen_members.add(person.member)
-                participants.append(person)
-                if len(participants) >= PARTICIPANTS_MAX:
-                    break
+        seen: set[str] = set()
+        raw_participants = item.get("conversationParticipants")
+        for raw in raw_participants if isinstance(raw_participants, list) else []:
+            if _is_self(raw, profile_id):
+                continue
+            person = _participant(raw)
+            if person is None or (person.member and person.member in seen):
+                continue
+            if person.member:
+                seen.add(person.member)
+            participants.append(person)
+            if len(participants) >= PARTICIPANTS_MAX:
+                break
         unread_raw = item.get("unreadCount")
         unread_count = unread_raw if type(unread_raw) is int and unread_raw >= 0 else 0
         read_flag = item.get("read") if isinstance(item.get("read"), bool) else unread_count == 0
-        muted = item.get("muted") is True
-        group_chat = item.get("groupChat") is True or len(participants) > 1
-        title = _line(item.get("title"), 300) or None
+        url = _clean_url(item.get("conversationUrl"))
+        if not url or not url.startswith(f"{ORIGIN}/messaging/thread/"):
+            url = f"{ORIGIN}/messaging/thread/{conv_id}/"
         conversation = Conversation(
             id=conv_id,
-            url=f"{ORIGIN}/messaging/thread/{conv_id}/",
-            title=title,
-            group_chat=group_chat,
+            url=url[:300],
+            title=_line(_words(item.get("title")), 300) or None,
+            group_chat=item.get("groupChat") is True or len(participants) > 1,
             unread_count=unread_count,
             read=read_flag,
-            muted=muted,
+            muted=item.get("notificationStatus") == "MUTE",
             participants=participants,
             last_activity_at=_iso(activity_ms),
         )
@@ -355,99 +354,116 @@ def conversations_page(
     return found, skipped, oldest_ms
 
 
-def _message_content(event: dict) -> dict | None:
-    content = event.get("eventContent")
-    if not isinstance(content, dict):
-        return None
-    wrapped = content.get("com.linkedin.voyager.messaging.event.MessageEvent")
-    if isinstance(wrapped, dict):
-        return wrapped
-    # Some responses put attributedBody/body directly inside eventContent.
-    if any(k in content for k in ("attributedBody", "body", "subject", "attachments")):
-        return content
-    return None
-
-
-def _attachments(content: dict) -> list[Attachment]:
+def _attachments(message: dict) -> tuple[list[Attachment], str | None]:
+    """Files and shared items in renderContent; a sponsored message is marked by its subtype."""
     found: list[Attachment] = []
-    for key in ("attachments", "mediaAttachments"):
-        items = content.get(key)
-        if not isinstance(items, list):
+    subtype = None
+    items = message.get("renderContent")
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
             continue
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            name = _line(item.get("name") or item.get("title") or "", 300)
-            media_type = _line(item.get("mediaType") or item.get("type") or "", 120) or None
-            url = _clean_url(item.get("reference") or item.get("url"))
-            if name or media_type or url:
-                found.append(Attachment(name=name, media_type=media_type, url=url))
-            if len(found) >= ATTACHMENTS_MAX:
-                return found
-    return found
+        file = item.get("file")
+        if isinstance(file, dict):
+            found.append(
+                Attachment(
+                    name=_line(file.get("name"), 300),
+                    media_type=_line(file.get("mediaType"), 120) or None,
+                    url=_clean_url(file.get("url")),
+                )
+            )
+        shared = item.get("hostUrnData")
+        if isinstance(shared, dict) and isinstance(shared.get("type"), str):
+            found.append(Attachment(name=_line(shared["type"], 300), media_type="linkedin/shared"))
+        external = item.get("externalMedia")
+        if isinstance(external, dict):
+            found.append(
+                Attachment(
+                    name=_line(_words(external.get("title")), 300),
+                    url=_clean_url(external.get("url")),
+                )
+            )
+        if isinstance(item.get("conversationAdsMessageContent"), dict):
+            subtype = "sponsored"
+        if len(found) >= ATTACHMENTS_MAX:
+            break
+    return found[:ATTACHMENTS_MAX], subtype
 
 
-def events_page(
+def messages_page(
     payload,
     *,
     profile_id: str | None = None,
 ) -> tuple[list[tuple[int, dict]], int | None, int]:
-    """Parse one conversation's events page.
+    """Parse one page of a conversation's messages (messengerMessagesByAnchorTimestamp).
 
-    Returns ([(created_ms, Message dict), ...], oldest_ms, raw_element_count).
+    Returns ([(delivered_ms, Message dict), ...], oldest_ms, raw_element_count).
     """
-    refs, by_urn = _elements(payload)
+    elements = _finder(payload, "messengerMessagesByAnchorTimestamp")
     found: list[tuple[int, dict]] = []
     oldest_ms: int | None = None
-    for ref in refs:
-        event = _resolve(ref, by_urn)
-        if not event:
+    for message in elements:
+        if not isinstance(message, dict):
             continue
-        created_ms = _when_ms(event.get("createdAt"))
-        if created_ms is None:
+        delivered_ms = _when_ms(message.get("deliveredAt"))
+        if delivered_ms is None:
             continue
-        if oldest_ms is None or created_ms < oldest_ms:
-            oldest_ms = created_ms
-        msg_id = _event_id(event.get("entityUrn"))
+        if oldest_ms is None or delivered_ms < oldest_ms:
+            oldest_ms = delivered_ms
+        msg_id = _message_id(message)
         if msg_id is None:
             continue
-        content = _message_content(event)
-        if content is None:
-            continue
-        attributed = content.get("attributedBody")
-        raw_body = (
-            attributed.get("text")
-            if isinstance(attributed, dict) and isinstance(attributed.get("text"), str)
-            else content.get("body")
+        body = _text(_words(message.get("body")), BODY_MAX) or _text(
+            message.get("renderContentFallbackText"), BODY_MAX
         )
-        body = _text(raw_body, BODY_MAX)
-        subject = _line(content.get("subject"), 300) or None
-        attachments = _attachments(content)
+        subject = _line(message.get("subject"), 300) or None
+        attachments, subtype = _attachments(message)
         if not body and not subject and not attachments:
             continue
-        sender = _participant(event.get("*from") or event.get("from"), by_urn)
-        if sender is not None and sender.member and profile_id:
-            direction: Literal["inbound", "outbound", "unknown"] = (
-                "outbound" if sender.member == profile_id else "inbound"
-            )
-        elif sender is not None:
-            direction = "inbound"
-        else:
-            direction = "unknown"
-        raw_subtype = event.get("subtype")
-        subtype = _line(raw_subtype, 60) or None if isinstance(raw_subtype, str) else None
-        message = Message(
-            id=msg_id,
-            created_at=_iso(created_ms),
-            direction=direction,
-            sender=sender,
-            subject=subject,
-            body=body,
-            subtype=subtype,
-            attachments=attachments,
+        raw_sender = message.get("actor") if isinstance(message.get("actor"), dict) else None
+        raw_sender = raw_sender or message.get("sender")
+        sender_member = (
+            _member_from_urn(raw_sender.get("hostIdentityUrn"))
+            if isinstance(raw_sender, dict)
+            else None
         )
-        found.append((created_ms, message.model_dump()))
-    return found, oldest_ms, len(refs)
+        sender = _participant(raw_sender)
+        if sender_member and profile_id:
+            direction: Literal["inbound", "outbound", "unknown"] = (
+                "outbound" if sender_member == profile_id else "inbound"
+            )
+        else:
+            direction = "inbound" if sender is not None else "unknown"
+        found.append(
+            (
+                delivered_ms,
+                Message(
+                    id=msg_id,
+                    created_at=_iso(delivered_ms),
+                    direction=direction,
+                    sender=sender,
+                    subject=subject,
+                    body=body,
+                    subtype=subtype,
+                    attachments=attachments,
+                ).model_dump(),
+            )
+        )
+    return found, oldest_ms, len(elements)
+
+
+def _variables(**values) -> str:
+    """Rest.li-style GraphQL variables, as LinkedIn's client sends them: (key:value,...)."""
+    return "(" + ",".join(f"{key}:{value}" for key, value in values.items()) + ")"
+
+
+def _graphql_path(query: str, variables: str) -> str:
+    return f"{GRAPHQL_PATH}?queryId={query}&variables={variables}"
+
+
+def _graphql_headers(session, referer: str) -> dict:
+    result = _headers(session, page=PAGE, referer=referer)
+    result["accept"] = "application/graphql"
+    return result
 
 
 async def read_conversations(
@@ -468,21 +484,26 @@ async def read_conversations(
     if before_ms is not None and _when_ms(before_ms) is None:
         raise CollectionError("unsupported_contract")
     profile_id = await _me(client, session, actor)
+    mailbox = quote(f"urn:li:fsd_profile:{profile_id}", safe="")
+    now = now or datetime.now(UTC)
     conversations: list[dict] = []
     seen_ids: set[str] = set()
-    skipped, read, cursor = 0, 0, before_ms
+    skipped, read = 0, 0
+    cursor = before_ms if before_ms is not None else int(now.timestamp() * 1000) + 60_000
     more = True
-    req_headers = _headers(session, page=PAGE, referer=REFERER)
+    req_headers = _graphql_headers(session, REFERER)
     for _ in range(max(1, min(pages, CONVERSATIONS_PAGES_PER_READ))):
         await _sleep(gap, sleep)
-        params = {"keyVersion": "LEGACY_INBOX", "count": str(CONVERSATIONS_PAGE)}
-        if cursor is not None:
-            params["createdBefore"] = str(cursor)
+        variables = _variables(
+            category="INBOX",
+            count=CONVERSATIONS_PAGE,
+            mailboxUrn=mailbox,
+            lastUpdatedBefore=cursor,
+        )
         payload = await _get(
             client,
             session,
-            CONVERSATIONS_PATH,
-            params,
+            _graphql_path(CONVERSATIONS_QUERY, variables),
             request_headers=req_headers,
         )
         items, page_skipped, oldest_ms = conversations_page(payload, profile_id=profile_id)
@@ -496,14 +517,15 @@ async def read_conversations(
             if conv["id"] not in seen_ids:
                 seen_ids.add(conv["id"])
                 conversations.append(conv)
-        if not items or oldest_ms is None or hit_older or oldest_ms < since_ms:
+        if (
+            len(items) + page_skipped < CONVERSATIONS_PAGE
+            or oldest_ms is None
+            or hit_older
+            or oldest_ms < since_ms
+            # The cursor did not move: stop rather than read the same page again.
+            or oldest_ms >= cursor
+        ):
             more = False
-            cursor = None
-            break
-        if cursor is not None and oldest_ms >= cursor:
-            # Cursor did not advance; stop rather than loop on the same page.
-            more = False
-            cursor = None
             break
         cursor = oldest_ms
     return ConversationsResult(
@@ -511,7 +533,7 @@ async def read_conversations(
         pages=read,
         skipped=skipped,
         next_before=cursor if more else None,
-        read_at=(now or datetime.now(UTC)).isoformat(),
+        read_at=now.isoformat(),
     ).model_dump()
 
 
@@ -538,6 +560,7 @@ async def read_messages(
         if not isinstance(conv_id, str) or not CONVERSATION_ID.fullmatch(conv_id):
             raise CollectionError("unsupported_contract")
     profile_id = await _me(client, session, actor)
+    now = now or datetime.now(UTC)
     remaining = MESSAGE_REQUESTS
     results: list[dict] = []
     for index, conv_id in enumerate(conversation_ids):
@@ -555,6 +578,7 @@ async def read_messages(
                 since_ms=since_ms,
                 profile_id=profile_id,
                 max_pages=budget,
+                anchor_ms=int(now.timestamp() * 1000) + 60_000,
                 gap=gap,
                 sleep=sleep,
             )
@@ -568,10 +592,7 @@ async def read_messages(
             item = {"id": conv_id, "messages": [], "truncated": False, "unread": "cloud_failed"}
             remaining -= 1
         results.append(ConversationMessages.model_validate(item).model_dump())
-    return MessagesResult(
-        conversations=results,
-        read_at=(now or datetime.now(UTC)).isoformat(),
-    ).model_dump()
+    return MessagesResult(conversations=results, read_at=now.isoformat()).model_dump()
 
 
 async def _conversation_messages(
@@ -580,44 +601,54 @@ async def _conversation_messages(
     conv_id: str,
     *,
     since_ms: int,
-    profile_id: str | None,
+    profile_id: str,
     max_pages: int,
+    anchor_ms: int,
     gap,
     sleep,
 ) -> tuple[dict, int]:
-    """Read up to `max_pages` of events for one conversation since `since_ms`."""
-    path = f"{CONVERSATIONS_PATH}/{quote(conv_id, safe='')}/events"
-    referer = f"{ORIGIN}/messaging/thread/{conv_id}/"
-    req_headers = _headers(session, page=PAGE, referer=referer)
+    """Read up to `max_pages` pages of one conversation's messages since `since_ms`, newest
+    page first."""
+    urn = quote(conversation_urn(profile_id, conv_id), safe="")
+    req_headers = _graphql_headers(session, f"{ORIGIN}/messaging/thread/{conv_id}/")
     messages: list[tuple[int, dict]] = []
     seen_ids: set[str] = set()
-    cursor: int | None = None
+    cursor = anchor_ms
     used = 0
     truncated = False
     for page_num in range(max(1, max_pages)):
         await _sleep(gap, sleep)
-        params = {"keyVersion": "LEGACY_INBOX", "count": str(MESSAGES_PAGE)}
-        if cursor is not None:
-            params["createdBefore"] = str(cursor)
-        payload = await _get(client, session, path, params, request_headers=req_headers)
+        variables = _variables(
+            deliveredAt=cursor, conversationUrn=urn, countBefore=MESSAGES_PAGE, countAfter=0
+        )
+        payload = await _get(
+            client,
+            session,
+            _graphql_path(MESSAGES_QUERY, variables),
+            request_headers=req_headers,
+        )
         used += 1
-        items, oldest_ms, raw_count = events_page(payload, profile_id=profile_id)
+        items, oldest_ms, raw_count = messages_page(payload, profile_id=profile_id)
         hit_older = False
-        for created_ms, msg in items:
-            if created_ms < since_ms:
+        for delivered_ms, msg in items:
+            if delivered_ms < since_ms:
                 hit_older = True
                 continue
             if msg["id"] not in seen_ids:
                 seen_ids.add(msg["id"])
-                messages.append((created_ms, msg))
-        if raw_count < MESSAGES_PAGE or oldest_ms is None or hit_older or oldest_ms < since_ms:
-            break
-        if cursor is not None and oldest_ms >= cursor:
+                messages.append((delivered_ms, msg))
+        if (
+            raw_count < MESSAGES_PAGE
+            or oldest_ms is None
+            or hit_older
+            or oldest_ms < since_ms
+            or oldest_ms >= cursor
+        ):
             break
         cursor = oldest_ms
         if page_num + 1 >= max_pages:
             truncated = True
-    # Return chronological order (oldest first) for reading and rendering.
+    # Chronological order (oldest first) for reading and rendering.
     messages.sort(key=lambda pair: (pair[0], pair[1]["id"]))
     return {
         "id": conv_id,
