@@ -32,6 +32,7 @@ PERSONAL = "6c" + "0" * 22
 PAGE = "6d" + "0" * 22
 FOREIGN = "6e" + "0" * 22
 TEAMMATE_PROFILE = "6f" + "0" * 22
+NEW_PROFILE = "70" + "0" * 22
 TEAMMATE = "user_Teammate789"
 FOUNDER_URN = "urn:li:person:AZperson1"
 TEAMMATE_URN = "urn:li:person:AZperson2"
@@ -70,6 +71,10 @@ class Zernio_:
         self.accounts = [account(PERSONAL, "personal"), account(PAGE, "organization")]
         self.auth_url = "https://www.linkedin.com/oauth/v2/authorization?client_id=z"
         self.fail = None
+        # Zernio answers a repeated Idempotency-Key with its first answer for 24 hours.
+        self.replies: dict[str, tuple[int, dict]] = {}
+        self.deleted: set[str] = set()
+        self.made = 0
 
     @staticmethod
     def reply(status, body=None, headers=None):
@@ -92,24 +97,37 @@ class Zernio_:
         if (method, path) == ("POST", "/api/v1/profiles"):
             body = json.loads(request.content)
             assert body["externalId"] == str(PROJECT_ID)
-            assert request.headers["idempotency-key"] == f"tin-profile-{PROJECT_ID}"
+            key = request.headers.get("idempotency-key")
+            if key in self.replies:
+                return self.reply(*self.replies[key])
             if self.profile_status == 409:
                 return self.reply(
                     409,
                     {"code": "profile_name_conflict", "details": {"existingProfileId": PROFILE}},
                 )
-            profile = {"_id": PROFILE, "name": body["name"], "externalId": body["externalId"]}
+            made = PROFILE if self.made == 0 else NEW_PROFILE
+            self.made += 1
+            profile = {"_id": made, "name": body["name"], "externalId": body["externalId"]}
             self.profiles.append(profile)
             if self.profile_status == 422:
                 # Another request made it first.
                 return self.reply(422, {"error": "Profile already exists"})
+            if key is not None:
+                self.replies[key] = (201, {"profile": profile})
             return self.reply(201, {"profile": profile})
         if (method, path) == ("GET", "/api/v1/connect/linkedin"):
             return self.reply(200, {"authUrl": self.auth_url})
         if (method, path) == ("GET", "/api/v1/accounts"):
             assert request.url.params["platform"] == "linkedin"
+            if request.url.params["profileId"] in self.deleted:
+                return self.reply(404, {"error": "Profile not found"})
             return self.reply(200, {"accounts": self.accounts})
-        if method == "DELETE" and path.startswith(("/api/v1/accounts/", "/api/v1/profiles/")):
+        if method == "DELETE" and path.startswith("/api/v1/profiles/"):
+            gone = path.rsplit("/", 1)[1]
+            self.deleted.add(gone)
+            self.profiles = [item for item in self.profiles if item["_id"] != gone]
+            return self.reply(200, {"message": "deleted"})
+        if method == "DELETE" and path.startswith("/api/v1/accounts/"):
             return self.reply(200, {"message": "deleted"})
         raise AssertionError(f"unexpected Zernio route {method} {path}")
 
@@ -378,6 +396,27 @@ async def test_disconnect_removes_the_accounts_and_profile_from_zernio() -> None
         ("DELETE", f"/api/v1/profiles/{PROFILE}"),
     ]
     assert db.connections == {}
+
+
+@pytest.mark.asyncio
+async def test_connecting_again_after_a_disconnect_makes_a_new_profile() -> None:
+    integrations, _, api = service()
+    await start(integrations)
+    await integrations.linkedin_posting.complete(state=state_from(api), clerk_user_id=USER_ID)
+    await integrations.disconnect(project_id=PROJECT_ID, provider_key=LINKEDIN_POSTING_PROVIDER)
+    # The same day: Zernio would replay a repeated key with the profile it just deleted.
+    api.accounts = [
+        account(PERSONAL, "personal", profile=NEW_PROFILE),
+        account(PAGE, "organization", profile=NEW_PROFILE),
+    ]
+    await start(integrations)
+    assert [r for r in api.calls if r.url.path == "/api/v1/connect/linkedin"][-1].url.params[
+        "profileId"
+    ] == NEW_PROFILE
+    connection = await integrations.linkedin_posting.complete(
+        state=state_from(api), clerk_user_id=USER_ID
+    )
+    assert connection.external_account_id == NEW_PROFILE
 
 
 @pytest.mark.asyncio

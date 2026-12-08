@@ -310,11 +310,13 @@ class Zernio:
         if found is not None:
             return found
         name = profile_name(project_id)
+        # No Idempotency-Key: Zernio answers a repeated key with its first answer for 24 hours,
+        # so a fixed one returned the profile a disconnect had just deleted. Zernio refuses a
+        # second profile with this name (409 or 422 below), which keeps it to one.
         status, payload = await self._call(
             "POST",
             "/profiles",
             body={"name": name, "externalId": str(project_id), "description": "Tin project"},
-            idempotency_key=f"tin-profile-{project_id}",
         )
         if status in {200, 201} and isinstance(payload, dict):
             profile = payload.get("profile")
