@@ -1859,10 +1859,11 @@ BUILTIN_WORKFLOWS = (
             "and keeps each post's author, words, media, counts and why LinkedIn showed it. A "
             "post new to the project also gets its first comments and its first reactors. Each "
             "run writes the posts to social/linkedin/feed/ in Files as JSON, with a digest to "
-            "read."
+            "read. Pick another project member's connected LinkedIn as the account to save "
+            "their feed instead."
         ),
         executor=linkedin_feed_store.KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(

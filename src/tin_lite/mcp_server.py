@@ -5957,8 +5957,9 @@ def create_mcp_app(
         """List real integration providers and project connection state.
 
         network.linkedin also lists `accounts`: each project member who connected their
-        LinkedIn here. Pass one's `account` as the `account` input of connections.collect or
-        social.linkedin_connections to run it with their LinkedIn in the cloud (`cloud` true).
+        LinkedIn here. Pass one's `account` as the `account` input of connections.collect,
+        social.linkedin_connections or social.linkedin_feed to run it with their LinkedIn in the
+        cloud (`cloud` true).
         """
         token = await caller()
         clerk_user_id = token.subject
@@ -5996,7 +5997,8 @@ def create_mcp_app(
 
     async def _linkedin_accounts(project_id: UUID, viewer: str) -> list[dict[str, Any]]:
         """The members whose connected LinkedIn a member can pick as `account` for
-        connections.collect and social.linkedin_connections; `cloud` says it can run now."""
+        connections.collect, social.linkedin_connections and social.linkedin_feed; `cloud` says
+        it can run now."""
         from tin_lite.connection_collection_connection import linkedin_accounts
         from tin_lite.people_service import first_names
 

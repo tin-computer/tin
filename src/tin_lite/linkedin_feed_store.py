@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_FEED_WORKFLOW_NAME
 from tin_lite.linkedin_engagement import REACTIONS_PAGE
 from tin_lite.linkedin_feed import DETAIL_REQUESTS, FEED_PAGES_PER_READ, MAX_REACTOR_PAGES, cost
@@ -64,6 +65,8 @@ INPUT_SCHEMA: dict[str, Any] = {
             "default": REACTORS_DEFAULT,
             "description": "How many of each new post's reactors to keep; 0 keeps none.",
         },
+        # 1.1.0: read another project member's connected LinkedIn feed instead of the starter's.
+        "account": ACCOUNT_FIELD,
     },
     "required": ["project_id"],
 }

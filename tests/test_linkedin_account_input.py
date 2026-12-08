@@ -1,4 +1,4 @@
-"""Running a LinkedIn collection or connections export with another project member's LinkedIn.
+"""Running a LinkedIn collection, connections export or feed with another member's LinkedIn.
 
 Any member may pick any other member's connected LinkedIn on the same project as the run's
 `account`; it runs in the cloud with that member's saved session. Left out, the run reads its
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from test_connection_collection import FRIEND, USER
@@ -17,13 +17,19 @@ from test_connection_collection import collection_db as collection_db
 from test_connection_collection_lifecycle import choice, prepared
 from test_linkedin_connections import export_run, run_through, sample, work
 from test_linkedin_engagers import fixture
+from test_linkedin_feed import Cloud as FeedCloud
+from test_linkedin_feed import feed_run, pages_of
+from test_linkedin_feed import run_through as feed_through
+from test_linkedin_feed import work as feed_work
 
 from tin_lite import linkedin_connections_export as export
 from tin_lite import people_records as records
 from tin_lite import warm_paths
 from tin_lite.connection_collection import (
+    ACCOUNT_EXECUTORS,
     KEY,
     POLICY_V2,
+    SESSION_EXECUTORS,
     CollectionError,
     account_of,
     validate_inputs,
@@ -257,3 +263,51 @@ async def test_an_export_stops_when_the_chosen_member_has_left(collection_db):
     )
     with pytest.raises(IntegrationAuthorizationError, match="no longer on the project"):
         await work(f, sample()).connections_prepare(run_id)
+
+
+# The feed.
+
+
+async def test_a_member_saves_a_teammates_linkedin_feed(collection_db):
+    f = await fixture(collection_db)
+    await join(f)
+    await check_account(f.db, f.project.id, TEAMMATE, {"account": USER})
+    run_id = await feed_run(f, by=TEAMMATE, pages=1, account=USER)
+    notes = await feed_through(feed_work(f, FeedCloud(pages_of(1))), run_id)
+    assert notes["posts"] == 4
+    # The sightings are the account owner's feed; the run stays the starter's.
+    owners = await f.db.pool.fetch(
+        "SELECT DISTINCT member FROM linkedin_feed_sightings WHERE run_id=$1", UUID(run_id)
+    )
+    assert [row["member"] for row in owners] == [USER]
+    run = await f.db.get_run(run_id)
+    assert run.started_by_clerk_user_id == TEAMMATE and account_of(run) == USER
+
+
+async def test_a_feed_stops_when_the_chosen_member_has_left(collection_db):
+    f = await fixture(collection_db)
+    await join(f)
+    run_id = await feed_run(f, by=TEAMMATE, account=USER)
+    await f.db.pool.execute(
+        "DELETE FROM project_memberships WHERE project_id=$1 AND clerk_user_id=$2",
+        f.project.id,
+        USER,
+    )
+    with pytest.raises(IntegrationAuthorizationError, match="no longer on the project"):
+        await feed_work(f, FeedCloud(pages_of(1))).feed_prepare(run_id)
+
+
+# Every LinkedIn workflow that reads with a member's saved session takes `account`, unless it
+# writes People, requests or viewer attribution under its starter. A new one lands in
+# ACCOUNT_EXECUTORS, or here with the reason.
+STARTERS_ONLY = frozenset(
+    {
+        "social.linkedin_engagers",
+        "social.linkedin_profile_viewers",
+        "social.linkedin_requests",
+    }
+)
+
+
+def test_every_session_workflow_takes_an_account_or_says_why_not():
+    assert SESSION_EXECUTORS - ACCOUNT_EXECUTORS == STARTERS_ONLY

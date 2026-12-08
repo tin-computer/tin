@@ -17,12 +17,18 @@ The same as [connections export](linkedin-connections.md):
   member saves their own copies; a copy's daily schedule runs as them
   ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)). A schedule
   has one time of day, so reading the feed twice a day is two copies, say 08:00 and 20:00.
+- **Another member's feed:** the optional `account` input picks another project member's
+  connected LinkedIn, with cloud reading on and a live session; the run reads their feed and
+  records the sightings as theirs, not the starter's
+  ([another member's account](connection-collection.md#connect-once-then-run-from-tin)).
   A post already saved is only marked seen again; details are read for new posts.
 
 ## Inputs
 
 - `pages` (1 to 30, default 10): feed pages to read, ten posts each.
 - `reactors` (0 to 100, default 10): how many of each new post's reactors to keep. 0 keeps none.
+- `account` (optional, from 1.1.0): another project member whose connected LinkedIn feed to read.
+  Left empty, the starter's own.
 
 ## What LinkedIn shows
 
