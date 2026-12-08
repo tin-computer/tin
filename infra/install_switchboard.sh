@@ -261,6 +261,8 @@ Environment=TIN_LITE_PORT=%i
 Environment=TIN_LITE_DB_POOL_MAX=3
 Environment=TIN_LITE_HTTP_DRAIN_SECONDS=1560
 ExecStart=/usr/local/bin/uv run --frozen --no-dev tin-lite serve
+# uv exits 143 after the server inside it has shut down cleanly on SIGTERM.
+SuccessExitStatus=143
 Restart=always
 RestartSec=5
 TimeoutStopSec=1620
