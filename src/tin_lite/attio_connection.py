@@ -25,6 +25,7 @@ from tin_lite.integrations import (
     IntegrationUpstreamError,
     ServiceCallRefused,
 )
+from tin_lite.workflow_inputs import WorkflowInputError
 
 AUTHORIZE = "https://app.attio.com/authorize"
 EXCHANGE = "https://app.attio.com/oauth/token"
@@ -111,7 +112,11 @@ class AttioClient:
                         "Attio no longer accepts Tin's access; reconnect Attio in Integrations"
                     )
                 if response.status_code == 404:
-                    raise IntegrationUpstreamError(f"Attio has no {path.split('/')[2]} named here")
+                    # A list or object crm/universes.yaml names that this workspace doesn't have.
+                    raise WorkflowInputError(
+                        f"This Attio workspace has no list or object `{path.split('/')[2]}`; "
+                        "check the slug in crm/universes.yaml"
+                    )
                 if response.status_code == 429:
                     raw = response.headers.get("retry-after", "")
                     raise IntegrationRateLimitedError(
