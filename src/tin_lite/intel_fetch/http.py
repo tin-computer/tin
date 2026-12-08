@@ -238,6 +238,7 @@ class PublicReader:
                 "content-type": response.headers.get("content-type", "")[:200],
                 "x-ratelimit-reset": response.headers.get("x-ratelimit-reset", "")[:40],
                 "x-ratelimit-remaining": response.headers.get("x-ratelimit-remaining", "")[:40],
+                "cf-mitigated": response.headers.get("cf-mitigated", "")[:40],
             }
             if response.status_code in REDIRECTS:
                 return Response(response.status_code, b"", url, None, kept)
