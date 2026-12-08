@@ -70,6 +70,8 @@ GITHUB_USER_PROVIDER = "infra.github_user"
 AGENT_TRAFFIC_PROVIDER = "analytics.agent_traffic"
 # Posting run summaries to the Slack channels a saved workflow names (slack_connection.py).
 SLACK_PROVIDER = "messaging.slack"
+# Reading the CRM lists a project maps into People (attio_connection.py, crm_sync.py).
+ATTIO_PROVIDER = "crm.attio"
 PROVIDER_KEYS = frozenset(
     {
         LINKEDIN_PROVIDER,
@@ -84,6 +86,7 @@ PROVIDER_KEYS = frozenset(
         GITHUB_USER_PROVIDER,
         AGENT_TRAFFIC_PROVIDER,
         SLACK_PROVIDER,
+        ATTIO_PROVIDER,
     }
 )
 # Read-only Stripe capabilities; each names the Stripe resources its operation reads.
@@ -621,6 +624,18 @@ def registered_integrations() -> tuple[IntegrationDefinition, ...]:
             unlocks=("Run summaries in Slack",),
         ),
         IntegrationDefinition(
+            key=ATTIO_PROVIDER,
+            name="Attio",
+            badge="AT",
+            description=(
+                "Bring the people on the Attio lists you map in crm/universes.yaml into People, "
+                "each in their universe, and keep them in step every day. Tin only reads."
+            ),
+            access_label="Read only · mapped lists",
+            capabilities=("lists.read",),
+            unlocks=("CRM lists in People",),
+        ),
+        IntegrationDefinition(
             key=LINKEDIN_POSTING_PROVIDER,
             name="LinkedIn posting",
             badge="in",
@@ -849,6 +864,10 @@ class IntegrationService:
             from tin_lite.x_connection import oauth_ready
 
             return self._cipher is not None and oauth_ready(self._settings)
+        if provider_key == ATTIO_PROVIDER:
+            from tin_lite.attio_connection import oauth_ready as attio_ready
+
+            return self._cipher is not None and attio_ready(self._settings)
         if provider_key == SLACK_PROVIDER:
             from tin_lite.slack_connection import oauth_ready as slack_ready
 
@@ -914,6 +933,12 @@ class IntegrationService:
         from tin_lite.x_connection import XConnection
 
         return XConnection(self)
+
+    @property
+    def attio(self):
+        from tin_lite.attio_connection import AttioConnection
+
+        return AttioConnection(self)
 
     @property
     def slack(self):
@@ -1193,6 +1218,7 @@ class IntegrationService:
             POSTHOG_PROVIDER,
             GITHUB_USER_PROVIDER,
             X_PROVIDER,
+            ATTIO_PROVIDER,
         }
         state = secrets.token_urlsafe(32)
         state_hash = _sha256(state)
@@ -1224,6 +1250,18 @@ class IntegrationService:
             return ConnectStart(
                 authorization_url=authorization_url(
                     self._settings, state=state, challenge=challenge
+                )
+            )
+        if provider_key == ATTIO_PROVIDER:
+            from tin_lite.attio_connection import CALLBACK as ATTIO_CALLBACK
+            from tin_lite.attio_connection import authorization_url as attio_authorization_url
+
+            return ConnectStart(
+                authorization_url=attio_authorization_url(
+                    self._settings,
+                    state=state,
+                    challenge=challenge,
+                    redirect=self._callback_url(ATTIO_CALLBACK),
                 )
             )
         if provider_key == SLACK_PROVIDER:
@@ -4722,6 +4760,12 @@ class IntegrationService:
             )
             if connection is not None:
                 await self.slack.revoke(connection)
+        if provider_key == ATTIO_PROVIDER:
+            connection = await self._database.get_integration_connection(
+                project_id=project_id, provider_key=provider_key
+            )
+            if connection is not None:
+                await self.attio.revoke(connection)
         if provider_key == LINKEDIN_POSTING_PROVIDER:
             connection = await self._database.get_integration_connection(
                 project_id=project_id, provider_key=provider_key

@@ -240,6 +240,17 @@ class Settings(BaseSettings):
     slack_oauth_client_secret: SecretStr | None = Field(
         default=None, alias="TIN_LITE_SLACK_OAUTH_CLIENT_SECRET"
     )
+    # Tin's Attio app (build.attio.com): a founder connects their Attio workspace so
+    # people.crm_sync can read the lists crm/universes.yaml maps into People.
+    attio_oauth_enabled: bool = Field(default=False, alias="TIN_LITE_ATTIO_OAUTH_ENABLED")
+    attio_client_id: str | None = Field(
+        default=None,
+        alias="TIN_LITE_ATTIO_CLIENT_ID",
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    )
+    attio_client_secret: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_ATTIO_CLIENT_SECRET"
+    )
     # Bearer secret the tin repository's contributor gate sends; unset disables the check.
     contributor_check_token: SecretStr | None = Field(
         default=None, alias="TIN_LITE_CONTRIBUTOR_CHECK_TOKEN"
@@ -595,6 +606,16 @@ class Settings(BaseSettings):
             if self.integration_credential_key is None:
                 raise ValueError(
                     "TIN_LITE_INTEGRATION_CREDENTIAL_KEY is required when X OAuth is configured"
+                )
+        if self.attio_oauth_enabled:
+            if self.attio_client_id is None or self.attio_client_secret is None:
+                raise ValueError(
+                    "TIN_LITE_ATTIO_CLIENT_ID and TIN_LITE_ATTIO_CLIENT_SECRET are required when "
+                    "Attio OAuth is enabled"
+                )
+            if self.integration_credential_key is None:
+                raise ValueError(
+                    "TIN_LITE_INTEGRATION_CREDENTIAL_KEY is required when Attio OAuth is enabled"
                 )
         slack_values = (self.slack_oauth_client_id, self.slack_oauth_client_secret)
         if any(value is not None for value in slack_values):

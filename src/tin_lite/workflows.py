@@ -23,6 +23,7 @@ from tin_lite.domain import (
     AWESOME_SUBMIT_WORKFLOW_NAME,
     CODEX_PROCEDURE_EXECUTOR,
     CREATIVE_CHARACTER_WORKFLOW_NAME,
+    CRM_SYNC_WORKFLOW_NAME,
     EMAIL_CAMPAIGN_WORKFLOW_NAME,
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
@@ -2303,6 +2304,42 @@ class PeopleRateWorkflow:
             raise
 
 
+@workflow.defn(name=CRM_SYNC_WORKFLOW_NAME)
+class CrmSyncWorkflow:
+    """Read the CRM lists crm/universes.yaml maps into People, then report counts. History
+    holds the run ID and counts; people stay in Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(
+            initial_interval=timedelta(seconds=30),
+            maximum_attempts=3,
+            non_retryable_error_types=["IntegrationAuthorizationError", "WorkflowInputError"],
+        )
+        try:
+            counts = await workflow.execute_activity(
+                "crm_sync_run",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=20),
+                heartbeat_timeout=timedelta(minutes=3),
+                retry_policy=policy,
+            )
+            await workflow.execute_activity(
+                "crm_sync_publish",
+                {"run_id": run_id, "counts": counts},
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "crm_sync_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=RB2B_VISITOR_WORKFLOW_NAME)
 class RB2BVisitorWorkflow:
     """One visitor RB2B posted: keep them in People, wait until PostHog has the visit, read it,
@@ -2678,6 +2715,7 @@ def registered_workflows() -> list[type]:
         IntelDailyWorkflow,
         IntelXListSeedWorkflow,
         PeopleRateWorkflow,
+        CrmSyncWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
         GrowthOnboardingPlanWorkflow,
@@ -2729,6 +2767,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         "intel.world": IntelWorldWorkflow,
         "intel.daily": IntelDailyWorkflow,
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
+        CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,
         "growth.onboarding_plan": GrowthOnboardingPlanWorkflow,
