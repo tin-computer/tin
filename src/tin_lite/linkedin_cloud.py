@@ -62,7 +62,7 @@ class LinkedInCloud:
               AND (c.configuration->>'session_expires_at')::timestamptz>now()
               AND c.credential_ciphertext IS NOT NULL
               AND EXISTS (SELECT 1 FROM connection_extension_devices d
-                WHERE d.connection_id=c.id AND d.revoked_at IS NULL AND d.expires_at>now())""",
+                WHERE d.connection_id=c.id AND d.revoked_at IS NULL)""",
             job["run_id"],
             job["generation"],
             job["credential_generation"],

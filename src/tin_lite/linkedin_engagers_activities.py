@@ -117,7 +117,7 @@ async def saved_session(db, settings, cipher, project_id, member) -> tuple[dict,
         )
     if not await db.pool.fetchval(
         """SELECT EXISTS (SELECT 1 FROM connection_extension_devices
-           WHERE connection_id = $1 AND revoked_at IS NULL AND expires_at > now())""",
+           WHERE connection_id = $1 AND revoked_at IS NULL)""",
         connection["id"],
     ):
         raise IntegrationAuthorizationError(SAYS["session_expired"])

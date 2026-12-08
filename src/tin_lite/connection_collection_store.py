@@ -168,10 +168,12 @@ class CollectionStore:
                 user,
             )
             device_id = uuid4()
+            # Device pairings stay valid until revoked, re-paired, disconnected or membership ends;
+            # expires_at remains populated only for the historical NOT NULL column.
             await conn.execute(
                 """INSERT INTO connection_extension_devices
                 (id,project_id,connection_id,clerk_user_id,token_hash,actor,pairing_hash,expires_at)
-                VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,now()+interval '30 days')""",
+                VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,now()+interval '10 years')""",
                 device_id,
                 project_id,
                 connection_id,
@@ -192,7 +194,7 @@ class CollectionStore:
             """SELECT d.* FROM connection_extension_devices d
             JOIN integration_connections c ON c.id=d.connection_id
             WHERE d.token_hash=$1 AND d.project_id=$2 AND d.revoked_at IS NULL
-                AND d.expires_at>now() AND c.status='connected' FOR SHARE OF d,c""",
+                AND c.status='connected' FOR SHARE OF d,c""",
             token_hash(bearer),
             project_id,
         )
@@ -232,7 +234,7 @@ class CollectionStore:
                 raise CollectionError("account_owner_required")
             device = await conn.fetchrow(
                 """SELECT * FROM connection_extension_devices
-                WHERE connection_id=$1 AND revoked_at IS NULL AND expires_at>now()
+                WHERE connection_id=$1 AND revoked_at IS NULL
                 ORDER BY created_at DESC LIMIT 1 FOR SHARE""",
                 connection["id"],
             )
@@ -341,7 +343,7 @@ class CollectionStore:
 
         return await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM connection_extension_devices WHERE connection_id=$1 "
-            "AND revoked_at IS NULL AND expires_at>now() "
+            "AND revoked_at IS NULL "
             "AND last_seen_at>now()-interval '2 minutes')",
             job["connection_id"],
         )
