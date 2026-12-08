@@ -639,26 +639,27 @@ async def test_mcp_read_linkedin_inbox_returns_filtered_messages_and_checks_memb
 
 async def test_inbox_activities_end_to_end_and_incremental_sync(collection_db):
     f = await fixture(collection_db)
-    workflow_id = store.WORKFLOW_ID
-    await f.db.pool.execute(
-        """INSERT INTO workflows
-        (id,key,title,executor,definition_repo_id,definition_path,current_commit_sha,
-         version_label,definition)
-        VALUES ($1,$2,'Read your LinkedIn inbox',$2,'registry/workflows','inbox.json',$3,
-         '1.0.0','{}')
-        ON CONFLICT (key) DO NOTHING""",
-        workflow_id,
-        store.KEY,
-        "a" * 40,
-    )
+    workflow_id = await f.db.pool.fetchval("SELECT id FROM workflows WHERE key=$1", store.KEY)
+    if workflow_id is None:
+        workflow_id = store.WORKFLOW_ID
+        await f.db.pool.execute(
+            """INSERT INTO workflows
+            (id,key,title,executor,definition_repo_id,definition_path,current_commit_sha,
+             version_label,definition)
+            VALUES ($1,$2,'Read your LinkedIn inbox',$2,'registry/workflows','inbox.json',$3,
+             '1.0.0','{}')""",
+            workflow_id,
+            store.KEY,
+            "a" * 40,
+        )
 
     async def start_run(*, days=14):
         run_id = uuid4()
         await f.db.pool.execute(
             """INSERT INTO workflow_runs
-            (id,project_id,workflow_id,executor,definition_commit_sha,temporal_workflow_id,thread_id,
-             generation,fencing_token,status,started_by_clerk_user_id,input)
-            VALUES ($1,$2,$3,$4,$5,$6,$6,1,1,'pending',$7,$8::jsonb)""",
+            (id,project_id,workflow_id,executor,definition_commit_sha,temporal_workflow_id,
+             thread_id,generation,fencing_token,status,lease_active,started_by_clerk_user_id,input)
+            VALUES ($1,$2,$3,$4,$5,$6,$6,1,1,'pending',false,$7,$8::jsonb)""",
             run_id,
             f.project.id,
             workflow_id,
