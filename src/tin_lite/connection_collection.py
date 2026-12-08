@@ -108,6 +108,8 @@ class CollectionInputs(ClosedModel):
     # A place, as LinkedIn's location search names it; only for the whole network.
     location: str = Field(default="", max_length=100)
     execution: Literal["local_only", "cloud_only", "cloud_preferred"] = "local_only"
+    # Another member whose connected LinkedIn the run reads; None is the run's starter.
+    account: str | None = Field(default=None, min_length=1, max_length=200)
 
     @field_validator("friends")
     @classmethod
@@ -151,6 +153,8 @@ def validate_inputs(project_id: UUID, inputs: dict) -> dict:
             message = "Enter a keyword query of up to 300 characters on one line."
         elif "location" in fields:
             message = "Enter a location of up to 100 characters on one line, such as Istanbul."
+        elif "account" in fields:
+            message = "Choose a project member's LinkedIn account, or leave it empty for yours."
         else:
             message = "Choose Local only, Cloud preferred or Cloud only for collection."
         raise WorkflowInputError(message) from None
@@ -164,7 +168,8 @@ def validate_inputs(project_id: UUID, inputs: dict) -> dict:
             "A location narrows a search of your whole network. Leave the friends empty to "
             "use it, or remove the location."
         )
-    return parsed.model_dump(exclude={"project_id"})
+    # An unset account stays out, so inputs saved before it existed keep their exact shape.
+    return parsed.model_dump(exclude={"project_id"}, exclude_none=True)
 
 
 def budget(job) -> dict[str, int]:
@@ -184,6 +189,22 @@ def budget(job) -> dict[str, int]:
         "seconds": policy["job_seconds"],
     }
 
+
+# Whose connected LinkedIn a run reads: a project member's Tin account ID, as list_integrations
+# lists them under network.linkedin `accounts`. Left out, it's the member who starts the run.
+# Another member's account runs in the cloud with their saved session; local collection needs
+# their own Chrome.
+ACCOUNT_FIELD = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 200,
+    "title": "LinkedIn account (optional)",
+    "description": (
+        "Leave empty to use your own LinkedIn. Or choose another project member who connected "
+        "their LinkedIn with cloud reading on, to run this with their account in the cloud."
+    ),
+    "x-tin-ui": {"advanced": True},
+}
 
 INPUT_SCHEMA = {
     "type": "object",
@@ -234,6 +255,7 @@ INPUT_SCHEMA = {
                 "Keep Chrome open and awake for local collection."
             ),
         },
+        "account": ACCOUNT_FIELD,
     },
     "required": ["project_id"],
 }
@@ -437,6 +459,21 @@ SESSION_EXECUTORS = frozenset(
         "social.linkedin_requests",
     }
 )
+
+
+# Personal workflows that can read another member's connected LinkedIn, by their `account`
+# input. The others read only their starter's, whose People and requests they also write.
+ACCOUNT_EXECUTORS = frozenset({KEY, "social.linkedin_connections"})
+
+
+def account_of(run) -> str:
+    """The member whose LinkedIn a personal run reads: the `account` input when the starter
+    picked another member's connected LinkedIn, else the member who started it."""
+
+    chosen = (getattr(run, "input", None) or {}).get("account")
+    if getattr(run, "executor", None) in ACCOUNT_EXECUTORS and isinstance(chosen, str) and chosen:
+        return chosen
+    return run.started_by_clerk_user_id
 
 
 def personal(workflow) -> bool:

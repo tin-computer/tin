@@ -24,6 +24,7 @@ from tin_lite import people_records as records
 from tin_lite.connection_collection import (
     PROVIDER,
     CollectionError,
+    account_of,
     cloud_ready,
 )
 from tin_lite.connection_collection_connection import permission, usable
@@ -260,9 +261,16 @@ class LinkedInEngagersActivities:
             logger.exception("A LinkedIn read's alerts could not be posted.")
 
     async def _session(self, run) -> tuple[dict, dict]:
-        return await saved_session(
-            self.db, self.settings, self.cipher, run.project_id, run.started_by_clerk_user_id
-        )
+        # The starter's own session, or the member's its `account` input names (the connections
+        # export); engagers and profile viewers take no account, so it's always the starter's.
+        member = account_of(run)
+        if member != run.started_by_clerk_user_id and not await self.db.has_project_access(
+            project_id=run.project_id, clerk_user_id=member
+        ):
+            raise IntegrationAuthorizationError(
+                "The member whose LinkedIn this run reads is no longer on the project."
+            )
+        return await saved_session(self.db, self.settings, self.cipher, run.project_id, member)
 
     async def _prepare_icp(self, run) -> None:
         """The ICP file at the project's head, kept in a receipt so every step scores against

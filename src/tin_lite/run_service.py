@@ -260,6 +260,15 @@ async def start_workflow_run(
             project_id=project_id, clerk_user_id=started_by_clerk_user_id
         ):
             raise LookupError("project not found")
+    from tin_lite.connection_collection import ACCOUNT_EXECUTORS
+
+    if workflow.executor in ACCOUNT_EXECUTORS and "account" in normalized_inputs:
+        from tin_lite.connection_collection_connection import check_account
+
+        # Any member may run it with another member's connected LinkedIn, in the cloud.
+        await check_account(
+            runtime.database, project_id, started_by_clerk_user_id, normalized_inputs
+        )
     if workflow.executor == "social.x_publish":
         from tin_lite.x_posts import approved_payload
 

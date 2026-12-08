@@ -4535,15 +4535,22 @@ async def list_project_activity(
         offset=offset,
     )
     response.headers["X-Tin-Read-Source"] = "postgres"
-    from tin_lite.connection_collection import viewed_by
+    from tin_lite.connection_collection import ACCOUNT_EXECUTORS, viewed_by
     from tin_lite.people_service import first_names
 
     viewer = user.clerk_user_id
+
+    def used(item):
+        # Whose LinkedIn the run read: its `account` input's member, else its starter's.
+        if item.run_executor in ACCOUNT_EXECUTORS and item.run_account:
+            return item.run_account
+        return item.run_started_by
+
     # A teammate's personal run says whose LinkedIn it used; member IDs never leave Tin.
     theirs = {
-        item.id: item.run_started_by
+        item.id: used(item)
         for item in events
-        if (seen := viewed_by(item.run_executor, item.run_started_by, viewer))["personal"]
+        if (seen := viewed_by(item.run_executor, used(item), viewer))["personal"]
         and not seen["mine"]
     }
     names = await first_names(

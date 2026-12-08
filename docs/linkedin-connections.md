@@ -16,6 +16,10 @@ The same as [profile viewers](linkedin-profile-viewers.md), without the model se
   a live session from Tin for Chrome. A run reads the connections of the member who started
   it. Each member saves their own copy, once; its daily schedule runs as them
   ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
+- **Another member's connections:** the optional `account` input picks another project member's
+  connected LinkedIn, with cloud reading on and a live session; the run reads and records their
+  connections (People names them as the one connected), not the starter's
+  ([another member's account](connection-collection.md#connect-once-then-run-from-tin)).
 
 ## What LinkedIn shows
 

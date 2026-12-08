@@ -443,6 +443,8 @@ class ActivityEvent:
     # Who started the event's run, and with which executor: Activity names a teammate whose
     # personal run it was. Never sent to the browser.
     run_started_by: str | None = None
+    # The member whose LinkedIn the run read, when its `account` input named another member.
+    run_account: str | None = None
     run_executor: str | None = None
 
 

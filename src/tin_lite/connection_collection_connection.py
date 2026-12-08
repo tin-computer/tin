@@ -64,17 +64,97 @@ def status(configuration, settings):
 
 
 async def default_inputs(database, project_id, inputs, *, member):
-    """Apply the member's own saved choice only to new configurations with no explicit mode."""
+    """Apply the saved choice of the account the run reads (the member's own, or the member
+    named by `account`) only to new configurations with no explicit mode."""
     if "execution" in inputs:
         return inputs
+    account = inputs.get("account")
+    owner = account if isinstance(account, str) and account else member
     configuration = await database.pool.fetchval(
         "SELECT configuration FROM integration_connections WHERE project_id=$1 "
         "AND provider_key='network.linkedin' AND connected_by_clerk_user_id=$2",
         project_id,
-        member,
+        owner,
     )
     mode = permission(configuration).get("mode") if configuration else None
+    if owner != member and mode == "local_only":
+        # Their Chrome isn't the starter's: leave the mode for check_account to refuse.
+        mode = None
     return {**inputs, "execution": mode} if mode in MODES else inputs
+
+
+# What a member reads when the account they picked can't run their job.
+NOT_A_MEMBER = "That LinkedIn account isn't a member of this project. Choose a current member."
+NOT_CONNECTED = (
+    "That member hasn't connected their LinkedIn on this project. Ask them to connect it under "
+    "Integrations with cloud reading on, or leave the account empty to use yours."
+)
+NO_CLOUD = (
+    "That member's LinkedIn reads only in their own Chrome. Ask them to turn on cloud reading "
+    "on the LinkedIn card, or leave the account empty to use yours."
+)
+CLOUD_ONLY = (
+    "Another member's LinkedIn runs in the cloud: local collection needs their own Chrome. "
+    "Choose Cloud only or Cloud preferred."
+)
+
+
+async def check_account(database, project_id, starter: str, inputs: dict) -> None:
+    """Refuse a run that names another member's LinkedIn it can't use. Any member may pick any
+    other member's connected LinkedIn on the same project; it runs in the cloud with that
+    member's saved session, under the cloud permission they chose. No account, or the starter's
+    own, changes nothing."""
+    from tin_lite.workflow_inputs import WorkflowInputError
+
+    account = inputs.get("account")
+    if account is None or account == starter:
+        return
+    if not isinstance(account, str) or not account:
+        raise WorkflowInputError(NOT_A_MEMBER)
+    if not await database.has_project_access(project_id=project_id, clerk_user_id=account):
+        raise WorkflowInputError(NOT_A_MEMBER)
+    row = await database.pool.fetchrow(
+        "SELECT status,configuration FROM integration_connections WHERE project_id=$1 "
+        "AND provider_key='network.linkedin' AND connected_by_clerk_user_id=$2",
+        project_id,
+        account,
+    )
+    if row is None or row["status"] != "connected":
+        raise WorkflowInputError(NOT_CONNECTED)
+    if permission(row["configuration"]).get("mode") in (None, "local_only"):
+        raise WorkflowInputError(NO_CLOUD)
+    if inputs.get("execution", "cloud_only") == "local_only":
+        raise WorkflowInputError(CLOUD_ONLY)
+
+
+async def linkedin_accounts(database, project_id, viewer: str, names=None) -> list[dict]:
+    """The LinkedIn accounts a member can pick for `account`: every current project member who
+    connected their LinkedIn here, the viewer's own first. `cloud` says whether it can run
+    another member's job now (cloud reading on, a live saved session); `names` maps members to
+    first names, from their Tin accounts."""
+
+    rows = await database.pool.fetch(
+        """SELECT c.connected_by_clerk_user_id AS member,c.configuration,
+                  c.external_account_label
+           FROM integration_connections c
+           JOIN project_memberships m ON m.project_id=c.project_id
+                AND m.clerk_user_id=c.connected_by_clerk_user_id
+           WHERE c.project_id=$1 AND c.provider_key='network.linkedin'
+             AND c.status='connected'
+           ORDER BY c.created_at, c.connected_by_clerk_user_id""",
+        project_id,
+    )
+    accounts = [
+        {
+            "account": row["member"],
+            "name": (names or {}).get(row["member"]),
+            "linkedin": row["external_account_label"],
+            "you": row["member"] == viewer,
+            "cloud": usable(row["configuration"]),
+        }
+        for row in rows
+    ]
+    return sorted(accounts, key=lambda item: not item["you"])
 
 
 def renamed_actor(actor: dict, key: str) -> dict:

@@ -20,6 +20,7 @@ from tin_lite.connection_collection import (
     CollectionError,
     CollectionInputs,
     PageBatch,
+    account_of,
     budget,
     canonical_json,
     cloud_ready,
@@ -204,6 +205,9 @@ class CollectionStore:
         inputs = CollectionInputs.model_validate({"project_id": str(run.project_id), **run.input})
         if str(run.project_id) != inputs.project_id or policy not in (POLICY, POLICY_V2):
             raise CollectionError("unsupported_collection_contract")
+        # A run collects with the LinkedIn of the member who started it, or of the member its
+        # `account` input names; the job, its lease and its browser are that member's.
+        owner = account_of(run)
         async with self.db.pool.acquire() as conn, conn.transaction():
             await self.access(conn, run.project_id, run.started_by_clerk_user_id)
             existing = await conn.fetchrow(
@@ -211,19 +215,20 @@ class CollectionStore:
             )
             if existing:
                 return record(existing)
-            # A run collects with the LinkedIn of the member who started it.
+            if owner != run.started_by_clerk_user_id:
+                await self.access(conn, run.project_id, owner)
+                if inputs.execution == "local_only":
+                    # Local collection needs the account owner's own Chrome.
+                    raise CollectionError("account_owner_required")
             connection = await conn.fetchrow(
                 """SELECT * FROM integration_connections
                 WHERE project_id=$1 AND provider_key=$2 AND status='connected'
                   AND connected_by_clerk_user_id=$3 FOR SHARE""",
                 run.project_id,
                 PROVIDER,
-                run.started_by_clerk_user_id,
+                owner,
             )
-            if (
-                not connection
-                or connection["connected_by_clerk_user_id"] != run.started_by_clerk_user_id
-            ):
+            if not connection or connection["connected_by_clerk_user_id"] != owner:
                 raise CollectionError("account_owner_required")
             device = await conn.fetchrow(
                 """SELECT * FROM connection_extension_devices
@@ -236,7 +241,7 @@ class CollectionStore:
             actor = document(device["actor"])
             # Actor observations are not proof of ownership of another Tin user's account.
             # Lock this owner's observed account across every project they pair it to.
-            account = digest([run.started_by_clerk_user_id, actor["key"]])
+            account = digest([owner, actor["key"]])
             from tin_lite.connection_collection_connection import permission, usable
 
             config = document(connection["configuration"])
@@ -264,10 +269,10 @@ class CollectionStore:
                 run.id,
                 run.project_id,
                 connection["id"],
-                run.started_by_clerk_user_id,
+                owner,
                 canonical_json(actor),
                 account,
-                canonical_json(inputs.model_dump()),
+                canonical_json(inputs.model_dump(exclude_none=True)),
                 canonical_json(policy),
                 device["session_generation"],
                 deadline,
