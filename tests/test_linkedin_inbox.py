@@ -738,7 +738,7 @@ async def test_inbox_activities_end_to_end_and_incremental_sync(collection_db):
     activities = LinkedInInboxActivities(
         database=f.db,
         storage=f.storage,
-        settings=f.settings,
+        settings=f.store.settings,
         cloud=FakeCloud(),
         cipher=f.cipher,
         router=None,
