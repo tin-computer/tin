@@ -72,6 +72,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   candidate cloud runtime and fenced local backup.
 - [People records](people-records.md): one lasting record per person, identifiers, values with
   lineage, the event timeline and forgetting.
+- [CRM lists in People](crm-sync.md): the Attio connection and the daily sync that brings the
+  lists `crm/universes.yaml` maps into People, each person tagged with their universe.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a
   visitor in People, reads their visit in PostHog and rates them against the ICP.
 - [Connection requests](linkedin-requests.md): LinkedIn requests to the people who fit and the
