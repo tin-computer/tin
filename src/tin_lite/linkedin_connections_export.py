@@ -40,6 +40,7 @@ from uuid import UUID
 from tin_lite import linkedin_engagers as engagers
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CONNECTIONS_WORKFLOW_NAME
 from tin_lite.linkedin_connections import PAGE_SIZE, PAGES_PER_READ, PROFILES_PER_READ
 from tin_lite.people_records import Value
@@ -58,7 +59,11 @@ CSV_PATH = "people/linkedin-connections.csv"
 SUMMARY_PATH = "people/linkedin-connections.md"
 PATHS = {"linkedin-connections.csv": CSV_PATH, "linkedin-connections.md": SUMMARY_PATH}
 LIMITS = {"linkedin-connections.csv": 8_000_000, "linkedin-connections.md": 64_000}
-INPUT_SCHEMA: dict[str, Any] = engagers.INPUT_SCHEMA
+# 1.2.0: `account` reads another project member's connected LinkedIn instead of the starter's.
+INPUT_SCHEMA: dict[str, Any] = {
+    **engagers.INPUT_SCHEMA,
+    "properties": {**engagers.INPUT_SCHEMA["properties"], "account": ACCOUNT_FIELD},
+}
 NO_POSITION = "LinkedIn showed no current position"
 
 

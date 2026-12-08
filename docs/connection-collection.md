@@ -38,6 +38,21 @@ and member; every other integration stays one per project):
 - Pairing Tin for Chrome replaces only that member's own connection and paired browser.
 - A run collects or reads with the LinkedIn of the member who started it; a member who hasn't
   connected their own is asked to.
+- **Another member's account.** This collection, [the connections export](linkedin-connections.md)
+  and [the feed](linkedin-feed.md) take an optional `account`: any member may pick any other member's connected LinkedIn on the
+  same project, and the run reads theirs instead (`account_of`). MCP's `list_integrations` lists
+  the choices under network.linkedin `accounts` (the member's account ID, first name, and `cloud`
+  when it can run now). Such a run is cloud only: it uses that member's saved session under the
+  cloud permission they chose, and local collection, which needs their own Chrome, is refused
+  when the run starts (`check_account`). The account must be a current member with a connected
+  LinkedIn and cloud reading on. The job, its account lease and any Chrome help are the owner's,
+  so their own runs and a teammate's on their account never overlap; only the owner resumes a
+  paused one. The export's People records and their way in ("Jake is already connected") name
+  the owner, the feed's sightings are the owner's feed, and Activity says "From Jake's LinkedIn."
+  Engagers, profile viewers and requests still read only their starter's own LinkedIn: they
+  write People, requests and viewer attribution under the starter, which would have to move
+  first. Every new workflow that reads with a member's saved session takes `account` too
+  (`ACCOUNT_EXECUTORS`); a test fails when one in `SESSION_EXECUTORS` doesn't.
 - Integrations, the LinkedIn card and MCP show each member their own connection, the saved
   choice fills their own new workflows, and disconnecting removes only their own.
 - Deleting the project removes every member's connection.
@@ -50,7 +65,7 @@ The project's ICP file and People stay shared; who runs them, and with whose Lin
 - **Saved copies are the saver's.** Only the member who saved one changes, pauses, resumes,
   skips, runs, retries or removes it, over HTTP or MCP (`owns`); anyone else gets "This uses the
   LinkedIn of the member who saved it". Each member keeps one saved copy of engagers, profile
-  viewers and connections (`ONE_PER_MEMBER`). Collections, which take profiles to read, and the
+  viewers and connections (`ONE_PER_MEMBER`), and of connections one per `account` they read. Collections, which take profiles to read, and the
   feed, which shows other posts later in the day, can be saved more than once.
 - **A schedule runs as the member who saved it**, with their LinkedIn, as code schedules do. If
   they leave the project, the schedule pauses and says so; a current member saves their own.

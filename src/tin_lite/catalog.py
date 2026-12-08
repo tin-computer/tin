@@ -1790,10 +1790,11 @@ BUILTIN_WORKFLOWS = (
             "people/linkedin-connections.csv in the columns of LinkedIn's Connections.csv. Run "
             "it daily until every profile is read; later runs read only your newest connections "
             "and catch job changes. Someone who connects with you after the first run shows in "
-            "People with everyone who engaged with you, not under Connections."
+            "People with everyone who engaged with you, not under Connections. Pick another "
+            "project member's connected LinkedIn as the account to export theirs instead."
         ),
         executor=linkedin_connections_export.KEY,
-        version_label="1.1.0",
+        version_label="1.2.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1858,10 +1859,11 @@ BUILTIN_WORKFLOWS = (
             "and keeps each post's author, words, media, counts and why LinkedIn showed it. A "
             "post new to the project also gets its first comments and its first reactors. Each "
             "run writes the posts to social/linkedin/feed/ in Files as JSON, with a digest to "
-            "read."
+            "read. Pick another project member's connected LinkedIn as the account to save "
+            "their feed instead."
         ),
         executor=linkedin_feed_store.KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -5139,11 +5141,12 @@ BUILTIN_WORKFLOWS = (
         ),
         description=(
             "Collect your second-degree connections, with who you know in common: across your "
-            "whole network, or through selected friends."
+            "whole network, or through selected friends. Pick another project member's "
+            "connected LinkedIn as the account to collect theirs in the cloud."
         ),
         executor=connection_collection.KEY,
         system=LINKEDIN_SYSTEM,
-        version_label="v2",
+        version_label="v2.1",
         input_schema=connection_collection.INPUT_SCHEMA,
         schedule_modes=("on_demand",),
         integration_requirements=(

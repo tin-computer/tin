@@ -5954,7 +5954,13 @@ def create_mcp_app(
 
     @server.tool()
     async def list_integrations(project_id: str) -> list[dict[str, Any]]:
-        """List real integration providers and project connection state."""
+        """List real integration providers and project connection state.
+
+        network.linkedin also lists `accounts`: each project member who connected their
+        LinkedIn here. Pass one's `account` as the `account` input of connections.collect,
+        social.linkedin_connections or social.linkedin_feed to run it with their LinkedIn in the
+        cloud (`cloud` true).
+        """
         token = await caller()
         clerk_user_id = token.subject
         assert clerk_user_id is not None
@@ -5974,7 +5980,7 @@ def create_mcp_app(
             if any(definition.key == AGENT_TRAFFIC_PROVIDER for definition in definitions)
             else None
         )
-        return [
+        views = [
             _mcp_integration_view(
                 definition,
                 connections.get(definition.key),
@@ -5984,6 +5990,22 @@ def create_mcp_app(
             )
             for definition in definitions
         ]
+        for view in views:
+            if view["key"] == "network.linkedin":
+                view["accounts"] = await _linkedin_accounts(parsed_project_id, clerk_user_id)
+        return views
+
+    async def _linkedin_accounts(project_id: UUID, viewer: str) -> list[dict[str, Any]]:
+        """The members whose connected LinkedIn a member can pick as `account` for
+        connections.collect, social.linkedin_connections and social.linkedin_feed; `cloud` says
+        it can run now."""
+        from tin_lite.connection_collection_connection import linkedin_accounts
+        from tin_lite.people_service import first_names
+
+        database = runtime().database
+        found = await linkedin_accounts(database, project_id, viewer)
+        names = await first_names(auth, {item["account"] for item in found})
+        return [{**item, "name": names.get(item["account"])} for item in found]
 
     @server.tool()
     async def prepare_project_connection(project_id: str) -> dict[str, Any]:

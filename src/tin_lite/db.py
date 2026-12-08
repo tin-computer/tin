@@ -2144,7 +2144,9 @@ class Database:
             from tin_lite.connection_collection import ALREADY_SAVED, ONE_PER_MEMBER
 
             if workflow["executor"] in ONE_PER_MEMBER:
-                # One saved copy per member: it reads their own LinkedIn account.
+                # One saved copy per member and LinkedIn account it reads: their own, or the
+                # teammate's its `account` input names (the connections export).
+                account = (inputs or {}).get("account") or created_by_clerk_user_id
                 await conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                     f"personal-workflow:{project_id}:{workflow_id}:{created_by_clerk_user_id}",
@@ -2153,11 +2155,13 @@ class Database:
                     """SELECT EXISTS (SELECT 1 FROM project_workflows
                                       WHERE project_id = $1 AND workflow_id = $2
                                         AND created_by_clerk_user_id = $3
+                                        AND COALESCE(inputs->>'account', $3) = $5
                                         AND status <> 'archived' AND request_id <> $4)""",
                     project_id,
                     workflow_id,
                     created_by_clerk_user_id,
                     request_id,
+                    account,
                 ):
                     raise ValueError(ALREADY_SAVED)
             await conn.execute(
@@ -3686,6 +3690,7 @@ class Database:
                        AS workflow_key,
                    COALESCE(workflows.title, events.details->>'workflow_title') AS workflow_title,
                    runs.started_by_clerk_user_id AS run_started_by,
+                   runs.input->>'account' AS run_account,
                    runs.executor AS run_executor
             FROM activity_events AS events
             LEFT JOIN workflow_runs AS runs ON runs.id = events.run_id
@@ -9167,6 +9172,7 @@ def _activity_event(row: asyncpg.Record) -> ActivityEvent:
         workflow_key=row.get("workflow_key"),
         workflow_title=row.get("workflow_title"),
         run_started_by=row.get("run_started_by"),
+        run_account=row.get("run_account"),
         run_executor=row.get("run_executor"),
     )
 

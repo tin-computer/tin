@@ -15,6 +15,7 @@ from temporalio import activity
 
 from tin_lite import linkedin_connections_export as export
 from tin_lite import people_records as records
+from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION
 from tin_lite.linkedin_connections import (
     PAGES_PER_READ,
@@ -83,7 +84,7 @@ class LinkedInConnectionsActivities(LinkedInEngagersActivities):
         async with self.db.pool.acquire() as conn:
             await records.ensure_fields(conn, run.project_id)
             # The member's first read sets the baseline new connections are counted from.
-            await export.start_list(conn, run.project_id, run.started_by_clerk_user_id)
+            await export.start_list(conn, run.project_id, account_of(run))
         await self.db.mark_run_running(run.id)
         await self._progress(run.id, "connections", 0, STEPS, "Reading your LinkedIn connections")
 
@@ -117,7 +118,7 @@ class LinkedInConnectionsActivities(LinkedInEngagersActivities):
                 raise refusal(reason)
             outcome = "stopped" if reason in STOPS else "unread"
             return _returned({"outcome": outcome, "reason": reason, "people": 0, "new": 0})
-        member = run.started_by_clerk_user_id
+        member = account_of(run)
         async with self.db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, _receipt):
             async with conn.transaction():
                 listed = await export.list_state(conn, run.project_id, member)
@@ -166,7 +167,7 @@ class LinkedInConnectionsActivities(LinkedInEngagersActivities):
                 members = await export.need_positions(
                     conn,
                     run.project_id,
-                    run.started_by_clerk_user_id,
+                    account_of(run),
                     limit=PROFILES_PER_READ,
                 )
             if not members:
@@ -223,9 +224,7 @@ class LinkedInConnectionsActivities(LinkedInEngagersActivities):
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=self.key)
                         documents = export.render(
-                            await export.connections(
-                                conn, run.project_id, run.started_by_clerk_user_id
-                            ),
+                            await export.connections(conn, run.project_id, account_of(run)),
                             notes=notes,
                             now=datetime.now(UTC),
                         )
