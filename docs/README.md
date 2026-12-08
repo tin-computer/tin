@@ -70,6 +70,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   [managed model steps](code-model-workflows.md) and [code schedules](code-workflow-schedules.md).
 - [Connection collection](connection-collection.md): project-bound Tin extension, local collection,
   candidate cloud runtime and fenced local backup.
+- [Work](work.md): a project's open work, shared by members' agents over MCP and the /work
+  page; marking an item done writes the project's log.md line.
 - [People records](people-records.md): one lasting record per person, identifiers, values with
   lineage, the event timeline and forgetting.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a

@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # app); any other project is refused. Unset, intel.world refuses every start. The world
     # summary's channel in that Slack workspace; unset, the summary is not posted.
     intel_host_project_id: UUID | None = Field(default=None, alias="TIN_LITE_INTEL_HOST_PROJECT_ID")
+    # Work (docs/work.md) is internal to the Tin team: only members of this project (Tin
+    # Computer) see the /work tab, in this project only, and only they can call the work API and
+    # MCP tools. Unset, Work is off for everyone.
+    work_team_project_id: UUID | None = Field(default=None, alias="TIN_LITE_WORK_TEAM_PROJECT_ID")
     # Blog post outreach (blog_share.py): the project whose connections send a daily post's
     # pitches for every client. Its Google Workspace connection sends the emails, from
     # TIN_LITE_OUTREACH_SENDER (an address that account may send as, such as

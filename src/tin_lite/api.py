@@ -148,6 +148,7 @@ from tin_lite.system_week import upcoming_occurrences, week_window
 from tin_lite.website_change_api import profiles_router as official_profiles_router
 from tin_lite.website_change_api import router as website_change_router
 from tin_lite.website_change_api import settings_router as protected_paths_router
+from tin_lite.work_api import router as work_router
 from tin_lite.workflow_inputs import client_input_schema, normalize_workflow_inputs
 from tin_lite.workflow_prerequisites import PrerequisiteError, project_readiness
 from tin_lite.workflow_source_inputs import selected_run_sources
@@ -192,6 +193,7 @@ router.include_router(file_upload_router)
 router.include_router(blog_announce_router)
 router.include_router(protected_paths_router)
 router.include_router(official_profiles_router)
+router.include_router(work_router)
 logger = logging.getLogger(__name__)
 AUTHENTICATED_USER = Depends(require_user)
 SEARCH_PATHS = Query(default=None, max_length=100)
@@ -501,6 +503,8 @@ ASSET_VERSION = hashlib.sha256(
             "tin-favicon.svg",
             "viewer-page.js",
             "workflow-spine.js",
+            "work.css",
+            "work.js",
         )
     )
 ).hexdigest()[:12]
@@ -529,6 +533,7 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/activity",
                 "/decisions",
                 "/people",
+                "/work",
                 "/analytics",
                 "/ai-visibility",
                 "/files",
@@ -553,6 +558,7 @@ def _static_page(filename: str, request: Request) -> Response:
         "<!--PRIVATE_FONTS_STYLESHEET-->": private_font_stylesheet(settings),
         TRAFFIC_SENSOR_MARKER: traffic_sensor_script(settings),
         "{{BILLING_ENABLED}}": str(getattr(settings, "billing_enabled", False)).lower(),
+        "{{WORK_TEAM_PROJECT_ID}}": str(getattr(settings, "work_team_project_id", None) or ""),
         "{{BROWSER_LOCK_ENABLED}}": str(getattr(settings, "browser_lock_enabled", True)).lower(),
         "{{CLERK_PUBLISHABLE_KEY}}": settings.clerk_publishable_key,
         "{{CLERK_FRONTEND_API_URL}}": settings.clerk_frontend_api_url,
@@ -1590,6 +1596,7 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/activity", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/decisions", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/people", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/work", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/analytics", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/ai-visibility", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/files", methods=["GET", "HEAD"], include_in_schema=False)

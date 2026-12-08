@@ -175,7 +175,26 @@ function noted(person) {
 // answer(action, body) → {status, body}} for the card's requests: setup, address, the reporter's
 // value, the site builder and starting the analytics change again. Films (web/film) name the
 // project and fix the server's clock, so what it stamps matches the film's own day.
-export async function serveApp({decisionCount = 4, people = syntheticPeople(), engagers = false, visitors = false, integrations = [], removed = [], requests = null, requestWrites = [], analytics = null, visibility = null, projectName = "Example Co", now = () => new Date()} = {}) {
+// Work across two projects: Ege's and Emre's items, one stale, one done.
+export function syntheticWork() {
+  const ege = {id: "user_ege", name: "Ege Demir", initials: "ED"};
+  const emre = {id: "user_emre", name: "Emre Sarbak", initials: "ES"};
+  const item = (fields) => ({project: "", side: "us", state: "open", version: 1, detail: null, stream: null, due_on: null, waiting_on: null, result: null, result_url: null,
+    created_by: emre, created_via: "mcp", created_at: "2026-12-07T22:00:00Z", updated_at: "2026-12-07T22:00:00Z", since: "2026-12-07T22:00:00Z", stale: false, ...fields});
+  return {
+    me: ege,
+    projects: [{id: "project", name: "Example Co", members: [ege, emre]}, {id: "paloma", name: "Paloma", members: [ege, emre]}, {id: "quiet", name: "Quiet Co", members: []}],
+    items: [
+      item({id: "w-1", project_id: "project", number: 1, title: "Send the AEO report", stream: "AEO/SEO", assignee: ege}),
+      item({id: "w-2", project_id: "project", number: 2, title: "Draft podcast pitches", stream: "Podcast", state: "doing", assignee: emre, stale: true, updated_at: "2026-12-04T10:00:00Z"}),
+      item({id: "w-3", project_id: "paloma", number: 1, title: "Logo files", side: "client", state: "waiting", waiting_on: "Paloma design", assignee: ege}),
+      item({id: "w-4", project_id: "paloma", number: 2, title: "FAQ page", state: "done", result: "Live", result_url: "https://paloma.test/faq", assignee: ege}),
+    ],
+    truncated: false,
+  };
+}
+
+export async function serveApp({decisionCount = 4, people = syntheticPeople(), engagers = false, visitors = false, integrations = [], removed = [], requests = null, requestWrites = [], analytics = null, visibility = null, projectName = "Example Co", now = () => new Date(), work = syntheticWork(), workWrites = [], workProject = "project"} = {}) {
   const project = {id: "project", name: projectName, workspace_id: "ws", workspace_name: "Example", member_count: 1, hidden: false};
   const catalog = [{id: "wf-answer", key: "content.generate", title: "Draft planned content", description: "Draft the next planned page for review.", definition: {schedule_modes: ["weekly", "on_demand"]}}];
   // The workflow that finds people is offered only to some projects; People shows with it.
@@ -191,10 +210,10 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const send = value => {response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value));};
-    if (/^\/(?:system|chat|activity|decisions|people|analytics|files|file|integrations)?$/.test(url.pathname)) {
+    if (/^\/(?:system|chat|activity|decisions|work|people|analytics|files|file|integrations)?$/.test(url.pathname)) {
       const html = (await fs.readFile(path.join(assets, "index.html"), "utf8"))
         .replaceAll("{{ASSET_VERSION}}", "test").replaceAll("{{CLERK_PUBLISHABLE_KEY}}", "")
-        .replaceAll("{{BROWSER_LOCK_ENABLED}}", "false").replaceAll("{{MCP_URL}}", "https://app.tin.test/mcp")
+        .replaceAll("{{BROWSER_LOCK_ENABLED}}", "false").replaceAll("{{WORK_TEAM_PROJECT_ID}}", workProject).replaceAll("{{MCP_URL}}", "https://app.tin.test/mcp")
         .replaceAll("{{AUTH_RETURN_URL}}", "").replaceAll("{{AUTH_FLOW}}", "product");
       response.setHeader("Content-Type", "text/html");
       return response.end(html);
@@ -329,6 +348,30 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
       if (found) Object.assign(found, {connection_id: null, status: "available", configuration: {}});
       response.statusCode = 204;
       return response.end();
+    }
+    if (url.pathname === "/api/work") return send(work);
+    const workPath = url.pathname.match(/^\/api\/projects\/([^/]+)\/work(?:\/([^/]+))?(\/history)?$/);
+    if (workPath && workPath[3]) return send([{kind: "created", changes: {}, note: null, by: work.me, via: "mcp", at: "2026-12-07T09:00:00Z"}]);
+    if (workPath && request.method === "POST") {
+      const body = await read();
+      workWrites.push({method: "POST", project: workPath[1], body});
+      const members = work.projects.find(item => item.id === workPath[1])?.members || [];
+      const item = {id: `w-${work.items.length + 1}`, project_id: workPath[1], project: "", number: work.items.length + 1, version: 1, state: "open", side: "us", ...body,
+        assignee: members.find(person => person.id === body.assignee) || null, created_by: work.me, created_via: "web", created_at: now().toISOString(), updated_at: now().toISOString(), since: now().toISOString(), stale: false};
+      work.items.push(item);
+      response.statusCode = 201;
+      return send({item, replayed: false});
+    }
+    if (workPath && request.method === "PATCH") {
+      const body = await read();
+      workWrites.push({method: "PATCH", id: workPath[2], body});
+      const item = work.items.find(entry => entry.id === workPath[2]);
+      if (body.expected_version !== item.version) return refuse(409, "changed");
+      if (body.state === "done" && !body.result) return refuse(422, "Marking done needs a result.");
+      const {expected_version: _version, note: _note, ...fields} = body;
+      if ("assignee" in fields) fields.assignee = work.projects.flatMap(entry => entry.members).find(person => person.id === fields.assignee) || null;
+      Object.assign(item, fields, {version: item.version + 1, updated_at: now().toISOString()});
+      return send({item, changed: true, ...(body.state === "done" ? {log: "written"} : {})});
     }
     if (request.method !== "GET") {response.statusCode = 204; return response.end();}
     if (/^\/api\/projects\/[^/]+\/integrations$/.test(url.pathname)) return send(integrations);
