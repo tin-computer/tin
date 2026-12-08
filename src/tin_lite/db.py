@@ -7015,6 +7015,9 @@ class Database:
             # LinkedIn inbox: members' conversations and messages.
             "DELETE FROM linkedin_inbox_messages WHERE project_id = $1",
             "DELETE FROM linkedin_inbox_conversations WHERE project_id = $1",
+            # Work: the team's items for the project and their history.
+            "DELETE FROM work_events WHERE project_id = $1",
+            "DELETE FROM work_items WHERE project_id = $1",
             # Model call logs: full prompts, with people's details in them.
             "DELETE FROM model_call_logs WHERE project_id = $1",
             "DELETE FROM record_events WHERE project_id = $1",

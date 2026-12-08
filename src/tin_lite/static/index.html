@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-billing-enabled="{{BILLING_ENABLED}}" data-browser-lock-enabled="{{BROWSER_LOCK_ENABLED}}" data-app-url="{{APP_URL}}" data-mcp-url="{{MCP_URL}}">
+<html lang="en" data-billing-enabled="{{BILLING_ENABLED}}" data-work-project="{{WORK_TEAM_PROJECT_ID}}" data-browser-lock-enabled="{{BROWSER_LOCK_ENABLED}}" data-app-url="{{APP_URL}}" data-mcp-url="{{MCP_URL}}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -71,6 +71,8 @@
     <script src="/assets/linkedin-posts.js?v={{ASSET_VERSION}}" defer></script>
     <link rel="stylesheet" href="/assets/people.css?v={{ASSET_VERSION}}" />
     <script src="/assets/people.js?v={{ASSET_VERSION}}" defer></script>
+    <link rel="stylesheet" href="/assets/work.css?v={{ASSET_VERSION}}" />
+    <script src="/assets/work.js?v={{ASSET_VERSION}}" defer></script>
     <link rel="stylesheet" href="/assets/analytics.css?v={{ASSET_VERSION}}" />
     <script src="/assets/analytics.js?v={{ASSET_VERSION}}" defer></script>
     <link rel="stylesheet" href="/assets/ai-visibility.css?v={{ASSET_VERSION}}" />
@@ -141,6 +143,14 @@
             </svg>
             <span>Decisions</span>
             <small id="decision-count"></small>
+          </button>
+          <button class="nav-item" type="button" data-view="work" hidden>
+            <svg aria-hidden="true" viewBox="0 0 16 16">
+              <circle cx="4" cy="4.5" r="1.6" />
+              <circle cx="4" cy="11.5" r="1.6" />
+              <path d="M7.5 4.5h6M7.5 11.5h6" />
+            </svg>
+            <span>Work</span>
           </button>
           <button class="nav-item" type="button" data-view="people" hidden>
             <svg aria-hidden="true" viewBox="0 0 16 16">

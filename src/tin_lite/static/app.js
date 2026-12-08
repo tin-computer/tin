@@ -50,6 +50,10 @@ const RUNNING_STATES = new Set(["pending", "running"]);
 const yoursOrShared = (item) => !(item.personal && !item.mine);
 const ACTIVE_TASK_STATES = new Set(["pending", "running", "needs_input", "paused"]);
 const BILLING_ENABLED = document.documentElement.dataset.billingEnabled === "true";
+// Work is internal to the Tin team: its tab shows only in the team's own project (Tin
+// Computer), whose members are the team. The server refuses everyone else.
+const WORK_PROJECT = (({ workProject }) => (workProject && !workProject.startsWith("{{") ? workProject : null))(document.documentElement.dataset);
+const workShown = () => Boolean(WORK_PROJECT) && state.project?.id === WORK_PROJECT;
 // Browser sign-ups see a locked dashboard until their coding agent sets up the first
 // workflow or starts the first run. Server setting TIN_LITE_BROWSER_LOCK_ENABLED;
 // unlocks on the next reload.
@@ -64,11 +68,11 @@ function configuredOrigin(value) {
 }
 // The saved workflow that holds a page's posting times (linkedin_slots.py).
 const LINKEDIN_SLOTS_KEY = "social.linkedin_post_slots";
-const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "people", "analytics", "ai-visibility", "files", "integrations"]);
+const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "people", "analytics", "ai-visibility", "files", "integrations"]);
 if (BILLING_ENABLED) ALLOWED_VIEWS.add("billing");
 // One small History API router. Legacy bookmarks are input-only compatibility;
 // new links use paths. Document heading fragments are not application routes.
-const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|people|analytics|ai-visibility|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
+const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work|people|analytics|ai-visibility|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
 // `carry` names the only current query parameters that survive; null keeps the rest.
 function routeUrl(route, base = window.location.href, carry = null) {
   const url = new URL(base);
@@ -1963,6 +1967,8 @@ function render() {
     window.TinLinkedInPosts?.close();
   }
   if (state.view !== "people" || state.projectAccess !== "ready") window.TinPeople?.close();
+  if (state.view !== "work" || state.projectAccess !== "ready" || !workShown()) window.TinWork?.close();
+  document.querySelector('.nav-item[data-view="work"]').hidden = !workShown();
   if (state.view !== "analytics" || state.projectAccess !== "ready") window.TinAnalytics?.close();
   if (state.view !== "ai-visibility" || state.projectAccess !== "ready") window.TinAIVisibility?.close();
   state.comparePage?.destroy();
@@ -1995,6 +2001,10 @@ function render() {
   if (state.view === "activity") renderActivity();
   if (state.view === "decisions") renderDecisions();
   if (state.view === "people") renderPeople();
+  if (state.view === "work") {
+    if (workShown()) window.TinWork.mount(main, { api, projectId: state.project.id, toast: showToast });
+    else navigate("workflows");
+  }
   if (state.view === "analytics") renderAnalytics();
   if (state.view === "ai-visibility") renderAIVisibility();
   if (state.view === "files") renderFiles();
