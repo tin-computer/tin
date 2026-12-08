@@ -38,8 +38,8 @@ and member; every other integration stays one per project):
 - Pairing Tin for Chrome replaces only that member's own connection and paired browser.
 - A run collects or reads with the LinkedIn of the member who started it; a member who hasn't
   connected their own is asked to.
-- **Another member's account.** This collection, [the connections export](linkedin-connections.md)
-  and [the feed](linkedin-feed.md) take an optional `account`: any member may pick any other member's connected LinkedIn on the
+- **Another member's account.** This collection, [the connections export](linkedin-connections.md),
+  [the feed](linkedin-feed.md) and [the inbox](linkedin-inbox.md) take an optional `account`: any member may pick any other member's connected LinkedIn on the
   same project, and the run reads theirs instead (`account_of`). MCP's `list_integrations` lists
   the choices under network.linkedin `accounts` (the member's account ID, first name, and `cloud`
   when it can run now). Such a run is cloud only: it uses that member's saved session under the
@@ -345,6 +345,15 @@ The same image reads the member's home feed, in `linkedin_feed.py`; see
 - `linkedin_feed_details`: for a few posts, the first page of comments
   (`GET /voyager/api/feed/comments` with the post's thread as `updateId`) and the first reactor
   pages, up to 24 requests.
+
+The same image reads the member's inbox, in `linkedin_inbox.py`; see
+[LinkedIn inbox](linkedin-inbox.md):
+- `linkedin_inbox_conversations`: up to five pages of active conversations
+  (`GET /voyager/api/messaging/conversations`, `keyVersion=LEGACY_INBOX`), newest first, until
+  conversations fall older than the requested window;
+- `linkedin_inbox_messages`: messages in the window for a batch of conversations
+  (`GET /voyager/api/messaging/conversations/<id>/events`, `keyVersion=LEGACY_INBOX`), up to 24
+  requests per batch.
 
 The dash comment endpoints answer 400 to plain GETs, but the older `feed/comments` one answers
 a plain GET with the post's thread (checked 25 November 2026), so comments need no query ID.

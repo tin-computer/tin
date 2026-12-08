@@ -49,6 +49,7 @@ from tin_lite.keyword_plan_activities import KeywordPlanActivities
 from tin_lite.linkedin_connections_activities import LinkedInConnectionsActivities
 from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
 from tin_lite.linkedin_feed_activities import LinkedInFeedActivities
+from tin_lite.linkedin_inbox_activities import LinkedInInboxActivities
 from tin_lite.linkedin_listening_activities import LinkedInListeningActivities
 from tin_lite.linkedin_profile_viewers_activities import LinkedInProfileViewersActivities
 from tin_lite.linkedin_publish_activities import LinkedInPublishActivities
@@ -418,6 +419,17 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         integrations=integrations,
         temporal=temporal,
     )
+    # The founder's inbox: recent conversations and messages, no model step.
+    inbox_activities = LinkedInInboxActivities(
+        database=database,
+        storage=storage,
+        settings=settings,
+        cloud=LinkedInCloud(database, settings),
+        cipher=integrations._cipher,
+        router=None,
+        integrations=integrations,
+        temporal=temporal,
+    )
     requests_activities = LinkedInRequestsActivities(
         database=database,
         storage=storage,
@@ -539,6 +551,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         feed_activities.feed_details,
         feed_activities.feed_publish,
         feed_activities.feed_failure,
+        inbox_activities.inbox_prepare,
+        inbox_activities.inbox_conversations,
+        inbox_activities.inbox_messages,
+        inbox_activities.inbox_publish,
+        inbox_activities.inbox_failure,
         requests_activities.prepare,
         requests_activities.next,
         requests_activities.send,

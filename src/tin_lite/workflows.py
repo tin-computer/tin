@@ -27,6 +27,7 @@ from tin_lite.domain import (
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
     LINKEDIN_FEED_WORKFLOW_NAME,
+    LINKEDIN_INBOX_WORKFLOW_NAME,
     LINKEDIN_LISTEN_CHECKPOINTS,
     LINKEDIN_LISTEN_READ_ATTEMPTS,
     LINKEDIN_LISTEN_WORKFLOW_NAME,
@@ -2101,6 +2102,88 @@ class LinkedInFeedWorkflow:
             raise
 
 
+@workflow.defn(name=LINKEDIN_INBOX_WORKFLOW_NAME)
+class LinkedInInboxWorkflow:
+    """Read the member's LinkedIn inbox conversations active within the run's window (default
+    14 days), fetch messages for new or updated conversations, keep them in Postgres, and write
+    the window's conversations and messages to Files. History holds only read numbers, counts
+    and the pinned window start."""
+
+    # Reads per run (linkedin_inbox_store.CONVERSATION_READS and MESSAGE_READS).
+    conversation_reads = 4
+    message_reads = 20
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        async def call(name, argument=run_id, *, minutes=5):
+            return await workflow.execute_activity(
+                name,
+                argument,
+                start_to_close_timeout=timedelta(minutes=minutes),
+                heartbeat_timeout=timedelta(minutes=2) if minutes > 5 else None,
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=30),
+                    maximum_attempts=3,
+                    non_retryable_error_types=[
+                        "IntegrationAuthorizationError",
+                        "WorkflowInputError",
+                        "BillingError",
+                    ],
+                ),
+            )
+
+        try:
+            window = await call("linkedin_inbox_prepare")
+            days, since = window["days"], window["since"]
+            notes = {
+                "conversations": 0,
+                "new": 0,
+                "skipped": 0,
+                "synced": 0,
+                "failed": 0,
+                "messages": 0,
+            }
+            for index in range(self.conversation_reads):
+                read = await call(
+                    "linkedin_inbox_conversations",
+                    {"run_id": run_id, "read": index, "since": since},
+                    minutes=8,
+                )
+                notes["conversations"] += read["conversations"] or 0
+                notes["new"] += read["new"] or 0
+                notes["skipped"] += read["skipped"] or 0
+                if read["outcome"] == "stopped":
+                    notes["stopped"] = read["reason"]
+                    break
+                if read["outcome"] != "read":
+                    notes["unread"] = read["reason"]
+                    break
+                if not read["more"]:
+                    break
+            if not notes.get("stopped"):
+                for index in range(self.message_reads):
+                    read = await call(
+                        "linkedin_inbox_messages",
+                        {"run_id": run_id, "read": index, "since": since},
+                        minutes=8,
+                    )
+                    notes["synced"] += read["synced"] or 0
+                    notes["failed"] += read["failed"] or 0
+                    notes["messages"] += read["messages"] or 0
+                    if read["outcome"] == "stopped":
+                        notes["stopped"] = read["reason"]
+                        break
+                    if read["outcome"] != "read" or not read["more"]:
+                        break
+            await call(
+                "linkedin_inbox_publish",
+                {"run_id": run_id, "notes": notes, "days": days, "since": since},
+            )
+        except BaseException as exc:
+            await call("linkedin_inbox_failure", failure_input(run_id, exc))
+            raise
+
+
 @workflow.defn(name=LINKEDIN_REQUESTS_WORKFLOW_NAME)
 class LinkedInRequestsWorkflow:
     """Send a member's queued connection requests one at a time, and finish once nothing is
@@ -2588,6 +2671,7 @@ def registered_workflows() -> list[type]:
         LinkedInProfileViewersWorkflow,
         LinkedInConnectionsWorkflow,
         LinkedInFeedWorkflow,
+        LinkedInInboxWorkflow,
         LinkedInRequestsWorkflow,
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
@@ -2639,6 +2723,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME: LinkedInProfileViewersWorkflow,
         LINKEDIN_CONNECTIONS_WORKFLOW_NAME: LinkedInConnectionsWorkflow,
         LINKEDIN_FEED_WORKFLOW_NAME: LinkedInFeedWorkflow,
+        LINKEDIN_INBOX_WORKFLOW_NAME: LinkedInInboxWorkflow,
         LINKEDIN_REQUESTS_WORKFLOW_NAME: LinkedInRequestsWorkflow,
         RB2B_VISITOR_WORKFLOW_NAME: RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,
