@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
+
 from tin_lite import blog_announce, blog_share
+from tin_lite.intel_fetch.http import PublicReader
 
 POST = "https://www.zerotb.ai/blogs/miou-malicious-mcp-servers/"
 EMAIL_BODY = (
@@ -100,6 +103,7 @@ def test_an_address_counts_only_when_the_page_shows_it() -> None:
 class Page:
     status: int
     body: bytes
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 class Reader:
@@ -194,6 +198,88 @@ def test_a_live_post_sends_each_email_its_page_shows_and_drafts_the_x_reply() ->
     assert any(
         "news.ycombinator.com/item?id=50740535" in text and "A reply." in text for text in texts
     )
+
+
+CONTACT = "https://www.healthcaredive.com/editors/someone/"
+
+
+def read_contact(handler) -> tuple[Page, list[httpx.Request]]:
+    """One pitch-page read through the real PublicReader, against a scripted site."""
+    seen: list[httpx.Request] = []
+
+    def record(request):
+        seen.append(request)
+        status, headers = handler(request)
+        return httpx.Response(
+            status, headers=headers, stream=httpx.ByteStream(b"Email: someone@example.com")
+        )
+
+    async def resolver(host, port, type=None):
+        return [(2, 1, 6, "", ("93.184.215.14", port))]
+
+    async def no_sleep(_seconds):
+        return None
+
+    async def go():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(record))
+        async with PublicReader(
+            user_agent=blog_share.USER_AGENT, client=client, resolver=resolver, sleep=no_sleep
+        ) as reader:
+            return await blog_share.read_page(reader, CONTACT)
+
+    return asyncio.run(go()), seen
+
+
+def test_a_contact_page_is_asked_for_as_a_browser_would() -> None:
+    page, seen = read_contact(lambda _request: (200, {}))
+
+    assert page.status == 200 and b"someone@example.com" in page.body
+    [request] = seen
+    assert request.headers["user-agent"] == blog_share.USER_AGENT
+    assert request.headers["accept"].startswith("text/html")
+    assert request.headers["accept-language"] == "en-US,en;q=0.9"
+
+
+def test_a_cloudflare_challenge_is_read_once_more_under_the_librarys_own_name() -> None:
+    def site(request):
+        if "Chrome/" in request.headers["user-agent"]:
+            return 403, {"cf-mitigated": "challenge"}
+        return 200, {}
+
+    page, seen = read_contact(site)
+
+    assert page.status == 200
+    assert [r.headers["user-agent"] for r in seen] == [
+        blog_share.USER_AGENT,
+        blog_share.LIBRARY_USER_AGENT,
+    ]
+    assert blog_share.LIBRARY_USER_AGENT.startswith("python-httpx/")
+
+
+def test_a_refusal_that_is_not_a_challenge_is_not_asked_again() -> None:
+    page, seen = read_contact(lambda _request: (403, {}))
+
+    assert page.status == 403 and len(seen) == 1
+
+
+def test_a_page_still_challenged_under_both_names_sends_nothing() -> None:
+    page, seen = read_contact(lambda _request: (403, {"cf-mitigated": "challenge"}))
+
+    assert page.status == 403 and len(seen) == 2
+    item = {"to": "someone@example.com", "found_on": CONTACT, "subject": "s", "body": "b"}
+    integrations = Integrations()
+    outcome = asyncio.run(
+        blog_share.send_email(
+            integrations,
+            Reader({CONTACT: Page(403, b"", {"cf-mitigated": "challenge"})}),
+            project_id=uuid4(),
+            run_id=uuid4(),
+            sender="Ege Demir <egedemir@tin.computer>",
+            item=item,
+        )
+    )
+    assert outcome == {"status": "not_sent", "reason": f"{CONTACT} didn't load"}
+    assert integrations.emails == []
 
 
 def test_a_post_waiting_for_review_sends_nothing_and_shows_every_draft() -> None:

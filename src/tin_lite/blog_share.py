@@ -30,6 +30,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+import httpx
+
 from tin_lite import intel_slack
 
 # Long enough for a static site or a Vercel build to put the merged post live.
@@ -45,6 +47,16 @@ USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
 )
+# What a browser sends with that user agent. Cloudflare's bot checks challenge a "Chrome"
+# that asks for a page without them (Industry Dive's editor pages, for one).
+BROWSER_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+# Some sites challenge any Chrome user agent that doesn't come from a real browser, yet let
+# the HTTP library's own name through (PPC Land, MarTech, and Industry Dive from Tin's server,
+# which also blocks a made-up bot name). Used once, only after such a challenge.
+LIBRARY_USER_AGENT = f"python-httpx/{httpx.__version__}"
 
 _BLOCK = re.compile(r"```json[ \t]+share[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.S)
 _POST_LINE = re.compile(r"^[ \t]*Post:[ \t]*(https://[^\s<>()\[\]\"'`]+)", re.M)
@@ -143,11 +155,22 @@ async def wait_until_live(reader, url: str, *, beat: Callable[[], None], sleep=a
     return False
 
 
+async def read_page(reader, url: str):
+    """The page an address was found on, read as a browser would ask for it; after a
+    Cloudflare challenge, read once more under the HTTP library's own name."""
+    page = await reader.get(url, headers=BROWSER_HEADERS, retries=1)
+    if page.status != 200 and page.headers.get("cf-mitigated") == "challenge":
+        page = await reader.get(
+            url, headers={**BROWSER_HEADERS, "User-Agent": LIBRARY_USER_AGENT}, retries=0
+        )
+    return page
+
+
 async def send_email(integrations, reader, *, project_id, run_id, sender: str, item: dict) -> dict:
     """Send one pitch, once, when its page shows the address."""
     from tin_lite.integrations import IntegrationDeliveryUnknownError, IntegrationError
 
-    page = await reader.get(item["found_on"], retries=1)
+    page = await read_page(reader, item["found_on"])
     if page.status != 200:
         return {"status": "not_sent", "reason": f"{item['found_on']} didn't load"}
     if not shows_address(page.body.decode("utf-8", "replace"), item["to"]):
