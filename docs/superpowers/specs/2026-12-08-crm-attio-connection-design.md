@@ -13,7 +13,7 @@ small reader on a shared sync.
 
 ## Goals
 
-- An Attio card in Integrations: the founder pastes an Attio API key with read-only scopes.
+- An Attio card in Integrations: the founder connects through Attio OAuth with read-only scopes.
 - A sync run that reads the mapped lists and writes People with the same tags and matching as
   option B (`universe: …`, `tier NN`, `signal: …`, `from: attio/<list>`, `account: …`).
 - Re-syncs move people between universes and remove managed tags from people who left a list.
@@ -25,7 +25,7 @@ small reader on a shared sync.
 - Writing to the CRM. The CRM is the source of truth.
 - A mapping screen in Tin (option 2, later). Mapping stays the project file the client's agent
   writes, `crm/universes.yaml`, exactly as in option B.
-- OAuth for Attio, Attio webhooks, custom fields in People, other CRMs.
+- Attio webhooks, custom fields in People, other CRMs.
 
 ## Anti-goals
 
@@ -44,13 +44,22 @@ provider, worth it only for a long tail of CRMs).
 
 ## Design
 
-**Connection, `crm.attio`.** The Stripe pattern (pasted key), not PostHog's OAuth: Attio OAuth
-needs a registered app and a public https callback, which cannot be tested locally and would not
-be ready for today's meeting. The card links to Attio's access-token page and asks for read
-scopes on records and lists. Tin checks the key with one read (`GET /v2/self`) and stores it
-encrypted with the integration credential key. Disconnect deletes it. A rejected key shows
-*needs attention*. Migration adds `crm.attio` to the provider constraints (as 045 did).
-*(Call: pasted key; OAuth later when a second client connects.)*
+**Connection, `crm.attio`, through OAuth** (the founder's choice, 2026-12-08). Tin's Attio app
+is created at build.attio.com: OAuth on, read scopes only (`record_permission:read`,
+`object_configuration:read`, `list_entry:read`, `list_configuration:read`), redirect URIs
+`{TIN_LITE_PUBLIC_URL}/integrations/callback/attio` for staging and production. An unpublished
+app works at once for up to 25 workspaces (installers see "not yet approved"); App Store review
+(up to a week) comes before wider use. The card sends the founder to
+`https://app.attio.com/authorize` (`response_type=code`, `state`, workspace-level token, PKCE
+S256); the callback exchanges the code at `https://app.attio.com/oauth/token` with the client
+secret. Attio access tokens do not expire and have no refresh token, so there is no refresh lock.
+Tin checks the token with `GET /v2/self` (workspace name and granted scopes; `active: false`
+means *needs attention*), stores it encrypted with the integration credential key, and on
+Disconnect revokes it at `https://app.attio.com/oauth/revoke` and deletes it. Settings:
+`TIN_LITE_ATTIO_OAUTH_ENABLED`, `TIN_LITE_ATTIO_CLIENT_ID`, `TIN_LITE_ATTIO_CLIENT_SECRET`
+(secret), validated like PostHog's (https public URL, credential key). Migration adds
+`crm.attio` to the provider constraints (as 045 did). Same state/PKCE handling as PostHog's
+`posthog_connection.py`.
 
 **Mapping.** `crm/universes.yaml` in the project's files, the format option B already uses. The
 card shows the mapped lists and the last sync's counts, or says the mapping is missing.
