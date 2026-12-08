@@ -5765,6 +5765,67 @@ def create_mcp_app(
             project, token.subject, path=path, post_id=post_id
         )
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def read_linkedin_inbox(
+        project_id: str,
+        days: int = 14,
+        account: str | None = None,
+        query: str | None = None,
+        unread_only: bool = False,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Read saved LinkedIn inbox conversations and messages for a project from the last
+        `days` days (default 14, up to 90), newest conversation first.
+
+        Reads the inbox stored by `social.linkedin_inbox` runs for your LinkedIn, or for
+        another project member's connected LinkedIn named by `account` (from
+        `list_integrations`). Filter with `query` (matches participant name, headline, title,
+        subject or message text) or `unread_only=True`. Run `social.linkedin_inbox` first (or
+        on a daily schedule) to refresh messages from LinkedIn.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        from tin_lite import linkedin_inbox_store as inbox_store
+
+        token = await caller()
+        project = _mcp_uuid(project_id, field="project_id")
+        await require_project(project, token, tool_name="read_linkedin_inbox")
+        assert token.subject is not None
+        if account is not None:
+            if not isinstance(account, str) or not account.strip():
+                raise ToolError("invalid_input: account must name a project member")
+            owner = account.strip()
+            if owner != token.subject and not await runtime().database.has_project_access(
+                project_id=project, clerk_user_id=owner
+            ):
+                raise ToolError(
+                    "invalid_input: that LinkedIn account isn't a member of this project"
+                )
+        else:
+            owner = token.subject
+        window = max(1, min(int(days), inbox_store.DAYS_MAX))
+        count = max(1, min(int(limit), 100))
+        since = datetime.now(UTC) - timedelta(days=window)
+        async with runtime().database.pool.acquire() as conn:
+            conversations = await inbox_store.inbox_conversations(
+                conn,
+                project_id=project,
+                member=owner,
+                since=since,
+                unread_only=bool(unread_only),
+                query=(query or "")[:200] or None,
+                limit=count,
+            )
+            synced_at = await inbox_store.last_synced_at(conn, project_id=project, member=owner)
+        return {
+            "account": owner,
+            "you": owner == token.subject,
+            "days": window,
+            "since": since.isoformat(),
+            "last_synced_at": synced_at,
+            "conversations": conversations,
+        }
+
     @server.tool()
     async def list_project_files(project_id: str, revision: str | None = None) -> dict[str, Any]:
         """List ordinary files at the current or requested project-state revision."""
@@ -5969,8 +6030,8 @@ def create_mcp_app(
 
         network.linkedin also lists `accounts`: each project member who connected their
         LinkedIn here. Pass one's `account` as the `account` input of connections.collect,
-        social.linkedin_connections or social.linkedin_feed to run it with their LinkedIn in the
-        cloud (`cloud` true).
+        social.linkedin_connections, social.linkedin_feed or social.linkedin_inbox to run it
+        with their LinkedIn in the cloud (`cloud` true).
         """
         token = await caller()
         clerk_user_id = token.subject
@@ -6008,8 +6069,8 @@ def create_mcp_app(
 
     async def _linkedin_accounts(project_id: UUID, viewer: str) -> list[dict[str, Any]]:
         """The members whose connected LinkedIn a member can pick as `account` for
-        connections.collect, social.linkedin_connections and social.linkedin_feed; `cloud` says
-        it can run now."""
+        connections.collect, social.linkedin_connections, social.linkedin_feed and
+        social.linkedin_inbox; `cloud` says it can run now."""
         from tin_lite.connection_collection_connection import linkedin_accounts
         from tin_lite.people_service import first_names
 

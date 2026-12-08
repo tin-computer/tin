@@ -24,6 +24,7 @@ from tin_lite import (
     linkedin_connections_export,
     linkedin_engagers,
     linkedin_feed_store,
+    linkedin_inbox_store,
     linkedin_listening,
     linkedin_posts,
     linkedin_profile_viewers,
@@ -1911,6 +1912,75 @@ BUILTIN_WORKFLOWS = (
         default_schedule={"cadence": "daily", "local_time": "08:00"},
         system=LINKEDIN_SYSTEM,
         input_schema=linkedin_feed_store.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=connection_collection.PROVIDER,
+                capabilities=(connection_collection.CAPABILITY,),
+            ),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=linkedin_inbox_store.WORKFLOW_ID,
+        key=linkedin_inbox_store.KEY,
+        title="Read your LinkedIn inbox",
+        description=(
+            "Read your recent LinkedIn inbox conversations and messages (last 14 days by "
+            "default) with your saved LinkedIn session. Pages through active conversations with "
+            "pauses, fetches messages for new or updated threads, keeps them in Postgres for "
+            "MCP access (`read_linkedin_inbox`), and writes the window's conversations and "
+            "messages to social/linkedin/inbox/ in Files as JSON and a Markdown digest. Pick "
+            "another project member's connected LinkedIn as the account to read their inbox "
+            "instead."
+        ),
+        executor=linkedin_inbox_store.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode(
+                    "session",
+                    "store",
+                    "Your saved LinkedIn session",
+                    "from Tin for Chrome, with cloud reading on",
+                ),
+                DiagramNode(
+                    "conversations",
+                    "surface",
+                    "List recent conversations",
+                    "active threads in the window, with pauses",
+                ),
+                DiagramNode(
+                    "inbox",
+                    "store",
+                    "Inbox conversations",
+                    "participants, unread state, messages",
+                ),
+                DiagramNode(
+                    "messages",
+                    "surface",
+                    "Read thread messages",
+                    "new or updated conversations in the window",
+                ),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "Inbox in Files and MCP",
+                    "social/linkedin/inbox/, JSON and digest",
+                ),
+            ),
+            edges=(
+                DiagramEdge("session", "conversations"),
+                DiagramEdge("conversations", "inbox"),
+                DiagramEdge("inbox", "conversations", label="older pages inside the window"),
+                DiagramEdge("inbox", "messages"),
+                DiagramEdge("messages", "inbox", label="threads with new activity"),
+                DiagramEdge("inbox", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "08:00"},
+        system=LINKEDIN_SYSTEM,
+        input_schema=linkedin_inbox_store.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,

@@ -7012,6 +7012,9 @@ class Database:
             # LinkedIn feed posts: other people's posts, comments and reactors.
             "DELETE FROM linkedin_feed_sightings WHERE project_id = $1",
             "DELETE FROM linkedin_feed_posts WHERE project_id = $1",
+            # LinkedIn inbox: members' conversations and messages.
+            "DELETE FROM linkedin_inbox_messages WHERE project_id = $1",
+            "DELETE FROM linkedin_inbox_conversations WHERE project_id = $1",
             # Model call logs: full prompts, with people's details in them.
             "DELETE FROM model_call_logs WHERE project_id = $1",
             "DELETE FROM record_events WHERE project_id = $1",
@@ -7044,7 +7047,7 @@ class Database:
             "DELETE FROM effect_receipts WHERE operation IN "
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
-            "'social.linkedin_feed', "
+            "'social.linkedin_feed', 'social.linkedin_inbox', "
             "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
@@ -7434,6 +7437,10 @@ class Database:
             "social.linkedin_feed": (
                 "linkedin_feed_ready",
                 "Today's posts from your LinkedIn feed are in Files.",
+            ),
+            "social.linkedin_inbox": (
+                "linkedin_inbox_ready",
+                "Your recent LinkedIn inbox messages are in Files.",
             ),
             "social.linkedin_requests": (
                 "linkedin_requests_ready",
