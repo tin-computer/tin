@@ -194,16 +194,29 @@ Please let me know if this is a good fit for you and if you accept pitches like 
 Ege Demir
 ```
 
-### The X reply
+### Replies and posts
 
-Tin's team posts it from Tin's X account as a reply to the post you name. One or two plain
-sentences that answer or add to the post, then the post's address; for a client's post, say
-whose it is ("ZeroTB wrote it up: <address>").
+The X replies, thread replies and community posts are as simple as the email. Make one point,
+the one the people in that place most need, in plain words a reader gets on first pass. Then
+send them to the post for the rest. Two short sentences before the address, about 40 words
+at most.
 
-### Everything else
+The post holds the detail, so the reply doesn't: no second point, no run of facts, figures,
+dates, version numbers or product names, no jargon the place didn't use first. If you want
+to add something, it belongs in the post.
 
-Write what to post there, ready to paste and fitted to the place's rules: a reply that answers
-the thread's question, a title for Hacker News, a post for the community.
+- An X reply: Tin's team posts it from Tin's X account as a reply to the post you name. For
+  a client's post, say whose it is ("ZeroTB wrote it up: <address>").
+- A reply in a Reddit, Hacker News or forum thread: answer the thread's question with the one
+  point, then the address. Add a disclosure line where the place or `company.md` asks for one.
+- A post for a community or Hacker News: a plain title and, if the place wants text, one or
+  two sentences on what the post shows.
+
+For Tin's own post, a reply in a thread asking whether a consent banner covers California:
+
+```
+Not on its own: California now enforces the browser's opt-out signal, and several big ad pixels still ignore it. We tested which ones respect it: https://tin.computer/blog/sec-gpc-b2b-tracking-pixels
+```
 
 ## Finishing
 
