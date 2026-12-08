@@ -72,7 +72,10 @@ class CrmSyncActivities:
         # People writes take their own per-project lock (people_records.upsert_person); one
         # transaction keeps a retried activity from leaving half a sync's tags behind.
         async with self.db.pool.acquire() as conn, conn.transaction():
-            return await crm_sync.apply(conn, run.project_id, member, plan, heartbeat=_heartbeat)
+            counts = await crm_sync.apply(conn, run.project_id, member, plan, heartbeat=_heartbeat)
+        # Fixed here, not at publication, so a retried publication writes the same report.
+        counts["synced_at"] = datetime.now(UTC).isoformat()
+        return counts
 
     @activity.defn(name="crm_sync_publish")
     async def publish(self, control: dict) -> None:
@@ -83,6 +86,7 @@ class CrmSyncActivities:
         project = await self.db.get_project(run.project_id)
         counts = control.get("counts") or {}
         key = f"{run.id}:crm_sync:files"
+        report = crm_sync.report(counts, run_id=run.id).encode()
         async with self.db.effect_lock(key, KEY) as (conn, receipt):
             if receipt and receipt.status == "completed":
                 publication = receipt.result
@@ -101,7 +105,7 @@ class CrmSyncActivities:
                         storage=self.storage,
                         repo_id=project.state_repo_id,
                         branch=project.canonical_branch,
-                        documents={crm_sync.REPORT: crm_sync.report(counts).encode()},
+                        documents={crm_sync.REPORT: report},
                         paths=PATHS,
                         limits=LIMITS,
                         message=f"{KEY} {run.id} [{key}]",

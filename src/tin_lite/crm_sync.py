@@ -381,13 +381,24 @@ async def apply(
     return counts
 
 
-def report(counts: dict[str, Any]) -> str:
-    """The run's counts as a short Markdown file: no names or other details of people."""
+def report(counts: dict[str, Any], *, run_id: UUID) -> str:
+    """The run's counts as a short Markdown file: no names or other details of people.
+
+    The run and when it synced are part of the file, so a sync that changed nothing still
+    writes a new version (code.storage refuses a commit with no changes), and a retried
+    publication writes the same bytes.
+    """
+
+    synced = f"Run `{run_id}`"
+    if counts.get("synced_at"):
+        synced = f"Synced {counts['synced_at'][:16].replace('T', ' ')} UTC, run `{run_id}`"
 
     lines = [
         "# Attio lists in People",
         "",
         summary(counts),
+        "",
+        synced + ".",
         "",
         "| Universe | People |",
         "| --- | --- |",

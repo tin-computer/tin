@@ -205,3 +205,14 @@ async def test_sync_left_list_keeps_other_tags(collection_db):
         "SELECT count(*) FROM records WHERE project_id=$1 AND merged_into IS NULL", project.id
     )
     assert still == 2
+
+
+def test_report_differs_per_run_and_repeats_within_one():
+    counts = {"added": 0, "matched": 2, "universes": {"Agency": 2}, "skipped": {}}
+    first = crm_sync.report({**counts, "synced_at": "2026-12-08T15:43:00+00:00"}, run_id=uuid4())
+    second = crm_sync.report({**counts, "synced_at": "2026-12-09T06:30:00+00:00"}, run_id=uuid4())
+    assert first != second
+    assert "Synced 2026-12-08 15:43 UTC, run `" in first
+    run_id = uuid4()
+    assert crm_sync.report(counts, run_id=run_id) == crm_sync.report(counts, run_id=run_id)
+    assert str(run_id) in crm_sync.report(counts, run_id=run_id)
