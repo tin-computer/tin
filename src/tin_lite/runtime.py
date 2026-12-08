@@ -470,6 +470,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     intel_world_activities = IntelWorldActivities(
         database=database, storage=storage, settings=settings, integrations=integrations
     )
+    from tin_lite.crm_sync_activities import CrmSyncActivities
+
+    crm_sync_activities = CrmSyncActivities(
+        database=database, storage=storage, integrations=integrations
+    )
     # A client's daily market brief: code fetches, the analyst child judges, Tin publishes.
     intel_daily_activities = IntelDailyActivities(
         database=database, storage=storage, settings=settings, integrations=integrations
@@ -573,6 +578,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         people_rate_activities.phones,
         people_rate_activities.publish,
         people_rate_activities.failure,
+        crm_sync_activities.run,
+        crm_sync_activities.publish,
+        crm_sync_activities.failure,
         rb2b_activities.judge,
         rb2b_activities.find,
         rb2b_activities.rate_people,
