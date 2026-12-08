@@ -72,7 +72,7 @@ const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "pe
 if (BILLING_ENABLED) ALLOWED_VIEWS.add("billing");
 // One small History API router. Legacy bookmarks are input-only compatibility;
 // new links use paths. Document heading fragments are not application routes.
-const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work|people|analytics|ai-visibility|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
+const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work(?:\/[a-z0-9-]{1,60}){0,2}|people|analytics|ai-visibility|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
 // `carry` names the only current query parameters that survive; null keeps the rest.
 function routeUrl(route, base = window.location.href, carry = null) {
   const url = new URL(base);
@@ -341,6 +341,8 @@ function viewFromLocation() {
   if (taskRouteFromLocation()) return "task";
   if (fileRouteFromLocation()) return "file";
   const path = window.location.pathname.slice(1);
+  // Work's pages: /work, /work/<client>, /work/<client>/<stream>.
+  if (/^work\/[a-z0-9-]{1,60}(?:\/[a-z0-9-]{1,60})?$/.test(path)) return "work";
   const view = path === "system" ? "workflows" : path;
   return ALLOWED_VIEWS.has(view) ? view : "workflows";
 }
@@ -2002,7 +2004,7 @@ function render() {
   if (state.view === "decisions") renderDecisions();
   if (state.view === "people") renderPeople();
   if (state.view === "work") {
-    if (workShown()) window.TinWork.mount(main, { api, projectId: state.project.id, toast: showToast });
+    if (workShown()) window.TinWork.mount(main, { api, fetch: authorizedFetch, go: goToRoute, toast: showToast });
     else navigate("workflows");
   }
   if (state.view === "analytics") renderAnalytics();

@@ -152,6 +152,8 @@ async def test_new_origin_shell_and_no_host_header_redirect_target():
         "/decisions",
         "/people",
         "/work",
+        "/work/acme",
+        "/work/acme/aeo-seo",
         "/analytics",
         "/ai-visibility",
         "/files",

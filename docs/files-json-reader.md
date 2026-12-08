@@ -29,7 +29,7 @@ mode switch. `.jsonl` remains plain text. All existing text fallback cards now
 wrap. Markdown, CSV tables, diagrams and media keep their existing readers.
 
 JSON previews use the existing **1,000,000-byte canonical text publication
-limit** (`MAX_PROJECT_FILE_BYTES` / `_PUBLICATION_TEXT_MAX_BYTES`), rather than
+limit** (`_PUBLICATION_TEXT_MAX_BYTES`), rather than
 the separate CSV reader's 2 MiB raw cache limit. Larger JSON files offer Download
 raw only. The reader cancels oversized responses before parsing; for chunked
 responses without a size it reports a lower bound instead of a guessed total.

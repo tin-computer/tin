@@ -1,6 +1,7 @@
-"""The /work page's HTTP routes: every project's open work, add an item, change one, its history.
+"""The /work pages' HTTP routes: the hub (overview, a client, a tracker), its writes, and one
+item's history.
 
-Members go through `work.Work`, the same service the MCP tools use.
+Members go through `work.Work` and `work_hub.Hub`, the same services the MCP tools use.
 """
 
 from __future__ import annotations
@@ -9,11 +10,12 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.work import Work, WorkError
+from tin_lite.work_hub import Hub
 
 router = APIRouter()
 USER = Depends(require_user)
@@ -61,6 +63,34 @@ def _work(request: Request) -> Work:
         getattr(request.app.state, "auth", None),
         team_project_id=getattr(request.app.state.settings, "work_team_project_id", None),
     )
+
+
+def _hub(request: Request) -> Hub:
+    runtime = request.app.state.runtime
+    return Hub(
+        runtime.database,
+        runtime.storage,
+        getattr(request.app.state, "auth", None),
+        team_project_id=getattr(request.app.state.settings, "work_team_project_id", None),
+    )
+
+
+class HubWrite(BaseModel):
+    """One change from the hub pages: a circle, a task, a stream's owner, or a new stream."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["status", "task", "owner", "stream"]
+    client: str = Field(max_length=60)
+    stream: str | None = Field(default=None, max_length=60)
+    key: str | None = Field(default=None, max_length=120)
+    status: Literal["none", "yellow", "red", "green", "closed"] | None = None
+    text: str | None = Field(default=None, max_length=400)
+    tip: str | None = Field(default=None, max_length=8000)
+    # A Tin user ID; "" for nobody.
+    owner: str | None = Field(default=None, max_length=120)
+    # The browser's own date, for a new task.
+    day: str | None = Field(default=None, max_length=10)
 
 
 async def _answer(call):
@@ -128,3 +158,80 @@ async def _same_project(request: Request, project_id: UUID, item_id: UUID) -> No
     )
     if owner != project_id:
         raise HTTPException(404, "work item not found")
+
+
+# ---- the hub -----------------------------------------------------------------------------------
+
+
+@router.get("/api/work/hub")
+async def hub(
+    request: Request,
+    client: str | None = None,
+    stream: str | None = None,
+    export: str | None = None,
+    user: AuthContext = USER,
+):
+    """The team overview; with client, that client's overview; with client and stream, the
+    tracker; with export too, that list's full CSV."""
+
+    service = _hub(request)
+    viewer = user.clerk_user_id
+    if client and stream and export:
+        body = await _answer(service.export(viewer, client, stream, export))
+        return Response(
+            body,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{client}-{export}.csv"',
+                "Cache-Control": "private, no-store",
+            },
+        )
+    if client and stream:
+        return await _answer(service.tracker(viewer, client, stream))
+    return await _answer(service.overview(viewer, client or None))
+
+
+@router.post("/api/work/hub")
+async def hub_write(payload: HubWrite, request: Request, user: AuthContext = USER):
+    service = _hub(request)
+    viewer = user.clerk_user_id
+    if payload.op == "status":
+        if not payload.stream or not payload.key or payload.status is None:
+            raise HTTPException(422, "status needs stream, key and status.")
+        return await _answer(
+            service.set_status(viewer, payload.client, payload.stream, payload.key, payload.status)
+        )
+    if payload.op == "task":
+        return await _answer(
+            service.save_task(
+                viewer,
+                payload.client,
+                key=payload.key,
+                text=payload.text,
+                tip=payload.tip,
+                owner=payload.owner,
+                day=payload.day,
+            )
+        )
+    if not payload.stream:
+        raise HTTPException(422, f"{payload.op} needs stream.")
+    if payload.op == "owner":
+        return await _answer(
+            service.set_owner(viewer, payload.client, payload.stream, payload.owner)
+        )
+    return await _answer(service.add_stream(viewer, payload.client, payload.stream))
+
+
+@router.get("/api/work/logos/{client}")
+async def logo(client: str, request: Request, user: AuthContext = USER):
+    body, kind = await _answer(_hub(request).logo(user.clerk_user_id, client))
+    return Response(
+        body,
+        media_type=kind,
+        headers={
+            # A logo is an image; an SVG never runs script or loads anything.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )

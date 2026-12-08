@@ -105,7 +105,7 @@ from tin_lite.private_workflows import (
 from tin_lite.product_urls import dashboard_url
 from tin_lite.project_deletion import ProjectDeletionPending, deletable_project
 from tin_lite.project_deletion import delete_project as delete_project_service
-from tin_lite.project_files import ProjectFileMutationInput
+from tin_lite.project_files import MAX_PROJECT_FILE_BYTES, ProjectFileMutationInput
 from tin_lite.projects import (
     ProjectCreationConflictError,
     ProjectProvisioningError,
@@ -5884,7 +5884,7 @@ def create_mcp_app(
         content = await runtime().storage.read_canonical_artifact(
             repo_id=project.state_repo_id, commit_sha=revision, path=path
         )
-        if len(content) > 1_000_000:
+        if len(content) > MAX_PROJECT_FILE_BYTES:
             raise ValueError("project file is too large for MCP")
         try:
             text_content = content.decode("utf-8")

@@ -132,18 +132,25 @@ async def test_waiting_and_dropping_say_why(publication_db):
     paloma = await project(db, EGE)
     work = service(db)
     item = (await work.add(paloma, EGE, via="web", title="Publish the page"))["item"]
+    # Agents say why; a person setting a circle on the page doesn't have to.
     with pytest.raises(WorkError):
-        await work.update(item["id"], EGE, via="web", state="waiting")
+        await work.update(item["id"], EGE, via="mcp", state="waiting")
     waiting = await work.update(
-        item["id"], EGE, via="web", state="waiting", waiting_on="Paloma: logo files"
+        item["id"], EGE, via="mcp", state="waiting", waiting_on="Paloma: logo files"
     )
     assert waiting["item"]["waiting_on"] == "Paloma: logo files"
     back = await work.update(item["id"], EGE, via="web", state="open")
     assert back["item"]["waiting_on"] is None
     with pytest.raises(WorkError):
-        await work.update(item["id"], EGE, via="web", state="dropped")
-    dropped = await work.update(item["id"], EGE, via="web", state="dropped", note="Client paused")
+        await work.update(item["id"], EGE, via="mcp", state="dropped")
+    dropped = await work.update(item["id"], EGE, via="mcp", state="dropped", note="Client paused")
     assert dropped["item"]["state"] == "dropped"
+    clicked = (await work.add(paloma, EGE, via="web", title="From the page"))["item"]
+    for state in ("waiting", "dropped", "done"):
+        changed = await work.update(clicked["id"], EGE, via="web", state=state)
+        assert changed["item"]["state"] == state
+    # Done without a result writes no log line.
+    assert "log" not in changed
 
 
 async def test_a_stale_version_is_refused(publication_db):

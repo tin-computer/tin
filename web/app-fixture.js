@@ -179,18 +179,35 @@ function noted(person) {
 export function syntheticWork() {
   const ege = {id: "user_ege", name: "Ege Demir", initials: "ED"};
   const emre = {id: "user_emre", name: "Emre Sarbak", initials: "ES"};
-  const item = (fields) => ({project: "", side: "us", state: "open", version: 1, detail: null, stream: null, due_on: null, waiting_on: null, result: null, result_url: null,
-    created_by: emre, created_via: "mcp", created_at: "2026-12-07T22:00:00Z", updated_at: "2026-12-07T22:00:00Z", since: "2026-12-07T22:00:00Z", stale: false, ...fields});
-  return {
-    me: ege,
-    projects: [{id: "project", name: "Example Co", members: [ege, emre]}, {id: "paloma", name: "Paloma", members: [ege, emre]}, {id: "quiet", name: "Quiet Co", members: []}],
-    items: [
-      item({id: "w-1", project_id: "project", number: 1, title: "Send the AEO report", stream: "AEO/SEO", assignee: ege}),
-      item({id: "w-2", project_id: "project", number: 2, title: "Draft podcast pitches", stream: "Podcast", state: "doing", assignee: emre, stale: true, updated_at: "2026-12-04T10:00:00Z"}),
-      item({id: "w-3", project_id: "paloma", number: 1, title: "Logo files", side: "client", state: "waiting", waiting_on: "Paloma design", assignee: ege}),
-      item({id: "w-4", project_id: "paloma", number: 2, title: "FAQ page", state: "done", result: "Live", result_url: "https://paloma.test/faq", assignee: ege}),
+  const task = (fields) => ({tip: "", added: false, meeting: "2026-12-04", status: "none", owner: ege, ...fields});
+  const tracker = {
+    title: "AEO/SEO", updated: "2026-12-05",
+    groups: [{name: "Setup", pages: ["audit"]}, {name: "Run", pages: ["outreach"]}],
+    pages: [
+      {id: "audit", title: "Audit", status: "yellow", blocks: [
+        {type: "table", columns: [{label: "Fix"}, {label: "Prepared", kind: "status"}], rows: [
+          {sk: "r:audit:titles", cells: ["Titles", {status: "green"}]},
+          {sk: "r:audit:schema", cells: ["Schema", {status: "none"}]}]},
+      ]},
+      {id: "outreach", title: "Outreach", status: "none", blocks: [
+        {type: "list", columns: [{label: "Name"}], rows: [{key: "ada", cells: ["Ada"]}, {key: "bo", cells: ["Bo"]}]},
+      ]},
     ],
-    truncated: false,
+  };
+  const aeo = {stream: "aeo-seo", name: "AEO/SEO", owner: emre, ready: true, state: "yellow", title: "AEO/SEO", updated: "2026-12-05",
+    groups: [{name: "Setup", kind: "steps", status: "yellow", rows: [{key: "audit", page: "audit", title: "Audit", status: "yellow", tip: ""}]},
+      {name: "Run", kind: "steps", status: "none", rows: [{key: "outreach", page: "outreach", title: "Outreach", status: "none", tip: ""}]}]};
+  const podcast = {stream: "podcast", name: "Podcast", owner: ege, ready: false, state: "green"};
+  const acme = {id: "acme", name: "Acme", own: false, logo: false, since: "2026-10-01", items: [aeo, podcast], weeks: [], assignable: [ege, emre],
+    commitments: [task({key: "t-1", text: "Send the AEO report", tip: "From the call"}), task({key: "t-2", text: "Book the podcast", owner: emre, added: true}),
+      task({key: "t-3", text: "FAQ page", status: "green"})]};
+  const tin = {id: "tin", name: "Tin", own: true, logo: false, since: "", items: [{...aeo, stream: "aeo-seo", owner: ege, state: "none"}], weeks: [], assignable: [ege, emre], commitments: []};
+  return {
+    people: [ege, emre], assignable: [ege, emre], me: ege.id, team: true,
+    clients: [acme, tin],
+    system: {id: "system", commitments: [task({key: "s-1", text: "Ship the Work pages", owner: emre})], assignable: [ege, emre]},
+    templates: [{id: "aeo-seo", name: "AEO/SEO"}, {id: "podcast", name: "Podcast"}, {id: "paid-ads", name: "Paid ads"}],
+    tracker,
   };
 }
 
@@ -210,7 +227,7 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const send = value => {response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value));};
-    if (/^\/(?:system|chat|activity|decisions|work|people|analytics|files|file|integrations)?$/.test(url.pathname)) {
+    if (/^\/(?:system|chat|activity|decisions|work(?:\/[a-z0-9-]+){0,2}|people|analytics|files|file|integrations)?$/.test(url.pathname)) {
       const html = (await fs.readFile(path.join(assets, "index.html"), "utf8"))
         .replaceAll("{{ASSET_VERSION}}", "test").replaceAll("{{CLERK_PUBLISHABLE_KEY}}", "")
         .replaceAll("{{BROWSER_LOCK_ENABLED}}", "false").replaceAll("{{WORK_TEAM_PROJECT_ID}}", workProject).replaceAll("{{MCP_URL}}", "https://app.tin.test/mcp")
@@ -349,29 +366,26 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
       response.statusCode = 204;
       return response.end();
     }
-    if (url.pathname === "/api/work") return send(work);
-    const workPath = url.pathname.match(/^\/api\/projects\/([^/]+)\/work(?:\/([^/]+))?(\/history)?$/);
-    if (workPath && workPath[3]) return send([{kind: "created", changes: {}, note: null, by: work.me, via: "mcp", at: "2026-12-07T09:00:00Z"}]);
-    if (workPath && request.method === "POST") {
+    if (url.pathname === "/api/work/hub" && request.method === "POST") {
       const body = await read();
-      workWrites.push({method: "POST", project: workPath[1], body});
-      const members = work.projects.find(item => item.id === workPath[1])?.members || [];
-      const item = {id: `w-${work.items.length + 1}`, project_id: workPath[1], project: "", number: work.items.length + 1, version: 1, state: "open", side: "us", ...body,
-        assignee: members.find(person => person.id === body.assignee) || null, created_by: work.me, created_via: "web", created_at: now().toISOString(), updated_at: now().toISOString(), since: now().toISOString(), stale: false};
-      work.items.push(item);
-      response.statusCode = 201;
-      return send({item, replayed: false});
+      workWrites.push(body);
+      return send(body.op === "task" && !body.key ? {ok: true, key: `t-new-${workWrites.length}`} : {ok: true});
     }
-    if (workPath && request.method === "PATCH") {
-      const body = await read();
-      workWrites.push({method: "PATCH", id: workPath[2], body});
-      const item = work.items.find(entry => entry.id === workPath[2]);
-      if (body.expected_version !== item.version) return refuse(409, "changed");
-      if (body.state === "done" && !body.result) return refuse(422, "Marking done needs a result.");
-      const {expected_version: _version, note: _note, ...fields} = body;
-      if ("assignee" in fields) fields.assignee = work.projects.flatMap(entry => entry.members).find(person => person.id === fields.assignee) || null;
-      Object.assign(item, fields, {version: item.version + 1, updated_at: now().toISOString()});
-      return send({item, changed: true, ...(body.state === "done" ? {log: "written"} : {})});
+    if (url.pathname === "/api/work/hub") {
+      const client = url.searchParams.get("client"), stream = url.searchParams.get("stream");
+      const {tracker, ...overview} = work;
+      if (client && stream) {
+        const found = work.clients.find(item => item.id === client);
+        if (!found) return refuse(404, "not found");
+        return send({people: work.people, team: true, client: {id: found.id, name: found.name, logo: false}, streams: [{id: "aeo-seo", name: "AEO/SEO"}], stream, tracker});
+      }
+      if (client) {
+        const found = work.clients.find(item => item.id === client);
+        if (!found) return refuse(404, "not found");
+        return send({people: work.people, assignable: work.assignable, me: work.me, team: true, clients: [{...found, commitments: []}],
+          streams: found.items.filter(item => item.ready).map(item => ({id: item.stream, name: item.name}))});
+      }
+      return send(overview);
     }
     if (request.method !== "GET") {response.statusCode = 204; return response.end();}
     if (/^\/api\/projects\/[^/]+\/integrations$/.test(url.pathname)) return send(integrations);

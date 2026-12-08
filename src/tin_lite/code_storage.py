@@ -44,7 +44,8 @@ _PUBLICATION_BINARY_MAX_BYTES = 16_000_000
 # Reads addressed by a full commit SHA are immutable, so one process keeps a bounded copy.
 # Workflow runs reload the same pinned package several times per run; see _PinnedReadCache.
 _PINNED_CACHE_MAX_BYTES = 48_000_000
-_PINNED_CACHE_MAX_ENTRY_BYTES = 1_000_000
+# Work's tracker files and their exports run to a few MB and are read on every page load.
+_PINNED_CACHE_MAX_ENTRY_BYTES = 8_000_000
 _PINNED_CACHE_KEY_OVERHEAD = 256
 # A repository handle is local configuration plus an existence check; see CodeStorage.get_repo.
 _REPO_HANDLE_TTL_SECONDS = 300.0
