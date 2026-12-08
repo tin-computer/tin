@@ -195,6 +195,7 @@ EOF
         systemctl stop --no-block tin-lite-intake.service
         rm -f /etc/systemd/system/tin-lite-intake.service
         systemctl daemon-reload
+        systemctl reset-failed tin-lite-intake.service 2>/dev/null || true
       fi
     else
       echo "Caddy did not take the new intake slot; it stays on the previous one" >&2
