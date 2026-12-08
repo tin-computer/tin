@@ -671,6 +671,8 @@ async def test_google_oauth_uses_pkce_read_only_scope_and_encrypted_refresh_toke
         )
         query = parse_qs(urlsplit(started.authorization_url).query)
         assert query["scope"] == ["https://www.googleapis.com/auth/webmasters.readonly"]
+        # Scopes granted earlier (a Cloud scope among them) never join this grant.
+        assert "include_granted_scopes" not in query
         assert query["code_challenge_method"] == ["S256"]
         state = query["state"][0]
         connection = await service.complete_google(
