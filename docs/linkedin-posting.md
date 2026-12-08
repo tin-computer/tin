@@ -166,34 +166,43 @@ the draft.
 
 ## Posting slots
 
-A page can post at set times instead of the moment someone confirms
-(`linkedin_slots.py`, migration 082).
+A project can post its approved posts one at a time, at set times, instead of the moment
+someone confirms one (`linkedin_slots.py`, migration 103).
 
 - **Slots.** The saved workflow `social.linkedin_post_slots` ("LinkedIn posting slots")
-  carries the times: weekly, Monday, Wednesday and Friday at 9:00 in the project's time zone
-  to start with, editable like any schedule. It is listed only where LinkedIn posting is.
-- **Up next.** From a page post's preview, a member makes it up next
-  (`POST …/linkedin/up-next`, `make_linkedin_post_up_next`). That records the same approval
-  a publish records, for the exact text, images, first comment and page, and keeps one row in
-  `linkedin_up_next`: one post per project, from any batch. Picking another replaces it;
-  `DELETE …/linkedin/up-next` (`clear_linkedin_up_next`) takes it out. Picking needs active
-  slots, and slots post as a page only. `read_linkedin_drafts` returns `up_next` and `slots`.
-- **A slot comes.** The scheduled dispatcher hands the occurrence to `dispatch_slot`. With
-  nothing up next it passes: no run, the next time is set. Otherwise it takes the snapshot
-  again as the member who approved it and starts `social.linkedin_publish` for that approval
-  through the publish gate (`_prepare_only`), as that member, and runs it as its child. The
-  publish run carries no `project_workflow_id`; it shows in Activity as a scheduled publish.
-- **Changes.** A post saved with different text, images, first comment or page leaves up
-  next as soon as it is saved, with an Activity line; a change made any other way is caught
-  by the slot's snapshot, and the slot passes. A slot never posts a version nobody
-  confirmed. A published post leaves up next however it was published.
-- **Failures.** A publish run that fails without sending keeps the post up next, and the
-  next slot tries again under a new attempt of the same approval. A send whose answer never
-  came leaves up next and asks the founder to check the page; Tin never posts it again.
-- **The day before.** With nothing up next and a slot within 24 hours,
-  `GET …/linkedin/up-next` returns a `notice` (and `list_open_decisions` a `linkedin_slot`)
-  saying how many unposted posts are ready to pick and how many still wait for their card.
-  It is worked out on read; nothing is stored.
+  carries the times: every weekday at 9:00 in the project's time zone to start with, editable
+  like any schedule. It is listed only where LinkedIn posting is.
+- **The queue.** A member queues posts from a batch, in order (`POST …/linkedin/queue` with
+  `path` and `post_ids`, or `queue_linkedin_posts`). Queueing is the approval: for each post
+  it records the same approval a publish records, for the exact text, images, first comment
+  and account, with no preview to confirm. New posts go after those already queued; a post
+  already queued keeps its place. Every post must be ready, with its images, and not already
+  on LinkedIn, or nothing from the request is queued. The queue holds posts from any batch,
+  one row each in `linkedin_queue`. `DELETE …/linkedin/queue?path=&post_id=`
+  (`remove_from_linkedin_queue`) takes one out, and without a post empties the queue.
+  `GET …/linkedin/queue` (`read_linkedin_queue`), and `read_linkedin_drafts` as `queue`, list
+  it with the slot each post goes out at. Queueing needs active slots.
+- **A slot comes.** The scheduled dispatcher hands the occurrence to `dispatch_slot`. With an
+  empty queue it passes: no run, the next time is set. Otherwise it starts
+  `social.linkedin_publish` for the head of the queue through the publish gate
+  (`_prepare_only`), as the member who queued it, and runs it as its child. The publish run
+  carries no `project_workflow_id`; it shows in Activity as a scheduled publish. The slot
+  records which post it took (`linkedin:slot:<occurrence>`), so a retried slot posts that post
+  and never the one after it.
+- **Changes.** The queue posts what was queued. Saving a queued post in the reader, or with
+  `save_linkedin_draft`, queues the saved version in its place, approved by whoever saved it;
+  one that can no longer go out (not ready, its account gone) leaves the queue with an
+  Activity line. A change made any other way, such as an agent's commit, doesn't reach the
+  queue. A published post leaves the queue however it was published.
+- **Failures.** A publish run that fails without sending keeps the post first in the queue,
+  and the next slot tries again under a new attempt of the same approval. A send whose answer
+  never came leaves the queue and asks the founder to check the page; Tin never posts it
+  again, and the next slot posts the post after it. So does a post whose member left the
+  project.
+- **Where it shows.** The reader marks queued posts with their slot time and offers **Add to
+  queue**, **Queue all ready** and **Take out of queue**. The slots' settings in My system
+  list the queue in order, each post with its time, **Open** and **Remove**. The System
+  calendar names the post each slot posts, and says a slot passes once the queue runs out.
 - Starting the slots workflow by hand is refused: to post now, publish the post.
 
 ## Listening

@@ -1465,11 +1465,11 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_slots.KEY,
         title="LinkedIn posting slots",
         description=(
-            "Post your page's next LinkedIn post at the times you choose. A member picks it "
-            "from its exact preview, and a slot with nothing picked passes without posting."
+            "Post your queued LinkedIn posts one at a time, in order, at the times you choose. "
+            "Queue approved posts from a batch; a slot with nothing queued passes."
         ),
         executor=linkedin_slots.KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=linkedin_slots.PRESENTATION,
         schedule_modes=("weekly",),
         default_schedule=linkedin_slots.DEFAULT_SCHEDULE,

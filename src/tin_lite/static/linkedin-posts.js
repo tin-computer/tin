@@ -58,7 +58,7 @@
       root, context, key, closed: false, busy: false,
       revision: null, saved: null, draft: null, savedSha: null,
       connected: false, accounts: [], unavailable: [], publications: {},
-      upNext: null, slots: null, when: "slot", upNextRequest: null,
+      queue: [], slots: null,
       selected: 0, mode: "read", outcome: false, notes: false, menu: false, switcher: false,
       preview: null, publishRequest: null, saveRequest: null, message: null,
       uploads: [], media: new Map(), picker: null, revisable: false, revising: null,
@@ -95,7 +95,6 @@
     });
     root.addEventListener("input", event => typed(state, event.target));
     root.addEventListener("change", event => {
-      if (event.target.matches("[data-li-when]")) {state.when = event.target.value; render(state); return;}
       if (event.target.matches("[data-li-upload]")) {
         const files = [...event.target.files]; event.target.value = "";
         queueUploads(state, files);
@@ -140,7 +139,6 @@
       state.fresh = false;
       state.mode = "read";
       state.outcome = showsOutcome(state);
-      if (!state.outcome && isUpNext(state, current(state))) state.mode = "upnext";
       const notice = notices.get(state.context.path);
       if (notice) {notices.delete(state.context.path); state.message = {text: notice};}
       render(state); follow(state); watchRevision(state);
@@ -166,52 +164,30 @@
     state.publications = result.publications || {};
     state.revisable = !!result.revisable;
     state.revising = result.revising || null;
-    if ("up_next" in result) state.upNext = result.up_next || null;
+    if ("queue" in result) state.queue = result.queue || [];
     if ("slots" in result) state.slots = result.slots || null;
   }
 
-  // ---- Posting slots (Paper PN-B, PN-C) ----
+  // ---- The posting queue ----
 
-  // The project's next post for its posting slots, from any batch: is it this one?
-  const isUpNext = (state, post) => !!post && state.upNext?.path === state.context.path && state.upNext?.post_id === post.id;
-  const slotsReady = state => state.slots?.status === "active" && !!state.slots?.next_at;
-  // Slots post as a page; a member's own profile posts now or not at all.
-  const offersSlot = exact => exact?.account?.kind === "organization";
-  const choosesSlot = state => offersSlot(state.preview) && slotsReady(state) && state.when === "slot";
-  const DAY_NAMES = {monday: "Monday", tuesday: "Tuesday", wednesday: "Wednesday", thursday: "Thursday", friday: "Friday", saturday: "Saturday", sunday: "Sunday"};
+  // Where this post stands in the project's posting queue, which holds posts from any batch.
+  const queueIndex = (state, post) => !post ? -1 : state.queue.findIndex(item => item.path === state.context.path && item.post_id === post.id);
+  const slotsReady = state => state.slots?.status === "active";
+  // Posts that can join the queue: ready, with their images, not out or queued already.
+  const queueable = (state, post) => post.readiness === "ready" && !post.missing_assets?.length && queueIndex(state, post) < 0 && !shownPublication(state, post);
 
-  function slotTime(state, short = false) {
-    const at = state.slots?.next_at;
+  function slotTime(state, at, short = false) {
     if (!at) return "";
-    const zone = state.slots.schedule?.timezone;
+    const options = {weekday: short ? "short" : "long", hour: "numeric", minute: "2-digit", hourCycle: "h23", ...(short ? {} : {day: "numeric", month: "short"})};
     let parts;
     try {
-      parts = new Intl.DateTimeFormat("en-GB", {weekday: short ? "short" : "long", hour: "numeric", minute: "2-digit", hourCycle: "h23", timeZone: zone || undefined}).formatToParts(new Date(at));
+      parts = new Intl.DateTimeFormat("en-GB", {...options, timeZone: state.slots?.schedule?.timezone || undefined}).formatToParts(new Date(at));
     } catch (_error) {
-      parts = new Intl.DateTimeFormat("en-GB", {weekday: short ? "short" : "long", hour: "numeric", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(at));
+      parts = new Intl.DateTimeFormat("en-GB", options).formatToParts(new Date(at));
     }
     const part = type => parts.find(item => item.type === type)?.value || "";
-    return `${part("weekday")} ${Number(part("hour"))}:${part("minute")}`;
-  }
-
-  function slotDays(state, page) {
-    const schedule = state.slots?.schedule || {};
-    const days = (schedule.weekdays || []).map(day => DAY_NAMES[day] || day);
-    const list = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days.at(-1)}` : days[0] || "";
-    const time = String(schedule.local_time || "").replace(/^0(\d)/, "$1");
-    const city = String(schedule.timezone || "").split("/").at(-1).replace(/_/g, " ");
-    return `${page ? `${page}'s page` : "The page"} posts on ${list} at ${time}${city ? ` ${city} time` : ""}.`;
-  }
-
-  // The post a pick would replace, named as the reader names it.
-  function replacedLabel(state) {
-    const next = state.upNext;
-    if (!next || isUpNext(state, current(state))) return "";
-    if (next.path === state.context.path) {
-      const index = posts(state).findIndex(item => item.id === next.post_id);
-      if (index >= 0) return `Post ${index + 1}`;
-    }
-    return "the post up next";
+    const time = `${Number(part("hour"))}:${part("minute")}`;
+    return short ? `${part("weekday")} ${time}` : `${part("weekday")} ${part("day")} ${part("month")} at ${time}`;
   }
 
   // A post opens on its outcome while it publishes, once it's live or uncertain, and after a
@@ -242,7 +218,8 @@
     if (state.revising?.post_id === post.id) return "Revising";
     const published = shownPublication(state, post);
     if (published) return OUTCOME_LABELS[published.state];
-    if (isUpNext(state, post)) return slotsReady(state) ? `Up next, ${slotTime(state, true)}` : "Up next";
+    const queued = state.queue[queueIndex(state, post)];
+    if (queued) return queued.at ? `Queued, ${slotTime(state, queued.at, true)}` : "Queued";
     if (post.readiness === "needs_evidence") return "Needs evidence";
     if (post.readiness === "needs_asset" || post.missing_assets?.length) return "Needs media";
     return "Ready";
@@ -270,7 +247,7 @@
     if (state.mode === "edit") return "edit";
     if (state.mode === "preview" && state.preview) return "preview";
     if (state.outcome && shownPublication(state, current(state))) return "outcome";
-    return state.mode === "upnext" && isUpNext(state, current(state)) ? "upnext" : "read";
+    return "read";
   }
 
   // Only the bar, rail and dock: typing, uploads and outcome updates keep the column intact.
@@ -305,20 +282,13 @@
     };
     if (view === "preview") {
       const left = minutesLeft(state.preview);
-      const primary = choosesSlot(state)
-        ? {label: "Make it up next", action: "upnext", disabled: busy}
-        : {label: "Publish this exact post", action: "publish", disabled: busy};
+      const primary = {label: "Publish this exact post", action: "publish", disabled: busy};
       return {
         note: left > 0 ? `Preview good for ${plural(left, "minute")}` : "Preview expired",
         secondary: {label: "Edit post", action: "edit", disabled: busy},
         primary: left > 0 ? primary : {label: "Preview again", action: "preview", disabled: busy},
       };
     }
-    if (view === "upnext") return {
-      note: slotsReady(state) ? `Up next · ${slotTime(state, true)}` : "Up next",
-      secondary: {label: "Take out of up next", action: "clear-up-next", disabled: busy},
-      primary: {label: "Back to drafts", action: "read"},
-    };
     if (view === "outcome") {
       const item = shownPublication(state, post);
       if (item.state === "publishing") return {
@@ -336,10 +306,24 @@
       : [];
     return {
       note: dirty(state) ? "Unsaved changes" : "",
-      links: post ? [{label: state.notes ? "Close notes" : "Draft notes", action: "notes", expanded: state.notes, wide: true}, ...revise] : [],
+      links: post ? [{label: state.notes ? "Close notes" : "Draft notes", action: "notes", expanded: state.notes, wide: true}, ...revise, ...queueLinks(state, post)] : [],
       secondary: post ? {label: "Edit post", action: "edit", disabled: busy} : null,
       primary: post ? {label: "Preview post", action: "preview", disabled: busy} : null,
     };
+  }
+
+  // Queueing is the approval: the posting slots post queued posts one a slot, in order.
+  function queueLinks(state, post) {
+    const busy = state.busy;
+    if (queueIndex(state, post) >= 0) return [{label: "Take out of queue", action: "unqueue", disabled: busy}];
+    if (!queueable(state, post)) return [];
+    if (!state.slots) return [{label: "Set up posting slots", action: "slots-setup"}];
+    if (!slotsReady(state)) return [{label: "Open the posting slots", action: "slots"}];
+    const rest = posts(state).filter(item => queueable(state, item));
+    return [
+      {label: "Add to queue", action: "queue", disabled: busy},
+      ...(rest.length > 1 ? [{label: `Queue all ${rest.length} ready`, action: "queue-all", disabled: busy, wide: true}] : []),
+    ];
   }
 
   function button(item, kind, focus = kind) {
@@ -380,7 +364,7 @@
   }
 
   function railItems(state) {
-    const items = posts(state).map((post, index) => ({key: index, title: `Post ${index + 1}`, status: statusLabel(state, post, index), next: isUpNext(state, post) && !shownPublication(state, post)}));
+    const items = posts(state).map((post, index) => ({key: index, title: `Post ${index + 1}`, status: statusLabel(state, post, index), next: queueIndex(state, post) >= 0 && !shownPublication(state, post)}));
     const gaps = state.draft?.gaps?.length || 0;
     if (gaps) items.push({key: "gaps", title: "More context needed", status: `${plural(gaps, "note")} from this run`, short: plural(gaps, "note"), gaps: true});
     return items;
@@ -408,7 +392,6 @@
     if (view === "edit") return editView(state, post);
     if (view === "preview") return previewView(state);
     if (view === "outcome") return outcomeView(state, post);
-    if (view === "upnext") return upNextView(state, post);
     return readView(state, post);
   }
 
@@ -419,12 +402,25 @@
     const revising = state.revising?.post_id === post.id;
     const ask = state.revisable && !state.revising
       ? `<button type="button" class="li-link li-narrow li-ask" data-li="feedback" aria-expanded="${state.feedback.open}">${state.feedback.open ? "Close feedback" : "Request changes"}</button>` : "";
-    return `${line(state)}${revising ? '<p class="li-line" role="status">Tin is redrafting this post from your note. The new version opens here when it\'s ready; the rest of the batch stays as it is.</p>' : ""}
+    return `${line(state)}${queuedLine(state, post, who)}${revising ? '<p class="li-line" role="status">Tin is redrafting this post from your note. The new version opens here when it\'s ready; the rest of the batch stays as it is.</p>' : ""}
       ${state.feedback.open && !state.revising ? feedbackForm(state) : ""}${state.notes ? notesCard(state, post) : ""}
       <div class="li-as is-read">${readPoster(state, who)}<button type="button" class="li-link li-narrow" data-li="notes" aria-expanded="${state.notes}">${state.notes ? "Close notes" : "Draft notes"}</button></div>
       <div class="li-copy">${esc(post.text)}</div>
       ${readImages(state, post.attachments || [])}${comment(who.account, post.first_comment)}${ask}`;
   }
+
+  // A queued post says when it goes out and who queued it.
+  function queuedLine(state, post, who) {
+    const index = queueIndex(state, post);
+    if (index < 0) return "";
+    const item = state.queue[index];
+    const account = who.account || item.account || {};
+    const at = item.at ? ` on ${slotTime(state, item.at)}` : slotsReady(state) ? " at a later slot" : " once the posting slots are on";
+    const by = `${item.queued_by_you ? "You" : "A teammate"} queued it ${when(item.queued_at)}.`;
+    return `<p class="li-sentence is-strong" role="status">Queued, ${ordinal(index + 1)} in line. Tin posts this as ${esc(asWho(account))}${esc(at)}${post.first_comment ? ", with its first comment" : ""}. ${esc(by)}</p>`;
+  }
+
+  const ordinal = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"}`;
 
   // Board LI-05: the note Tin redrafts the post from.
   function feedbackForm(state) {
@@ -620,40 +616,10 @@
     const parts = exact.first_comment
       ? `${["the text", images, "the first comment"].filter(Boolean).join(", ")} and the account`
       : n === 0 ? "the text and the account" : n === 1 ? "the text, the image and the account" : `the text, ${images}, and the account`;
-    const slot = choosesSlot(state);
-    const replaced = replacedLabel(state);
-    const sentence = slot
-      ? `Make it up next ${replaced ? `takes ${esc(replaced)}'s place` : "keeps it for the next slot"}. Tin posts this as ${esc(asWho(exact.account))} on ${esc(slotTime(state))}${exact.first_comment ? ", with its first comment" : ""}. Changing the post takes it out of up next.`
-      : `Publishing posts it now as ${esc(asWho(exact.account))}. Tin records your approval first, so trying again never posts twice, and saves a report in Files.`;
+    const sentence = `Publishing posts it now as ${esc(asWho(exact.account))}. Tin records your approval first, so trying again never posts twice, and saves a report in Files.`;
     return `${line(state)}<p class="li-sentence">This is exactly what LinkedIn receives: ${parts}.</p>
-      ${card(exact.account, exact.text, exact.attachments || [], true, exact.first_comment, slot ? slotTime(state) : "now")}
-      ${offersSlot(exact) ? whenChoice(state, exact) : ""}
+      ${card(exact.account, exact.text, exact.attachments || [], true, exact.first_comment, "now")}
       <p class="li-sentence">${sentence}</p>`;
-  }
-
-  // PN-B: the next slot, picked by default, or now. Without slots, the first row sets them up.
-  function whenChoice(state, exact) {
-    const ready = slotsReady(state);
-    const slot = ready && state.when === "slot";
-    const first = ready
-      ? `<div class="li-when-row"><input type="radio" id="li-when-slot" name="li-when" value="slot" data-li-when ${slot ? "checked" : ""}>
-          <label for="li-when-slot"><strong>At the next slot, ${esc(slotTime(state))}</strong><small>${esc(slotDays(state, exact.account?.name))}</small></label>
-          <button type="button" class="li-link" data-li="slots">Change times</button></div>`
-      : `<div class="li-when-row is-off"><input type="radio" id="li-when-slot" name="li-when" value="slot" disabled>
-          <label for="li-when-slot"><strong>At a posting slot</strong><small>${state.slots ? "The posting slots are paused." : "This project has no posting slots yet."}</small></label>
-          <button type="button" class="li-link" data-li="${state.slots ? "slots" : "slots-setup"}">${state.slots ? "Open the slots" : "Set up posting slots"}</button></div>`;
-    return `<fieldset class="li-when"><legend class="li-hidden">When to post</legend>${first}
-      <div class="li-when-row"><input type="radio" id="li-when-now" name="li-when" value="now" data-li-when ${slot ? "" : "checked"}><label for="li-when-now"><strong>Now</strong></label></div></fieldset>`;
-  }
-
-  // PN-C: the post up next, as any member sees it.
-  function upNextView(state, post) {
-    const account = whoPosts(state, post).account || state.upNext?.account || {};
-    const at = slotsReady(state) ? ` on ${slotTime(state)}` : " at the next slot";
-    const picked = state.upNext?.picked_at ? `${state.upNext.picked_by_you ? "You" : "A teammate"} picked it ${when(state.upNext.picked_at)}. ` : "";
-    return `${line(state)}<p class="li-sentence is-strong" role="status">Up next. Tin posts this as ${esc(asWho(account))}${esc(at)}${post.first_comment ? ", with its first comment" : ""}.</p>
-      ${card(account, post.text, post.attachments || [], false, post.first_comment)}
-      <p class="li-sentence">${esc(picked)}Picking another post replaces it. Changing this post takes it out of up next, and the slot passes unless someone picks another.</p>`;
   }
 
   function outcomeView(state, post) {
@@ -702,8 +668,6 @@
       // Editing carries on from post to post, except into one with an outcome to see first.
       state.outcome = showsOutcome(state);
       if (state.mode !== "edit" || key === "gaps" || state.outcome) state.mode = "read";
-      // The post up next opens on that, as a published post opens on its outcome.
-      if (state.mode === "read" && !state.outcome && isUpNext(state, current(state))) state.mode = "upnext";
       render(state);
       // Another post starts at its top, wherever the last one was read to.
       state.root.closest("main")?.scrollTo?.({top: 0});
@@ -728,9 +692,9 @@
     if (action === "save") {if (await save(state)) {state.mode = "read"; state.picker = null; render(state);} return;}
     if (action === "preview") return preview(state, post);
     if (action === "publish") return publish(state);
-    if (action === "upnext") return makeUpNext(state);
-    if (action === "clear-up-next") return clearUpNext(state);
-    if (action === "read") {state.mode = "read"; state.message = null; render(state); return;}
+    if (action === "queue") return addToQueue(state, [post.id]);
+    if (action === "queue-all") return addToQueue(state, posts(state).filter(item => queueable(state, item)).map(item => item.id));
+    if (action === "unqueue") return takeOutOfQueue(state, post);
     if (action === "slots") {state.context.openSlots?.(state.slots?.project_workflow_id); return;}
     if (action === "slots-setup") {state.context.setUpSlots?.(); return;}
     if (action === "connect") {state.context.connect?.(); return;}
@@ -887,8 +851,8 @@
       state.saved = copy(result.draft); state.draft = copy(result.draft); state.saveRequest = null;
       state.uploads = state.uploads.filter(item => !["too_large", "wrong_type"].includes(item.status));
       state.message = {text: "Saved to Files.", saved: true};
-      // A post changed after its pick leaves up next; read where that stands now.
-      if (state.upNext) refreshUpNext(state);
+      // A queued post saved with changes is queued as saved, or leaves if it can't go out.
+      if (state.queue.some(item => item.path === state.context.path)) refreshQueue(state);
       return true;
     } catch (error) {
       if (!state.closed) {state.message = {text: `${error.message} Your edits are still here.`, error: true}; render(state);}
@@ -903,8 +867,7 @@
     try {
       const result = await state.context.api(apiUrl(state, "preview"), {method: "POST", body: JSON.stringify({path: state.context.path, post_id: post.id})});
       if (state.closed) return;
-      state.preview = result; state.publishRequest = null; state.upNextRequest = null; state.mode = "preview"; state.outcome = false;
-      state.when = "slot";
+      state.preview = result; state.publishRequest = null; state.mode = "preview"; state.outcome = false;
       state.notes = false; state.picker = null; state.message = null;
     } catch (error) {
       if (state.closed) return;
@@ -940,46 +903,42 @@
     } finally {state.busy = false; if (!state.closed) paintChrome(state);}
   }
 
-  async function makeUpNext(state) {
-    const exact = state.preview;
-    if (state.busy || !exact?.preview_token || dirty(state)) return;
-    state.busy = true; state.upNextRequest ||= crypto.randomUUID(); paintChrome(state);
-    try {
-      const result = await state.context.api(apiUrl(state, "up-next"), {
-        method: "POST", body: JSON.stringify({preview_token: exact.preview_token, request_id: state.upNextRequest}),
-      });
-      if (state.closed) return;
-      state.upNext = result.up_next || null; state.slots = result.slots || state.slots;
-      state.preview = null; state.upNextRequest = null; state.mode = "upnext"; state.message = null;
-      render(state);
-      await state.context.onUpNext?.();
-    } catch (error) {
-      if (!state.closed) {state.message = {text: error.message, error: true}; render(state);}
-    } finally {state.busy = false; if (!state.closed) paintChrome(state);}
-  }
-
-  async function clearUpNext(state) {
-    if (state.busy) return;
+  async function addToQueue(state, ids) {
+    if (state.busy || !ids.length) return;
+    if (dirty(state) && !(await save(state))) return;
     state.busy = true; paintChrome(state);
     try {
-      const result = await state.context.api(apiUrl(state, "up-next"), {method: "DELETE"});
+      const result = await state.context.api(apiUrl(state, "queue"), {method: "POST", body: JSON.stringify({path: state.context.path, post_ids: ids})});
       if (state.closed) return;
-      state.upNext = result.up_next || null; state.mode = "read";
-      state.message = {text: "Taken out of up next. The next slot passes unless someone picks a post."};
-      await state.context.onUpNext?.();
+      state.queue = result.queue || []; state.slots = result.slots || state.slots;
+      state.message = {text: ids.length === 1 ? "Added to the queue." : `Queued ${ids.length} posts, in order.`};
+      await state.context.onQueue?.();
     } catch (error) {
       if (!state.closed) state.message = {text: error.message, error: true};
     } finally {state.busy = false; if (!state.closed) render(state);}
   }
 
-  async function refreshUpNext(state) {
+  async function takeOutOfQueue(state, post) {
+    if (state.busy || !post) return;
+    state.busy = true; paintChrome(state);
     try {
-      const result = await state.context.api(apiUrl(state, "up-next"));
+      const result = await state.context.api(`${apiUrl(state, "queue")}?${new URLSearchParams({path: state.context.path, post_id: post.id})}`, {method: "DELETE"});
       if (state.closed) return;
-      state.upNext = result.up_next || null; state.slots = result.slots || null;
-      if (state.mode === "upnext" && !isUpNext(state, current(state))) state.mode = "read";
+      state.queue = result.queue || [];
+      state.message = {text: "Taken out of the queue. It stays in this batch."};
+      await state.context.onQueue?.();
+    } catch (error) {
+      if (!state.closed) state.message = {text: error.message, error: true};
+    } finally {state.busy = false; if (!state.closed) render(state);}
+  }
+
+  async function refreshQueue(state) {
+    try {
+      const result = await state.context.api(apiUrl(state, "queue"));
+      if (state.closed) return;
+      state.queue = result.queue || []; state.slots = result.slots || null;
       if (state.mode !== "edit") render(state); else paintChrome(state);
-    } catch (_error) {/* The next read says where up next stands. */}
+    } catch (_error) {/* The next read says where the queue stands. */}
   }
 
   async function requestChanges(state) {

@@ -25,11 +25,11 @@ async function openReader(page, draft, {view = {}, files = [], width} = {}) {
     window.revision = "a".repeat(40);
     window.publications = view.publications || {};
     window.uploads = [];
-    window.upNext = view.upNext || null;
+    window.queue = view.queue || [];
     window.mockApi = async (path, options = {}) => {
       const body = options.body && JSON.parse(options.body);
       requests.push({path, method: options.method || "GET", body});
-      if (path.includes("/linkedin/drafts") && !options.method) return {path: "social/linkedin/drafts/2026-10-13-d.json", revision, draft: structuredClone(saved), sha256: "s", connected: view.connected ?? true, accounts: view.accounts || accounts, unavailable: view.unavailable || [], publications, revisable: !!view.revisable, revising: null, up_next: upNext, slots: view.slots || null};
+      if (path.includes("/linkedin/drafts") && !options.method) return {path: "social/linkedin/drafts/2026-10-13-d.json", revision, draft: structuredClone(saved), sha256: "s", connected: view.connected ?? true, accounts: view.accounts || accounts, unavailable: view.unavailable || [], publications, revisable: !!view.revisable, revising: null, queue, slots: view.slots || null};
       if (path.endsWith("/linkedin/drafts") && options.method === "PUT") {
         saved = structuredClone(body.draft); revision = "b".repeat(40);
         return {path: body.path, revision, draft: structuredClone(saved), sha256: "t"};
@@ -39,12 +39,18 @@ async function openReader(page, draft, {view = {}, files = [], width} = {}) {
         window.previewed = item.id;
         return {preview_token: "exact-token", text: item.text, first_comment: item.first_comment || "", account: accounts.find(entry => entry.urn === item.target), attachments: item.attachments, valid_until: new Date(Date.now() + 15 * 60000).toISOString()};
       }
-      if (path.endsWith("/linkedin/up-next") && options.method === "POST") {
-        upNext = {path: "social/linkedin/drafts/2026-10-13-d.json", post_id: previewed, title: "We shipped the thing.", account: accounts[0], picked_at: new Date().toISOString(), picked_by_you: true};
-        return {up_next: upNext, slots: view.slots || null};
+      if (path.endsWith("/linkedin/queue") && options.method === "POST") {
+        const at = ["2026-11-18T06:00:00+00:00", "2026-11-19T06:00:00+00:00", "2026-11-20T06:00:00+00:00"];
+        for (const id of body.post_ids) queue.push({path: body.path, post_id: id, title: saved.posts.find(entry => entry.id === id).text, account: accounts[0], queued_at: new Date().toISOString(), queued_by_you: true, at: null});
+        queue.forEach((item, index) => {item.at = at[index] || null;});
+        return {queue, slots: view.slots || null};
       }
-      if (path.endsWith("/linkedin/up-next") && options.method === "DELETE") {upNext = null; return {up_next: null, slots: view.slots || null};}
-      if (path.endsWith("/linkedin/up-next")) return {up_next: upNext, slots: view.slots || null};
+      if (path.includes("/linkedin/queue?") && options.method === "DELETE") {
+        const query = new URL(path, location.href).searchParams;
+        queue = queue.filter(item => !(item.path === query.get("path") && item.post_id === query.get("post_id")));
+        return {queue, slots: view.slots || null};
+      }
+      if (path.endsWith("/linkedin/queue")) return {queue, slots: view.slots || null};
       if (path.endsWith("/linkedin/publish")) return {id: "delivery-id", run_id: "delivery-id", status: "pending", url: null};
       if (path.includes("/linkedin/publications")) return {publications};
       if (path.endsWith("/linkedin/request-changes")) return {run_id: "revision-run", status: "pending"};
@@ -314,75 +320,56 @@ test("At phone width the title lists the posts and the primary action sits at th
   } finally {await browser.close();}
 });
 
-const SLOTS = {project_workflow_id: "slots-1", name: "LinkedIn posting slots", status: "active", schedule: {cadence: "weekly", weekdays: ["monday", "wednesday", "friday"], local_time: "09:00", timezone: "Europe/Istanbul"}, next_at: "2026-11-18T06:00:00+00:00"};
+const SLOTS = {project_workflow_id: "slots-1", name: "LinkedIn posting slots", status: "active", schedule: {cadence: "weekly", weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday"], local_time: "09:00", timezone: "Europe/Istanbul"}, next_at: "2026-11-18T06:00:00+00:00"};
 const COMMENT = "Explore Tin: https://tin.computer/";
 
-test("A page post goes up next for the posting slots with its first comment, or out now", async () => {
+test("Approved posts join the posting queue in order, one at a time or the whole batch", async () => {
   const browser = await chromium.launch({headless: true});
   try {
     const page = await browser.newPage({viewport: {width: 1440, height: 1100}});
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     const page42 = "urn:li:organization:42";
-    await openReader(page, {...initial, posts: [post("p1", {target: page42, first_comment: COMMENT}), post("p2", {target: page42, text: "A second post."})]}, {view: {slots: SLOTS}});
+    await openReader(page, {...initial, posts: [post("p1", {target: page42, first_comment: COMMENT}), post("p2", {target: page42, text: "A second post."}), post("p3", {target: page42, text: "A third post."}), post("p4", {target: page42, readiness: "needs_evidence", text: "Not ready."})]}, {view: {slots: SLOTS}});
     // The first comment reads under the post, as LinkedIn shows it.
     await page.locator(".li-column .li-card-comment").getByText(COMMENT).waitFor();
-    await bar(page).getByRole("button", {name: "Preview post"}).click();
-    const exact = page.locator("[data-li-exact]");
-    await exact.waitFor();
-    await page.getByText("This is exactly what LinkedIn receives: the text, the first comment and the account.").waitFor();
-    assert.match(await exact.innerText(), /Page · Wednesday 9:00[\s\S]*Example Co\s+Explore Tin: https:\/\/tin\.computer\//);
-    assert.match(await page.locator(".li-when").innerText(), /At the next slot, Wednesday 9:00\s+Example Co's page posts on Monday, Wednesday and Friday at 9:00 Istanbul time\./);
-    // Now publishes as before; the slot is picked by default.
-    await page.locator("#li-when-now").check();
-    await bar(page).getByRole("button", {name: "Publish this exact post"}).waitFor();
-    assert.match(await exact.innerText(), /Page · now/);
-    await page.locator("#li-when-slot").check();
-    await page.getByRole("button", {name: "Change times"}).click();
-    assert.equal(await page.evaluate(() => window.openedSlots), "slots-1");
-    await bar(page).getByRole("button", {name: "Make it up next"}).click();
-    await page.getByText("Up next. Tin posts this as the Example Co page on Wednesday 9:00, with its first comment.").waitFor();
-    await bar(page).getByText("Up next · Wed 9:00").waitFor();
+    // Queueing needs no preview: it is the approval.
+    await bar(page).getByRole("button", {name: "Add to queue"}).click();
+    await page.getByText("Queued, 1st in line. Tin posts this as the Example Co page on Wednesday 18 Nov at 9:00, with its first comment.", {exact: false}).waitFor();
     const current = page.locator(".li-rail-item[aria-current] small");
-    assert.equal(await current.textContent(), "Up next, Wed 9:00");
+    assert.equal(await current.textContent(), "Queued, Wed 9:00");
     assert.equal(await current.getAttribute("class"), "is-next");
-    // Another post's preview says which post it would replace.
+    // The rest of the ready posts queue in the batch's order; one that isn't ready stays out.
     await page.locator(".li-rail-item").nth(1).click();
-    await bar(page).getByRole("button", {name: "Preview post"}).click();
-    await page.getByText("Make it up next takes Post 1's place.", {exact: false}).waitFor();
-    // The post up next opens on that, and can be taken out.
+    await bar(page).getByRole("button", {name: "Queue all 2 ready"}).click();
+    assert.deepEqual(await page.locator(".li-rail-item small").allTextContents(), ["Queued, Wed 9:00", "Queued, Thu 9:00", "Queued, Fri 9:00", "Needs evidence"]);
+    // A queued post can be taken out; it stays in the batch.
     await page.locator(".li-rail-item").first().click();
-    await bar(page).getByRole("button", {name: "Take out of up next"}).click();
-    await page.getByText("Taken out of up next.", {exact: false}).waitFor();
+    await bar(page).getByRole("button", {name: "Take out of queue"}).click();
+    await page.getByText("Taken out of the queue.", {exact: false}).waitFor();
     assert.equal(await page.locator(".li-rail-item small").first().textContent(), "Ready");
     assert.deepEqual(await writes(page), [
-      "/api/projects/project-one/linkedin/preview",
-      "/api/projects/project-one/linkedin/up-next",
-      "/api/projects/project-one/linkedin/preview",
-      "/api/projects/project-one/linkedin/up-next",
+      "/api/projects/project-one/linkedin/queue",
+      "/api/projects/project-one/linkedin/queue",
+      "/api/projects/project-one/linkedin/queue?path=social%2Flinkedin%2Fdrafts%2F2026-10-13-d.json&post_id=p1",
     ]);
-    const sent = await page.evaluate(() => requests.filter(item => item.method === "POST" && item.path.endsWith("/up-next")));
-    assert.equal(sent[0].body.preview_token, "exact-token");
+    const sent = await page.evaluate(() => requests.filter(item => item.method === "POST").map(item => item.body.post_ids));
+    assert.deepEqual(sent, [["p1"], ["p2", "p3"]]);
+    // Publishing now is still a preview away, and says nothing about slots.
+    await bar(page).getByRole("button", {name: "Preview post"}).click();
+    await page.getByText("Publishing posts it now as the Example Co page.", {exact: false}).waitFor();
     assert.deepEqual(errors, []);
   } finally {await browser.close();}
 });
 
-test("Without posting slots the choice offers to set them up; a member's own profile posts now", async () => {
+test("Without posting slots a ready post offers to set them up", async () => {
   const browser = await chromium.launch({headless: true});
   try {
     const page = await browser.newPage({viewport: {width: 1440, height: 1100}});
-    await openReader(page, {...initial, posts: [post("p1", {target: "urn:li:organization:42"}), post("p2", {target: "urn:li:person:AbC123"})]});
-    await bar(page).getByRole("button", {name: "Preview post"}).click();
-    await page.locator("[data-li-exact]").waitFor();
-    assert.equal(await page.locator("#li-when-slot").isDisabled(), true);
-    assert.equal(await page.locator("#li-when-now").isChecked(), true);
-    await page.getByRole("button", {name: "Set up posting slots"}).click();
+    await openReader(page, {...initial, posts: [post("p1", {target: "urn:li:organization:42"})]});
+    await bar(page).getByRole("button", {name: "Set up posting slots"}).click();
     assert.equal(await page.evaluate(() => window.settingUpSlots), true);
-    await bar(page).getByRole("button", {name: "Publish this exact post"}).waitFor();
-    await page.locator(".li-rail-item").nth(1).click();
-    await bar(page).getByRole("button", {name: "Preview post"}).click();
-    await page.locator("[data-li-exact]").waitFor();
-    assert.equal(await page.locator(".li-when").count(), 0);
+    assert.equal(await bar(page).getByRole("button", {name: "Add to queue"}).count(), 0);
   } finally {await browser.close();}
 });
 
