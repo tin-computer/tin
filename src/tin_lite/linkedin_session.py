@@ -1,6 +1,6 @@
 """Small read-only transport preserving the published extension's request context.
 
-Never follow redirects, write LinkedIn cookies back, sign out, or execute site scripts.
+Never follow redirects, mutate the user's browser cookies, sign out, or execute site scripts.
 This is a candidate adapter: deployment qualification is separate from fixture coverage.
 """
 
@@ -12,6 +12,8 @@ import json
 import logging
 import re
 import secrets
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
@@ -156,6 +158,113 @@ def validate_session(value):
             "li_track": dict(track),
         },
     }
+
+
+def _parse_set_cookie(raw, now):
+    """Parse one Set-Cookie header for www.linkedin.com's allowlisted root cookies.
+
+    Returns (name, domain_rank, value_or_none, expiry_or_none), or None to ignore.
+    A None value signals an explicit expiry/deletion.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    parts = raw.split(";")
+    if "=" not in parts[0]:
+        return None
+    name, value = parts[0].split("=", 1)
+    name, value = name.strip(), value.strip()
+    if name not in COOKIE_NAMES:
+        return None
+    domain = None
+    path = None
+    max_age = None
+    expires = None
+    for part in parts[1:]:
+        part = part.strip()
+        if "=" not in part:
+            continue
+        attr, attr_val = part.split("=", 1)
+        attr, attr_val = attr.strip().lower(), attr_val.strip()
+        if attr == "domain":
+            domain = attr_val.lower()
+        elif attr == "path":
+            path = attr_val
+        elif attr == "max-age" and re.fullmatch(r"-?\d+", attr_val):
+            max_age = int(attr_val)
+        elif attr == "expires":
+            try:
+                parsed = parsedate_to_datetime(attr_val)
+                expires = (
+                    parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+                )
+            except (ValueError, TypeError, OverflowError):
+                pass
+    if domain is None:
+        rank = COOKIE_DOMAINS.index("www.linkedin.com")
+    elif domain in COOKIE_DOMAINS:
+        rank = COOKIE_DOMAINS.index(domain)
+    else:
+        return None
+    if path != "/":
+        return None
+    expiry = None
+    expired = False
+    if max_age is not None:
+        if max_age <= 0:
+            expired = True
+        else:
+            try:
+                expiry = now + timedelta(seconds=max_age)
+            except OverflowError:
+                expiry = None
+    elif expires is not None:
+        if expires <= now:
+            expired = True
+        else:
+            expiry = expires
+    stripped = value.strip('"')
+    if expired or not stripped or stripped.lower() == "delete me":
+        return (name, rank, None, None)
+    if not printable(value, 16384) or ";" in value:
+        return None
+    return (name, rank, value, expiry)
+
+
+def apply_set_cookies(session, raw_headers, *, now=None):
+    """Merge allowlisted Set-Cookie headers from www.linkedin.com into a stored session.
+
+    Returns (updated_session, changed, li_at_expires_at). Preserves quoted cookie values
+    as Chrome stores them and never drops login cookies on a 200 response.
+    """
+    now = now or datetime.now(UTC)
+    kept: dict[str, tuple[int, str, datetime | None]] = {}
+    deleted: set[str] = set()
+    for raw in raw_headers or ():
+        parsed = _parse_set_cookie(raw, now)
+        if parsed is None:
+            continue
+        name, rank, value, expiry = parsed
+        if value is None:
+            if name not in LOGIN_COOKIES:
+                deleted.add(name)
+                if name in kept and kept[name][0] == rank:
+                    kept.pop(name)
+            continue
+        if name not in kept or rank <= kept[name][0]:
+            kept[name] = (rank, value, expiry)
+    current = {c["name"]: c["value"] for c in session["cookies"]}
+    merged = dict(current)
+    for name in deleted:
+        if name not in kept:
+            merged.pop(name, None)
+    li_at_expires_at = None
+    for name, (_rank, value, expiry) in kept.items():
+        merged[name] = value
+        if name == "li_at" and expiry is not None:
+            li_at_expires_at = expiry
+    changed = merged != current
+    cookies = [{"name": name, "value": value} for name, value in sorted(merged.items())]
+    return {**session, "cookies": cookies}, changed, li_at_expires_at
 
 
 def headers(session, *, search=False):
@@ -457,7 +566,7 @@ def resolved_source(payload, source, keywords):
     return result.model_dump()
 
 
-async def _get(client, session, path, params=None, *, request_headers=None):
+async def _get(client, session, path, params=None, *, request_headers=None, set_cookies=None):
     async with client.stream(
         "GET",
         "https://www.linkedin.com" + path,
@@ -488,22 +597,34 @@ async def _get(client, session, path, params=None, *, request_headers=None):
             if len(body) > 2_000_000:
                 raise CollectionError("unsupported_search_contract")
         try:
-            return json.loads(body)
+            payload = json.loads(body)
         except ValueError:
             raise CollectionError("unsupported_search_contract") from None
+        if set_cookies is not None:
+            set_cookies.extend(response.headers.get_list("set-cookie"))
+        return payload
 
 
-async def check_account(session, actor, *, client=None, facts=None):
+async def check_account(session, actor, *, client=None, facts=None, set_cookies=None):
     """One bounded, read-only identity check before marking saved access ready. Returns the
     member's LinkedIn ID, which Tin records with the session; `facts` gets whether the member
-    has Premium, which decides how much of their profile viewers LinkedIn lists."""
+    has Premium, which decides how much of their profile viewers LinkedIn lists. When
+    `set_cookies` is provided, raw Set-Cookie headers from a verified 200 response are appended."""
     own = client is None
     client = client or httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False)
     try:
         async with asyncio.timeout(10):
-            me = await _get(client, session, "/voyager/api/me")
+            captured: list[str] = []
+            me = await _get(
+                client,
+                session,
+                "/voyager/api/me",
+                set_cookies=captured if set_cookies is not None else None,
+            )
             if not identity_matches(me, actor):
                 raise CollectionError("account_changed")
+            if set_cookies is not None:
+                set_cookies.extend(captured)
             if facts is not None:
                 facts["premium"] = premium(me)
             return member_id(me)

@@ -89,11 +89,11 @@ user's selected mode. The extension creates a device bearer locally and sends it
 The service records continuing permission only from this authenticated confirmation.
 Earlier single-run transfers do not imply continuing permission.
 
-Device bearers expire after 30 days and require current project membership. Reconnecting
-invalidates the older device. Migration confirms retirement of this browser's legacy Tin
-device through its existing endpoint before allowing collection. It does not sign out of
-LinkedIn or change browser cookies. Settings can change collection permission for the same
-account; selecting another account requires explicit pairing again.
+Device bearers stay active until revoked, re-paired or disconnected, and require current
+project membership. Reconnecting invalidates the older device. Migration confirms retirement
+of this browser's legacy Tin device through its existing endpoint before allowing collection.
+It does not sign out of LinkedIn or change browser cookies. Settings can change collection
+permission for the same account; selecting another account requires explicit pairing again.
 
 Start the workflow through the dashboard or MCP run API. Enter full LinkedIn profile URLs,
 separated by commas in the dashboard; names alone are not supported. Click **Manual run**.
@@ -189,8 +189,12 @@ before reporting cloud access ready. Every E2B page checks it again.
 - A connection saved before the ID was recorded still matches by link or photo until its next
   save; after a new photo it needs one reconnect. Tin encrypts the session
 with the existing integration cipher and binds it to the project, account,
-permission and paired device. Retention is at most seven days, capped by the login-cookie
-and device expiry; a session cookie without a declared expiry is kept for at most one day.
+permission and paired device. Retention follows the `li_at` cookie's own expiry (a session
+cookie without a declared expiry starts at one day). A background server keep-alive
+(`session_keepalive_loop`) verifies each active session with one `/voyager/api/me` read every
+24 hours, saves any allowlisted cookies LinkedIn rotates (`lidc`, `bcookie`, `bscookie`,
+`JSESSIONID`, `lang`, `li_at`), and marks the connection for reconnect if LinkedIn rejects or
+challenges the login (leaving transient errors to back off and retry later).
 The extension refreshes access within a day of expiry while Chrome is open. To prepare a
 refresh it may open LinkedIn's people search in a background tab, at most once a day; when
 that page shows no search contract (LinkedIn's newer, server-rendered search), it drops the

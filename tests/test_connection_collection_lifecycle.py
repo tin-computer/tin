@@ -22,7 +22,11 @@ from test_connection_collection import collection_db as collection_db
 from tin_lite.connection_collection import POLICY_V2, CollectionError
 from tin_lite.connection_collection_activities import CollectionActivities
 from tin_lite.connection_collection_cloud import step
-from tin_lite.connection_collection_connection import CollectionConnection, purge_sessions
+from tin_lite.connection_collection_connection import (
+    CollectionConnection,
+    keepalive_sessions,
+    purge_sessions,
+)
 from tin_lite.connection_collection_store import document, record, token_hash
 from tin_lite.linkedin_session import read_page, resolved_source
 
@@ -908,3 +912,148 @@ async def test_a_friend_who_is_not_a_connection_is_skipped_not_paused(collection
     final = await job_row(f, job)
     assert final["state"] == "partial"
     assert final["coverage"] == {"0": {"reason": "friend_not_connected", "pages": 0, "people": 0}}
+
+
+async def test_session_uses_li_at_expiry_and_device_does_not_expire_after_30_days(collection_db):
+    from tin_lite.linkedin_cloud import LinkedInCloud
+    from tin_lite.linkedin_engagers_activities import saved_session
+
+    f = await prepared(collection_db)
+    # Historical 30-day device expiry in the past does not invalidate an unrevoked pairing.
+    await f.db.pool.execute(
+        "UPDATE connection_extension_devices SET expires_at=now()-interval '5 days' "
+        "WHERE project_id=$1",
+        f.project.id,
+    )
+    envelope = session_envelope()
+    year_out = datetime.now(UTC) + timedelta(days=365)
+    envelope["cookies"][0]["expiration_date"] = year_out.timestamp()
+    saved = await f.connection.save_session(
+        f.project.id,
+        TOKEN,
+        {
+            "actor_key": ACTOR["key"],
+            "session": envelope,
+            "query_id": QUERY,
+            "expected_generation": f.status["session_generation"],
+        },
+    )
+    assert saved["session_available"]
+    stored_expiry = datetime.fromisoformat(saved["session_expires_at"])
+    assert 364 < (stored_expiry - datetime.now(UTC)).total_seconds() / 86400 <= 365.1
+
+    # Purge, device_status, saved_session, prepare and LinkedInCloud.authorize all accept it.
+    await purge_sessions(f.db)
+    row = await config(f)
+    assert row["credential_ciphertext"] is not None
+    sealed = json.loads(
+        f.cipher.decrypt(
+            row["credential_ciphertext"], context=f"credential:{f.project.id}:network.linkedin"
+        )
+    )
+    assert sealed["li_at_expires_at"] == saved["session_expires_at"]
+    assert (await f.connection.device_status(f.project.id, TOKEN))["session_available"]
+    session_data, _actor = await saved_session(f.db, f.store.settings, f.cipher, f.project.id, USER)
+    assert session_data["cookies"]
+    job = await new_run(f)
+    assert job["state"] == "cloud_ready"
+    await f.db.pool.execute(
+        "UPDATE connection_collection_jobs SET state='collecting',execution_mode='cloud',"
+        "lease_expires_at=now()+interval '90 seconds' WHERE run_id=$1",
+        job["run_id"],
+    )
+    await LinkedInCloud(f.db, f.store.settings).authorize(job)
+
+
+async def test_keepalive_sessions_rotates_cookies_respects_cadence_and_handles_failures(
+    collection_db,
+):
+    f = await prepared(collection_db)
+    # Recently verified session is not due yet.
+    calls = []
+
+    async def verify_ok(session, actor, *, facts=None, set_cookies=None):
+        calls.append(session)
+        if facts is not None:
+            facts["premium"] = True
+        if set_cookies is not None:
+            set_cookies.append('lidc="rotated-db"; Path=/; Domain=.linkedin.com; Secure')
+        return "ACoAAKeepalive1"
+
+    early = await keepalive_sessions(f.db, f.store.settings, f.cipher, verify=verify_ok, delay=0)
+    assert early == {"checked": 0, "kept": 0, "rotated": 0, "reconnect": 0, "transient": 0}
+    assert calls == []
+
+    # Age session_verified_at past 24 hours; an active job still prevents keep-alive.
+    old_verified = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    await f.db.pool.execute(
+        "UPDATE integration_connections SET configuration=jsonb_set(configuration,"
+        "'{session_verified_at}',to_jsonb($2::text)) WHERE project_id=$1",
+        f.project.id,
+        old_verified,
+    )
+    job = await new_run(f)
+    skipped = await keepalive_sessions(f.db, f.store.settings, f.cipher, verify=verify_ok, delay=0)
+    assert skipped["checked"] == 0
+    await f.db.pool.execute(
+        "UPDATE connection_collection_jobs SET state='completed' WHERE run_id=$1", job["run_id"]
+    )
+
+    # Once idle, keep-alive checks /me, persists rotated cookies, and keeps generation intact.
+    done = await keepalive_sessions(f.db, f.store.settings, f.cipher, verify=verify_ok, delay=0)
+    assert done == {"checked": 1, "kept": 1, "rotated": 1, "reconnect": 0, "transient": 0}
+    row = await config(f)
+    cfg = document(row["configuration"])
+    assert cfg["session_generation"] == f.status["session_generation"]
+    assert cfg["session_verified_at"] != old_verified
+    assert cfg["premium"] is True
+    assert "session_keepalive_attempted_at" not in cfg
+    sealed = json.loads(
+        f.cipher.decrypt(
+            row["credential_ciphertext"], context=f"credential:{f.project.id}:network.linkedin"
+        )
+    )
+    assert {c["name"]: c["value"] for c in sealed["session"]["cookies"]}["lidc"] == '"rotated-db"'
+    assert sealed["actor"]["member"] == "ACoAAKeepalive1"
+
+    # Transient failure keeps the session and backs off for KEEPALIVE_RETRY_AFTER.
+    await f.db.pool.execute(
+        "UPDATE integration_connections SET configuration=jsonb_set(configuration,"
+        "'{session_verified_at}',to_jsonb($2::text)) WHERE project_id=$1",
+        f.project.id,
+        old_verified,
+    )
+
+    async def verify_rate_limited(*_, **__):
+        raise CollectionError("rate_limited")
+
+    transient = await keepalive_sessions(
+        f.db, f.store.settings, f.cipher, verify=verify_rate_limited, delay=0
+    )
+    assert transient == {"checked": 1, "kept": 0, "rotated": 0, "reconnect": 0, "transient": 1}
+    assert (await config(f))["credential_ciphertext"] is not None
+    # Immediately re-running backs off instead of hammering LinkedIn.
+    backoff = await keepalive_sessions(
+        f.db, f.store.settings, f.cipher, verify=verify_rate_limited, delay=0
+    )
+    assert backoff["checked"] == 0
+
+    # Once backoff expires, a definitive session_expired marks the connection for reconnect.
+    old_attempt = (datetime.now(UTC) - timedelta(hours=7)).isoformat()
+    await f.db.pool.execute(
+        "UPDATE integration_connections SET configuration=jsonb_set(configuration,"
+        "'{session_keepalive_attempted_at}',to_jsonb($2::text)) WHERE project_id=$1",
+        f.project.id,
+        old_attempt,
+    )
+
+    async def verify_expired(*_, **__):
+        raise CollectionError("session_expired")
+
+    ended = await keepalive_sessions(
+        f.db, f.store.settings, f.cipher, verify=verify_expired, delay=0
+    )
+    assert ended == {"checked": 1, "kept": 0, "rotated": 0, "reconnect": 1, "transient": 0}
+    final_row = await config(f)
+    assert final_row["credential_ciphertext"] is None
+    assert document(final_row["configuration"])["session_state"] == "reconnect"

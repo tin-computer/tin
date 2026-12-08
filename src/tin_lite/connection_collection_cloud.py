@@ -60,7 +60,7 @@ async def _step(store, runtime, cipher, run_id):
                 raise CollectionError("session_superseded")
             if not await conn.fetchval(
                 "SELECT id FROM connection_extension_devices WHERE id=$1 AND "
-                "connection_id=$2 AND revoked_at IS NULL AND expires_at>now()",
+                "connection_id=$2 AND revoked_at IS NULL",
                 UUID(sealed["device_id"]),
                 job["connection_id"],
             ):
