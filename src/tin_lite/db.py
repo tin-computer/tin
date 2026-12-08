@@ -2144,7 +2144,9 @@ class Database:
             from tin_lite.connection_collection import ALREADY_SAVED, ONE_PER_MEMBER
 
             if workflow["executor"] in ONE_PER_MEMBER:
-                # One saved copy per member: it reads their own LinkedIn account.
+                # One saved copy per member and LinkedIn account it reads: their own, or the
+                # teammate's its `account` input names (the connections export).
+                account = (inputs or {}).get("account") or created_by_clerk_user_id
                 await conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                     f"personal-workflow:{project_id}:{workflow_id}:{created_by_clerk_user_id}",
@@ -2153,11 +2155,13 @@ class Database:
                     """SELECT EXISTS (SELECT 1 FROM project_workflows
                                       WHERE project_id = $1 AND workflow_id = $2
                                         AND created_by_clerk_user_id = $3
+                                        AND COALESCE(inputs->>'account', $3) = $5
                                         AND status <> 'archived' AND request_id <> $4)""",
                     project_id,
                     workflow_id,
                     created_by_clerk_user_id,
                     request_id,
+                    account,
                 ):
                     raise ValueError(ALREADY_SAVED)
             await conn.execute(
@@ -3686,6 +3690,7 @@ class Database:
                        AS workflow_key,
                    COALESCE(workflows.title, events.details->>'workflow_title') AS workflow_title,
                    runs.started_by_clerk_user_id AS run_started_by,
+                   runs.input->>'account' AS run_account,
                    runs.executor AS run_executor
             FROM activity_events AS events
             LEFT JOIN workflow_runs AS runs ON runs.id = events.run_id
@@ -7001,12 +7006,15 @@ class Database:
             # project.
             "DELETE FROM linkedin_requests WHERE project_id = $1",
             "DELETE FROM linkedin_request_batches WHERE project_id = $1",
-            "DELETE FROM linkedin_up_next WHERE project_id = $1",
+            "DELETE FROM linkedin_queue WHERE project_id = $1",
             "DELETE FROM linkedin_sending WHERE project_id = $1",
             "DELETE FROM linkedin_connection_lists WHERE project_id = $1",
             # LinkedIn feed posts: other people's posts, comments and reactors.
             "DELETE FROM linkedin_feed_sightings WHERE project_id = $1",
             "DELETE FROM linkedin_feed_posts WHERE project_id = $1",
+            # LinkedIn inbox: members' conversations and messages.
+            "DELETE FROM linkedin_inbox_messages WHERE project_id = $1",
+            "DELETE FROM linkedin_inbox_conversations WHERE project_id = $1",
             # Model call logs: full prompts, with people's details in them.
             "DELETE FROM model_call_logs WHERE project_id = $1",
             "DELETE FROM record_events WHERE project_id = $1",
@@ -7039,7 +7047,7 @@ class Database:
             "DELETE FROM effect_receipts WHERE operation IN "
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
-            "'social.linkedin_feed', "
+            "'social.linkedin_feed', 'social.linkedin_inbox', "
             "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
@@ -7429,6 +7437,10 @@ class Database:
             "social.linkedin_feed": (
                 "linkedin_feed_ready",
                 "Today's posts from your LinkedIn feed are in Files.",
+            ),
+            "social.linkedin_inbox": (
+                "linkedin_inbox_ready",
+                "Your recent LinkedIn inbox messages are in Files.",
             ),
             "social.linkedin_requests": (
                 "linkedin_requests_ready",
@@ -9168,6 +9180,7 @@ def _activity_event(row: asyncpg.Record) -> ActivityEvent:
         workflow_key=row.get("workflow_key"),
         workflow_title=row.get("workflow_title"),
         run_started_by=row.get("run_started_by"),
+        run_account=row.get("run_account"),
         run_executor=row.get("run_executor"),
     )
 

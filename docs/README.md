@@ -85,6 +85,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   their current company and position, in the columns of LinkedIn's Connections.csv.
 - [Save your LinkedIn feed](linkedin-feed.md): the home feed's posts daily, with new posts' first
   comments and reactors, as JSON in Files for content work.
+- [Read your LinkedIn inbox](linkedin-inbox.md): recent inbox conversations and messages (last 14
+  days by default) in Postgres, project Files and the `read_linkedin_inbox` MCP tool.
 - [Project API connections](project-api-connections.md): secure credentials and external requests.
 - [Stripe and PostHog connections](stripe-and-posthog-connections.md): the first-party read-only
   connections, their operations, projected records and offline test fakes.

@@ -35,6 +35,7 @@ LINKEDIN_ENGAGERS_WORKFLOW_NAME = "social.linkedin_engagers"
 LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME = "social.linkedin_profile_viewers"
 LINKEDIN_CONNECTIONS_WORKFLOW_NAME = "social.linkedin_connections"
 LINKEDIN_FEED_WORKFLOW_NAME = "social.linkedin_feed"
+LINKEDIN_INBOX_WORKFLOW_NAME = "social.linkedin_inbox"
 LINKEDIN_REQUESTS_WORKFLOW_NAME = "social.linkedin_requests"
 RB2B_VISITOR_WORKFLOW_NAME = "people.rb2b_visitor"
 PEOPLE_RATE_WORKFLOW_NAME = "people.rate"
@@ -444,6 +445,8 @@ class ActivityEvent:
     # Who started the event's run, and with which executor: Activity names a teammate whose
     # personal run it was. Never sent to the browser.
     run_started_by: str | None = None
+    # The member whose LinkedIn the run read, when its `account` input named another member.
+    run_account: str | None = None
     run_executor: str | None = None
 
 

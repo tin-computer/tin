@@ -31,6 +31,9 @@ SECONDS = {
     # Up to three pages of the member's feed, or the first comments and reactors of a few posts.
     "linkedin_feed": 300,
     "linkedin_feed_details": 300,
+    # Up to five pages of inbox conversations, or recent messages for a batch of conversations.
+    "linkedin_inbox_conversations": 300,
+    "linkedin_inbox_messages": 300,
 }
 
 
@@ -44,10 +47,32 @@ async def engagement(packet):
     )
     from tin_lite.linkedin_engagement import read_posts, read_reactions
     from tin_lite.linkedin_feed import read_details, read_feed
+    from tin_lite.linkedin_inbox import (
+        CONVERSATIONS_PAGES_PER_READ,
+        read_conversations,
+        read_messages,
+    )
     from tin_lite.linkedin_invitations import read_relationships, send_invitation
     from tin_lite.linkedin_viewers import read_profile_ids, read_viewers
 
     async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
+        if packet["kind"] == "linkedin_inbox_conversations":
+            return await read_conversations(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                since_ms=packet["since_ms"],
+                before_ms=packet.get("before_ms"),
+                pages=packet.get("pages", CONVERSATIONS_PAGES_PER_READ),
+            )
+        if packet["kind"] == "linkedin_inbox_messages":
+            return await read_messages(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                conversation_ids=packet["conversation_ids"],
+                since_ms=packet["since_ms"],
+            )
         if packet["kind"] == "linkedin_feed":
             return await read_feed(
                 packet["session"],

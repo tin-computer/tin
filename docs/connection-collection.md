@@ -38,6 +38,21 @@ and member; every other integration stays one per project):
 - Pairing Tin for Chrome replaces only that member's own connection and paired browser.
 - A run collects or reads with the LinkedIn of the member who started it; a member who hasn't
   connected their own is asked to.
+- **Another member's account.** This collection, [the connections export](linkedin-connections.md),
+  [the feed](linkedin-feed.md) and [the inbox](linkedin-inbox.md) take an optional `account`: any member may pick any other member's connected LinkedIn on the
+  same project, and the run reads theirs instead (`account_of`). MCP's `list_integrations` lists
+  the choices under network.linkedin `accounts` (the member's account ID, first name, and `cloud`
+  when it can run now). Such a run is cloud only: it uses that member's saved session under the
+  cloud permission they chose, and local collection, which needs their own Chrome, is refused
+  when the run starts (`check_account`). The account must be a current member with a connected
+  LinkedIn and cloud reading on. The job, its account lease and any Chrome help are the owner's,
+  so their own runs and a teammate's on their account never overlap; only the owner resumes a
+  paused one. The export's People records and their way in ("Jake is already connected") name
+  the owner, the feed's sightings are the owner's feed, and Activity says "From Jake's LinkedIn."
+  Engagers, profile viewers and requests still read only their starter's own LinkedIn: they
+  write People, requests and viewer attribution under the starter, which would have to move
+  first. Every new workflow that reads with a member's saved session takes `account` too
+  (`ACCOUNT_EXECUTORS`); a test fails when one in `SESSION_EXECUTORS` doesn't.
 - Integrations, the LinkedIn card and MCP show each member their own connection, the saved
   choice fills their own new workflows, and disconnecting removes only their own.
 - Deleting the project removes every member's connection.
@@ -50,7 +65,7 @@ The project's ICP file and People stay shared; who runs them, and with whose Lin
 - **Saved copies are the saver's.** Only the member who saved one changes, pauses, resumes,
   skips, runs, retries or removes it, over HTTP or MCP (`owns`); anyone else gets "This uses the
   LinkedIn of the member who saved it". Each member keeps one saved copy of engagers, profile
-  viewers and connections (`ONE_PER_MEMBER`). Collections, which take profiles to read, and the
+  viewers and connections (`ONE_PER_MEMBER`), and of connections one per `account` they read. Collections, which take profiles to read, and the
   feed, which shows other posts later in the day, can be saved more than once.
 - **A schedule runs as the member who saved it**, with their LinkedIn, as code schedules do. If
   they leave the project, the schedule pauses and says so; a current member saves their own.
@@ -74,11 +89,11 @@ user's selected mode. The extension creates a device bearer locally and sends it
 The service records continuing permission only from this authenticated confirmation.
 Earlier single-run transfers do not imply continuing permission.
 
-Device bearers expire after 30 days and require current project membership. Reconnecting
-invalidates the older device. Migration confirms retirement of this browser's legacy Tin
-device through its existing endpoint before allowing collection. It does not sign out of
-LinkedIn or change browser cookies. Settings can change collection permission for the same
-account; selecting another account requires explicit pairing again.
+Device bearers stay active until revoked, re-paired or disconnected, and require current
+project membership. Reconnecting invalidates the older device. Migration confirms retirement
+of this browser's legacy Tin device through its existing endpoint before allowing collection.
+It does not sign out of LinkedIn or change browser cookies. Settings can change collection
+permission for the same account; selecting another account requires explicit pairing again.
 
 Start the workflow through the dashboard or MCP run API. Enter full LinkedIn profile URLs,
 separated by commas in the dashboard; names alone are not supported. Click **Manual run**.
@@ -174,8 +189,12 @@ before reporting cloud access ready. Every E2B page checks it again.
 - A connection saved before the ID was recorded still matches by link or photo until its next
   save; after a new photo it needs one reconnect. Tin encrypts the session
 with the existing integration cipher and binds it to the project, account,
-permission and paired device. Retention is at most seven days, capped by the login-cookie
-and device expiry; a session cookie without a declared expiry is kept for at most one day.
+permission and paired device. Retention follows the `li_at` cookie's own expiry (a session
+cookie without a declared expiry starts at one day). A background server keep-alive
+(`session_keepalive_loop`) verifies each active session with one `/voyager/api/me` read every
+24 hours, saves any allowlisted cookies LinkedIn rotates (`lidc`, `bcookie`, `bscookie`,
+`JSESSIONID`, `lang`, `li_at`), and marks the connection for reconnect if LinkedIn rejects or
+challenges the login (leaving transient errors to back off and retry later).
 The extension refreshes access within a day of expiry while Chrome is open. To prepare a
 refresh it may open LinkedIn's people search in a background tab, at most once a day; when
 that page shows no search contract (LinkedIn's newer, server-rendered search), it drops the
@@ -326,6 +345,15 @@ The same image reads the member's home feed, in `linkedin_feed.py`; see
 - `linkedin_feed_details`: for a few posts, the first page of comments
   (`GET /voyager/api/feed/comments` with the post's thread as `updateId`) and the first reactor
   pages, up to 24 requests.
+
+The same image reads the member's inbox, in `linkedin_inbox.py`; see
+[LinkedIn inbox](linkedin-inbox.md):
+- `linkedin_inbox_conversations`: up to five pages of active conversations
+  (`GET /voyager/api/messaging/conversations`, `keyVersion=LEGACY_INBOX`), newest first, until
+  conversations fall older than the requested window;
+- `linkedin_inbox_messages`: messages in the window for a batch of conversations
+  (`GET /voyager/api/messaging/conversations/<id>/events`, `keyVersion=LEGACY_INBOX`), up to 24
+  requests per batch.
 
 The dash comment endpoints answer 400 to plain GETs, but the older `feed/comments` one answers
 a plain GET with the post's thread (checked 25 November 2026), so comments need no query ID.

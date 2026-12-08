@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from temporalio import activity
 
 from tin_lite import linkedin_feed_store as store
+from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION
 from tin_lite.linkedin_connections_activities import LinkedInConnectionsActivities
 from tin_lite.linkedin_engagers_activities import SAYS, STOPS, _heartbeat, refusal
@@ -97,7 +98,8 @@ class LinkedInFeedActivities(LinkedInConnectionsActivities):
                     conn,
                     project_id=run.project_id,
                     run_id=run.id,
-                    member=run.started_by_clerk_user_id,
+                    # Whose feed showed it: the starter's, or the member `account` names.
+                    member=account_of(run),
                     posts=[post.model_dump() for post in parsed.posts],
                 )
                 more = parsed.next_start is not None and left > parsed.pages

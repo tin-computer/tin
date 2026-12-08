@@ -25,6 +25,7 @@ from tin_lite import (
     linkedin_connections_export,
     linkedin_engagers,
     linkedin_feed_store,
+    linkedin_inbox_store,
     linkedin_listening,
     linkedin_posts,
     linkedin_profile_viewers,
@@ -1467,11 +1468,11 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_slots.KEY,
         title="LinkedIn posting slots",
         description=(
-            "Post your page's next LinkedIn post at the times you choose. A member picks it "
-            "from its exact preview, and a slot with nothing picked passes without posting."
+            "Post your queued LinkedIn posts one at a time, in order, at the times you choose. "
+            "Queue approved posts from a batch; a slot with nothing queued passes."
         ),
         executor=linkedin_slots.KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=linkedin_slots.PRESENTATION,
         schedule_modes=("weekly",),
         default_schedule=linkedin_slots.DEFAULT_SCHEDULE,
@@ -1792,10 +1793,11 @@ BUILTIN_WORKFLOWS = (
             "people/linkedin-connections.csv in the columns of LinkedIn's Connections.csv. Run "
             "it daily until every profile is read; later runs read only your newest connections "
             "and catch job changes. Someone who connects with you after the first run shows in "
-            "People with everyone who engaged with you, not under Connections."
+            "People with everyone who engaged with you, not under Connections. Pick another "
+            "project member's connected LinkedIn as the account to export theirs instead."
         ),
         executor=linkedin_connections_export.KEY,
-        version_label="1.1.0",
+        version_label="1.2.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1860,10 +1862,11 @@ BUILTIN_WORKFLOWS = (
             "and keeps each post's author, words, media, counts and why LinkedIn showed it. A "
             "post new to the project also gets its first comments and its first reactors. Each "
             "run writes the posts to social/linkedin/feed/ in Files as JSON, with a digest to "
-            "read."
+            "read. Pick another project member's connected LinkedIn as the account to save "
+            "their feed instead."
         ),
         executor=linkedin_feed_store.KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1911,6 +1914,75 @@ BUILTIN_WORKFLOWS = (
         default_schedule={"cadence": "daily", "local_time": "08:00"},
         system=LINKEDIN_SYSTEM,
         input_schema=linkedin_feed_store.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=connection_collection.PROVIDER,
+                capabilities=(connection_collection.CAPABILITY,),
+            ),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=linkedin_inbox_store.WORKFLOW_ID,
+        key=linkedin_inbox_store.KEY,
+        title="Read your LinkedIn inbox",
+        description=(
+            "Read your recent LinkedIn inbox conversations and messages (last 14 days by "
+            "default) with your saved LinkedIn session. Pages through active conversations with "
+            "pauses, fetches messages for new or updated threads, keeps them in Postgres for "
+            "MCP access (`read_linkedin_inbox`), and writes the window's conversations and "
+            "messages to social/linkedin/inbox/ in Files as JSON and a Markdown digest. Pick "
+            "another project member's connected LinkedIn as the account to read their inbox "
+            "instead."
+        ),
+        executor=linkedin_inbox_store.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode(
+                    "session",
+                    "store",
+                    "Your saved LinkedIn session",
+                    "from Tin for Chrome, with cloud reading on",
+                ),
+                DiagramNode(
+                    "conversations",
+                    "surface",
+                    "List recent conversations",
+                    "active threads in the window, with pauses",
+                ),
+                DiagramNode(
+                    "inbox",
+                    "store",
+                    "Inbox conversations",
+                    "participants, unread state, messages",
+                ),
+                DiagramNode(
+                    "messages",
+                    "surface",
+                    "Read thread messages",
+                    "new or updated conversations in the window",
+                ),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "Inbox in Files and MCP",
+                    "social/linkedin/inbox/, JSON and digest",
+                ),
+            ),
+            edges=(
+                DiagramEdge("session", "conversations"),
+                DiagramEdge("conversations", "inbox"),
+                DiagramEdge("inbox", "conversations", label="older pages inside the window"),
+                DiagramEdge("inbox", "messages"),
+                DiagramEdge("messages", "inbox", label="threads with new activity"),
+                DiagramEdge("inbox", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "08:00"},
+        system=LINKEDIN_SYSTEM,
+        input_schema=linkedin_inbox_store.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,
@@ -5178,11 +5250,12 @@ BUILTIN_WORKFLOWS = (
         ),
         description=(
             "Collect your second-degree connections, with who you know in common: across your "
-            "whole network, or through selected friends."
+            "whole network, or through selected friends. Pick another project member's "
+            "connected LinkedIn as the account to collect theirs in the cloud."
         ),
         executor=connection_collection.KEY,
         system=LINKEDIN_SYSTEM,
-        version_label="v2",
+        version_label="v2.1",
         input_schema=connection_collection.INPUT_SCHEMA,
         schedule_modes=("on_demand",),
         integration_requirements=(

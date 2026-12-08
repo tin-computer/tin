@@ -41,6 +41,8 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_connections_positions",
         "linkedin_feed_read",
         "linkedin_feed_details",
+        "linkedin_inbox_conversations",
+        "linkedin_inbox_messages",
         # A connection request and the reads of who accepted use the same sandbox.
         "linkedin_engagers_accepted",
         "linkedin_viewers_accepted",
@@ -91,6 +93,9 @@ TRUSTED_ACTIVITIES = frozenset(
         "linkedin_feed_prepare",
         "linkedin_feed_publish",
         "linkedin_feed_failure",
+        "linkedin_inbox_prepare",
+        "linkedin_inbox_publish",
+        "linkedin_inbox_failure",
         "linkedin_requests_prepare",
         "linkedin_requests_next",
         "linkedin_requests_finish",

@@ -1305,7 +1305,10 @@ class IntegrationService:
                     "response_type": "code",
                     "scope": " ".join(sorted(_google_scopes(provider_key, requested_capabilities))),
                     "access_type": "offline",
-                    "include_granted_scopes": "true",
+                    # Only the scopes asked for, never the ones the person granted Tin's Cloud
+                    # project before: a Cloud scope picked up that way puts the whole grant
+                    # under the person's organization's Cloud reauthentication policy, so
+                    # Google refuses its refresh after a few hours (invalid_rapt).
                     "prompt": "consent",
                     "state": state,
                     "code_challenge": challenge,

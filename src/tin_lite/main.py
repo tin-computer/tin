@@ -65,7 +65,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not getattr(resolved_settings, "web_only", False):
             worker_task = asyncio.create_task(runtime.worker.run(), name="temporal-worker")
             from tin_lite.agent_traffic_connection import removal_loop
-            from tin_lite.connection_collection_connection import session_cleanup_loop
+            from tin_lite.connection_collection_connection import (
+                session_cleanup_loop,
+                session_keepalive_loop,
+            )
             from tin_lite.rb2b_api import waiting_visits_loop
             from tin_lite.rb2b_slack import digest_loop
             from tin_lite.summary_posts import summary_posts_loop
@@ -74,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             loops = {
                 "review-reconciliation": review_reconciliation_loop(runtime, resolved_settings),
                 "connection-session-cleanup": session_cleanup_loop(runtime.database),
+                "connection-session-keepalive": session_keepalive_loop(runtime, resolved_settings),
                 "analytics-removals": removal_loop(runtime.integrations),
                 "run-summary-posts": summary_posts_loop(runtime, resolved_settings),
                 "rb2b-digests": digest_loop(runtime, resolved_settings),

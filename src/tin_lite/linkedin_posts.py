@@ -35,7 +35,7 @@ MAX_TEXT = 3000
 # LinkedIn's limit for a comment; Tin posts the first comment as the post's own account.
 MAX_FIRST_COMMENT = 1250
 # A batch holds up to twelve posts, p1 to p12: Tin writes six, and a client's own set may run
-# longer. The up-next table checks the same IDs (migrations 082 and 083).
+# longer. The posting queue checks the same IDs (migration 103).
 MAX_POSTS = 12
 POST_ID = r"^p([1-9]|1[0-2])$"
 MAX_IMAGES = 20
@@ -313,15 +313,15 @@ class LinkedInPosts:
         return latest
 
     async def read(self, project_id, actor, path):
-        from tin_lite.linkedin_slots import UpNext
+        from tin_lite.linkedin_slots import Queue
 
         view = await self._read(project_id, actor, path)
         revising = await self.db.pool.fetchrow(REVISING, project_id, path)
         return {
             **view,
             **await self.posting_as(project_id, actor),
-            # The post up next for the posting slots, from any batch, and the slots' times.
-            **await UpNext(self).state(project_id, actor),
+            # The posting slots' queue, from any batch, and the slots' times.
+            **await Queue(self).state(project_id, actor),
             "publications": await self.publications(project_id, actor, path),
             "revisable": await self._writer(project_id, path) is not None,
             "revising": {"run_id": str(revising["id"]), "post_id": revising["post_id"]}
@@ -437,11 +437,10 @@ class LinkedInPosts:
             changes=[{"operation": "upsert", "path": path, "content": content}],
         )
         if before is not None:
-            from tin_lite.linkedin_slots import clear_changed
+            from tin_lite.linkedin_slots import requeue_changed
 
-            # A post changed after it was picked leaves up next: no slot posts a version
-            # nobody confirmed.
-            await clear_changed(self.db, project_id, path, before, value)
+            # A queued post saved with changes is queued as saved, approved by whoever saved it.
+            await requeue_changed(self, project_id, actor, path, before, value)
         return {
             "path": path,
             "revision": result.revision,
@@ -547,8 +546,8 @@ class LinkedInPosts:
     async def approve(self, project_id, actor, *, preview_token, request_id):
         """Record the member's approval of the exact previewed post, once per request.
 
-        Publishing starts a run with it now; making it up next keeps it for the next posting
-        slot. Either way the approval freezes the text, images, first comment and account.
+        Publishing starts a run with it now. The approval freezes the text, images, first
+        comment and account; queueing a post for the posting slots records the same one.
         """
 
         await self.project(project_id, actor)

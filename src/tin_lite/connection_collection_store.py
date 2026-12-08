@@ -20,6 +20,7 @@ from tin_lite.connection_collection import (
     CollectionError,
     CollectionInputs,
     PageBatch,
+    account_of,
     budget,
     canonical_json,
     cloud_ready,
@@ -167,10 +168,12 @@ class CollectionStore:
                 user,
             )
             device_id = uuid4()
+            # Device pairings stay valid until revoked, re-paired, disconnected or membership ends;
+            # expires_at remains populated only for the historical NOT NULL column.
             await conn.execute(
                 """INSERT INTO connection_extension_devices
                 (id,project_id,connection_id,clerk_user_id,token_hash,actor,pairing_hash,expires_at)
-                VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,now()+interval '30 days')""",
+                VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,now()+interval '10 years')""",
                 device_id,
                 project_id,
                 connection_id,
@@ -191,7 +194,7 @@ class CollectionStore:
             """SELECT d.* FROM connection_extension_devices d
             JOIN integration_connections c ON c.id=d.connection_id
             WHERE d.token_hash=$1 AND d.project_id=$2 AND d.revoked_at IS NULL
-                AND d.expires_at>now() AND c.status='connected' FOR SHARE OF d,c""",
+                AND c.status='connected' FOR SHARE OF d,c""",
             token_hash(bearer),
             project_id,
         )
@@ -204,6 +207,9 @@ class CollectionStore:
         inputs = CollectionInputs.model_validate({"project_id": str(run.project_id), **run.input})
         if str(run.project_id) != inputs.project_id or policy not in (POLICY, POLICY_V2):
             raise CollectionError("unsupported_collection_contract")
+        # A run collects with the LinkedIn of the member who started it, or of the member its
+        # `account` input names; the job, its lease and its browser are that member's.
+        owner = account_of(run)
         async with self.db.pool.acquire() as conn, conn.transaction():
             await self.access(conn, run.project_id, run.started_by_clerk_user_id)
             existing = await conn.fetchrow(
@@ -211,23 +217,24 @@ class CollectionStore:
             )
             if existing:
                 return record(existing)
-            # A run collects with the LinkedIn of the member who started it.
+            if owner != run.started_by_clerk_user_id:
+                await self.access(conn, run.project_id, owner)
+                if inputs.execution == "local_only":
+                    # Local collection needs the account owner's own Chrome.
+                    raise CollectionError("account_owner_required")
             connection = await conn.fetchrow(
                 """SELECT * FROM integration_connections
                 WHERE project_id=$1 AND provider_key=$2 AND status='connected'
                   AND connected_by_clerk_user_id=$3 FOR SHARE""",
                 run.project_id,
                 PROVIDER,
-                run.started_by_clerk_user_id,
+                owner,
             )
-            if (
-                not connection
-                or connection["connected_by_clerk_user_id"] != run.started_by_clerk_user_id
-            ):
+            if not connection or connection["connected_by_clerk_user_id"] != owner:
                 raise CollectionError("account_owner_required")
             device = await conn.fetchrow(
                 """SELECT * FROM connection_extension_devices
-                WHERE connection_id=$1 AND revoked_at IS NULL AND expires_at>now()
+                WHERE connection_id=$1 AND revoked_at IS NULL
                 ORDER BY created_at DESC LIMIT 1 FOR SHARE""",
                 connection["id"],
             )
@@ -236,7 +243,7 @@ class CollectionStore:
             actor = document(device["actor"])
             # Actor observations are not proof of ownership of another Tin user's account.
             # Lock this owner's observed account across every project they pair it to.
-            account = digest([run.started_by_clerk_user_id, actor["key"]])
+            account = digest([owner, actor["key"]])
             from tin_lite.connection_collection_connection import permission, usable
 
             config = document(connection["configuration"])
@@ -264,10 +271,10 @@ class CollectionStore:
                 run.id,
                 run.project_id,
                 connection["id"],
-                run.started_by_clerk_user_id,
+                owner,
                 canonical_json(actor),
                 account,
-                canonical_json(inputs.model_dump()),
+                canonical_json(inputs.model_dump(exclude_none=True)),
                 canonical_json(policy),
                 device["session_generation"],
                 deadline,
@@ -336,7 +343,7 @@ class CollectionStore:
 
         return await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM connection_extension_devices WHERE connection_id=$1 "
-            "AND revoked_at IS NULL AND expires_at>now() "
+            "AND revoked_at IS NULL "
             "AND last_seen_at>now()-interval '2 minutes')",
             job["connection_id"],
         )

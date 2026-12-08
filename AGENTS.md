@@ -183,6 +183,10 @@ outside marketing, or were written without ever being run. Full rules:
   private code to access the network. Isolated commands reach public addresses only through
   the run's expiring proxy grant, never directly. Rebuild and verify images when runtime
   contracts change.
+- A LinkedIn workflow that reads with a member's saved session takes the optional `account`
+  input, so any project member can run it with a teammate's connected LinkedIn: add it to
+  `ACCOUNT_EXECUTORS`, read the member with `account_of(run)`, never the starter, and let
+  `check_account` refuse at start. See [connection collection](docs/connection-collection.md).
 - Project integrations enforce selected resources and bounded operations. Custom API
   connections use the trusted service gateway; author code receives a service binding,
   not an API key. Preserve endpoint/redirect/private-address checks and stable operation IDs.
