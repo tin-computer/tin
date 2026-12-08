@@ -542,7 +542,7 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/billing",
                 "/file",
             }
-            or request.url.path.startswith(("/document/", "/task/", "/compare/"))
+            or request.url.path.startswith(("/document/", "/task/", "/compare/", "/work/"))
             or filename == "viewer.html"
         )
         and "redirect_url" not in request.query_params
@@ -1598,6 +1598,8 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/decisions", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/people", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/work", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/work/{client}", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/work/{client}/{stream}", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/analytics", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/ai-visibility", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/files", methods=["GET", "HEAD"], include_in_schema=False)

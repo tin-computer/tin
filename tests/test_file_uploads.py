@@ -67,8 +67,8 @@ def test_a_file_is_an_image_tin_checks_or_text():
         _change("a/guide.pdf", b"%PDF-1.7\n\xe2\xe3\xcf\xd3")
     with pytest.raises(FileUploadError, match="empty"):
         _change("a/notes.md", b"")
-    with pytest.raises(FileUploadError, match="at most 1 MB"):
-        _change("a/notes.md", b"a" * 1_000_001)
+    with pytest.raises(FileUploadError, match="at most 16 MB"):
+        _change("a/notes.md", b"a" * 16_000_001)
 
 
 # Through Postgres.

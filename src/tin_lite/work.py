@@ -168,7 +168,7 @@ def _url(value: Any):
     return value
 
 
-def _day(value: Any):
+def _day(value: Any, field: str = "due_on"):
     if value is None or value == "":
         return None
     if isinstance(value, date):
@@ -176,7 +176,7 @@ def _day(value: Any):
     try:
         return date.fromisoformat(str(value))
     except ValueError:
-        raise WorkError(422, "due_on must be a date like 2026-12-31.") from None
+        raise WorkError(422, f"{field} must be a date like 2026-12-31.") from None
 
 
 def _choice(field: str, value: Any, allowed: tuple[str, ...]):
@@ -295,6 +295,7 @@ class Work:
             "waiting_on": item["waiting_on"],
             "assignee": _person(item["assignee_clerk_user_id"], names),
             "due_on": _plain(item["due_on"]),
+            "meeting_on": _plain(item["meeting_on"]),
             "result": item["result"],
             "result_url": item["result_url"],
             "source": item["source_kind"],
@@ -552,6 +553,7 @@ class Work:
         source_ref: Any = None,
         idempotency_key: Any = None,
         note: Any = None,
+        meeting_on: Any = None,
         client_id: str | None = None,
     ) -> dict[str, Any]:
         await self._team(viewer)
@@ -566,12 +568,14 @@ class Work:
             "result": _text("result", result, multiline=True),
             "result_url": _url(result_url),
         }
-        source = source or ("agent" if via == "mcp" else "person")
+        # A task from a meeting carries the meeting's date.
+        source = source or ("meeting" if meeting_on else "agent" if via == "mcp" else "person")
         _choice("source", source, SOURCES)
         source_ref = _text("source_ref", source_ref)
         key = _text("idempotency_key", idempotency_key)
         note = _text("note", note, multiline=True)
-        _check_state(values["state"], values, note)
+        meeting_on = _day(meeting_on, "meeting_on")
+        _check_state(values["state"], values, note, via=via)
         if values["state"] != "waiting":
             values["waiting_on"] = None
         now = datetime.now(UTC)
@@ -606,9 +610,9 @@ class Work:
                       id, project_id, number, title, detail, stream, side, state, waiting_on,
                       assignee_clerk_user_id, due_on, result, result_url, source_kind, source_ref,
                       idempotency_key, created_by_clerk_user_id, created_via, created_at,
-                      updated_at, state_changed_at
+                      updated_at, state_changed_at, meeting_on
                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-                              $19,$19,$19)
+                              $19,$19,$19,$20)
                     """,
                     item_id,
                     project_id,
@@ -629,6 +633,7 @@ class Work:
                     viewer,
                     via,
                     now,
+                    meeting_on,
                 )
                 created = {
                     field: [None, _plain(values[field])]
@@ -641,7 +646,7 @@ class Work:
                 item = await self._one(conn, item_id)
         names = await member_names(self.profiles, _members_of(item) | {viewer})
         out = {"item": self._row(item, names, now=now), "replayed": False}
-        if item["state"] == "done":
+        if item["state"] == "done" and item["result"]:
             out["log"] = await self._log_done(item, viewer, names, via, event_id, client_id)
         return out
 
@@ -720,7 +725,7 @@ class Work:
                     # Reopened: the old result stays in the history, not on the item.
                     after["result"] = after["result"] if "result" in wanted else None
                     after["result_url"] = after["result_url"] if "result_url" in wanted else None
-                _check_state(state, after, note, was=current["state"])
+                _check_state(state, after, note, was=current["state"], via=via)
                 diff = {
                     field: [_plain(current[field]), _plain(after[field])]
                     for field in FIELDS
@@ -773,7 +778,7 @@ class Work:
                 fresh = await self._one(conn, item_id)
         names = await member_names(self.profiles, _members_of(fresh) | {viewer})
         out = {"item": self._row(fresh, names, now=now), "changed": True}
-        if "state" in diff and fresh["state"] == "done":
+        if "state" in diff and fresh["state"] == "done" and fresh["result"]:
             out["log"] = await self._log_done(fresh, viewer, names, via, event_id, client_id)
         return out
 
@@ -869,7 +874,14 @@ def _members_of(item) -> set[str]:
     return {m for m in (item["assignee_clerk_user_id"], item["created_by_clerk_user_id"]) if m}
 
 
-def _check_state(state: str, values: dict, note: str | None, *, was: str | None = None) -> None:
+def _check_state(
+    state: str, values: dict, note: str | None, *, was: str | None = None, via: str = "mcp"
+) -> None:
+    """Agents say what was delivered, what an item waits on and why it was dropped. People set
+    a task's circle on the page without them."""
+
+    if via != "mcp":
+        return
     if state == "done" and not values.get("result"):
         raise WorkError(
             422,

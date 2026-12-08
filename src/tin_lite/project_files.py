@@ -15,7 +15,9 @@ from tin_lite.db import Database
 from tin_lite.domain import Project, SideEffectConflictError
 
 MAX_PROJECT_FILE_CHANGES = 50
-MAX_PROJECT_FILE_BYTES = 1_000_000
+# A runaway guard, well above the largest files teams keep here (tracker files and CSV
+# exports run to a few MB).
+MAX_PROJECT_FILE_BYTES = 16_000_000
 MAX_PROJECT_FILE_PATH_BYTES = 512
 MAX_PROJECT_FILE_MESSAGE_BYTES = 240
 _PROTECTED_NAMES = frozenset(

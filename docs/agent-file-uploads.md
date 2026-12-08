@@ -25,7 +25,7 @@ for an upload link and sends each file to it with curl, as films do
    new head, up to three tries.
 3. **What Tin keeps.** PNG and JPEG (5 MB) and MP4 (64 MB) are checked exactly as a dashboard
    upload is (`project_media.validate_media`): complete files, real dimensions. Any other name
-   must be UTF-8 text of at most 1 MB and passes the same checks as a text commit: no
+   must be UTF-8 text of at most 16 MB and passes the same checks as a text commit: no
    protected paths, no credentials. Anything else is refused with what to fix, and nothing is
    written.
 
