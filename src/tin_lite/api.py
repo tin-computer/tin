@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from html import escape
 from pathlib import Path, PurePosixPath
 from time import monotonic
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfoNotFoundError
@@ -1403,6 +1403,15 @@ class XPostPublish(BaseModel):
 
     preview_token: UUID
     request_id: UUID
+
+
+class LinkedInQueueAdd(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=512)
+    post_ids: list[Annotated[str, Field(pattern=LINKEDIN_POST_ID)]] = Field(
+        min_length=1, max_length=12
+    )
 
 
 class LinkedInRevisionRequest(BaseModel):
@@ -3235,45 +3244,38 @@ async def publish_linkedin_post(
         ) from exc
 
 
-def _linkedin_up_next(request: Request):
-    from tin_lite.linkedin_slots import UpNext
+def _linkedin_queue(request: Request):
+    from tin_lite.linkedin_slots import Queue
 
-    return UpNext(_linkedin_posts_service(request))
+    return Queue(_linkedin_posts_service(request))
 
 
-@router.get("/api/projects/{project_id}/linkedin/up-next")
-async def read_linkedin_up_next(
+@router.get("/api/projects/{project_id}/linkedin/queue")
+async def read_linkedin_queue(
     project_id: UUID, request: Request, user: AuthContext = AUTHENTICATED_USER
 ) -> dict:
-    """The post up next for the project's posting slots, the slots, and the notice Decisions
-    shows the day before an empty slot."""
+    """The posts queued for the project's posting slots, in order, and the slots."""
 
     await _require_project_access(project_id, request, user)
-    service = _linkedin_up_next(request)
     try:
-        state = await service.state(project_id, user.clerk_user_id)
-        notice = await service.notice(project_id, user.clerk_user_id)
+        return await _linkedin_queue(request).state(project_id, user.clerk_user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
-    return {**state, "notice": notice}
 
 
-@router.post("/api/projects/{project_id}/linkedin/up-next")
-async def pick_linkedin_up_next(
+@router.post("/api/projects/{project_id}/linkedin/queue")
+async def queue_linkedin_posts(
     project_id: UUID,
-    payload: XPostPublish,
+    payload: LinkedInQueueAdd,
     request: Request,
     user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    """Approve the exact previewed post and make it the next one the slots post."""
+    """Approve posts from one batch as they stand and queue them in order."""
 
     await _require_project_access(project_id, request, user)
     try:
-        return await _linkedin_up_next(request).pick(
-            project_id,
-            user.clerk_user_id,
-            preview_token=payload.preview_token,
-            request_id=payload.request_id,
+        return await _linkedin_queue(request).add(
+            project_id, user.clerk_user_id, path=payload.path, post_ids=payload.post_ids
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
@@ -3285,17 +3287,25 @@ async def pick_linkedin_up_next(
         raise HTTPException(status_code=409, detail=public_error_text(exc)) from exc
 
 
-@router.delete("/api/projects/{project_id}/linkedin/up-next")
-async def clear_linkedin_up_next(
-    project_id: UUID, request: Request, user: AuthContext = AUTHENTICATED_USER
+@router.delete("/api/projects/{project_id}/linkedin/queue")
+async def remove_from_linkedin_queue(
+    project_id: UUID,
+    request: Request,
+    path: str | None = Query(default=None, min_length=1, max_length=512),
+    post_id: str | None = Query(default=None, pattern=LINKEDIN_POST_ID),
+    user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    """Take the post out of up next; the next slot passes unless someone picks another."""
+    """Take one post out of the queue, or empty it when no post is named."""
 
     await _require_project_access(project_id, request, user)
     try:
-        return await _linkedin_up_next(request).clear(project_id, user.clerk_user_id)
+        return await _linkedin_queue(request).remove(
+            project_id, user.clerk_user_id, path=path, post_id=post_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=public_error_text(exc)) from exc
 
 
 @router.post("/api/projects/{project_id}/files/upload")
@@ -3750,6 +3760,16 @@ async def get_project_system(
     return ProjectSystemView.model_validate(summary)
 
 
+def _slots_before(configured, at: datetime) -> int:
+    """How many posting slots post before `at`: each takes the queue's next post."""
+
+    now = datetime.now(UTC)
+    return sum(
+        item.state == "planned"
+        for item in upcoming_occurrences([configured], start=now, end=at, now=now)
+    )
+
+
 @router.get("/api/projects/{project_id}/week", response_model=ProjectWeekView)
 async def get_project_week(
     project_id: UUID,
@@ -3789,26 +3809,29 @@ async def get_project_week(
     ]
     by_id = {item.id: item for item in configured}
     occurrences = upcoming_occurrences(configured, start=begin, end=end, now=datetime.now(UTC))
-    # A posting slot's next time names the post it posts; the times after it post a later pick.
+    # Each posting slot names the queued post it posts, in order, until the queue runs out.
     from tin_lite.linkedin_slots import KEY as SLOTS_KEY
-    from tin_lite.linkedin_slots import up_next_title
+    from tin_lite.linkedin_slots import queue_titles
 
     slot_details: dict = {}
-    planned = [
-        item
-        for item in occurrences
-        if by_id[item.project_workflow_id].workflow_key == SLOTS_KEY and item.state == "planned"
-    ]
+    planned = sorted(
+        (
+            item
+            for item in occurrences
+            if by_id[item.project_workflow_id].workflow_key == SLOTS_KEY and item.state == "planned"
+        ),
+        key=lambda item: item.at,
+    )
     if planned:
-        title = await up_next_title(database, project_id)
-        firsts = set()
-        for item in planned:
+        titles = await queue_titles(database, project_id)
+        # Slots before this week's (the rest of today, earlier days) take posts first.
+        configured_slots = by_id[planned[0].project_workflow_id]
+        taken = _slots_before(configured_slots, planned[0].at)
+        for index, item in enumerate(planned, taken):
             key = (item.project_workflow_id, item.at)
-            if item.project_workflow_id in firsts:
-                slot_details[key] = "Posts the next pick"
-                continue
-            firsts.add(item.project_workflow_id)
-            slot_details[key] = f"Posts: {title}" if title else "Nothing up next, so it passes"
+            slot_details[key] = (
+                f"Posts: {titles[index]}" if index < len(titles) else "Nothing queued, so it passes"
+            )
     response.headers["X-Tin-Read-Source"] = "postgres"
     return ProjectWeekView(
         start=start,

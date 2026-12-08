@@ -4754,10 +4754,27 @@ html[data-theme="dark"] .system-week-nav button {
 }
 
 .system-config-when p,
-/* Posting slots' Up next: the links under the post's line. */
+/* Posting slots' queue: each post's links beside its line. */
 .system-slot-links {
   display: flex;
   gap: 14px;
+}
+
+.system-slot-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.system-slot-queue li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 14px;
 }
 
 .system-config-note {

@@ -1717,14 +1717,11 @@ def create_mcp_app(
         `judgment_calls` are open questions the coding agent answers with the next website
         change run; there is nothing to approve. `paid_ads_proposals` are pending Google Ads
         changes. `films` are film versions a coding agent uploaded: directions to pick from or a
-        film to watch (get_film, decide_film). `linkedin_slot` is set the day before a LinkedIn
-        posting slot with nothing up next: how many posts are ready to pick (preview one, then
-        make_linkedin_post_up_next) or still waiting for their cards. Show each to the founder
-        and ask; never decide for them.
+        film to watch (get_film, decide_film). Show each to the founder and ask; never decide
+        for them.
         """
         from tin_lite import website_change, website_change_audit
         from tin_lite.films import Films
-        from tin_lite.linkedin_slots import UpNext
 
         token = await caller()
         project = _mcp_uuid(project_id, field="project_id")
@@ -1737,8 +1734,6 @@ def create_mcp_app(
         films = await Films(database=database, storage=runtime().storage, settings=settings).open(
             project
         )
-        assert token.subject is not None
-        slot = await UpNext(LinkedInPosts(runtime(), settings)).notice(project, token.subject)
         return {
             "reviews": [
                 {
@@ -1774,7 +1769,6 @@ def create_mcp_app(
                 }
                 for item in films
             ],
-            "linkedin_slot": slot,
         }
 
     @server.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -5624,7 +5618,9 @@ def create_mcp_app(
         another member's profile; `unavailable` names the connection's accounts you can't post
         as, and why. `publications` holds each post's latest publication from this file:
         publishing, published (with its URL), not_published, or uncertain (check the page
-        before posting it again). Reading or editing a draft never publishes.
+        before posting it again). `queue` lists the posts queued for the posting slots, from
+        any batch. Reading or editing a draft never publishes; saving a queued post queues the
+        saved version in its place.
         """
         token = await caller()
         project = _mcp_uuid(project_id, field="project_id")
@@ -5718,41 +5714,56 @@ def create_mcp_app(
         )
 
     @server.tool()
-    async def make_linkedin_post_up_next(
-        project_id: str,
-        preview_token: str,
-        request_id: str,
+    async def queue_linkedin_posts(
+        project_id: str, path: str, post_ids: list[str]
     ) -> dict[str, Any]:
-        """Make an exact previewed page post the next one the project's posting slots post.
+        """Queue posts from one LinkedIn batch for the project's posting slots, in this order.
 
-        Only after the person explicitly confirms this exact preview for the next slot: it
-        records their approval, as publishing does. Picking another post replaces it; a later
-        edit to the post takes it out. The answer names the next slot. The project needs
-        LinkedIn posting slots saved first (the "LinkedIn posting slots" workflow).
+        Only for posts the person has approved: queueing records their approval of each post's
+        exact text, images, first comment and account, as publishing does. Each slot posts the
+        queue's next post, one per slot, until the queue is empty. New posts go after those
+        already queued; a post already queued keeps its place. Every post must be ready, with
+        its images. The project needs LinkedIn posting slots saved first (the "LinkedIn posting
+        slots" workflow), whose days and time say when each post goes out. The answer lists
+        the queue with each post's slot time.
         """
-        from tin_lite.linkedin_slots import UpNext
+        from tin_lite.linkedin_slots import Queue
 
         token = await caller()
         project = _mcp_uuid(project_id, field="project_id")
-        await require_project(project, token, tool_name="make_linkedin_post_up_next")
+        await require_project(project, token, tool_name="queue_linkedin_posts")
         assert token.subject is not None
-        return await UpNext(LinkedInPosts(runtime(), settings)).pick(
-            project,
-            token.subject,
-            preview_token=_mcp_uuid(preview_token, field="preview_token"),
-            request_id=_mcp_uuid(request_id, field="request_id"),
+        return await Queue(LinkedInPosts(runtime(), settings)).add(
+            project, token.subject, path=path, post_ids=post_ids
         )
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
-    async def clear_linkedin_up_next(project_id: str) -> dict[str, Any]:
-        """Take the project's post out of up next; the next slot passes unless one is picked."""
-        from tin_lite.linkedin_slots import UpNext
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def read_linkedin_queue(project_id: str) -> dict[str, Any]:
+        """The posts queued for the project's posting slots, in order, each with the slot time
+        it posts at, and the slots' schedule."""
+        from tin_lite.linkedin_slots import Queue
 
         token = await caller()
         project = _mcp_uuid(project_id, field="project_id")
-        await require_project(project, token, tool_name="clear_linkedin_up_next")
+        await require_project(project, token, tool_name="read_linkedin_queue")
         assert token.subject is not None
-        return await UpNext(LinkedInPosts(runtime(), settings)).clear(project, token.subject)
+        return await Queue(LinkedInPosts(runtime(), settings)).state(project, token.subject)
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    async def remove_from_linkedin_queue(
+        project_id: str, path: str | None = None, post_id: str | None = None
+    ) -> dict[str, Any]:
+        """Take one post (its batch `path` and `post_id`) out of the posting queue, or empty
+        the queue when neither is given. The posts stay in their batch."""
+        from tin_lite.linkedin_slots import Queue
+
+        token = await caller()
+        project = _mcp_uuid(project_id, field="project_id")
+        await require_project(project, token, tool_name="remove_from_linkedin_queue")
+        assert token.subject is not None
+        return await Queue(LinkedInPosts(runtime(), settings)).remove(
+            project, token.subject, path=path, post_id=post_id
+        )
 
     @server.tool()
     async def list_project_files(project_id: str, revision: str | None = None) -> dict[str, Any]:

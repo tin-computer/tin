@@ -284,7 +284,7 @@ class LinkedInPublishActivities:
             raise ApplicationError(
                 FAILED.get(post.get("error_category") or "", NOT_PUBLISHED), non_retryable=True
             )
-        # The post is out, so it is nobody's next post any more, however it was published.
+        # The post is out, so it leaves the queue, however it was published.
         await clear_posted(self.db, run.project_id, payload["path"], payload["post_id"])
         await self._progress(run.id, "save", 3, "Saving the LinkedIn publication result")
         report = await self._publish_report(run, project, post, payload)

@@ -247,7 +247,7 @@ const state = {
   judgmentCalls: [],
   // Film versions a coding agent uploaded, waiting for the founder (films.py).
   films: [],
-  // The post up next for the posting slots, the slots, and the day-before notice.
+  // The posting slots' queue, in order, and the slots.
   linkedInSlots: null,
   // The member's connection requests: sending on the LinkedIn card, and what People says.
   linkedInRequests: null,
@@ -1841,7 +1841,7 @@ function renderXComposer() {
       main.querySelector(`.workflow-config-form[data-workflow-id="${CSS.escape(slots.id)}"]`)
         ?.scrollIntoView({ block: "start" });
     },
-    onUpNext: async () => {
+    onQueue: async () => {
       if (!isCurrentProjectContext(context)) return;
       await refreshLinkedInSlots();
     },
@@ -2194,16 +2194,17 @@ function bindWorkflowResultControls(root) {
       openXComposer(button.dataset.slotPick, "manual");
     });
   });
-  root.querySelectorAll("[data-slot-clear]").forEach((button) => {
+  root.querySelectorAll("[data-slot-remove]").forEach((button) => {
     button.addEventListener("click", async (event) => {
       event.stopPropagation();
       const context = currentProjectContext();
       button.disabled = true;
       try {
-        await api(`/api/projects/${encodeURIComponent(context.projectId)}/linkedin/up-next`, { method: "DELETE" });
+        const query = new URLSearchParams({ path: button.dataset.slotRemove, post_id: button.dataset.postId });
+        await api(`/api/projects/${encodeURIComponent(context.projectId)}/linkedin/queue?${query}`, { method: "DELETE" });
         await refreshLinkedInSlots();
         if (!isCurrentProjectContext(context)) return;
-        showToast("Taken out of up next. The next slot passes unless someone picks a post.");
+        showToast("Taken out of the queue. It stays in its batch.");
         renderWorkflows();
       } catch (error) {
         button.disabled = false;
@@ -2502,8 +2503,8 @@ function systemLastLabel(configured) {
   if (!configured) return "No earlier run";
   // Posting slots show the post they post next, where other workflows show their last run.
   if (configured.workflow_key === LINKEDIN_SLOTS_KEY) {
-    const next = state.linkedInSlots?.up_next;
-    return next ? `Up next: ${next.title}` : "Nothing up next, so this slot passes";
+    const queue = state.linkedInSlots?.queue || [];
+    return queue.length ? `Next: ${queue[0].title}${queue.length > 1 ? ` (${queue.length} queued)` : ""}` : "Nothing queued, so slots pass";
   }
   const date = configured.last_finished_at ? systemShortDate(configured.last_finished_at) : "";
   if (configured.last_run_status === "failed") {
@@ -2808,28 +2809,28 @@ function systemConfiguredCard(configured) {
   </article>`;
 }
 
-// Posting slots never run by hand (to post now, publish the post): with nothing up next the
-// row offers a pick instead of skipping a slot that passes anyway.
+// Posting slots never run by hand (to post now, publish the post): with nothing queued the
+// row offers to queue posts instead of skipping a slot that passes anyway.
 function systemSlotsActions(configured) {
   const id = escapeHtml(configured.id);
   if (configured.status === "paused") return `<button class="system-action is-strong" type="button" data-toggle-project-workflow="${id}" data-action="resume">Resume</button>`;
-  const pick = state.linkedInSlots?.batch;
-  const first = state.linkedInSlots?.up_next
+  const batch = state.linkedInSlots?.batch;
+  const first = state.linkedInSlots?.queue?.length
     ? `<button class="system-action is-strong" type="button" data-skip-project-workflow="${id}">Skip once</button>`
-    : pick ? `<button class="system-action is-strong" type="button" data-slot-pick="${escapeHtml(pick)}">Pick a post</button>` : "";
+    : batch ? `<button class="system-action is-strong" type="button" data-slot-pick="${escapeHtml(batch)}">Queue posts</button>` : "";
   return `${first}<button class="system-action" type="button" data-toggle-project-workflow="${id}" data-action="pause">Pause</button>`;
 }
 
-// The settings' Up next: the post, who picked it, and a way to open it or take it out.
-function systemSlotsUpNext() {
-  const next = state.linkedInSlots?.up_next;
-  const pick = state.linkedInSlots?.batch;
-  if (!next) {
-    return `<div class="system-setting"><strong>Up next</strong><span class="system-config-note">Nothing is up next, so each slot passes until someone picks a post from its preview.</span>${pick ? `<span class="system-slot-links"><button class="system-action is-strong" type="button" data-slot-pick="${escapeHtml(pick)}">Pick a post</button></span>` : ""}</div>`;
+// The settings' queue: each post in order, when it goes out, and a way to open or remove it.
+function systemSlotsQueue() {
+  const queue = state.linkedInSlots?.queue || [];
+  const batch = state.linkedInSlots?.batch;
+  if (!queue.length) {
+    return `<div class="system-setting"><strong>Queue</strong><span class="system-config-note">Nothing is queued, so each slot passes. Open a batch of LinkedIn posts and queue the ones you approved; each slot posts the next one.</span>${batch ? `<span class="system-slot-links"><button class="system-action is-strong" type="button" data-slot-pick="${escapeHtml(batch)}">Queue posts</button></span>` : ""}</div>`;
   }
-  const picked = `${next.picked_by_you ? "You" : "A teammate"} picked it ${systemShortDate(next.picked_at)}.`;
-  return `<div class="system-setting"><strong>Up next</strong><span class="system-config-note">${escapeHtml(next.title)} As ${escapeHtml(next.account?.name || "the page")}. ${escapeHtml(picked)}</span>
-    <span class="system-slot-links"><button class="system-action is-strong" type="button" data-slot-pick="${escapeHtml(next.path)}">Open the post</button><button class="system-action" type="button" data-slot-clear>Take out of up next</button></span></div>`;
+  const rows = queue.map((item) => `<li><span class="system-config-note">${escapeHtml(item.at ? systemDateTime(item.at) : "Later")} · ${escapeHtml(item.title)}</span>
+    <span class="system-slot-links"><button class="system-action" type="button" data-slot-pick="${escapeHtml(item.path)}">Open</button><button class="system-action" type="button" data-slot-remove="${escapeHtml(item.path)}" data-post-id="${escapeHtml(item.post_id)}">Remove</button></span></li>`).join("");
+  return `<div class="system-setting"><strong>Queue</strong><ol class="system-slot-queue">${rows}</ol></div>`;
 }
 
 function systemWorkflowMatches(configured, activeRuns, query) {
@@ -3149,11 +3150,11 @@ function systemProjectWorkflowEditor(workflow, configured, run = null) {
     ${runDetail}
     <div class="system-config-body">
       <section>
-        ${slots ? systemSlotsUpNext() : fields || '<span class="system-config-note">No additional choices.</span>'}
+        ${slots ? systemSlotsQueue() : fields || '<span class="system-config-note">No additional choices.</span>'}
         <label class="system-setting"><strong>Name</strong><input class="workflow-inline-input" name="workflow_name" required maxlength="120" value="${escapeHtml(configured.name)}" /></label>
       </section>
       <section class="system-config-when">
-        ${isXAuthoring(workflow) ? xWorkflowRunControls(workflow) : `${workflowScheduleControls(configured.id, configured.schedule, false, workflow.definition?.executor === "workflow.code" ? ["on_demand", "daily", "weekly", "monthly"] : workflow.definition?.schedule_modes, slots)}<p>${escapeHtml(slots ? "At each time, Tin posts the post up next as the page. A time with nothing up next passes, and Decisions asks for a pick the day before." : systemConfigurationFact(configured))}</p>`}
+        ${isXAuthoring(workflow) ? xWorkflowRunControls(workflow) : `${workflowScheduleControls(configured.id, configured.schedule, false, workflow.definition?.executor === "workflow.code" ? ["on_demand", "daily", "weekly", "monthly"] : workflow.definition?.schedule_modes, slots)}<p>${escapeHtml(slots ? "At each time, Tin posts the next queued post, one per time, in order. When the queue is empty, the time passes." : systemConfigurationFact(configured))}</p>`}
       </section>
       ${summaryDestinationSection(configured)}
     </div>
@@ -5174,65 +5175,13 @@ function decisionItems() {
   const calls = state.judgmentCalls.map((call) => ({
     id: `question:${call.id}`, kind: "judgment_call", title: call.question, created_at: call.recorded_at, call,
   }));
-  const notice = state.linkedInSlots?.notice;
-  const slots = notice ? [{
-    id: `linkedin-slot:${notice.slot_at}`, kind: "linkedin_slot", created_at: new Date().toISOString(), notice,
-    title: notice.ready ? `Nothing is up next for ${slotTime(notice, true)}` : `Nothing is ready to post on ${slotTime(notice, true)}`,
-  }] : [];
-  return [...slots, ...state.decisions, ...films, ...changes, ...calls];
-}
-
-// A posting slot's time in the slots' own zone: "Wednesday 9:00", or "Wed 9:00" in a list.
-function slotTime(notice, short = false) {
-  const options = { weekday: short ? "short" : "long", hour: "numeric", minute: "2-digit", hourCycle: "h23" };
-  let parts;
-  try {
-    parts = new Intl.DateTimeFormat("en-GB", { ...options, timeZone: notice.timezone || undefined }).formatToParts(new Date(notice.slot_at));
-  } catch (_error) {
-    parts = new Intl.DateTimeFormat("en-GB", options).formatToParts(new Date(notice.slot_at));
-  }
-  const part = (type) => parts.find((item) => item.type === type)?.value || "";
-  return `${part("weekday")} ${Number(part("hour"))}:${part("minute")}`;
-}
-
-function slotDaysLine(schedule) {
-  const days = (schedule?.weekdays || []).map(humanize);
-  const list = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days.at(-1)}` : days[0] || "";
-  return `on ${list} at ${String(schedule?.local_time || "").replace(/^0(\d)/, "$1")}`;
-}
-
-// Paper PN-D: the day before a posting slot with nothing up next.
-// Counts start a sentence here, so small ones are written as words.
-function countWord(count) {
-  return ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"][count] || String(count);
-}
-
-function linkedInSlotDetailHtml(item) {
-  const notice = item.notice;
-  const page = state.project?.name || "The project";
-  // The project's name is not the page's, so the sentence says "your page".
-  const body = notice.ready
-    ? `Your LinkedIn page posts ${slotDaysLine(notice.schedule)}. ${notice.ready === 1 ? "One post is" : `${countWord(notice.ready)} posts are`} ready. Pick one, or the slot passes and nothing goes out.`
-    : `${notice.waiting_for_cards ? `${notice.waiting_for_cards === 1 ? "The newest post is" : `${countWord(notice.waiting_for_cards)} posts are`} waiting for ${notice.waiting_for_cards === 1 ? "its card" : "their cards"}. Ask your coding agent to make them with Tin's card kit; once uploaded, the posts show as ready and one can be picked.` : "There are no LinkedIn posts left to pick. The slot passes and nothing goes out."}`;
-  const actions = notice.ready
-    ? `<button class="decision-approval" type="button" data-slot-open="${escapeHtml(notice.path || "")}">Pick a post</button>`
-    : notice.path ? `<button class="film-direction-others" type="button" data-slot-open="${escapeHtml(notice.path)}">Open the posts</button>
-       ${notice.waiting_for_cards ? '<button class="decision-approval" type="button" data-slot-copy>Copy the request for your agent</button>' : ""}` : "";
-  return `<article class="decision-detail-card linkedin-slot-card">
-    <header>
-      <span class="decision-workflow-mark">L</span>
-      <span><strong>${escapeHtml(notice.ready ? `Nothing is up next for ${slotTime(notice)}` : `Nothing is ready to post on ${slotTime(notice)}`)}</strong><code>${escapeHtml(`LinkedIn posts · ${page}`)}</code></span>
-    </header>
-    <div class="decision-detail-body"><p class="decision-summary">${escapeHtml(body)}</p></div>
-    ${actions ? `<footer>${actions}</footer>` : ""}
-  </article>`;
+  return [...state.decisions, ...films, ...changes, ...calls];
 }
 
 // The list shows each kind under its own heading, in decisionItems' order: what to approve
 // first, then what changes the site, then what the coding agent will answer.
 const DECISION_GROUPS = [
-  { title: "LinkedIn posts", has: (item) => item.kind === "linkedin_slot" },
-  { title: "Reviews", has: (item) => !["website_change", "judgment_call", "linkedin_slot"].includes(item.kind) },
+  { title: "Reviews", has: (item) => !["website_change", "judgment_call"].includes(item.kind) },
   { title: "Website changes", has: (item) => item.kind === "website_change" },
   { title: "Questions", has: (item) => item.kind === "judgment_call" },
 ];
@@ -5263,12 +5212,12 @@ async function fetchWebsiteChanges(projectId) {
   };
 }
 
-// The posting slots change at most at a pick or a slot: read them once a minute. A project
-// without slots answers with nothing to show.
+// The posting queue changes at most when posts are queued or a slot posts: read it once a
+// minute. A project without slots answers with an empty queue.
 async function fetchLinkedInSlots(projectId, force = false) {
   const kept = state.linkedInSlots;
   if (!force && kept?.projectId === projectId && Date.now() - kept.readAt < 60_000) return kept;
-  const result = await api(`/api/projects/${encodeURIComponent(projectId)}/linkedin/up-next`).catch(() => null);
+  const result = await api(`/api/projects/${encodeURIComponent(projectId)}/linkedin/queue`).catch(() => null);
   return result ? { ...result, projectId, readAt: Date.now() } : kept?.projectId === projectId ? kept : null;
 }
 
@@ -5668,7 +5617,6 @@ function renderDecisions() {
   const items = decisionItems();
   const detail = decision?.kind === "website_change" ? websiteChangeDetailHtml(decision)
     : decision?.kind === "judgment_call" ? judgmentCallDetailHtml(decision)
-    : decision?.kind === "linkedin_slot" ? linkedInSlotDetailHtml(decision)
     : decision?.kind === "film" ? filmHtml(decision) : decisionDetailHtml(decision);
   main.innerHTML = `<section class="product-view decisions-view">
     <header class="decisions-header"><h1>Decisions</h1>${decisionsPace() ? `<code>${escapeHtml(decisionsPace())}</code>` : ""}</header>
@@ -5691,15 +5639,6 @@ function renderDecisions() {
     });
   });
   main.querySelector("[data-open-system]")?.addEventListener("click", () => navigate("workflows"));
-  main.querySelectorAll("[data-slot-open]").forEach((button) => {
-    button.addEventListener("click", () => openXComposer(button.dataset.slotOpen, "manual"));
-  });
-  main.querySelector("[data-slot-copy]")?.addEventListener("click", async () => {
-    const path = decision?.notice?.path || "";
-    const request = `Make the LinkedIn cards for ${path} in this project with Tin's card kit, then upload them to the draft.`;
-    try { await navigator.clipboard.writeText(request); showToast("Copied. Paste it into your coding agent."); }
-    catch (_error) { showToast(request); }
-  });
   main.querySelectorAll("[data-decision-read]").forEach((button) => {
     button.addEventListener("click", () => openDecisionReview(decision));
   });
@@ -8510,7 +8449,7 @@ async function pollRuns() {
     if (generation !== state.projectGeneration || state.project?.id !== projectId) return;
     const collectionsChanged = workflowsChanged || runsHaveChanged(state.runs, results)
       || JSON.stringify(state.decisions) !== JSON.stringify(decisions)
-      || JSON.stringify([state.websiteChanges, state.judgmentCalls, state.linkedInRequests, state.films, state.linkedInSlots?.notice, state.linkedInSlots?.up_next]) !== JSON.stringify([websiteChanges.changes, websiteChanges.questions, websiteChanges.requests, websiteChanges.films, websiteChanges.slots?.notice, websiteChanges.slots?.up_next]);
+      || JSON.stringify([state.websiteChanges, state.judgmentCalls, state.linkedInRequests, state.films, state.linkedInSlots?.queue]) !== JSON.stringify([websiteChanges.changes, websiteChanges.questions, websiteChanges.requests, websiteChanges.films, websiteChanges.slots?.queue]);
     state.decisions = decisions;
     state.websiteChanges = websiteChanges.changes;
     state.films = websiteChanges.films;
