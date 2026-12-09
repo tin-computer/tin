@@ -362,7 +362,8 @@ def _change(now, then, rate: bool = False) -> str:
     if then == 0:
         return f"+{now:,}"
     percent = (now - then) / then * 100
-    return f"{percent:+.0f}%"
+    # Under 10%, one decimal: a follower count moves by fractions of a percent.
+    return f"{percent:+.1f}%" if abs(percent) < 10 else f"{percent:+.0f}%"
 
 
 def week_markdown(document: dict[str, Any]) -> str:

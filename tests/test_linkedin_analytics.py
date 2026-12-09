@@ -281,7 +281,7 @@ async def test_the_daily_run_writes_each_accounts_week_against_the_week_before(p
     assert "| Unique impressions | 150 | – | – |" in page
     assert "| Page views | 60 | 30 | +100% |" in page
     assert "| Engagement rate | 5.50% | 4.00% | +1.50 pts |" in page
-    assert "| Followers at the end of the week | 1,890 | 1,880 | +1% |" in page
+    assert "| Followers at the end of the week | 1,890 | 1,880 | +0.5% |" in page
     assert f"| Mon {monday.day} {monday:%b} | 120 | 4 | 3 | – | – | 2 | 1 | – |" in page
     assert f"| Sun {sunday.day} {sunday:%b} | – | – | – | – | – | – | – | 1,890 |" in page
     document = json.loads(tree[page_json][1])
