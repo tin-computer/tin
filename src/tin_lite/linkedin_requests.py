@@ -407,7 +407,9 @@ async def queue(conn, project_id: UUID, member: str, *, run_id: UUID) -> dict | 
                      JOIN workflow_runs w ON w.id = e.run_id
                      WHERE e.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
                        AND e.kind = ANY($4::text[])
-                       AND w.started_by_clerk_user_id = $2)
+                       -- The member's own reads: theirs, or a teammate's on their `account`.
+                       AND COALESCE(NULLIF(w.input->>'account', ''),
+                                    w.started_by_clerk_user_id) = $2)
                  AND EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
                              AND x.member = $2 AND x.state = 'none')
                  AND NOT EXISTS (

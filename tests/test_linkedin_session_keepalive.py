@@ -255,6 +255,48 @@ async def test_check_account_captures_set_cookies_only_on_verified_200():
     assert err_captured == []
 
 
+async def test_check_account_gives_the_members_name_when_me_carries_it():
+    session = validate_session(session_envelope())
+
+    def answer(profile):
+        def respond(request):
+            return httpx.Response(200, json={"miniProfile": profile})
+
+        return respond
+
+    named = {"publicIdentifier": "owner", "firstName": " Chris ", "lastName": "Okafor"}
+    facts: dict = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer(named))) as client:
+        await check_account(session, ACTOR, client=client, facts=facts)
+    assert facts["name"] == "Chris Okafor"
+
+    # A /me that looks right but names nobody (blank or non-text names) gives no name.
+    blank = {"publicIdentifier": "owner", "firstName": "  ", "lastName": {"text": "Okafor"}}
+    facts = {}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer(blank))) as client:
+        await check_account(session, ACTOR, client=client, facts=facts)
+    assert "name" not in facts
+
+
+async def test_keepalive_names_a_connection_that_has_no_name_and_keeps_one_that_has():
+    f = _fake_connection(with_li_at_expiry=True)
+    config = json.loads(f.row["configuration"])
+    config["actor"] = {**ACTOR, "name": ""}
+    f.row["configuration"] = json.dumps(config)
+
+    async def verify(session, actor, *, facts=None, set_cookies=None):
+        facts["name"] = "Chris Okafor"
+        return None
+
+    await keepalive_sessions(f.db, f.settings, f.cipher, verify=verify, now=NOW, delay=0)
+    assert json.loads(f.row["configuration"])["actor"]["name"] == "Chris Okafor"
+
+    g = _fake_connection(with_li_at_expiry=True)
+    await keepalive_sessions(g.db, g.settings, g.cipher, verify=verify, now=NOW, delay=0)
+    # Tin for Chrome's name for the account stays.
+    assert json.loads(g.row["configuration"])["actor"]["name"] == "Owner"
+
+
 class _FakeConn:
     def __init__(self, row, *, active_job=False):
         self.row = row

@@ -66,6 +66,15 @@ def permission(configuration):
     return value if value.get("version") == CONSENT_VERSION else {}
 
 
+def named(config: dict, facts: dict) -> None:
+    """Give the connection the member's LinkedIn name when it has none. Tin for Chrome doesn't
+    always send one, and LinkedIn analytics matches a founder's account to it by name."""
+
+    actor = config.get("actor")
+    if facts.get("name") and isinstance(actor, dict) and not actor.get("name"):
+        config["actor"] = {**actor, "name": facts["name"]}
+
+
 def setup_choice(value):
     if not isinstance(value, dict) or set(value) != {"actor", "mode", "consent_version"}:
         raise CollectionError("invalid_setup")
@@ -305,6 +314,7 @@ class CollectionConnection:
                 config["collection_permission"] = grant
                 if isinstance(config.get("actor"), dict):
                     config["actor"] = {**config["actor"], **actor}
+            named(config, facts)
             if member:
                 actor = {**actor, "member": member}
             generation = str(uuid4())
@@ -575,6 +585,7 @@ async def _apply_keepalive_success(
         current_config.pop("session_keepalive_attempted_at", None)
         if facts.get("premium") is not None:
             current_config["premium"] = facts["premium"]
+        named(current_config, facts)
         await conn.execute(
             "UPDATE integration_connections SET "
             "credential_ciphertext=$2,credential_key_version=$3,"

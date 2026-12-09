@@ -4,8 +4,9 @@
 with their saved session. It keeps each named viewer as a [People record](people-records.md)
 and rates them against the project's ICP file with the shared [ICP rating](linkedin-engagers.md).
 Viewers who fit and aren't connected get a
-[connection request](linkedin-requests.md) from the member, sent a few each weekday. The list
-goes to project Files. It runs daily by default (08:00 in the founder's time zone), or on
+[connection request](linkedin-requests.md) from the member, sent a few each weekday, unless the
+run's `connection_requests` input is off: then it only counts views and lists the viewers. The
+list goes to project Files. It runs daily by default (08:00 in the founder's time zone), or on
 demand.
 
 ## Who can run it
@@ -15,9 +16,16 @@ The same as engagers:
 - **Runtime:** the LinkedIn cloud runtime, with an image that includes the viewers reads, and
   the native model service.
 - **Member:** each member runs it with their own LinkedIn connection, with cloud reading on and
-  a live session from Tin for Chrome. A run reads the profile of the member who started it.
-  Each member saves their own copy, once; its daily schedule runs as them, and only they can
-  change it ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
+  a live session from Tin for Chrome. A run reads the profile of the member who started it, or
+  of the member its optional `account` input names
+  ([another member's account](connection-collection.md#connect-once-then-run-from-tin)): their
+  views, relationships, profile views count and requests are that member's. Each member saves
+  one copy per account; its daily schedule runs as them, and only they can change it
+  ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
+- **Counting only:** with `connection_requests: false` a run reads and rates the viewers and
+  records LinkedIn's count of views for the member's [weekly analytics](linkedin-posting.md#week-over-week),
+  but looks up no profile IDs, reads no acceptances and queues no requests. A teammate setting
+  up a founder's daily count uses this.
 
 ## What LinkedIn shows
 
@@ -57,7 +65,7 @@ The same as engagers:
    - Each viewer is upserted by their profile ID, their slug, or both. A slug is kept decoded
      and lowercased, as People keeps slugs, so the overview's ID and the list's slug name one
      person.
-   - Each viewer gets their name and headline, and the starter's relationship from their degree.
+   - Each viewer gets their name and headline, and the member's relationship from their degree.
    - A `viewed` event is added, timed from "… ago" against the read's time (or the overview's
      exact time).
    - **One view, counted once.** A view LinkedIn shows again (the next day's "2d ago", or the
@@ -77,6 +85,7 @@ The same as engagers:
    Anyone with a reaction, a comment, a view or a website visit is rated once, whichever
    workflow found them, and again when they do something new.
 5. **Look up profile IDs** (`linkedin_profile_ids`): sending a request needs a profile ID.
+   With `connection_requests` off, steps 5 and 6 and the queueing in step 7 are skipped.
    - Who: viewers who fit (3 or more), aren't connected, aren't customers and are known only
      by their slug.
    - How: up to 20 per run, one read each of LinkedIn's profile for that slug, paced like the

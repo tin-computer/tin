@@ -303,7 +303,6 @@ async def test_a_feed_stops_when_the_chosen_member_has_left(collection_db):
 STARTERS_ONLY = frozenset(
     {
         "social.linkedin_engagers",
-        "social.linkedin_profile_viewers",
         "social.linkedin_requests",
     }
 )

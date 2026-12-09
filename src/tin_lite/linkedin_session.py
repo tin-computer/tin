@@ -361,6 +361,18 @@ def premium(payload) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def display_name(payload) -> str | None:
+    """The signed-in member's name from /me, first and last; None when /me doesn't carry it."""
+
+    profile = identity_profile(payload)
+    name = " ".join(
+        value.strip()
+        for value in (profile.get("firstName"), profile.get("lastName"))
+        if isinstance(value, str) and value.strip()
+    )
+    return name[:200] or None
+
+
 def identity_matches(payload, actor):
     # The member ID Tin recorded when it saved the session decides when there is one: a photo or
     # a profile link can change, the account's ID can't.
@@ -608,7 +620,8 @@ async def _get(client, session, path, params=None, *, request_headers=None, set_
 async def check_account(session, actor, *, client=None, facts=None, set_cookies=None):
     """One bounded, read-only identity check before marking saved access ready. Returns the
     member's LinkedIn ID, which Tin records with the session; `facts` gets whether the member
-    has Premium, which decides how much of their profile viewers LinkedIn lists. When
+    has Premium, which decides how much of their profile viewers LinkedIn lists, and their
+    name. When
     `set_cookies` is provided, raw Set-Cookie headers from a verified 200 response are appended."""
     own = client is None
     client = client or httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False)
@@ -627,6 +640,8 @@ async def check_account(session, actor, *, client=None, facts=None, set_cookies=
                 set_cookies.extend(captured)
             if facts is not None:
                 facts["premium"] = premium(me)
+                if name := display_name(me):
+                    facts["name"] = name
             return member_id(me)
     except (httpx.HTTPError, TimeoutError):
         raise CollectionError("cloud_unavailable") from None

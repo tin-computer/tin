@@ -135,11 +135,12 @@ async def saved_session(db, settings, cipher, project_id, member) -> tuple[dict,
 
 
 async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
-    """Read who accepted the connection requests of the run's starter on its project that
-    still wait for an answer: one receipted read of up to 20, oldest first. A read that can't
-    run counts as done for today; LinkedIn objecting pauses their sending, as a send would."""
+    """Read who accepted the connection requests of the run's member (account_of) on its
+    project that still wait for an answer: one receipted read of up to 20, oldest first. A read
+    that can't run counts as done for today; LinkedIn objecting pauses their sending, as a send
+    would."""
 
-    member = run.started_by_clerk_user_id
+    member = account_of(run)
     now = datetime.now(UTC)
     async with db.pool.acquire() as conn:
         waiting = await requests.checking(conn, run.project_id, member, now)
@@ -233,8 +234,8 @@ class LinkedInEngagersActivities:
         _heartbeat({"step": step})
 
     async def _queue(self, run, notes: dict) -> None:
-        """Queue a request from the starter to everyone who fits and isn't connected, and say
-        how many in the run's line."""
+        """Queue a request from the run's member (account_of) to everyone who fits and isn't
+        connected, and say how many in the run's line."""
 
         from tin_lite.linkedin_requests_service import ConnectionRequests
 
@@ -245,7 +246,7 @@ class LinkedInEngagersActivities:
             temporal=self.temporal,
         )
         queued = await ConnectionRequests(runtime, self.settings).queue(
-            run.project_id, run.started_by_clerk_user_id, run_id=run.id
+            run.project_id, account_of(run), run_id=run.id
         )
         notes["queued"] = queued["queued"]
         if queued.get("refused"):
@@ -262,7 +263,7 @@ class LinkedInEngagersActivities:
 
     async def _session(self, run) -> tuple[dict, dict]:
         # The starter's own session, or the member's its `account` input names (the connections
-        # export); engagers and profile viewers take no account, so it's always the starter's.
+        # export, profile viewers); engagers take no account, so theirs is always the starter's.
         member = account_of(run)
         if member != run.started_by_clerk_user_id and not await self.db.has_project_access(
             project_id=run.project_id, clerk_user_id=member
@@ -565,13 +566,13 @@ class LinkedInEngagersActivities:
             )
 
     async def _accepted(self, run_id: str) -> dict:
-        """Who accepted the starter's connection requests on the project, read about once a day
+        """Who accepted the member's connection requests on the project, read about once a day
         by whichever of their LinkedIn reads comes first. History keeps only the count."""
 
         run = await self._active(run_id)
         async with self.db.pool.acquire() as conn:
             due = await requests.reading_due(
-                conn, run.project_id, run.started_by_clerk_user_id, datetime.now(UTC)
+                conn, run.project_id, account_of(run), datetime.now(UTC)
             )
         if not due:
             return {"outcome": "nothing", "accepted": 0}

@@ -5,7 +5,9 @@ their profile-views page, newest first, and LinkedIn's overview of the last 90 d
 named viewer becomes a People record (matched on their profile ID or public slug) with their
 name, headline and whether they're already a connection, and a `viewed` event. The same model
 step as `social.linkedin_engagers` scores them against the project's ICP file; viewers who fit
-and aren't connected get a connection request from the member, queued at the end of the read.
+and aren't connected get a connection request from the member, queued at the end of the read,
+unless the run's `connection_requests` input is off. A run reads the member its `account`
+input names, else its starter.
 The list is rendered to project Files as a CSV and a short summary.
 
 LinkedIn says when someone looked as "3d ago" or "2w ago", so a view's date is as exact as
@@ -26,6 +28,7 @@ from uuid import UUID
 
 from tin_lite import linkedin_engagers as engagers
 from tin_lite import people_records as records
+from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME
 from tin_lite.people_icp import FIT_SHOWN
 from tin_lite.people_records import Value
@@ -48,7 +51,25 @@ PATHS = {
     "linkedin-profile-viewers.md": SUMMARY_PATH,
 }
 LIMITS = {"linkedin-profile-viewers.csv": 2_000_000, "linkedin-profile-viewers.md": 64_000}
-INPUT_SCHEMA: dict[str, Any] = engagers.INPUT_SCHEMA
+INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "project_id": {"type": "string", "format": "uuid"},
+        "account": ACCOUNT_FIELD,
+        "connection_requests": {
+            "type": "boolean",
+            "default": True,
+            "title": "Ask people who fit to connect",
+            "description": "Off: only count views and list the viewers; no requests are queued.",
+            "x-tin-ui": {"advanced": True},
+        },
+    },
+    "required": ["project_id"],
+}
+# Whose profile a run's viewers viewed: the member its `account` input names, else its starter
+# (account_of, in SQL). Runs from before `account` have none.
+READER = "COALESCE(NULLIF(w.input->>'account', ''), w.started_by_clerk_user_id)"
 AGE = re.compile(r"(\d{1,3})(m|min|mins|h|hr|hrs|d|w|wk|mo|y|yr|yrs)")
 # How long one unit of LinkedIn's "… ago" is, and how far either side of the date a view may
 # really be: "3d ago" is within a day, "2w ago" within half a week.
@@ -89,7 +110,7 @@ async def record_viewers(
     conn, *, project_id: UUID, run_id: UUID, member: str, viewers: list[dict], read_at: datetime
 ) -> dict[str, int]:
     """Write a read's viewers as records, values and `viewed` events. Whether each is a
-    connection is the run's starter's own relationship: it's their LinkedIn Tin reads."""
+    connection is the member's own relationship: it's their LinkedIn Tin reads."""
 
     counts = {"people": 0, "new": 0, "forgotten": 0}
     for viewer in viewers:
@@ -132,14 +153,14 @@ async def record_viewers(
         target = await records.current(conn, project_id, record_id)
         # The same view, seen again by a later run (or in both the list and the overview).
         seen = await conn.fetchval(
-            """SELECT EXISTS (
+            f"""SELECT EXISTS (
                    SELECT 1 FROM record_events e
                    JOIN records r ON r.id = e.record_id
                    JOIN workflow_runs w ON w.id = e.run_id
                    WHERE e.project_id = $1 AND e.kind = 'viewed'
                      AND COALESCE(r.merged_into, r.id) = $2
-                     AND w.started_by_clerk_user_id = $3
-                     AND e.occurred_at BETWEEN $4 AND $5)""",
+                     AND {READER} = $3
+                     AND e.occurred_at BETWEEN $4 AND $5)""",  # noqa: S608 - static READER
             project_id,
             target,
             member,
@@ -166,7 +187,7 @@ async def need_ids(conn, project_id: UUID, member: str, *, limit: int) -> list[d
     sending them a request needs their profile ID."""
 
     rows = await conn.fetch(
-        """SELECT r.id, i.value AS slug FROM records r
+        f"""SELECT r.id, i.value AS slug FROM records r
            JOIN record_identifiers i ON i.record_id = r.id AND i.kind = 'linkedin_slug'
            WHERE r.project_id = $1 AND r.merged_into IS NULL
              AND NOT EXISTS (SELECT 1 FROM record_identifiers m WHERE m.record_id = r.id
@@ -176,7 +197,7 @@ async def need_ids(conn, project_id: UUID, member: str, *, limit: int) -> list[d
                  JOIN records x ON x.id = e.record_id
                  JOIN workflow_runs w ON w.id = e.run_id
                  WHERE e.project_id = $1 AND COALESCE(x.merged_into, x.id) = r.id
-                   AND e.kind = 'viewed' AND w.started_by_clerk_user_id = $2)
+                   AND e.kind = 'viewed' AND {READER} = $2)
              AND EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
                          AND v.field = 'icp_fit' AND v.value_number >= $3)
              AND NOT EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
@@ -184,7 +205,7 @@ async def need_ids(conn, project_id: UUID, member: str, *, limit: int) -> list[d
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
                              AND v.field = 'customer' AND v.value_text = 'yes')
            ORDER BY r.created_at, r.id
-           LIMIT $4""",
+           LIMIT $4""",  # noqa: S608 - static READER
         project_id,
         member,
         FIT_SHOWN,
@@ -252,11 +273,11 @@ async def viewers(conn, project_id: UUID, member: str) -> list[dict]:
     mine = await records.relationships(conn, project_id, member)
     views: dict[UUID, list[datetime]] = {}
     for row in await conn.fetch(
-        """SELECT COALESCE(r.merged_into, r.id) AS person, e.occurred_at
+        f"""SELECT COALESCE(r.merged_into, r.id) AS person, e.occurred_at
            FROM record_events e
            JOIN records r ON r.id = e.record_id
            JOIN workflow_runs w ON w.id = e.run_id
-           WHERE e.project_id = $1 AND e.kind = 'viewed' AND w.started_by_clerk_user_id = $2""",
+           WHERE e.project_id = $1 AND e.kind = 'viewed' AND {READER} = $2""",  # noqa: S608
         project_id,
         member,
     ):
@@ -395,6 +416,12 @@ def counted(notes: dict) -> str:
     return (
         text + f"{hidden} of the viewers Tin read browsed privately, so LinkedIn doesn't name them."
     )
+
+
+def asks(run_input) -> bool:
+    """Whether a run asks the viewers who fit to connect; runs from before the input do."""
+
+    return (run_input or {}).get("connection_requests") is not False
 
 
 def sentence(notes: dict) -> str:
