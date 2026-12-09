@@ -1637,7 +1637,7 @@ BUILTIN_WORKFLOWS = (
                     "session",
                     "store",
                     "Your saved LinkedIn session",
-                    "from Tin for Chrome, with cloud reading on",
+                    "or the account you picked, cloud reading on",
                 ),
                 DiagramNode(
                     "posts",
@@ -1712,11 +1712,11 @@ BUILTIN_WORKFLOWS = (
             "Read who viewed your LinkedIn profile, newest first, keep each person in People "
             "with whether you're already connected, rate them 1 to 4 against strategy/ICP.md, "
             "and list them best fit first in people/linkedin-profile-viewers.csv. People who fit "
-            "and aren't connected get a connection request from you, a few each weekday. Reads "
-            "with your saved LinkedIn session."
+            "and aren't connected get a connection request from you, a few each weekday, unless "
+            "requests are off. Reads with your saved LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.3.0",
+        version_label="1.4.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1774,10 +1774,11 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("viewers", "people"),
                 DiagramEdge("people", "viewers", label="next page, until nobody new"),
                 DiagramEdge("people", "score"),
-                DiagramEdge("score", "ids"),
+                DiagramEdge("score", "ids", label="when requests are on"),
                 DiagramEdge("ids", "accepted"),
                 DiagramEdge("accepted", "ask"),
                 DiagramEdge("ask", "files"),
+                DiagramEdge("score", "files", label="counting only"),
             ),
         ),
         schedule_modes=("on_demand", "daily"),

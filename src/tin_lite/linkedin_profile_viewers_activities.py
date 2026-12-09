@@ -69,12 +69,12 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                 return _returned({"outcome": "read", "people": 0, "new": 0, "anonymous": 0})
         # The first run reads back as far as it may; later ones start with the newest pages.
         earlier = await self.db.pool.fetchval(
-            """SELECT EXISTS (SELECT 1 FROM record_events e
+            f"""SELECT EXISTS (SELECT 1 FROM record_events e
                               JOIN workflow_runs w ON w.id = e.run_id
                               WHERE e.project_id = $1 AND e.kind = 'viewed'
-                                AND w.started_by_clerk_user_id = $2 AND e.run_id <> $3)""",
+                                AND {viewers.READER} = $2 AND e.run_id <> $3)""",  # noqa: S608
             run.project_id,
-            run.started_by_clerk_user_id,
+            account_of(run),
             run.id,
         )
         parsed, reason = await self._read(
@@ -104,7 +104,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                     conn,
                     project_id=run.project_id,
                     run_id=run.id,
-                    member=run.started_by_clerk_user_id,
+                    member=account_of(run),
                     viewers=[viewer.model_dump() for viewer in parsed.viewers],
                     read_at=datetime.fromisoformat(parsed.read_at),
                 )
@@ -145,9 +145,11 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
     @activity.defn(name="linkedin_viewers_ids")
     async def viewers_ids(self, run_id: str) -> dict:
         """Look up the profile IDs of viewers who fit and are known only by their slug, so
-        they can be asked to connect."""
+        they can be asked to connect. A run that asks nobody looks nobody up."""
 
         run = await self._active(run_id)
+        if not viewers.asks(run):
+            return {"looked_up": 0, "reason": None}
         key = f"{run.id}:viewers:ids"
         receipt = await self.db.get_effect(key)
         if receipt is None:
@@ -155,7 +157,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                 people = await viewers.need_ids(
                     conn,
                     run.project_id,
-                    run.started_by_clerk_user_id,
+                    account_of(run),
                     limit=viewers.IDS_PER_RUN,
                 )
             if not people:
@@ -178,7 +180,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                     conn,
                     project_id=run.project_id,
                     run_id=run.id,
-                    member=run.started_by_clerk_user_id,
+                    member=account_of(run),
                     people=[person.model_dump() for person in parsed.people],
                 )
                 await self.db.complete_effect(conn, execution_key=key, result={"looked_up": found})
@@ -186,6 +188,10 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
 
     @activity.defn(name="linkedin_viewers_accepted")
     async def viewers_accepted(self, run_id: str) -> dict:
+        # A run that asks nobody leaves reading acceptances to the member's own runs that do.
+        run = await self._active(run_id)
+        if not viewers.asks(run):
+            return {"outcome": "nothing", "accepted": 0}
         return await self._accepted(run_id)
 
     @activity.defn(name="linkedin_viewers_publish")
@@ -206,11 +212,12 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
             "SELECT configuration->'premium' FROM integration_connections WHERE project_id = $1 "
             "AND provider_key = 'network.linkedin' AND connected_by_clerk_user_id = $2",
             run.project_id,
-            run.started_by_clerk_user_id,
+            account_of(run),
         )
         if premium in ("true", "false"):
             notes["premium"] = premium == "true"
-        await self._queue(run, notes)
+        if viewers.asks(run):
+            await self._queue(run, notes)
         await self._progress(run.id, "publish", 4, STEPS, "Writing the list")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:viewers:files"
@@ -226,9 +233,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=self.key)
                         documents = viewers.render(
-                            await viewers.viewers(
-                                conn, run.project_id, run.started_by_clerk_user_id
-                            ),
+                            await viewers.viewers(conn, run.project_id, account_of(run)),
                             notes=notes,
                             now=datetime.now(UTC),
                         )

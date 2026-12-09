@@ -269,10 +269,13 @@ Each daily run also reads, for every account in the connection:
 
 A profile's numbers cover every post the member made, including posts made directly on
 LinkedIn. LinkedIn lists no profile's posts to apps, so those posts have totals but no row of
-their own. Profile views come from the founder's own `social.linkedin_profile_viewers` runs,
+their own. Profile views come from `social.linkedin_profile_viewers` runs on the founder's
+LinkedIn (their own, or a teammate's with `account` set to them and `connection_requests` off),
 which read LinkedIn's 90-day count with the founder's saved session. Tin matches a profile to
 that session by the member's name, because Zernio and the session know the member by different
-IDs. A name that matches no session, or more than one, gets no profile views.
+IDs. The session's name is the one LinkedIn gives at `/voyager/api/me`, filled in when the
+session is saved or kept alive if Tin for Chrome sent none. A name that matches no session, or
+more than one, gets no profile views.
 
 `linkedin_account_stats` keeps one row per account, period (`day` or `week`) and start date,
 and `linkedin_profile_views` keeps one row per member and day (`109_linkedin_analytics.sql`,

@@ -10,6 +10,7 @@ import csv
 import io
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -112,7 +113,7 @@ class Cloud:
         self.cleaned.append(sandbox_id)
 
 
-async def viewers_run(f, *, by=None):
+async def viewers_run(f, *, by=None, **extra):
     workflow_id = await f.db.pool.fetchval("SELECT id FROM workflows WHERE key=$1", viewers.KEY)
     if workflow_id is None:
         workflow_id = uuid4()
@@ -138,7 +139,7 @@ async def viewers_run(f, *, by=None):
         f"{viewers.KEY}:{run_id}",
         str(run_id),
         by or USER,
-        json.dumps({"project_id": str(f.project.id)}),
+        json.dumps({"project_id": str(f.project.id), **extra}),
     )
     return str(run_id)
 
@@ -442,6 +443,78 @@ async def test_a_member_sees_their_own_viewers_and_a_teammates(collection_db):
     listed_person = next(p for p in listing if p["id"] == person["id"])
     assert listed_person["last_touch"]["kind"] == "viewed"
     assert listed_person["added"]["by"] == "profile viewers"
+
+
+async def test_a_teammate_counts_a_founders_views_without_asking_anyone(collection_db):
+    f = await fixture(collection_db)
+    teammate = "user_teammate"
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=teammate)
+    cloud = sample()
+    run_id = await viewers_run(f, by=teammate, account=USER, connection_requests=False)
+    notes = await run_through(work(f, cloud), run_id)
+    assert notes["new"] == 4 and notes["total_views"] == 455
+    # The founder's LinkedIn was read, so the count and the views are theirs, not the teammate's.
+    views = await f.db.pool.fetch(
+        "SELECT member, views FROM linkedin_profile_views WHERE project_id=$1", f.project.id
+    )
+    assert [(row["member"], row["views"]) for row in views] == [(USER, 455)]
+    people = {p["fields"]["name"]["text"]: p for p in await records.people(f.db.pool, f.project.id)}
+    founders = await records.relationships(f.db.pool, f.project.id, USER)
+    assert founders[people["Bob Builder"]["id"]]["state"] == "connected"
+    assert await records.relationships(f.db.pool, f.project.id, teammate) == {}
+    async with f.db.pool.acquire() as conn:
+        seen = await records.person(conn, f.project.id, people["Ada Lovelace"]["id"], viewer=USER)
+    assert seen["events"][0]["yours"] is True
+    # Counting only: no profile-ID lookups, no acceptances read, no requests from anyone.
+    assert [c["kind"] for c in cloud.calls if c["kind"] != "linkedin_viewers"] == []
+    assert notes["looked_up"] == 0 and notes["accepted"] == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    assert STARTED == []
+    rows, _summary = listed(f.storage)
+    assert {r["Name"] for r in rows} == set(people)
+    summary = await f.db.pool.fetchval(
+        "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
+    )
+    assert summary == "4 new profile views, 4 people new to Tin."
+
+    # The founder's own run next day knows these views: they were read on their account.
+    again = await viewers_run(f)
+    cloud.calls.clear()
+    cloud.now = NOW + timedelta(days=1)
+    for page in cloud.pages:
+        for item in page:
+            item["age"] = {"1h": "1d", "3d": "4d", "2w": "2w"}[item["age"]]
+    notes = await run_through(work(f, cloud), again)
+    assert notes["new"] == 0
+    assert [c["pages"] for c in cloud.calls if c["kind"] == "linkedin_viewers"] == [
+        viewers.LATER_PAGES
+    ]
+
+
+def test_only_a_run_on_its_starters_own_linkedin_asks():
+    def run(by="founder", **inputs):
+        return SimpleNamespace(executor=viewers.KEY, started_by_clerk_user_id=by, input=inputs)
+
+    # Runs from before the input still ask.
+    assert viewers.asks(run()) and viewers.asks(run(connection_requests=True))
+    assert viewers.asks(run(account="founder"))
+    assert not viewers.asks(run(connection_requests=False))
+    # On a teammate's LinkedIn a run only counts, even when it asks for requests.
+    assert not viewers.asks(run(by="teammate", account="founder", connection_requests=True))
+    assert not viewers.asks(run(by="teammate", account="founder"))
+
+
+async def test_a_teammates_run_never_asks_from_the_founders_linkedin(collection_db):
+    f = await fixture(collection_db)
+    teammate = "user_teammate"
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=teammate)
+    cloud = sample()
+    run_id = await viewers_run(f, by=teammate, account=USER, connection_requests=True)
+    await run_through(work(f, cloud), run_id)
+    assert [c["kind"] for c in cloud.calls if c["kind"] != "linkedin_viewers"] == []
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_sending") == 0
+    assert STARTED == []
 
 
 def stubs(calls, reads):

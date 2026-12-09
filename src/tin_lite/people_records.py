@@ -923,7 +923,10 @@ def writer(key: str) -> str:
 
 
 async def _run_writers(conn, run_ids: set[str]) -> dict[str, dict[str, str | None]]:
-    """Each run's workflow name and who started it."""
+    """Each run's workflow name and whose LinkedIn it read: who started it, or the member its
+    `account` input names (account_of)."""
+
+    from tin_lite.connection_collection import ACCOUNT_EXECUTORS
 
     ids = []
     for value in run_ids:
@@ -932,15 +935,16 @@ async def _run_writers(conn, run_ids: set[str]) -> dict[str, dict[str, str | Non
         except ValueError:
             continue
     rows = await conn.fetch(
-        """SELECT r.id, COALESCE(w.key, r.executor) AS key, r.started_by_clerk_user_id
+        """SELECT r.id, COALESCE(w.key, r.executor) AS key,
+                  CASE WHEN r.executor = ANY($2::text[])
+                       THEN COALESCE(NULLIF(r.input->>'account', ''), r.started_by_clerk_user_id)
+                       ELSE r.started_by_clerk_user_id END AS member
            FROM workflow_runs r LEFT JOIN workflows w ON w.id = r.workflow_id
            WHERE r.id = ANY($1::uuid[])""",
         ids,
+        sorted(ACCOUNT_EXECUTORS),
     )
-    return {
-        str(row["id"]): {"by": writer(row["key"]), "started_by": row["started_by_clerk_user_id"]}
-        for row in rows
-    }
+    return {str(row["id"]): {"by": writer(row["key"]), "started_by": row["member"]} for row in rows}
 
 
 def _when(row) -> datetime:
@@ -1245,7 +1249,7 @@ async def person(
                 "post_url": (
                     f"https://www.linkedin.com/feed/update/{post}/" if POST.fullmatch(post) else ""
                 ),
-                # Whose post: a run reads the LinkedIn of the member who started it.
+                # Whose post or profile: the member whose LinkedIn the run read.
                 "yours": started_by == viewer if started_by else None,
                 # Named for the viewer by the service; never sent as a member ID.
                 "member": member if isinstance(member, str) else None,

@@ -15,7 +15,8 @@ At the end of an engagers or profile viewers run, `linkedin_requests.queue` queu
 from the starter to everyone who:
 
 - reacted to or commented on the starter's own posts, or viewed the starter's profile
-  ([profile viewers](linkedin-profile-viewers.md)), as events from runs the starter began;
+  ([profile viewers](linkedin-profile-viewers.md)), as events from runs the starter began or
+  a teammate ran on the starter's `account` (those runs count only and never queue);
 - has an ICP fit of 3 (good fit) or more, whoever set it;
 - isn't connected to the starter or already invited (the starter's own row in
   `record_relationships` is `none`);

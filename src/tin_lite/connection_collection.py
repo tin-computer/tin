@@ -464,8 +464,15 @@ SESSION_EXECUTORS = frozenset(
 
 # Personal workflows that can read another member's connected LinkedIn, by their `account`
 # input. The others read only their starter's, whose People and requests they also write.
+# Profile viewers write their views, relationships and requests under the account they read.
 ACCOUNT_EXECUTORS = frozenset(
-    {KEY, "social.linkedin_connections", "social.linkedin_feed", "social.linkedin_inbox"}
+    {
+        KEY,
+        "social.linkedin_connections",
+        "social.linkedin_feed",
+        "social.linkedin_inbox",
+        "social.linkedin_profile_viewers",
+    }
 )
 
 
