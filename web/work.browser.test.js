@@ -56,6 +56,8 @@ test("Circles, owners and new tasks save from the overview", {timeout: 120000}, 
   await withWork(async ({page, workWrites}) => {
     const row = page.locator("#acme .crow", {hasText: "Send the AEO report"});
     await row.getByRole("button", {name: "Status"}).click();
+    assert.deepEqual(await page.locator(".cw-menu button").allTextContents(),
+      ["Done", "In progress", "Waiting", "Not started", "Closed"]);
     await page.locator(".cw-menu button", {hasText: "In progress"}).click();
     await row.getByRole("button", {name: "Owner"}).click();
     await page.locator(".cw-menu button", {hasText: "Emre Sarbak"}).click();
