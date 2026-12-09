@@ -229,6 +229,9 @@ outside marketing, or were written without ever being run. Full rules:
 
 - Dashboard and MCP share the same authenticated services, prerequisites and idempotency
   contracts. Chat can start workflows only through the normal project-bound run API.
+- MCP answers stay under `ANSWER_BUDGET` on real project sizes, not fixtures; a list that grows
+  with the data pages by budget, not just a count. Verify an MCP change on the deployed server
+  and in PostHog's `mcp_tool_called`; see the MCP contract in [engineering](docs/engineering.md).
 - Chat is a shared durable project transcript. Tasks have their own transcript and exact
   turn/gate controls; background responses must not replace navigation or newer drafts.
 - My system is a flat operational view. Live runs show in Running and saved workflows whose
