@@ -22,7 +22,14 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite.work import UNCHANGED, Work, WorkError, initials, member_names
-from tin_lite.work_tracker import apply_marks, file_status, has_export_file, rollup, summary
+from tin_lite.work_tracker import (
+    apply_marks,
+    file_status,
+    has_export_file,
+    page_items,
+    rollup,
+    summary,
+)
 
 ROOT = "client-work"
 STATUSES = ("none", "yellow", "red", "green", "closed")
@@ -177,7 +184,8 @@ class Hub:
 
     async def _marks(self, conn, project_ids: list[UUID]) -> dict[UUID, dict[str, dict]]:
         rows = await conn.fetch(
-            """SELECT DISTINCT ON (project_id, stream, key) project_id, stream, key, status, id
+            """SELECT DISTINCT ON (project_id, stream, key) project_id, stream, key, status, id,
+                      created_at
                FROM work_marks WHERE project_id = ANY($1)
                ORDER BY project_id, stream, key, id DESC""",
             project_ids,
@@ -186,7 +194,7 @@ class Hub:
         for row in rows:
             mine = out[row["project_id"]]
             stream = canon(row["stream"])
-            entry = {"v": row["status"], "at": row["id"]}
+            entry = {"v": row["status"], "at": row["id"], "when": row["created_at"]}
             key = f"{stream}|{row['key']}"
             if key not in mine or mine[key]["at"] < entry["at"]:
                 mine[key] = entry
@@ -228,7 +236,17 @@ class Hub:
         )
 
     async def _client_view(
-        self, conn, files, client, people, marks, *, team: bool, viewer: str, tasks: bool
+        self,
+        conn,
+        files,
+        client,
+        people,
+        marks,
+        *,
+        team: bool,
+        viewer: str,
+        tasks: bool,
+        trackers: dict | None = None,
     ) -> dict:
         project_id = client["project_id"]
         members = (await self.work._members(conn, [project_id]))[project_id]
@@ -257,7 +275,10 @@ class Hub:
                     }
                 )
                 continue
-            shape = summary(apply_marks(tracker, stream, marks))
+            marked = apply_marks(tracker, stream, marks)
+            if trackers is not None:
+                trackers[stream] = marked
+            shape = summary(marked)
             items.append(
                 {
                     "stream": stream,
@@ -641,31 +662,58 @@ class Hub:
                 return {"client": None, "streams": []}
             people = await self._people(conn, viewer)
             marks = (await self._marks(conn, [project_id]))[project_id]
+            trackers: dict[str, dict] = {}
             view = await self._client_view(
-                conn, files, row, people, marks, team=True, viewer=viewer, tasks=False
+                conn,
+                files,
+                row,
+                people,
+                marks,
+                team=True,
+                viewer=viewer,
+                tasks=False,
+                trackers=trackers,
             )
-        return {
-            "client": row["slug"],
-            "streams": [
+
+        def when(stream: str, key: str):
+            mark = marks.get(f"{stream}|{key}")
+            return mark["when"] if mark and mark.get("when") else None
+
+        def step(stream: str, group: str, r: dict, items: dict[str, list[dict]]) -> dict:
+            listed = []
+            times = [t for t in [when(stream, r["key"])] if t]
+            for item in items.get(r["page"], []):
+                at = when(stream, item["key"])
+                if at:
+                    times.append(at)
+                    item = {**item, "changed_at": at.isoformat()}
+                listed.append(item)
+            return {
+                "key": r["key"],
+                "title": r["title"],
+                "status": r["status"],
+                **({"group": group} if group and group != "Setup" else {}),
+                **({"changed_at": max(times).isoformat()} if times else {}),
+                "items": listed,
+            }
+
+        streams = []
+        for it in view["items"]:
+            items = page_items(trackers[it["stream"]]) if it["stream"] in trackers else {}
+            streams.append(
                 {
                     "stream": it["stream"],
                     "name": it["name"],
                     "state": it["state"],
                     "owner": (it["owner"] or {}).get("name"),
                     "steps": [
-                        {
-                            "key": r["key"],
-                            "title": r["title"],
-                            "status": r["status"],
-                            **({"group": g["name"]} if g["name"] and g["name"] != "Setup" else {}),
-                        }
+                        step(it["stream"], g["name"], r, items)
                         for g in it.get("groups", [])
                         for r in g["rows"]
                     ],
                 }
-                for it in view["items"]
-            ],
-        }
+            )
+        return {"client": row["slug"], "streams": streams}
 
     async def file_status(self, client_slug: str, stream: str, key: str) -> str | None:
         files = await HubFiles(self.db, self.storage, self.team_project_id).load()

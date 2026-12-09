@@ -80,7 +80,9 @@ made it and whether through the page (`web`) or an agent (`mcp`). Each write may
 `list_work`, `add_work` and `update_work` read and change tasks (`work_mcp.py`); `add_work` takes
 `meeting_on` for a task from a meeting and an `idempotency_key` so a retry returns the first item.
 `list_work_streams` lists a client project's streams and steps with their keys, and
-`set_work_status` sets one step's or stream's circle (only keys its tracker has).
+`set_work_status` sets one step's or stream's circle (only keys its tracker has). Each step also
+lists its items, the circles on its page (sections, rows, stages, tree items) with their keys, the
+status after marks and `changed_at` from the newest mark.
 
 ## log.md
 

@@ -16,7 +16,14 @@ from tin_lite import work_hub
 from tin_lite import work_tracker as tracker_module
 from tin_lite.work import WorkError
 from tin_lite.work_hub import Hub, HubError
-from tin_lite.work_tracker import apply_marks, each_circle, file_status, has_export_file, summary
+from tin_lite.work_tracker import (
+    apply_marks,
+    each_circle,
+    file_status,
+    has_export_file,
+    page_items,
+    summary,
+)
 
 TRACKER = {
     "title": "AEO/SEO",
@@ -130,6 +137,62 @@ def test_summary_skips_weeks_and_file_status_reads_the_file():
     assert file_status(TRACKER, "r:audit:nothing") is None
     assert has_export_file(TRACKER, "targets") and not has_export_file(TRACKER, "other")
     assert tracker_module.slug("  AEO / SEO!! ") == "aeo-seo"
+
+
+def test_page_items_list_every_circle_in_page_order():
+    tracker = copy.deepcopy(TRACKER)
+    tracker["pages"].append(
+        {
+            "id": "decisions",
+            "title": "Key decisions",
+            "status": "none",
+            "blocks": [
+                {
+                    "type": "group",
+                    "title": "Ideal customer profile",
+                    "status": "green",
+                    "items": [
+                        {
+                            "type": "table",
+                            "columns": [{"label": "Item"}, {"label": "Done", "kind": "status"}],
+                            "rows": [
+                                {"cells": ["Founders", {"status": "yellow", "tip": "Ask Ada"}]}
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "type": "tree",
+                    "branches": [
+                        {"title": "Proof", "items": [{"text": "Case study", "status": "red"}]}
+                    ],
+                },
+            ],
+        }
+    )
+    items = page_items(apply_marks(tracker, "aeo-seo", marks(r__audit__schema="green")))
+    assert items["audit"] == [
+        {"key": "r:audit:titles", "text": "Titles", "status": "green"},
+        {"key": "r:audit:schema", "text": "Schema", "status": "green"},
+        {"key": "audit:launch", "text": "Launch", "status": "none"},
+    ]
+    assert items["outreach"] == [
+        {"key": "s:outreach:ada:asked", "text": "Ada: Asked", "status": "green"},
+        {"key": "s:outreach:ada:replied", "text": "Ada: Replied", "status": "none"},
+    ]
+    assert items["decisions"] == [
+        {
+            "key": "decisions:ideal-customer-profile",
+            "text": "Ideal customer profile",
+            "status": "green",
+        },
+        {"key": "r:decisions:founders", "text": "Founders", "status": "yellow", "tip": "Ask Ada"},
+        {"key": "i:decisions:proof:case-study", "text": "Case study", "status": "red"},
+    ]
+    assert items["week-1"] == []
+    for page in items.values():
+        for item in page:
+            assert file_status(tracker, item["key"]) is not None
 
 
 class Storage:
@@ -321,8 +384,29 @@ async def test_agents_list_streams_and_set_known_steps(publication_db):
     listed = await hub.streams_for(EGE, acme)
     assert listed["client"] == "acme"
     steps = listed["streams"][0]["steps"]
-    assert steps[0] == {"key": "audit", "title": "Audit", "status": "yellow"}
+    assert steps[0] == {
+        "key": "audit",
+        "title": "Audit",
+        "status": "yellow",
+        "items": [
+            {"key": "r:audit:titles", "text": "Titles", "status": "green"},
+            {"key": "r:audit:schema", "text": "Schema", "status": "none"},
+            {"key": "audit:launch", "text": "Launch", "status": "none"},
+        ],
+    }
     assert steps[1]["group"] == "Run"
+    assert [i["key"] for i in steps[1]["items"]] == [
+        "s:outreach:ada:asked",
+        "s:outreach:ada:replied",
+    ]
+    assert await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:schema", "green", via="mcp")
+    listed = await hub.streams_for(EGE, acme)
+    audit = listed["streams"][0]["steps"][0]
+    schema = audit["items"][1]
+    assert schema["status"] == "green" and schema["changed_at"]
+    assert "changed_at" not in audit["items"][0]
+    assert audit["changed_at"] == schema["changed_at"]
+    assert "changed_at" not in listed["streams"][0]["steps"][1]
     assert await hub.file_status("acme", "aeo-seo", "audit") == "yellow"
     assert await hub.file_status("acme", "aeo-seo", "made-up") is None
 

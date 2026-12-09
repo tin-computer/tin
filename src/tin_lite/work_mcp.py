@@ -231,7 +231,9 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def list_work_streams(project_id: str) -> dict[str, Any]:
         """A client project's streams on the /work pages (Onboarding, AEO/SEO, ...), each with its
-        state, owner and steps, every step with the key set_work_status takes.
+        state, owner and steps, every step with the key set_work_status takes. Each step comes
+        with its items: the circles on its page, with the key set_work_status takes for each, its
+        status and when it last changed (changed_at, when someone set it).
 
         Work is internal to the Tin team; anyone else is refused with forbidden. States are
         none (not started), yellow (in progress), red (waiting), green (done) and closed. Step
