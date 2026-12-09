@@ -50,8 +50,9 @@ and member; every other integration stays one per project):
   paused one. The export's People records and their way in ("Jake is already connected") name
   the owner, the feed's sightings are the owner's feed, and Activity says "From Jake's LinkedIn."
   Profile viewers' views, relationships, profile views count and any connection requests are
-  the owner's too; `connection_requests: false` only counts views and lists the viewers, with
-  no lookups, requests or acceptance read. Engagers and requests still read only their
+  the owner's too. Such a run only counts views and lists the viewers, with no lookups, requests
+  or acceptance read, as `connection_requests: false` does on the owner's own run; requests
+  from a member's LinkedIn are theirs to start. Engagers and requests still read only their
   starter's own LinkedIn: they write People and requests under the starter, which would have
   to move first. Every new workflow that reads with a member's saved session takes `account` too
   (`ACCOUNT_EXECUTORS`); a test fails when one in `SESSION_EXECUTORS` doesn't.

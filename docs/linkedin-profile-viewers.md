@@ -24,8 +24,9 @@ The same as engagers:
   ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
 - **Counting only:** with `connection_requests: false` a run reads and rates the viewers and
   records LinkedIn's count of views for the member's [weekly analytics](linkedin-posting.md#week-over-week),
-  but looks up no profile IDs, reads no acceptances and queues no requests. A teammate setting
-  up a founder's daily count uses this.
+  but looks up no profile IDs, reads no acceptances and queues no requests. A run on another
+  member's `account` always counts only, whatever the input says: requests, and turning their
+  sending on, are the member's own to start.
 
 ## What LinkedIn shows
 

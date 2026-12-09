@@ -10,6 +10,7 @@ import csv
 import io
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -490,10 +491,30 @@ async def test_a_teammate_counts_a_founders_views_without_asking_anyone(collecti
     ]
 
 
-def test_runs_from_before_the_requests_input_still_ask():
-    assert viewers.asks({"project_id": "p"}) and viewers.asks(None)
-    assert viewers.asks({"connection_requests": True})
-    assert not viewers.asks({"connection_requests": False})
+def test_only_a_run_on_its_starters_own_linkedin_asks():
+    def run(by="founder", **inputs):
+        return SimpleNamespace(executor=viewers.KEY, started_by_clerk_user_id=by, input=inputs)
+
+    # Runs from before the input still ask.
+    assert viewers.asks(run()) and viewers.asks(run(connection_requests=True))
+    assert viewers.asks(run(account="founder"))
+    assert not viewers.asks(run(connection_requests=False))
+    # On a teammate's LinkedIn a run only counts, even when it asks for requests.
+    assert not viewers.asks(run(by="teammate", account="founder", connection_requests=True))
+    assert not viewers.asks(run(by="teammate", account="founder"))
+
+
+async def test_a_teammates_run_never_asks_from_the_founders_linkedin(collection_db):
+    f = await fixture(collection_db)
+    teammate = "user_teammate"
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=teammate)
+    cloud = sample()
+    run_id = await viewers_run(f, by=teammate, account=USER, connection_requests=True)
+    await run_through(work(f, cloud), run_id)
+    assert [c["kind"] for c in cloud.calls if c["kind"] != "linkedin_viewers"] == []
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_sending") == 0
+    assert STARTED == []
 
 
 def stubs(calls, reads):

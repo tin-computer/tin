@@ -7,7 +7,7 @@ name, headline and whether they're already a connection, and a `viewed` event. T
 step as `social.linkedin_engagers` scores them against the project's ICP file; viewers who fit
 and aren't connected get a connection request from the member, queued at the end of the read,
 unless the run's `connection_requests` input is off. A run reads the member its `account`
-input names, else its starter.
+input names, else its starter; on another member's account it only counts, never asks.
 The list is rendered to project Files as a CSV and a short summary.
 
 LinkedIn says when someone looked as "3d ago" or "2w ago", so a view's date is as exact as
@@ -61,7 +61,10 @@ INPUT_SCHEMA: dict[str, Any] = {
             "type": "boolean",
             "default": True,
             "title": "Ask people who fit to connect",
-            "description": "Off: only count views and list the viewers; no requests are queued.",
+            "description": (
+                "Off: only count views and list the viewers; no requests are queued. A run on "
+                "another member's LinkedIn never queues requests."
+            ),
             "x-tin-ui": {"advanced": True},
         },
     },
@@ -418,10 +421,16 @@ def counted(notes: dict) -> str:
     )
 
 
-def asks(run_input) -> bool:
-    """Whether a run asks the viewers who fit to connect; runs from before the input do."""
+def asks(run) -> bool:
+    """Whether a run asks the viewers who fit to connect: only on its starter's own LinkedIn,
+    and unless `connection_requests` is off (runs from before the input ask). A run on a
+    teammate's account only counts: requests, and turning their sending on, are theirs to start."""
 
-    return (run_input or {}).get("connection_requests") is not False
+    from tin_lite.connection_collection import account_of
+
+    if account_of(run) != run.started_by_clerk_user_id:
+        return False
+    return (getattr(run, "input", None) or {}).get("connection_requests") is not False
 
 
 def sentence(notes: dict) -> str:

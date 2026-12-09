@@ -148,7 +148,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
         they can be asked to connect. A run that asks nobody looks nobody up."""
 
         run = await self._active(run_id)
-        if not viewers.asks(run.input):
+        if not viewers.asks(run):
             return {"looked_up": 0, "reason": None}
         key = f"{run.id}:viewers:ids"
         receipt = await self.db.get_effect(key)
@@ -190,7 +190,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
     async def viewers_accepted(self, run_id: str) -> dict:
         # A run that asks nobody leaves reading acceptances to the member's own runs that do.
         run = await self._active(run_id)
-        if not viewers.asks(run.input):
+        if not viewers.asks(run):
             return {"outcome": "nothing", "accepted": 0}
         return await self._accepted(run_id)
 
@@ -216,7 +216,7 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
         )
         if premium in ("true", "false"):
             notes["premium"] = premium == "true"
-        if viewers.asks(run.input):
+        if viewers.asks(run):
             await self._queue(run, notes)
         await self._progress(run.id, "publish", 4, STEPS, "Writing the list")
         project = await self.db.get_project(run.project_id)
