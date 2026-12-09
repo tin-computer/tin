@@ -7160,7 +7160,7 @@ class Database:
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
             "'social.linkedin_feed', 'social.linkedin_inbox', "
-            "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', "
+            "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', 'meetings.tasks', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
             "WHERE project_id = $1)",
@@ -7560,6 +7560,7 @@ class Database:
             ),
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),
+            "meetings.tasks": ("meeting_tasks_ready", "Tin filed the tasks from a call."),
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),

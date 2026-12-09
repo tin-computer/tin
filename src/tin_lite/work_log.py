@@ -424,7 +424,7 @@ class WorkLog:
                     conn,
                     project.id,
                     day=datetime.now(project_zone(project)).date(),
-                    author=f"{short}'s agent" if via == "mcp" else short,
+                    author="Tin" if via == "tin" else f"{short}'s agent" if via == "mcp" else short,
                     text=done_text(item["title"], item["result"], item["result_url"]),
                     via=via,
                     actor=viewer,

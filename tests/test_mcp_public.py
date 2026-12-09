@@ -660,6 +660,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "people.rb2b_visitor",
         # Started on request to rate a project's earlier people.
         "people.rate",
+        # Tin starts it for each client call it files from Circleback.
+        "meetings.tasks",
         # Reads a project's mapped CRM lists into People once Attio is connected.
         "people.crm_sync",
         "project.task",

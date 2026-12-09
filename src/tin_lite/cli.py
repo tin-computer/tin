@@ -280,6 +280,11 @@ async def _circleback(args) -> None:
             source = args.secret_file.read_text() if args.secret_file else sys.stdin.read()
             await meetings.set_secret(args.project_id, source)
             print("Signing secret stored" if source.strip() else "Signing secret removed")
+        elif args.action == "tasks":
+            if args.switch is None:
+                raise SystemExit("say on or off")
+            await meetings.set_tasks(args.project_id, args.switch == "on")
+            print(f"Tasks from calls: {args.switch}")
         else:
             print(json.dumps(await meetings.status(args.project_id), indent=2, default=str))
     except CirclebackError as refusal:
@@ -864,10 +869,14 @@ def main() -> None:
     visibility.add_argument("--file", required=True, type=Path, help="the week's report JSON")
     circleback = commands.add_parser(
         "circleback",
-        help="a project's Circleback webhook: set-up (new address), secret (from stdin), status",
+        help="a project's Circleback webhook: set-up (new address), secret (from stdin), status, "
+        "tasks on|off (file each call's tasks on the Work board)",
     )
-    circleback.add_argument("action", choices=("set-up", "secret", "status"))
+    circleback.add_argument("action", choices=("set-up", "secret", "status", "tasks"))
     circleback.add_argument("project_id", type=UUID)
+    circleback.add_argument(
+        "switch", nargs="?", choices=("on", "off"), help="tasks: file each call's tasks or not"
+    )
     circleback.add_argument("--member", help="set-up: the Clerk user ID files are committed as")
     circleback.add_argument(
         "--secret-file", type=Path, help="secret: read the signing secret from this file"
