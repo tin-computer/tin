@@ -829,14 +829,27 @@ _SESSIONS_WITH_A_CALL: OrderedDict[str, None] = OrderedDict()
 _SESSIONS_KEPT = 20_000
 
 
+def _decode_posthog_session(value: Any) -> Any:
+    try:
+        from posthog.mcp.session_token import decode_session_id
+    except ImportError:  # pragma: no cover - the dependency is pinned
+        return None
+    return decode_session_id(value)
+
+
 def _session_key(ctx: Any, user_id: str | None, token: Any) -> tuple[str, str | None]:
     """A hashed key for this MCP session, and the transport session id when it looks like one.
-    The header is client-supplied: anything but a short plain id falls back to the user."""
+    The server is stateless, so the header is the token PostHog's SDK mints at initialize;
+    its `ses_...` id is the `$session_id` on PostHog's own MCP events. The header is
+    client-supplied: anything but a short plain id falls back to the user."""
     session_id = getattr(getattr(ctx, "session", None), "session_id", None)
     request = getattr(ctx, "request", None)
     headers = getattr(request, "headers", None)
     if session_id is None and headers is not None:
         session_id = headers.get("mcp-session-id")
+        token_payload = _decode_posthog_session(session_id)
+        if token_payload is not None:
+            session_id = token_payload.session_id
     if not (isinstance(session_id, str) and _SESSION_ID.match(session_id)):
         session_id = None
     client = getattr(token, "client_id", None) if token is not None else None

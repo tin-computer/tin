@@ -257,6 +257,27 @@ def test_error_codes_and_session_ids_are_checked_before_they_reach_analytics() -
     assert session_id is None and len(key) == 32
 
 
+def test_session_id_comes_from_the_posthog_token_in_the_header() -> None:
+    """Stateless HTTP: the only session id a client replays is PostHog's minted token."""
+    from posthog.mcp.session_token import SessionTokenPayload, encode_session_id
+
+    from tin_lite.mcp_server import _session_key
+
+    token = encode_session_id(
+        SessionTokenPayload(
+            session_id="ses_0123456789abcdef",
+            client_name="claude-code" * 20,
+            client_version="2.1.0",
+            protocol_version="2025-06-18",
+        )
+    )
+    assert len(token) > 128  # too long for a plain id, so it used to be dropped
+    ctx = SimpleNamespace(session=None, request=SimpleNamespace(headers={"mcp-session-id": token}))
+    key, session_id = _session_key(ctx, "user_1", None)
+    assert session_id == "ses_0123456789abcdef"
+    assert key == _session_key(ctx, "user_1", None)[0]
+
+
 def test_large_structured_values_are_redacted_before_clipping():
     clipped, size = clip({"password": "SYNTHETIC_SECRET", "notes": "x" * (PAYLOAD_CAP + 10)})
     assert size["truncated"]
