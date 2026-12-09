@@ -254,6 +254,40 @@ async def _rb2b_channel(project_id: UUID, channel: str, name: str) -> None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _circleback(args) -> None:
+    """Operator-only: a project's Circleback webhook address, its signing secret, or how its
+    meetings are filing (circleback.py)."""
+    import sys
+
+    from tin_lite.circleback import CirclebackError, Meetings
+    from tin_lite.integrations import CredentialCipher
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    cipher = CredentialCipher(settings.integration_credential_key.get_secret_value())
+    meetings = Meetings(database, cipher, None)
+    try:
+        if args.action == "set-up":
+            if not args.member:
+                raise SystemExit("--member is required: the Clerk user ID files are committed as")
+            token = await meetings.set_up(args.project_id, args.member)
+            url = f"{settings.switchboard_public_url.rstrip('/')}/webhooks/circleback/{token}"
+            print("Paste this into Circleback's webhook step; it is shown only now:")
+            print(url)
+            print("Any address set up before for this project stops working.")
+        elif args.action == "secret":
+            source = args.secret_file.read_text() if args.secret_file else sys.stdin.read()
+            await meetings.set_secret(args.project_id, source)
+            print("Signing secret stored" if source.strip() else "Signing secret removed")
+        else:
+            print(json.dumps(await meetings.status(args.project_id), indent=2, default=str))
+    except CirclebackError as refusal:
+        raise SystemExit(str(refusal)) from None
+    finally:
+        await database.close()
+
+
 async def _search_indexing(args) -> None:
     """Operator-only: open a Search Console property to a project, queue pages for indexing,
     or read the queue and the worker (search_indexing.py)."""
@@ -828,6 +862,16 @@ def main() -> None:
     )
     visibility.add_argument("--project-id", required=True, type=UUID)
     visibility.add_argument("--file", required=True, type=Path, help="the week's report JSON")
+    circleback = commands.add_parser(
+        "circleback",
+        help="a project's Circleback webhook: set-up (new address), secret (from stdin), status",
+    )
+    circleback.add_argument("action", choices=("set-up", "secret", "status"))
+    circleback.add_argument("project_id", type=UUID)
+    circleback.add_argument("--member", help="set-up: the Clerk user ID files are committed as")
+    circleback.add_argument(
+        "--secret-file", type=Path, help="secret: read the signing secret from this file"
+    )
     rb2b_channel = commands.add_parser(
         "rb2b-channel",
         help="post a managed client's RB2B visitors to a channel in Tin's Slack (or none)",
@@ -942,6 +986,8 @@ def main() -> None:
         )
     elif args.command == "import-ai-visibility":
         asyncio.run(_import_ai_visibility(args.project_id, args.file))
+    elif args.command == "circleback":
+        asyncio.run(_circleback(args))
     elif args.command == "rb2b-channel":
         asyncio.run(_rb2b_channel(args.project_id, args.channel, args.name))
     elif args.command == "rb2b-alerts":
