@@ -1551,10 +1551,13 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Read every post from the last 30 days on your connected LinkedIn page, and the "
             "posts Tin published as you, with each account's followers, into "
-            "social/linkedin/RESULTS.md. Page posts made on LinkedIn are picked up too."
+            "social/linkedin/RESULTS.md. Page posts made on LinkedIn are picked up too. Each "
+            "account's own numbers across all its posts (impressions, reach, engagement, page "
+            "views, followers and the founder's profile views) go into one dated file a week "
+            "under social/linkedin/analytics/, against the week before."
         ),
         executor=linkedin_listening.RESULTS_KEY,
-        version_label="1.0.0",
+        version_label="1.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1574,25 +1577,32 @@ BUILTIN_WORKFLOWS = (
                     "linkedin",
                     "surface",
                     "LinkedIn, through Zernio",
-                    "each post's numbers and follower counts",
+                    "post numbers, followers, account days, weeks",
+                ),
+                DiagramNode(
+                    "views",
+                    "store",
+                    "Profile view counts",
+                    "from each founder's profile viewers runs",
                 ),
                 DiagramNode(
                     "files",
                     "store",
                     "Results in project Files",
-                    "results.json and RESULTS.md",
+                    "RESULTS.md and one file a week per account",
                 ),
                 DiagramNode(
                     "receipt",
                     "receipt",
                     "Results receipt",
-                    "posts read, new and removed",
+                    "posts and accounts read, new and removed",
                 ),
             ),
             edges=(
                 DiagramEdge("connection", "find"),
                 DiagramEdge("find", "linkedin"),
                 DiagramEdge("linkedin", "files"),
+                DiagramEdge("views", "files"),
                 DiagramEdge("files", "receipt"),
             ),
         ),

@@ -8,13 +8,14 @@ Every read names accounts from the project's own LinkedIn connection, never from
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from tin_lite import linkedin_analytics as analytics
 from tin_lite.domain import LINKEDIN_LISTEN_READ_ATTEMPTS
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import (
@@ -107,8 +108,11 @@ class LinkedInListeningActivities:
         except IntegrationError:
             return []
 
-    async def _publish(self, run, *, key: str, operation: str, accounts: list[dict]) -> dict:
-        """Rewrite the results files from Postgres, once per key.
+    async def _publish(
+        self, run, *, key: str, operation: str, accounts: list[dict], weekly: bool = False
+    ) -> dict:
+        """Rewrite the results files from Postgres, once per key; with `weekly`, each account's
+        file for the latest whole week too.
 
         Writes are serialized per project and each renders the record inside that lock. The
         rendered bytes wait in the receipt until the commit lands, so a retry after a lost
@@ -130,7 +134,14 @@ class LinkedInListeningActivities:
                     await self.db.start_effect(conn, execution_key=key, operation=operation)
                     now = datetime.now(UTC)
                     record = await snapshot(self.db, project.id, now=now, conn=conn)
-                    documents = render(record, accounts, now=now)
+                    week = await analytics.week_record(
+                        self.db, project.id, accounts, now=now, conn=conn
+                    )
+                    documents = render(
+                        record, accounts, now=now, weeks=analytics.links(week, accounts)
+                    )
+                    if weekly:
+                        documents |= analytics.render(week, accounts, record["posts"], now=now)
                     await self.db.save_effect_progress(
                         conn, execution_key=key, result={"documents": documents}
                     )
@@ -142,19 +153,22 @@ class LinkedInListeningActivities:
                 async def validate_active():
                     await self._active(run.id, operation, conn=conn)
 
+                # The weekly files are named by their own paths.
+                weeks = {path: path for path in documents if path not in PATHS.values()}
                 revision = await publish_artifacts(
                     storage=self.storage,
                     repo_id=project.state_repo_id,
                     branch=project.canonical_branch,
                     documents={path: text.encode() for path, text in documents.items()},
-                    paths=PATHS,
-                    limits=LIMITS,
+                    paths={**PATHS, **weeks},
+                    limits={**LIMITS, **dict.fromkeys(weeks, analytics.LIMIT)},
                     message=f"{operation} {run.id} [{key}]",
                     intent=intent,
                     save_intent=save_intent,
                     validate_active=validate_active,
-                    # Tin's own files: each write replaces the last one.
-                    replaceable=frozenset(PATHS.values()),
+                    # Tin's own files: each write replaces the last one, and a week's file is
+                    # rewritten each day until the next week's arrives.
+                    replaceable=frozenset(PATHS.values()) | frozenset(weeks),
                 )
             value = {"canonical_commit_sha": revision, "artifact_path": RESULTS_MD}
             await self.db.complete_effect(conn, execution_key=key, result=value)
@@ -474,7 +488,26 @@ class LinkedInListeningActivities:
             )
             notes["read"] += 1
             _heartbeat({"read": notes["read"]})
-        # Each account's follower count today.
+        # Each account's follower count for the last two weeks, as Zernio counted each day,
+        # then today's.
+        today = now.date()
+        # From the Monday of the week before the latest whole week: both weeks' days, whatever
+        # today's weekday.
+        start = min(today - timedelta(days=analytics.DAYS_READ), analytics.last_weeks(today)[1][0])
+        try:
+            history = await zernio.follower_history([item["id"] for item in accounts], start, today)
+        except UNAVAILABLE:
+            notes["unanswered"] += 1
+            history = {}
+        for account in accounts:
+            for day, count in sorted(history.get(account["id"], {}).items()):
+                await record_followers(
+                    self.db,
+                    project_id=run.project_id,
+                    account_urn=account["urn"],
+                    day=date.fromisoformat(day),
+                    followers=count,
+                )
         followers = {}
         try:
             followers = await zernio.follower_counts([item["id"] for item in accounts])
@@ -489,12 +522,63 @@ class LinkedInListeningActivities:
                     day=now.date(),
                     followers=followers[account["id"]],
                 )
-        if notes["unanswered"] and not notes["read"] and not followers:
+        # Each account's own numbers across all its posts: the last two weeks day by day, and
+        # the two latest whole weeks the weekly files compare.
+        notes["accounts"] = 0
+        unread: list[str] = []
+        for account in accounts:
+            if account["urn"] in refused:
+                continue
+            page = account["kind"] == "organization"
+            try:
+                days = await (zernio.page_days if page else zernio.profile_days)(
+                    account["id"], start, today
+                )
+                weeks = {
+                    monday: await (zernio.page_totals if page else zernio.profile_totals)(
+                        account["id"], monday, sunday
+                    )
+                    for monday, sunday in analytics.last_weeks(today)
+                }
+            except IntegrationAuthorizationError:
+                # Posts and followers still count; the founder reconnects for the rest.
+                unread.append(account["name"])
+                continue
+            except UNAVAILABLE:
+                notes["unanswered"] += 1
+                continue
+            for day, values in days.items():
+                await analytics.record_stats(
+                    self.db,
+                    project_id=run.project_id,
+                    account_urn=account["urn"],
+                    period="day",
+                    starts_on=date.fromisoformat(day),
+                    metrics=values,
+                )
+            for monday, values in weeks.items():
+                if not values:
+                    # LinkedIn hasn't counted this week yet; an earlier reading stays.
+                    continue
+                await analytics.record_stats(
+                    self.db,
+                    project_id=run.project_id,
+                    account_urn=account["urn"],
+                    period="week",
+                    starts_on=monday,
+                    metrics=values,
+                )
+            if days or any(weeks.values()):
+                notes["accounts"] += 1
+            _heartbeat({"accounts": notes["accounts"]})
+        if notes["unanswered"] and not notes["read"] and not followers and not notes["accounts"]:
             # Nothing came back at all: try again, then fail as temporary.
             raise IntegrationUpstreamError(RESULTS_UNAVAILABLE)
         if accounts and refused >= {item["urn"] for item in accounts}:
             raise IntegrationAuthorizationError(ANALYTICS_REFUSED)
-        notes["refused"] = sorted(item["name"] for item in accounts if item["urn"] in refused)
+        notes["refused"] = sorted(
+            {item["name"] for item in accounts if item["urn"] in refused} | set(unread)
+        )
         notes["followers"] = [
             {"name": item["name"], "followers": followers[item["id"]]}
             for item in accounts
@@ -519,6 +603,7 @@ class LinkedInListeningActivities:
             key=f"{run_id}:linkedin_results:files",
             operation=RESULTS_KEY,
             accounts=await self._accounts(run.project_id),
+            weekly=True,
         )
         await self._project(run, key, publication, results_summary(notes), RESULTS_KEY)
 
@@ -566,17 +651,21 @@ def results_summary(notes: dict) -> str:
             "so Tin stopped reading "
             f"{'it' if removed == 1 else 'them'}."
         )
-    if notes.get("followers"):
-        parts.append(
-            "Followers: "
-            + ", ".join(f"{item['name']} {item['followers']:,}" for item in notes["followers"])
-            + "."
-        )
+    if notes.get("accounts"):
+        count = notes["accounts"]
+        parts.append(f"Wrote the week's numbers for {count} account{'s' if count != 1 else ''}.")
     if notes.get("refused"):
         parts.append(f"Reconnect LinkedIn posting to read {' and '.join(notes['refused'])}.")
     if notes["unanswered"]:
         count = notes["unanswered"]
         parts.append(
             f"{UNANSWERED} {count} time{'s' if count != 1 else ''}; the next run reads again."
+        )
+    # Last: the list grows with the accounts, and the summary's bound cuts from the end.
+    if notes.get("followers"):
+        parts.append(
+            "Followers: "
+            + ", ".join(f"{item['name']} {item['followers']:,}" for item in notes["followers"])
+            + "."
         )
     return " ".join(parts)
