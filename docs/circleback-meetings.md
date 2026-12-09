@@ -90,9 +90,9 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`); a team ca
 - Each write has its receipt and each task an idempotency key from the meeting, so retries
   file nothing twice; the model is bought once per run.
 - `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls
-  filed before migration 109 are marked as such and never get a run. A start that keeps
+  filed before migration 110 are marked as such and never get a run. A start that keeps
   failing gives up after `TASKS_ATTEMPTS` with its reason on the meeting row
   (`circleback status` shows it).
 
 Code: `circleback.py`, `meeting_tasks.py`, `meeting_tasks_activities.py`, the `circleback` CLI
-command, migrations 107 and 109.
+command, migrations 107 and 110.
