@@ -216,6 +216,11 @@ async def test_a_run_keeps_who_viewed_scores_them_finds_their_ids_and_asks_them(
     notes = await run_through(work(f, cloud), run_id)
     assert notes["new"] == 4 and notes["reads"] == 2 and notes["anonymous"] == 2
     assert notes["total_views"] == 455 and notes["looked_up"] == 1
+    # LinkedIn's 90-day count is kept per day for the member's weekly analytics.
+    views = await f.db.pool.fetch(
+        "SELECT member, views FROM linkedin_profile_views WHERE project_id=$1", f.project.id
+    )
+    assert [(row["member"], row["views"]) for row in views] == [(USER, 455)]
     reads = [c for c in cloud.calls if c["kind"] == "linkedin_viewers"]
     assert [(c["overview"], c["request"]) for c in reads] == [(True, None), (False, request(10))]
 

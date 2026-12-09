@@ -4,6 +4,8 @@ Zernio returns a post's numbers live but keeps no hourly history, so Tin takes a
 own readings. `social.linkedin_listen` reads one post Tin published 1, 4, 24 and 72 hours after
 posting. `social.linkedin_results` runs daily: it reads every tracked post from the last 30
 days, picks up page posts made directly on LinkedIn and records each account's follower count.
+It also reads each account's own numbers and writes one file a week per account; see
+`linkedin_analytics`.
 
 Postgres holds the record (`linkedin_posts`, `linkedin_post_readings`,
 `linkedin_follower_counts`). After each reading Tin rewrites `social/linkedin/results.json` and
@@ -363,8 +365,10 @@ def _followers(snapshot: dict, accounts: list[dict]) -> list[dict[str, Any]]:
     return result
 
 
-def results(snapshot: dict, accounts: list[dict], *, now: datetime) -> dict[str, Any]:
-    """results.json: the posts, their readings and the accounts' followers."""
+def results(
+    snapshot: dict, accounts: list[dict], *, now: datetime, weeks: list[dict] | None = None
+) -> dict[str, Any]:
+    """results.json: the posts, their readings, the accounts' followers and weekly files."""
 
     posts = []
     for post in snapshot["posts"]:
@@ -397,6 +401,7 @@ def results(snapshot: dict, accounts: list[dict], *, now: datetime) -> dict[str,
         "updated_at": _iso(now),
         "window_days": WINDOW_DAYS,
         "accounts": _followers(snapshot, accounts),
+        "weeks": weeks or [],
         "posts": posts,
     }
 
@@ -442,6 +447,17 @@ def markdown(document: dict[str, Any]) -> str:
                     f"since {_day(item['change_since'])}"
                 )
             lines.append(f"- {item['name']} ({kind}): {item['followers']:,}{change}")
+    if document.get("weeks"):
+        lines += [
+            "",
+            "## Week over week",
+            "",
+            "Each account's own numbers across all its posts, one dated file per week:",
+            "",
+        ]
+        for item in document["weeks"]:
+            kind = "page" if item["kind"] == "organization" else "profile"
+            lines.append(f"- {item['name']} ({kind}): `{item['path']}`")
     lines += ["", "## Posts", ""]
     if not document["posts"]:
         lines.append(
@@ -502,8 +518,10 @@ def markdown(document: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render(snapshot: dict, accounts: list[dict], *, now: datetime) -> dict[str, str]:
-    document = results(snapshot, accounts, now=now)
+def render(
+    snapshot: dict, accounts: list[dict], *, now: datetime, weeks: list[dict] | None = None
+) -> dict[str, str]:
+    document = results(snapshot, accounts, now=now, weeks=weeks)
     return {
         RESULTS_JSON: json.dumps(document, ensure_ascii=False, indent=2) + "\n",
         RESULTS_MD: markdown(document),

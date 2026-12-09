@@ -13,7 +13,9 @@ from datetime import UTC, datetime
 
 from temporalio import activity
 
+from tin_lite import linkedin_analytics as analytics
 from tin_lite import linkedin_profile_viewers as viewers
+from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION
 from tin_lite.linkedin_engagers_activities import (
     SAYS,
@@ -106,6 +108,15 @@ class LinkedInProfileViewersActivities(LinkedInEngagersActivities):
                     viewers=[viewer.model_dump() for viewer in parsed.viewers],
                     read_at=datetime.fromisoformat(parsed.read_at),
                 )
+                if parsed.total_views is not None:
+                    # LinkedIn's 90-day count, kept per day for the member's weekly analytics.
+                    await analytics.record_profile_views(
+                        conn,
+                        project_id=run.project_id,
+                        member=account_of(run),
+                        day=datetime.fromisoformat(parsed.read_at).date(),
+                        views=parsed.total_views,
+                    )
                 result = {
                     "outcome": "read",
                     "reason": parsed.reason,

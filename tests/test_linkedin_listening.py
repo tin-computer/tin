@@ -67,6 +67,12 @@ class ListeningZernio(SyntheticZernio):
         self.analytics_calls: list[tuple[str, str]] = []
         self.page: list[dict] | Exception = []
         self.followers: dict[str, int] | Exception = {PAGE["id"]: 1897, MEMBER["id"]: 2687}
+        # Each account's own numbers, by account ID: {day: {metric: value}}, totals per
+        # Monday, and follower counts per day. An exception is raised instead.
+        self.history: dict[str, dict[str, int]] | Exception = {}
+        self.days: dict[str, dict | Exception] = {}
+        self.totals: dict[str, dict | Exception] = {}
+        self.stats_calls: list[tuple] = []
 
     async def create_post(self, **kwargs):
         value = await super().create_post(**kwargs)
@@ -90,6 +96,42 @@ class ListeningZernio(SyntheticZernio):
         if isinstance(self.followers, Exception):
             raise self.followers
         return {key: value for key, value in self.followers.items() if key in account_ids}
+
+    async def follower_history(self, account_ids, start, end):
+        if isinstance(self.history, Exception):
+            raise self.history
+        return {key: value for key, value in self.history.items() if key in account_ids}
+
+    def _stats(self, kind, source, account_id, start, end):
+        self.stats_calls.append((kind, account_id, start, end))
+        answer = source.get(account_id, {})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def page_days(self, account_id, start, end):
+        assert account_id == PAGE["id"]
+        return self._stats("page_days", self.days, account_id, start, end)
+
+    async def profile_days(self, account_id, start, end):
+        assert account_id != PAGE["id"]
+        return self._stats("profile_days", self.days, account_id, start, end)
+
+    async def page_totals(self, account_id, start, end):
+        assert account_id == PAGE["id"]
+        return (
+            self._stats("page_totals", self.totals, account_id, start, end).get(start.isoformat())
+            or {}
+        )
+
+    async def profile_totals(self, account_id, start, end):
+        assert account_id != PAGE["id"]
+        return (
+            self._stats("profile_totals", self.totals, account_id, start, end).get(
+                start.isoformat()
+            )
+            or {}
+        )
 
 
 class ListeningPosting(SyntheticPosting):
@@ -441,7 +483,7 @@ async def test_the_daily_run_keeps_what_it_can_read_and_names_the_rest(publicati
     run_id = await daily(db, storage, posting, publish.project_id)
     summary = (await run_state(db, UUID(run_id)))["result_summary"]
     assert summary.startswith("Read 1 LinkedIn post from the last 30 days.")
-    assert summary.endswith("Reconnect LinkedIn posting to read Tin Computer.")
+    assert "Reconnect LinkedIn posting to read Tin Computer." in summary
     # LinkedIn answering nothing at all is retried, then fails as temporary.
     posting.zernio.page = IntegrationUpstreamError("down")
     posting.zernio.analytics = {URN: [IntegrationUpstreamError("down")]}
