@@ -377,10 +377,19 @@ or its words, names each failing argument as `invalid`, and logs a crash with it
 the agent reads only `internal`. A result that isn't ready is `not_ready` and names the call to
 wait on. Default answers stay under `ANSWER_BUDGET` (20,000 characters): a longer one comes in
 parts with `next`, or lists what to fetch one call at a time (the authoring guide's example
-files). `list_activity` answers what Tin did across projects; runs carry their times and cost.
+files). A count `limit` is not a budget: a list whose rows grow with the data (a Work step's
+circles, People) cuts long text per row, stops at the budget and pages with `offset`/`next`
+(`shape_streams`, `list_people`). Size it on a real project, not a fixture: Tin Computer has
+steps of 1,900 circles and 1,000 people. `list_activity` answers what Tin did across projects;
+runs carry their times and cost.
 `analytics_middleware` reads the wire dict the SDK returns and records `is_error`, `error_code`,
 `result_bytes` and `session_id` on `mcp_tool_called`, plus `mcp_session_first_tool_call` once per
-session, so a session that never calls a tool is not counted as use.
+session, so a session that never calls a tool is not counted as use. The server is stateless, so
+the `Mcp-Session-Id` a client replays is the token PostHog's SDK mints at initialize;
+`_session_key` decodes its `ses_` id, the `$session_id` on PostHog's own `$mcp_*` events.
+Unit tests passed while `result_bytes` was 2 and `session_id` null on every prod event: after an
+MCP change, check `mcp_tool_called` in PostHog (project Tin-lite) and call the deployed server
+from a headless agent before calling it done.
 
 `creative.character` and `creative.product_demo` form the `creative-studio` system.
 `creative.character` is a native model workflow: the switchboard fetches the product page itself
