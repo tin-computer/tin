@@ -368,6 +368,20 @@ block that `report_words` reads back for `get_run`; the review explanation store
 is Tin's view alone, since the dashboard shows it to the founder. `tell_the_founder` is the two
 joined, kept one release for clients on older instructions.
 
+What every MCP client can count on. `SERVER_INSTRUCTIONS` stay under 3,500 characters, since
+Claude Code keeps the first 4,096: they route to `get_started` (which carries the onboarding
+steps) and hold only rules that cut across tools; a rule about one tool belongs in its
+description. Every error carries a code after the SDK's `Error executing tool <name>: ` prefix:
+`GuardedMCPServer` (`mcp_errors.py`) codes an uncoded ToolError from the exception it came from
+or its words, names each failing argument as `invalid`, and logs a crash with its traceback while
+the agent reads only `internal`. A result that isn't ready is `not_ready` and names the call to
+wait on. Default answers stay under `ANSWER_BUDGET` (20,000 characters): a longer one comes in
+parts with `next`, or lists what to fetch one call at a time (the authoring guide's example
+files). `list_activity` answers what Tin did across projects; runs carry their times and cost.
+`analytics_middleware` reads the wire dict the SDK returns and records `is_error`, `error_code`,
+`result_bytes` and `session_id` on `mcp_tool_called`, plus `mcp_session_first_tool_call` once per
+session, so a session that never calls a tool is not counted as use.
+
 `creative.character` and `creative.product_demo` form the `creative-studio` system.
 `creative.character` is a native model workflow: the switchboard fetches the product page itself
 (public HTTPS only, resolved addresses checked, HTML and up to three stylesheets bounded),

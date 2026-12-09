@@ -22,7 +22,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
             raise ToolError(str(exc)) from exc
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    async def get_project_spending(project_id: str) -> dict[str, Any]:
+    async def get_project_spending(project_id: str, transactions: int = 20) -> dict[str, Any]:
         """Read your project's spending, or workspace billing if you are its billing admin.
 
         spent_this_month_usd is this project's. A billing admin's transactions cover the
@@ -35,9 +35,22 @@ def register_billing_tools(server, *, runtime, settings, caller):
         against credits (limits still apply), never suggest adding credits, and a billing admin
         sees credits_left_usd (spent first), used_usd (usage past those credits, not yet
         paid) and workspace_spent_this_month_usd instead of top-up bounds.
+
+        transactions (default 20, up to 100) is how many of the newest transactions to show;
+        when some are left out, transactions_total says how many there are.
         """
         token = await caller()
-        return await result(service().overview(UUID(project_id), token.subject))
+        if not 0 <= transactions <= 100:
+            raise ToolError("invalid: transactions is 0 to 100")
+        overview = await result(service().overview(UUID(project_id), token.subject))
+        listed = overview.get("transactions") if isinstance(overview, dict) else None
+        if isinstance(listed, list) and len(listed) > transactions:
+            overview = {
+                **overview,
+                "transactions": listed[:transactions],
+                "transactions_total": len(listed),
+            }
+        return overview
 
     async def cost_preview(
         project_id: str,

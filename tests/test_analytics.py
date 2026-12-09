@@ -224,6 +224,15 @@ async def test_middleware_reads_the_wire_dict_the_sdk_returns(monkeypatch) -> No
     assert props["is_error"] is False and props["error_code"] is None
     assert props["result_bytes"] >= 60_000
 
+    sdk = "Error executing tool read_run_output: not_ready: still working"
+    coded = {"content": [{"type": "text", "text": sdk}], "isError": True}
+
+    async def prefixed(ctx):
+        return coded
+
+    await analytics_middleware(ctx, prefixed)
+    assert calls[-1][1]["properties"]["error_code"] == "not_ready"
+
     crash = {"content": [{"type": "text", "text": "Error executing tool x"}], "isError": True}
 
     async def crashed(ctx):
@@ -232,6 +241,20 @@ async def test_middleware_reads_the_wire_dict_the_sdk_returns(monkeypatch) -> No
     await analytics_middleware(ctx, crashed)
     assert calls[-1][1]["properties"]["error_code"] == "crash"
     analytics.configure(None, "")
+
+
+def test_error_codes_and_session_ids_are_checked_before_they_reach_analytics() -> None:
+    from tin_lite.mcp_server import _error_code, _session_key
+
+    assert _error_code({"code": "secret value with spaces"}) == "uncoded"
+    assert _error_code('{"code": {"nested": 1}}') == "uncoded"
+    assert _error_code('{"code": "github_required", "message": "x"}') == "github_required"
+    assert _error_code("Error executing tool a: Error executing tool b") == "crash"
+    ctx = SimpleNamespace(
+        session=None, request=SimpleNamespace(headers={"mcp-session-id": "x" * 500})
+    )
+    key, session_id = _session_key(ctx, "user_1", None)
+    assert session_id is None and len(key) == 32
 
 
 def test_large_structured_values_are_redacted_before_clipping():

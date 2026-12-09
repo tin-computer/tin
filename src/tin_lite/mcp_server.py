@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import logging
 import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode, urlsplit
@@ -99,6 +101,7 @@ from tin_lite.private_workflows import (
     PrivateWorkflowError,
     PrivateWorkflows,
     authoring_guide,
+    authoring_guide_part,
     package_manifest_path,
     private_execution_ready,
     workflow_source_view,
@@ -106,7 +109,11 @@ from tin_lite.private_workflows import (
 from tin_lite.product_urls import dashboard_url
 from tin_lite.project_deletion import ProjectDeletionPending, deletable_project
 from tin_lite.project_deletion import delete_project as delete_project_service
-from tin_lite.project_files import MAX_PROJECT_FILE_BYTES, ProjectFileMutationInput
+from tin_lite.project_files import (
+    MAX_PROJECT_FILE_BYTES,
+    ProjectFileMutationInput,
+    StaleProjectRevisionError,
+)
 from tin_lite.projects import (
     ProjectCreationConflictError,
     ProjectProvisioningError,
@@ -236,6 +243,7 @@ def _mcp_uuid(value: str, *, field: str) -> UUID:
             "workspace_id": "; call list_workspaces to get it",
             "project_workflow_id": "; call list_project_workflows to get it",
             "run_id": "; call list_project_runs to get it",
+            "request_id": "; generate a fresh one (uuid4) and reuse it only to retry this call",
         }.get(field, "")
         raise ToolError(f"{field} must be a UUID{hint}") from exc
 
@@ -249,13 +257,13 @@ def _mcp_input_schema(definition: dict[str, Any]) -> dict[str, Any]:
 SHORT_DESCRIPTION_CHARS = 160
 
 
-def _one_line(text: str | None) -> str:
+def _one_line(text: str | None, *, limit: int = SHORT_DESCRIPTION_CHARS) -> str:
     """The first sentence of a description on one line, cut to a bounded length."""
     words = " ".join((text or "").split())
     sentence = re.split(r"(?<=[.!?])\s", words, maxsplit=1)[0]
-    if len(sentence) <= SHORT_DESCRIPTION_CHARS:
+    if len(sentence) <= limit:
         return sentence
-    return sentence[: SHORT_DESCRIPTION_CHARS - 1].rstrip() + "…"
+    return sentence[: limit - 1].rstrip() + "…"
 
 
 def _short_workflow_view(workflow: Any, readiness: dict[str, Any]) -> dict[str, Any]:
@@ -291,7 +299,7 @@ def _short_workflow_view(workflow: Any, readiness: dict[str, Any]) -> dict[str, 
         )
         if blocking is not None:
             view["blocked_because"] = _one_line(
-                blocking.get("how_to_satisfy") or blocking.get("reason")
+                blocking.get("how_to_satisfy") or blocking.get("reason"), limit=120
             )
         elif readiness.get("note"):
             view["blocked_because"] = readiness["note"]
@@ -303,10 +311,66 @@ def _mcp_workflow(workflows: list[Any], identifier: str, *, parameter: str = "wo
     if len(matches) > 1:
         raise ToolError("workflow key is ambiguous; use the UUID returned by list_workflows")
     if not matches:
+        close = difflib.get_close_matches(identifier, [item.key for item in workflows], n=3)
+        hint = f"; did you mean {', '.join(close)}?" if close else ""
         raise ToolError(
-            f"{parameter} {identifier!r} is not a workflow UUID or key returned by list_workflows"
+            f"not_found: {parameter} {identifier!r} is not a workflow UUID or key returned by "
+            f"list_workflows{hint}"
         )
     return matches[0]
+
+
+async def _current_revision(storage: Any, project: Any) -> str | None:
+    """The project's current files revision, for a conflict to name; None if unreadable."""
+    if storage is None:
+        return None
+    try:
+        _, revision = await storage.list_canonical_files(
+            repo_id=project.state_repo_id, branch=project.canonical_branch
+        )
+    except Exception:  # the conflict is the answer; the revision is a courtesy
+        return None
+    return revision
+
+
+def _since(value: str | None) -> datetime | None:
+    """A `since` argument (a date like 2026-12-01 or an ISO time) as an aware datetime."""
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(
+            f"since must be a date (2026-12-01) or an ISO time, not {text[:40]!r}"
+        ) from None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _run_times(run: Any) -> dict[str, str]:
+    """When a run was created, started and finished, for the ones it has."""
+    return {
+        name: moment.isoformat()
+        for name, moment in (
+            ("created_at", run.created_at),
+            ("started_at", run.started_at),
+            ("finished_at", run.finished_at),
+        )
+        if moment is not None
+    }
+
+
+def _cost_view(cost: dict[str, Any] | None) -> dict[str, Any]:
+    """A run's cost in dollars: the charge once settled, else usage so far."""
+    from tin_lite.billing_contracts import usd
+
+    if cost is None:
+        return {}
+    if cost["in_parent"]:
+        return {"cost": "included in the run that started it"}
+    if cost["status"] == "settled" and cost["charged_nanos"] is not None:
+        return {"charged_usd": usd(cost["charged_nanos"])}
+    return {"cost_so_far_usd": usd(cost["used_nanos"])}
 
 
 def _same_uuid(left: Any, right: Any) -> bool:
@@ -642,6 +706,22 @@ and retry once), not_ready (wait, then call what it names), internal (Tin's bug,
 tell the person, don't repeat the call), or a workflow-specific code explained in its text."""
 
 
+# Idempotency keys: the schema says UUID so clients generate one instead of a label.
+RequestId = Annotated[
+    str,
+    Field(
+        description="A fresh UUID you generate (uuid4); reuse it only to retry the same call.",
+        json_schema_extra={"format": "uuid"},
+    ),
+]
+
+# A project file reads whole up to this many characters (an upsert needs the full text).
+FILE_PART_CHARS = 60_000
+
+# Default answers stay under this many characters (Claude Code refuses much larger ones); a
+# longer answer comes in parts the agent pages through with `next`.
+ANSWER_BUDGET = 20_000
+
 STATUS_LABELS = {
     "pending": "queued",
     "running": "working",
@@ -711,43 +791,61 @@ def _result_view(result: Any) -> tuple[Any, bool]:
 
 
 _ERROR_CODE = re.compile(r"^([a-z][a-z_]{1,40}):")
+_CODE_ONLY = re.compile(r"^[a-z][a-z_]{1,40}$")
+_SDK_PREFIX = re.compile(r"^Error executing tool [^\s:]+(?:: )?")
+_SESSION_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _error_code(received: Any) -> str:
-    """The code an error result starts with (`not_found: ...`), or `uncoded`. A crash the
-    SDK masked reads `Error executing tool <name>` and counts as `crash`."""
-    text = received if isinstance(received, str) else ""
-    if text.startswith("Error executing tool"):
-        return "crash"
-    match = _ERROR_CODE.match(text.strip())
+    """The code an error result carries (`not_found`, `invalid`, ...), `crash` when the SDK
+    masked an exception, else `uncoded`. The SDK puts `Error executing tool <name>: ` before a
+    ToolError's own text; a bare `Error executing tool <name>` is a crash."""
+    if isinstance(received, Mapping):
+        code = received.get("code")
+        return code if isinstance(code, str) and _CODE_ONLY.match(code) else "uncoded"
+    text = received.strip() if isinstance(received, str) else ""
+    while (prefix := _SDK_PREFIX.match(text)) is not None:
+        rest = text[prefix.end() :]
+        if not rest or rest == text:
+            return "crash"
+        text = rest
+    match = _ERROR_CODE.match(text)
     if match:
         return match.group(1)
-    if isinstance(received, Mapping) and isinstance(received.get("code"), str):
-        return received["code"]
     try:
         parsed = json.loads(text)
     except (TypeError, ValueError):
         return "uncoded"
-    return str(parsed.get("code") or "uncoded") if isinstance(parsed, dict) else "uncoded"
+    if isinstance(parsed, dict):
+        code = parsed.get("code")
+        if isinstance(code, str) and _CODE_ONLY.match(code):
+            return code
+    return "uncoded"
 
 
-# Sessions (by transport session id, else user and client) that already made a tool call, so
-# `mcp_session_first_tool_call` fires once each. Bounded; an eviction only repeats one event.
+# Sessions that already made a tool call, so `mcp_session_first_tool_call` fires once each.
+# Keys are fixed-size hashes and the count is bounded; an eviction only repeats one event.
 _SESSIONS_WITH_A_CALL: OrderedDict[str, None] = OrderedDict()
 _SESSIONS_KEPT = 20_000
 
 
 def _session_key(ctx: Any, user_id: str | None, token: Any) -> tuple[str, str | None]:
-    """A key for this MCP session and the transport session id when the client sent one."""
+    """A hashed key for this MCP session, and the transport session id when it looks like one.
+    The header is client-supplied: anything but a short plain id falls back to the user."""
     session_id = getattr(getattr(ctx, "session", None), "session_id", None)
     request = getattr(ctx, "request", None)
     headers = getattr(request, "headers", None)
     if session_id is None and headers is not None:
         session_id = headers.get("mcp-session-id")
-    if session_id:
-        return f"s:{session_id}", str(session_id)
+    if not (isinstance(session_id, str) and _SESSION_ID.match(session_id)):
+        session_id = None
     client = getattr(token, "client_id", None) if token is not None else None
-    return f"u:{user_id}:{client}:{datetime.now(UTC).date().isoformat()}", None
+    raw = (
+        f"s:{user_id}:{session_id}"
+        if session_id
+        else f"u:{user_id}:{client}:{datetime.now(UTC).date().isoformat()}"
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()[:32], session_id
 
 
 def _first_call_in_session(key: str) -> bool:
@@ -1645,7 +1743,7 @@ def create_mcp_app(
     async def save_content_delivery_settings(
         project_id: str,
         program_id: str,
-        request_id: str,
+        request_id: RequestId,
         expected_revision: str,
         settings: DeliverySettings,
     ) -> dict[str, Any]:
@@ -1852,7 +1950,7 @@ def create_mcp_app(
 
     @server.tool()
     async def send_connection_requests(
-        project_id: str, person_ids: list[str], request_id: str
+        project_id: str, person_ids: list[str], request_id: RequestId
     ) -> dict[str, Any]:
         """Send LinkedIn connection requests to people the founder chose, only as they said in
         their words. list_people shows who `can_request` (someone Tin can name on LinkedIn, not
@@ -1979,7 +2077,7 @@ def create_mcp_app(
 
     @server.tool()
     async def approve_website_change(
-        project_id: str, change_id: str, content_sha256: str, request_id: str
+        project_id: str, change_id: str, content_sha256: str, request_id: RequestId
     ) -> dict[str, Any]:
         """Record the founder's approval of one proposed website change, once.
 
@@ -1994,7 +2092,7 @@ def create_mcp_app(
 
     @server.tool()
     async def decline_website_change(
-        project_id: str, change_id: str, content_sha256: str, request_id: str
+        project_id: str, change_id: str, content_sha256: str, request_id: RequestId
     ) -> dict[str, Any]:
         """Record the founder's decision not to make one proposed website change, once.
 
@@ -2085,7 +2183,7 @@ def create_mcp_app(
 
     @server.tool()
     async def set_protected_paths(
-        project_id: str, paths: list[str], expected_revision: int, request_id: str
+        project_id: str, paths: list[str], expected_revision: int, request_id: RequestId
     ) -> dict[str, Any]:
         """Replace the project's protected pages, after the founder names them.
 
@@ -2200,7 +2298,7 @@ def create_mcp_app(
         project_id: str,
         profiles: list[str],
         expected_revision: int,
-        request_id: str,
+        request_id: RequestId,
         parent_organization: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Save the profiles the founder confirms are the business's own, and the company
@@ -2296,7 +2394,7 @@ def create_mcp_app(
         ]
 
     @server.tool()
-    async def list_workspaces() -> list[dict[str, str]]:
+    async def list_workspaces() -> list[dict[str, Any]]:
         """List workspaces the signed-in user may administer."""
         token = await caller()
         clerk_user_id = token.subject
@@ -2311,7 +2409,7 @@ def create_mcp_app(
         ]
 
     @server.tool()
-    async def create_personal_project(name: str) -> dict[str, str]:
+    async def create_personal_project(name: str) -> dict[str, Any]:
         """Create or return the signed-in user's first personal Tin project."""
         token = await caller()
         clerk_user_id = token.subject
@@ -2344,7 +2442,7 @@ def create_mcp_app(
                 "Tin generates one if omitted."
             ),
         ] = None,
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         """Create the Tin project for one business, named after it, in a workspace you administer.
 
         Every business gets its own project; do not onboard a business into the personal
@@ -2398,7 +2496,9 @@ def create_mcp_app(
         }
 
     @server.tool()
-    async def delete_project(project_id: str, confirm_name: str, request_id: str) -> dict[str, Any]:
+    async def delete_project(
+        project_id: str, confirm_name: str, request_id: RequestId
+    ) -> dict[str, Any]:
         """Delete a project the founder created, only when they asked for it in their words.
 
         It stops the project's running work, removes its schedules, disconnects its
@@ -2458,10 +2558,13 @@ def create_mcp_app(
             raise ToolError("request_conflict: this request ID is already in use") from exc
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
-    async def get_workflow_authoring_guide(project_id: str) -> dict[str, Any]:
-        """Get the private package contract, executable example files and MCP authoring steps."""
+    async def get_workflow_authoring_guide(
+        project_id: str, file: str | None = None
+    ) -> dict[str, Any]:
+        """Get the private package contract, MCP authoring steps and the example files' paths;
+        pass `file` (a path from `files`) to read one example file in full."""
         parsed, _token, _service = await private_service(project_id, "get_workflow_authoring_guide")
-        return authoring_guide(settings=settings, project_id=parsed)
+        return authoring_guide_part(authoring_guide(settings=settings, project_id=parsed), file)
 
     def package_selection(model, **values):
         """Name the malformed package field instead of returning a raw pydantic error."""
@@ -2571,7 +2674,7 @@ def create_mcp_app(
         revision: str,
         workflow_id: str,
         case_id: str,
-        request_id: str,
+        request_id: RequestId,
         maximum_usd: str,
     ) -> dict[str, Any]:
         """Start one explicitly authorized LIVE qualification case; it may spend money.
@@ -2619,7 +2722,11 @@ def create_mcp_app(
 
     @server.tool()
     async def activate_workflow_package(
-        project_id: str, path: str, revision: str, request_id: str, expected_revision: str | None
+        project_id: str,
+        path: str,
+        revision: str,
+        request_id: RequestId,
+        expected_revision: str | None,
     ) -> dict[str, Any]:
         """Activate this exact private package revision, never run it.
 
@@ -2645,7 +2752,7 @@ def create_mcp_app(
 
     @server.tool()
     async def archive_private_workflow(
-        project_id: str, workflow_id: str, request_id: str, expected_revision: str
+        project_id: str, workflow_id: str, request_id: RequestId, expected_revision: str
     ) -> dict[str, Any]:
         """Prevent new starts of a private workflow; activate explicitly to restore.
 
@@ -2668,7 +2775,7 @@ def create_mcp_app(
 
     @server.tool()
     async def list_workflows(
-        project_id: str, detail: Literal["full", "short"] = "short"
+        project_id: str, detail: Literal["full", "short"] = "short", query: str | None = None
     ) -> list[dict[str, Any]]:
         """List callable workflow definitions for one accessible Tin project.
 
@@ -2679,7 +2786,8 @@ def create_mcp_app(
         key to read its full input schema and prerequisites.
 
         detail="full" returns every definition with its input schema, prerequisites and
-        readiness details. It is large: about 3,000 characters per workflow.
+        readiness details. It is large: about 3,000 characters per workflow, so narrow it with
+        query (words matched against key, title and description, such as "linkedin").
         """
         token = await caller()
         clerk_user_id = token.subject
@@ -2698,6 +2806,17 @@ def create_mcp_app(
                 or private_execution_ready(settings, workflow.project_id)
             )
         ]
+        if query:
+            words = query.casefold().split()
+            workflows = [
+                workflow
+                for workflow in workflows
+                if all(
+                    word
+                    in f"{workflow.key} {workflow.title} {workflow.description or ''}".casefold()
+                    for word in words
+                )
+            ]
         readiness = await project_readiness(
             database=services.database,
             storage=getattr(services, "storage", None),
@@ -3110,7 +3229,7 @@ def create_mcp_app(
     async def edit_content_plan(
         project_id: str,
         project_workflow_id: str,
-        request_id: str,
+        request_id: RequestId,
         expected_revision: str,
         plan: ContentPlan,
     ) -> dict[str, Any]:
@@ -3144,7 +3263,7 @@ def create_mcp_app(
     async def revise_content_plan(
         project_id: str,
         project_workflow_id: str,
-        request_id: str,
+        request_id: RequestId,
         expected_revision: str,
         batch_ids: list[str],
         instruction: str,
@@ -3202,7 +3321,7 @@ def create_mcp_app(
         workflow_id: str,
         name: str,
         inputs: dict[str, Any],
-        request_id: str,
+        request_id: RequestId,
         schedule: WorkflowSchedule | None = None,
     ) -> dict[str, Any]:
         """Save reusable workflow inputs and an optional daily, weekly or monthly schedule.
@@ -3535,7 +3654,7 @@ def create_mcp_app(
     async def start_project_workflow(
         project_id: str,
         project_workflow_id: str,
-        request_id: str,
+        request_id: RequestId,
         client: TriggerClient | None = None,
         billing_quote_id: str | None = None,
     ) -> dict[str, Any]:
@@ -3963,11 +4082,17 @@ def create_mcp_app(
 
     @server.tool()
     async def read_run_output(
-        run_id: str, source: Literal["canonical", "retained"] = "canonical"
+        run_id: str,
+        source: Literal["canonical", "retained"] = "canonical",
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1_000, le=ANSWER_BUDGET)] = ANSWER_BUDGET,
     ) -> dict[str, Any]:
         """Read a run's saved output, including retained unpublished procedure results.
 
         This is read-only. It does not apply a conflict, approve output, or retry a run.
+        A run still working comes back `not_ready`: call get_run every few minutes and read
+        again once it is done. Long output comes in parts of `limit` characters: pass `next`
+        as `offset` to read on.
         """
         token = await caller()
         run = await require_run(
@@ -3976,6 +4101,22 @@ def create_mcp_app(
         project = await runtime().database.get_project(run.project_id)
         if project is None:
             raise LookupError("project not found")
+        status = run.status.value
+        if source == "canonical" and (run.canonical_commit_sha is None or not run.artifact_path):
+            label = STATUS_LABELS.get(status, status)
+            if status in {"pending", "running", "needs_input", "paused"}:
+                retained = (
+                    ' or read source="retained" for the draft it holds'
+                    if retained_output_view(run) is not None
+                    else ""
+                )
+                raise ToolError(
+                    f"not_ready: the run is {label} and has no saved output yet; call "
+                    f"get_run(run_id) every few minutes and read again once it is done{retained}"
+                )
+            raise LookupError(
+                f"this run ({label}) saved no output; get_run shows what it produced and why"
+            )
         output = await read_project_run_output(
             storage=runtime().storage,
             run=run,
@@ -3988,15 +4129,20 @@ def create_mcp_app(
             raise ValueError(
                 "run output is not UTF-8 text; download it from the project files API"
             ) from exc
+        part = content[offset : offset + limit]
+        following = offset + len(part)
         return {
             "run_id": str(run.id),
             "project_id": str(run.project_id),
             "source": source,
             "path": output.path,
             "revision": output.revision,
-            "content": content[:100_000],
+            "content": part,
             "byte_count": len(output.content),
-            "truncated": len(content) > 100_000,
+            "char_count": len(content),
+            "offset": offset,
+            "truncated": following < len(content),
+            **({"next": following} if following < len(content) else {}),
             **(
                 document_handoff(settings, run, await _capture_proposal(run))
                 if source == "canonical" and output.path == run.artifact_path
@@ -4057,7 +4203,7 @@ def create_mcp_app(
     @server.tool()
     async def resolve_run_output(
         run_id: str,
-        request_id: str,
+        request_id: RequestId,
         action: Literal["keep_current", "use_saved"],
         expected_revision: str,
         saved_revision: str,
@@ -4335,7 +4481,7 @@ def create_mcp_app(
     @server.tool()
     async def revise_email_campaign(
         run_id: str,
-        request_id: str,
+        request_id: RequestId,
         follow_up_body: str,
     ) -> dict[str, Any]:
         """Pause remaining deliveries and propose exact replacement follow-up copy for review."""
@@ -4446,7 +4592,7 @@ def create_mcp_app(
         run_id: str,
         feedback: str,
         review_token: str,
-        request_id: str,
+        request_id: RequestId,
         reference_files: list[str] | None = None,
         post_id: str = "",
         billing_quote_id: str | None = None,
@@ -4507,7 +4653,7 @@ def create_mcp_app(
     async def revise_capture_proposal(
         run_id: str,
         review_token: str,
-        request_id: str,
+        request_id: RequestId,
         files: list[ProposalFile],
         note: str = "",
         client: TriggerClient | None = None,
@@ -4808,7 +4954,7 @@ def create_mcp_app(
     @server.tool()
     async def record_onboarding_picks(
         run_id: str,
-        request_id: str,
+        request_id: RequestId,
         systems: list[str],
         control: ControlChoice,
         connections: list[ConnectionPick] | None = None,
@@ -5145,10 +5291,92 @@ def create_mcp_app(
             ),
         }
 
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def list_activity(
+        since: str | None = None, project_id: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        """What Tin did, across every project you can open (or one, with project_id): runs
+        created since `since` (a date or ISO time; default the last 7 days), newest first,
+        grouped by project, with when each ran, its status, what it produced and what it
+        cost. `waiting` lists runs that wait for the founder (a review or an answer); read
+        list_open_decisions for the details. Use this for "what did Tin do this week?"."""
+        token = await caller()
+        clerk_user_id = token.subject
+        assert clerk_user_id is not None
+        if limit < 1 or limit > 300:
+            raise ValueError("limit must be between 1 and 300")
+        start = _since(since) or datetime.now(UTC) - timedelta(days=7)
+        projects = await runtime().database.list_projects_for_user(clerk_user_id)
+        if project_id is not None:
+            wanted = _mcp_uuid(project_id, field="project_id")
+            projects = [project for project in projects if project.id == wanted]
+            if not projects:
+                raise LookupError("project not found")
+        names = {project.id: project.name for project in projects}
+        rows = [
+            (run, key, title)
+            for run, key, title in await runtime().database.list_recent_runs(
+                project_ids=list(names), since=start, limit=limit + 1
+            )
+            if not _teammates(run.executor, run.started_by_clerk_user_id, clerk_user_id)
+        ]
+        more = len(rows) > limit
+        rows = rows[:limit]
+        costs = await runtime().database.run_costs([run.id for run, _, _ in rows])
+        grouped: dict[UUID, list[tuple[Any, dict[str, Any]]]] = {}
+        for run, key, title in rows:
+            grouped.setdefault(run.project_id, []).append(
+                (
+                    run,
+                    {
+                        "run_id": str(run.id),
+                        "workflow": key,
+                        "title": run.artifact_title or title,
+                        "status": STATUS_LABELS.get(run.status.value, run.status.value),
+                        **({"trigger": run.trigger_source} if run.trigger_source else {}),
+                        **_run_times(run),
+                        **({"artifact_path": run.artifact_path} if run.artifact_path else {}),
+                        **({"error": _one_line(run.error_message)} if run.error_message else {}),
+                        **_cost_view(costs.get(run.id)),
+                    },
+                )
+            )
+        projects_out = []
+        for pid, pairs in grouped.items():
+            counts: dict[str, int] = {}
+            for _, item in pairs:
+                counts[item["status"]] = counts.get(item["status"], 0) + 1
+            waiting = [item["run_id"] for run, item in pairs if run.status.value == "needs_input"]
+            projects_out.append(
+                {
+                    "project_id": str(pid),
+                    "project": names[pid],
+                    "counts": counts,
+                    **({"waiting": waiting} if waiting else {}),
+                    "runs": [item for _, item in pairs],
+                }
+            )
+        return {
+            "since": start.isoformat(),
+            "projects": projects_out,
+            "quiet_projects": [names[pid] for pid in names if pid not in grouped],
+            **(
+                {"truncated": True, "next": "narrow with project_id or a later since"}
+                if more
+                else {}
+            ),
+        }
+
     @server.tool()
-    async def list_project_runs(project_id: str, limit: int = 50) -> list[dict[str, Any]]:
-        """List Postgres-projected runs for one accessible project. A teammate's personal runs
-        (those that use their own LinkedIn) are left out, as in My system."""
+    async def list_project_runs(
+        project_id: str, limit: int = 50, since: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List one project's runs, newest first: what ran, when (created_at, started_at,
+        finished_at), its status and what it cost (charged_usd once settled, cost_so_far_usd
+        while it runs; no cost field means Tin doesn't bill it). since (a date or ISO time)
+        keeps runs created since then. A teammate's personal runs (those that use their own
+        LinkedIn) are left out, as in My system. For every project at once, use
+        list_activity."""
         token = await caller()
         clerk_user_id = token.subject
         assert clerk_user_id is not None
@@ -5158,15 +5386,21 @@ def create_mcp_app(
             raise ValueError("limit must be between 1 and 200")
         runs = [
             run
-            for run in await runtime().database.list_runs(project_id=parsed_project_id, limit=limit)
+            for run in await runtime().database.list_runs(
+                project_id=parsed_project_id, limit=limit, since=_since(since)
+            )
             if not _teammates(run.executor, run.started_by_clerk_user_id, clerk_user_id)
         ]
+        costs = await runtime().database.run_costs([run.id for run in runs])
         return [
             {
                 "id": str(run.id),
                 "workflow_id": str(run.workflow_id),
                 "workflow": run.workflow_name,
                 "status": run.status.value,
+                "status_label": STATUS_LABELS.get(run.status.value, run.status.value),
+                **_run_times(run),
+                **_cost_view(costs.get(run.id)),
                 "artifact_path": run.artifact_path,
                 "artifact_revision": run.canonical_commit_sha,
                 "retained_output": retained_output_view(run),
@@ -5516,7 +5750,7 @@ def create_mcp_app(
         project_id: str,
         path: str,
         expected_revision: str,
-        request_id: str,
+        request_id: RequestId,
         draft: dict[str, Any],
     ) -> dict[str, Any]:
         """Save an edited X draft as an ordinary project file at expected_revision.
@@ -5568,7 +5802,7 @@ def create_mcp_app(
     async def publish_x_post(
         project_id: str,
         preview_token: str,
-        request_id: str,
+        request_id: RequestId,
     ) -> dict[str, Any]:
         """Publish only after the person explicitly confirms this exact X preview.
 
@@ -5589,7 +5823,7 @@ def create_mcp_app(
         )
 
     @server.tool()
-    async def prepare_x_media_upload(project_id: str, path: str) -> dict[str, str]:
+    async def prepare_x_media_upload(project_id: str, path: str) -> dict[str, Any]:
         """Give the member the secure X draft editor to upload local images or video.
 
         MCP accepts project file paths in draft attachments but never raw media bytes,
@@ -5634,7 +5868,7 @@ def create_mcp_app(
         project_id: str,
         path: str,
         expected_revision: str,
-        request_id: str,
+        request_id: RequestId,
         draft: dict[str, Any],
     ) -> dict[str, Any]:
         """Save an edited LinkedIn draft as an ordinary project file at expected_revision.
@@ -5690,7 +5924,7 @@ def create_mcp_app(
     async def publish_linkedin_post(
         project_id: str,
         preview_token: str,
-        request_id: str,
+        request_id: RequestId,
     ) -> dict[str, Any]:
         """Publish only after the person explicitly confirms this exact LinkedIn preview.
 
@@ -5846,8 +6080,17 @@ def create_mcp_app(
         return {"project_id": project_id, "revision": revision, "paths": paths}
 
     @server.tool()
-    async def read_project_file(project_id: str, path: str, revision: str) -> dict[str, Any]:
-        """Read one UTF-8 project-state file at an immutable revision."""
+    async def read_project_file(
+        project_id: str,
+        path: str,
+        revision: str | None = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1_000, le=FILE_PART_CHARS)] = FILE_PART_CHARS,
+    ) -> dict[str, Any]:
+        """Read one UTF-8 project-state file, at `revision` or the current one when left out
+        (the result names the revision; commit on top of it as expected_revision). A file longer
+        than `limit` characters comes in parts: `truncated` is true and `next` is the offset of
+        the next part. Read every part before you upsert the file, since upsert replaces it."""
         from tin_lite.project_files import safe_project_file_path
 
         token = await caller()
@@ -5855,17 +6098,25 @@ def create_mcp_app(
         assert clerk_user_id is not None
         parsed_project_id = _mcp_uuid(project_id, field="project_id")
         await require_project(parsed_project_id, token, tool_name="read_project_file")
-        _validate_revision(revision)
+        if revision is not None:
+            _validate_revision(revision)
         if not safe_project_file_path(path):
             raise ValueError("unsafe or protected project path")
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
-        paths = await runtime().storage.list_canonical_files_at(
-            repo_id=project.state_repo_id, revision=revision
-        )
+        if revision is None:
+            paths, revision = await runtime().storage.list_canonical_files(
+                repo_id=project.state_repo_id, branch=project.canonical_branch
+            )
+        else:
+            paths = await runtime().storage.list_canonical_files_at(
+                repo_id=project.state_repo_id, revision=revision
+            )
         if path not in paths:
-            raise LookupError("project file not found at this revision")
+            close = difflib.get_close_matches(path, list(paths), n=3)
+            hint = f"; did you mean {', '.join(close)}?" if close else "; list_project_files"
+            raise LookupError(f"project file not found at this revision{hint}")
         content = await runtime().storage.read_canonical_artifact(
             repo_id=project.state_repo_id, commit_sha=revision, path=path
         )
@@ -5875,7 +6126,20 @@ def create_mcp_app(
             text_content = content.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("project file is not UTF-8 text") from exc
-        return {"path": path, "revision": revision, "content": text_content}
+        part = text_content[offset : offset + limit]
+        following = offset + len(part)
+        more = following < len(text_content)
+        return {
+            "path": path,
+            "revision": revision,
+            "content": part,
+            **(
+                {"offset": offset, "char_count": len(text_content), "truncated": more}
+                if offset or more
+                else {}
+            ),
+            **({"next": following} if more else {}),
+        }
 
     @server.tool()
     async def search_project_files(
@@ -5947,7 +6211,7 @@ def create_mcp_app(
     async def commit_project_changes(
         project_id: str,
         expected_revision: str,
-        request_id: str,
+        request_id: RequestId,
         message: str,
         changes: list[ProjectFileMutationInput],
     ) -> dict[str, Any]:
@@ -5970,15 +6234,27 @@ def create_mcp_app(
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
-        result = await runtime().project_files.commit(
-            project=project,
-            actor_clerk_user_id=clerk_user_id,
-            client_id=token.client_id,
-            request_id=parsed_request_id,
-            expected_revision=expected_revision,
-            message=message,
-            changes=[item.model_dump() for item in changes],
-        )
+        try:
+            result = await runtime().project_files.commit(
+                project=project,
+                actor_clerk_user_id=clerk_user_id,
+                client_id=token.client_id,
+                request_id=parsed_request_id,
+                expected_revision=expected_revision,
+                message=message,
+                changes=[item.model_dump() for item in changes],
+            )
+        except StaleProjectRevisionError as exc:
+            current = await _current_revision(getattr(runtime(), "storage", None), project)
+            raise ToolError(
+                f"conflict: {exc}"
+                + (
+                    f" The current revision is {current}: re-read the files you change at it, "
+                    "then commit with expected_revision set to it and a new request_id."
+                    if current
+                    else ""
+                )
+            ) from exc
         return {
             "project_id": str(result.project_id),
             "request_id": str(result.request_id),
@@ -5993,7 +6269,7 @@ def create_mcp_app(
         project_id: str,
         commit_sha: str,
         expected_revision: str,
-        request_id: str,
+        request_id: RequestId,
     ) -> dict[str, Any]:
         """Undo the current project-state commit as one new canonical commit."""
         token = await caller()

@@ -160,7 +160,15 @@ async def record_onboarding_picks(
                             "get_integration shows ready, then record it again; or record it "
                             "as not_now with their reason.",
                         )
-                text, head = await current_plan_text(storage=runtime.storage, project=project)
+                try:
+                    text, head = await current_plan_text(storage=runtime.storage, project=project)
+                except Exception as exc:
+                    raise OnboardingPickError(
+                        "plan_missing",
+                        f"{PLAN_PATH} could not be read at the project's current revision. "
+                        "Read get_run: when the plan is still being written, wait; otherwise "
+                        "start growth.onboarding again.",
+                    ) from exc
                 original_text = text
                 # Older plans may omit useful optional access now exposed by the MCP.
                 # Accept only server-recommended providers, and record the explicit decision.
