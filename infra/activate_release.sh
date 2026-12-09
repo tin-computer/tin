@@ -187,7 +187,7 @@ failed_start() {
   journalctl -u "${app_unit}" --since "${started_at}" --no-pager -q | tail -n 40 >&2
 }
 deadline=$((SECONDS + ${TIN_LITE_STARTUP_TIMEOUT:-420}))
-until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${app_port}/healthz"; do
+until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${app_port}/healthz" 2>/dev/null; do
   if [[ "$(systemctl show -p NRestarts --value "${app_unit}")" != "${restarts_before}" ]] ||
     [[ "$(systemctl show -p ActiveState --value "${app_unit}")" == failed ]]; then
     failed_start "the new release is restarting; it did not start cleanly"
@@ -245,7 +245,7 @@ if systemctl cat tin-lite-intake@.service >/dev/null 2>&1 && [[ -f "${intake_ups
     systemctl reset-failed "tin-lite-intake@${slot}.service" 2>/dev/null || true
     systemctl start "tin-lite-intake@${slot}.service" || true
     intake_deadline=$((SECONDS + 180))
-    until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${slot}/healthz"; do
+    until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${slot}/healthz" 2>/dev/null; do
       if (( SECONDS > intake_deadline )) ||
         [[ "$(systemctl show -p ActiveState --value "tin-lite-intake@${slot}.service")" == failed ]]; then
         echo "intake slot ${slot} did not answer; the intake stays on its release" >&2
@@ -299,6 +299,10 @@ EOF
     systemctl reload caddy || true
   fi
 fi
+
+# Slots that ended badly before (a release that never started) keep their journal; only their
+# failed state is cleared, so the host's unit list shows what is serving.
+systemctl reset-failed 'tin-lite-app@*.service' 'tin-lite-intake@*.service' 2>/dev/null || true
 
 # Keep the newest 20 releases, plus whatever current and the previous release point at.
 keep_current="$(readlink -f /opt/tin-lite/current)"
