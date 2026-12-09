@@ -153,6 +153,44 @@ async def test_activity_answers_what_tin_did_across_projects(monkeypatch):
     assert activity["quiet_projects"] == ["Quiet Co"]
 
 
+async def test_activity_reads_past_teammates_runs_and_pages_older(monkeypatch):
+    """Dropping a teammate's personal runs after the query must not hide older runs."""
+    acme = SimpleNamespace(id=uuid4(), name="Acme")
+    mine = [a_run(acme.id, created_at=NOW - timedelta(hours=i)) for i in range(1, 6)]
+    theirs = [
+        a_run(
+            acme.id,
+            executor="social.linkedin_feed",
+            started_by_clerk_user_id="user_teammate",
+            created_at=NOW - timedelta(minutes=30 + i),
+        )
+        for i in range(3)
+    ]
+    ordered = sorted(theirs + mine, key=lambda run: run.created_at, reverse=True)
+    h = harness(monkeypatch, projects=[acme])
+
+    async def recent(*, project_ids, since, limit, before=None):
+        rows = [r for r in ordered if before is None or (r.created_at, r.id) < before]
+        return [(r, "research.deep_dive", "Research") for r in rows[:limit]]
+
+    h.db.list_recent_runs.side_effect = recent
+    monkeypatch.setattr(
+        "tin_lite.mcp_server._teammates",
+        lambda executor, starter, viewer: starter == "user_teammate",
+    )
+    page = structured(await h.server.call_tool("list_activity", {"limit": 3}))
+    shown = [run["run_id"] for run in page["projects"][0]["runs"]]
+    assert shown == [str(run.id) for run in mine[:3]] and page["truncated"] is True
+    rest = structured(
+        await h.server.call_tool("list_activity", {"limit": 3, "before": page["next"]})
+    )
+    assert [run["run_id"] for run in rest["projects"][0]["runs"]] == [
+        str(run.id) for run in mine[3:]
+    ]
+    assert "truncated" not in rest and "next" not in rest
+    assert "before must be" in await failure(h.server, "list_activity", {"before": "x|y"})
+
+
 async def test_project_runs_carry_times_cost_and_since(monkeypatch):
     run = a_run(uuid4())
     h = harness(monkeypatch, runs=[run])
@@ -233,6 +271,13 @@ async def test_recent_runs_and_costs_read_from_postgres():
         rows = await db.list_recent_runs(project_ids=[acme.id, other.id], since=week_ago)
         assert {run.id for run, _, _ in rows} == {new.id, elsewhere.id}
         assert all(key == "research.deep_dive" for _, key, _ in rows)
+        first, *_ = rows
+        older = await db.list_recent_runs(
+            project_ids=[acme.id, other.id],
+            since=week_ago,
+            before=(first[0].created_at, first[0].id),
+        )
+        assert {run.id for run, _, _ in older} == {new.id, elsewhere.id} - {first[0].id}
         assert await db.run_costs([new.id]) == {}
         assert await db.run_costs([]) == {}
 
