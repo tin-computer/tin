@@ -477,10 +477,19 @@ async def test_a_call_files_its_tasks_once_and_says_what_it_did(collection_db):
     }
     filed = items["Publish the question pages after Selin's review"]
     assert filed["assignee"]["name"] == "Ege Demir" and filed["state"] == "open"
+    # Tin filed it, not the member whose access the run used; so it's new to them too.
+    assert filed["created_by"]["name"] == "Tin (meeting)" and filed["created_via"] == "tin"
+    assert filed["source"] == "meeting"
+    seen = await b.work.list(EGE, project_id=b.client.id, assignee="anyone", mark_read=True)
+    fresh = {i["title"]: i["new"] for i in seen["items"]}
+    assert fresh["Publish the question pages after Selin's review"] is True
     assert str(filed["meeting_on"])[:10] == "2026-12-09"
     assert PATH in filed["detail"] and "go live on Friday" in filed["detail"]
     waiting = items["Get Search Console access"]
     assert waiting["state"] == "waiting" and waiting["waiting_on"] == "Kaan: Search Console access"
+    changed = (await b.work.history(UUID(waiting["id"]), EGE))[-1]
+    assert changed["by"]["name"] == "Tin" and changed["via"] == "tin"
+    assert changed["note"].startswith(f"From the Dec 9 call ({PATH}): ")
     assert items["Send weekly AI visibility panel"]["state"] == "open"  # nothing marked done
 
     report = b.storage.repo.trees[b.storage.repo.head][meeting_tasks.report_path(PATH)][1].decode()

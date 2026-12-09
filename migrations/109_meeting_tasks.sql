@@ -10,3 +10,10 @@ ALTER TABLE circleback_hooks ADD COLUMN tasks boolean NOT NULL DEFAULT true;
 -- Calls filed before this had their tasks filed by people.
 UPDATE circleback_meetings SET tasks_error = 'filed before Tin filed tasks from calls'
 WHERE filed_at IS NOT NULL;
+
+-- Tin itself writes the Work items it files from a call: via 'tin', shown as Tin, not as the
+-- member whose access it acted under (who stays the recorded actor).
+ALTER TABLE work_items DROP CONSTRAINT work_items_created_via_check,
+  ADD CONSTRAINT work_items_created_via_check CHECK (created_via IN ('web', 'mcp', 'tin'));
+ALTER TABLE work_events DROP CONSTRAINT work_events_via_check,
+  ADD CONSTRAINT work_events_via_check CHECK (via IN ('web', 'mcp', 'tin'));

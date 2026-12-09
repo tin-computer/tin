@@ -73,17 +73,20 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`); a team ca
   client's `company.md`, its log from the week before the call up to the call's day, its board
   (open items and those closed in the last 30 days), its streams with their steps and circles,
   the stream brief (`client-work/compendium/INDEX.md`) and the team members on the client's
-  project. It answers in a fixed schema: tasks, changes to open items, circles, and what it
-  left out and why.
+  project. It starts from Circleback's action items, which are usually right about what was
+  agreed, and checks each against the transcript and the board. It answers in a fixed schema:
+  tasks, changes to open items, circles, and what it left out and why.
 - Code checks every answer before it reaches the board: each one quotes the call (most of its
-  word triples are in the transcript), a task that matches an open item's title is dropped as
-  already there, owners and streams must be the ones it was given, a waiting task must say on
-  whom. An answer that can't be used files nothing; it never fails the run.
+  word triples are in the call's file: notes, action items or transcript), a task that matches
+  an open item's title is dropped as already there, owners and streams must be the ones it was
+  given, a waiting task must say on whom. An answer that can't be used files nothing; it never
+  fails the run.
 - Tin files new tasks (`source: meeting`, `meeting_on` the call's day, the quote and the call's
-  path in the detail) and adds notes or waiting/open changes to open items, as the member who
-  set it up, `via: mcp`, `client_id: tin:meeting-tasks`. It never marks anything done or
-  changes a circle: those go in "For a person to confirm" in `<call>.tasks.md`, written next
-  to the call with what was filed, changed and left out.
+  path in the detail) and adds notes or waiting/open changes to open items, `via: tin`,
+  `client_id: tin:meeting-tasks`. The board shows them as from "Tin (meeting)"; the member who
+  set up the address is the recorded actor, since Work needs a team member. It never marks
+  anything done or changes a circle: those go in "For a person to confirm" in
+  `<call>.tasks.md`, written next to the call with what was filed, changed and left out.
 - Each write has its receipt and each task an idempotency key from the meeting, so retries
   file nothing twice; the model is bought once per run.
 - `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls

@@ -226,9 +226,15 @@ are green (done), yellow (in progress), red (blocked) or none (not started).
 
 You get the client's company.md, its last week of log, its board, its streams, and then the call:
 Circleback's or CraftNote's notes, action items and transcript. Decide what the board needs
-because of this call. A weekly call usually needs zero to six tasks, and a call that only
-catches up on work the board already holds needs none. Fewer, larger tasks beat many small
-ones. Never pad.
+because of this call.
+
+Start from the notes' action items: they are usually right about what was agreed and who owes
+it. Check each against the transcript and the board, then file it, fold it into another task,
+or skip it with the reason. They can miss things said late in the call or put an item on the
+wrong person; the transcript decides then.
+
+A weekly call usually needs zero to six tasks, and a call that only catches up on work the
+board already holds needs none. Fewer, larger tasks beat many small ones. Never pad.
 
 Tasks (`tasks`): work the team now owes because of the call.
 - File only what was agreed, promised or asked for on the call: by the client, or by a team

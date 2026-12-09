@@ -295,7 +295,7 @@ class MeetingTasksActivities:
                     lambda task=task, index=index: work.add(
                         client_id,
                         member,
-                        via="mcp",
+                        via="tin",
                         client_id=meeting_tasks.CLIENT_ID,
                         title=task["title"],
                         detail=meeting_tasks.task_detail(task, kept["path"], day),
@@ -329,7 +329,7 @@ class MeetingTasksActivities:
                     lambda entry=entry, note=note, changes=changes: work.update(
                         UUID(entry["id"]),
                         member,
-                        via="mcp",
+                        via="tin",
                         client_id=meeting_tasks.CLIENT_ID,
                         expected_version=entry.get("version") if changes else None,
                         note=note[: meeting_tasks.NOTE_CHARS],

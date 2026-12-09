@@ -134,6 +134,12 @@ async def member_names(profiles, members: set[str]) -> dict[str, str]:
     return found
 
 
+# Tin itself writes some items (from a call it filed, meeting_tasks.py): via "tin". The member
+# whose access it acted under is kept as the actor; Tin is who the board shows.
+TIN = {"id": "tin", "name": "Tin", "initials": "T"}
+TIN_MEETING = {"id": "tin", "name": "Tin (meeting)", "initials": "T"}
+
+
 def _person(member: str | None, names: dict[str, str]) -> dict[str, str] | None:
     if not member:
         return None
@@ -300,7 +306,11 @@ class Work:
             "result_url": item["result_url"],
             "source": item["source_kind"],
             "source_ref": item["source_ref"],
-            "created_by": _person(item["created_by_clerk_user_id"], names),
+            "created_by": (
+                (TIN_MEETING if item["source_kind"] == "meeting" else TIN)
+                if item["created_via"] == "tin"
+                else _person(item["created_by_clerk_user_id"], names)
+            ),
             "created_via": item["created_via"],
             "created_at": _plain(item["created_at"]),
             "updated_at": _plain(item["updated_at"]),
@@ -309,9 +319,8 @@ class Work:
             "stale": stale,
         }
         if viewer is not None:
-            row["new"] = item["created_by_clerk_user_id"] != viewer and item["created_at"] > (
-                read_at or now - FIRST_READ
-            )
+            mine = item["created_by_clerk_user_id"] == viewer and item["created_via"] != "tin"
+            row["new"] = not mine and item["created_at"] > (read_at or now - FIRST_READ)
         return row
 
     async def _items(self, conn, where: str, args: list) -> list:
@@ -524,7 +533,9 @@ class Work:
                     "kind": event["kind"],
                     "changes": changes,
                     "note": event["note"],
-                    "by": _person(event["actor_clerk_user_id"], names),
+                    "by": TIN
+                    if event["via"] == "tin"
+                    else _person(event["actor_clerk_user_id"], names),
                     "via": event["via"],
                     "at": _plain(event["created_at"]),
                 }
@@ -569,7 +580,9 @@ class Work:
             "result_url": _url(result_url),
         }
         # A task from a meeting carries the meeting's date.
-        source = source or ("meeting" if meeting_on else "agent" if via == "mcp" else "person")
+        source = source or (
+            "meeting" if meeting_on else "agent" if via in ("mcp", "tin") else "person"
+        )
         _choice("source", source, SOURCES)
         source_ref = _text("source_ref", source_ref)
         key = _text("idempotency_key", idempotency_key)
@@ -823,7 +836,7 @@ class Work:
             members = (await self._members(conn, [item["project_id"]]))[item["project_id"]]
         everyone = await member_names(self.profiles, members | {viewer})
         who = short_name(everyone.get(viewer, "A teammate"), everyone.values())
-        author = f"{who}'s agent" if via == "mcp" else who
+        author = "Tin" if via == "tin" else f"{who}'s agent" if via == "mcp" else who
         line = log_line(author, item["title"], item["result"], item["result_url"])
         try:
             zone = ZoneInfo(project.timezone or "UTC")
@@ -880,7 +893,7 @@ def _check_state(
     """Agents say what was delivered, what an item waits on and why it was dropped. People set
     a task's circle on the page without them."""
 
-    if via != "mcp":
+    if via == "web":
         return
     if state == "done" and not values.get("result"):
         raise WorkError(
