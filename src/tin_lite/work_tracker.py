@@ -185,6 +185,86 @@ def each_circle(tracker: dict, fn: Callable[..., None]) -> None:
         _walk(page.get("blocks"), visit)
 
 
+def page_items(tracker: dict) -> dict[str, list[dict]]:
+    """Each page's circles in page order, as agents read them: a section (a titled group with
+    a status) and then the circles inside it, every status-table row, process stage and tree
+    item. Each is {"key", "text", "status"} plus "tip" when its status has one. Run it on a
+    tracker after apply_marks so the statuses are the ones people see."""
+
+    status: dict[str, str] = {}
+    each_circle(tracker, lambda key, get, *_: status.__setitem__(key, get()))
+    out: dict[str, list[dict]] = {}
+    for page in (tracker or {}).get("pages") or []:
+        items: list[dict] = []
+
+        def add(key: str, text: str, state: str, tip: Any, items=items) -> None:
+            item = {"key": key, "text": text.strip() or key, "status": state or "none"}
+            if tip:
+                item["tip"] = str(tip)
+            items.append(item)
+
+        def visit(block: dict, page=page) -> None:
+            kind = block.get("type")
+            if kind == "group" and block.get("title") and block.get("status"):
+                add(
+                    section_key(page["id"], block["title"]),
+                    str(block["title"]),
+                    block["status"],
+                    block.get("tip"),
+                )
+            elif kind == "table":
+                s_idx = _status_columns(block)
+                cols = block.get("columns") or []
+                first = next((i for i, c in enumerate(cols) if c.get("kind") != "status"), 0)
+                for row in block.get("rows") or []:
+                    if not isinstance(row, dict) or not row.get("sk"):
+                        continue
+                    cells = row.get("cells") or []
+                    tips = []
+                    for i in s_idx:
+                        cell = cells[i] if i < len(cells) else None
+                        tip = cell.get("tip") if isinstance(cell, dict) else None
+                        if tip and tip not in tips:
+                            tips.append(tip)
+                    text = _cell_text(cells[first] if first < len(cells) else None)
+                    add(
+                        row["sk"],
+                        text or str(row.get("key") or ""),
+                        status.get(row["sk"], "none"),
+                        "; ".join(tips),
+                    )
+            elif kind == "process":
+                stages = block.get("stages") or []
+                for row in block.get("rows") or []:
+                    if not isinstance(row, dict) or row.get("group"):
+                        continue
+                    cells = row.get("cells") or []
+                    name = _cell_text(cells[0] if cells else None) or str(row.get("key") or "")
+                    for i, stage in enumerate(row.get("stages") or []):
+                        if not isinstance(stage, dict) or not stage.get("sk") or i >= len(stages):
+                            continue
+                        add(
+                            stage["sk"],
+                            f"{name}: {stages[i]}",
+                            status.get(stage["sk"], "none"),
+                            stage.get("tip"),
+                        )
+            elif kind == "tree":
+                for branch in block.get("branches") or []:
+                    for item in branch.get("items") or []:
+                        if isinstance(item, dict) and item.get("sk"):
+                            add(
+                                item["sk"],
+                                str(item.get("text") or item.get("key") or ""),
+                                status.get(item["sk"], "none"),
+                                item.get("tip"),
+                            )
+
+        _walk(page.get("blocks"), visit)
+        out[page.get("id")] = items
+    return out
+
+
 def page_rollup(blocks: list) -> str | None:
     """What a page's circles add up to: groups with their own status and status-table rows."""
 
