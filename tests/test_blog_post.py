@@ -600,7 +600,8 @@ def test_the_note_carries_the_pitches_the_founders_places_and_the_linkedin_draft
     images = [b["image_url"] for b in body["blocks"] if b["type"] == "image"]
 
     assert "Risky Business News and example.com once the post is merged and live" in sections[1]
-    assert sections[2].startswith("*For the founder:* post on ")
+    assert sections[2].startswith("*For the founder:* post on `https://news.ycombinator.com")
+    assert "<https://news.ycombinator.com" not in json.dumps(body)  # shown, never linked
     assert "forum.example" not in json.dumps(body)  # Tin's team posts that one
     assert sections[3].startswith("*LinkedIn draft*") and "cybersecurity giant" in sections[3]
     assert images == [base + "1-header.png", base + "linkedin-card.png"]

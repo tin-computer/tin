@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import intel_slack
-from tin_lite.blog_share import _quoted, _shown
+from tin_lite.blog_share import _code, _quoted
 
 # Runaway guards, far above the handful of screenshots a post needs.
 MAX_SCREENSHOTS = 12
@@ -207,8 +207,9 @@ def message(
         blocks.append(intel_slack.section(intel_slack.plain(pitched)))
     for item in (plan or {}).get("manual") or []:
         if item.get("founder"):
-            place = intel_slack.link(item["where"], _shown(item["where"]))
-            text = f"*For the founder:* post on {place}"
+            # The agent's address, shown whole and never linked: the client's channel gets
+            # no link whose words could pose as another site.
+            text = f"*For the founder:* post on {_code(item['where'])}"
             if item.get("text"):
                 text += "\n" + _quoted(item["text"])
             blocks.append(intel_slack.section(intel_slack.cut(text, intel_slack.SECTION_LIMIT)))
