@@ -84,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "run-summary-posts": summary_posts_loop(runtime, resolved_settings),
                 "rb2b-digests": digest_loop(runtime, resolved_settings),
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
-                "circleback-waiting-meetings": waiting_meetings_loop(runtime),
+                "circleback-waiting-meetings": waiting_meetings_loop(runtime, resolved_settings),
             }
             if runtime.database.billing is not None:
                 loops["billing-reconciliation"] = billing_reconciliation_loop(

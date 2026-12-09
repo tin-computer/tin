@@ -13,6 +13,7 @@ from tin_lite import (
     content_plan,
     content_plan_editorial,
     growth_plan,
+    meeting_tasks,
     paid_ads,
     paid_ads_launch,
     payment_recovery,
@@ -198,6 +199,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     # one, runs leave people unrated rather than stop the router.
     if people_icp.ROUTE.provider in code_providers:
         model_routes += (people_icp.ROUTE,)
+    # So does filing a call's tasks (meeting_tasks): without a key, a call's run files nothing.
+    if meeting_tasks.ROUTE.provider in code_providers:
+        model_routes += (meeting_tasks.ROUTE,)
     model_router = configured_model_router(
         settings, routes=model_routes, recorder=ModelUsageRecorder(database)
     )
@@ -442,6 +446,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     from tin_lite.intel_daily_activities import activities_of as intel_daily_activities_of
     from tin_lite.intel_world_activities import IntelWorldActivities
     from tin_lite.intel_world_activities import activities_of as intel_activities_of
+    from tin_lite.meeting_tasks_activities import MeetingTasksActivities
     from tin_lite.people_rate_activities import PeopleRateActivities
     from tin_lite.rb2b_company_activities import RB2BCompanyActivities
 
@@ -452,6 +457,13 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         storage=storage,
         router=model_router,
         delegate=Delegate(delegate_key) if delegate_key else None,
+    )
+    meeting_tasks_activities = MeetingTasksActivities(
+        database=database,
+        storage=storage,
+        router=model_router,
+        profiles=_member_profiles(settings),
+        team_project_id=getattr(settings, "work_team_project_id", None),
     )
     # One class serves every RB2B step: a person's, and a company-only visit's.
     rb2b_activities = RB2BCompanyActivities(
@@ -578,6 +590,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         people_rate_activities.phones,
         people_rate_activities.publish,
         people_rate_activities.failure,
+        meeting_tasks_activities.propose,
+        meeting_tasks_activities.file,
+        meeting_tasks_activities.failure,
         crm_sync_activities.run,
         crm_sync_activities.publish,
         crm_sync_activities.failure,

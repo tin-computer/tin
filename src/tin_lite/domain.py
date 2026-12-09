@@ -39,6 +39,7 @@ LINKEDIN_INBOX_WORKFLOW_NAME = "social.linkedin_inbox"
 LINKEDIN_REQUESTS_WORKFLOW_NAME = "social.linkedin_requests"
 RB2B_VISITOR_WORKFLOW_NAME = "people.rb2b_visitor"
 PEOPLE_RATE_WORKFLOW_NAME = "people.rate"
+MEETING_TASKS_WORKFLOW_NAME = "meetings.tasks"
 CRM_SYNC_WORKFLOW_NAME = "people.crm_sync"
 # A sending run's steps (send, wait, read who accepted): a runaway guard far above a batch
 # sent over days and read for three weeks.

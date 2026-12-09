@@ -133,6 +133,7 @@ async def start_workflow_run(
     _linkedin_listen: bool = False,
     _linkedin_requests: bool = False,
     _rb2b: bool = False,
+    _meeting_tasks: bool = False,
     _x_feedback: bool = False,
 ) -> WorkflowRun:
     implementation = registered_workflow_implementations().get(workflow.executor)
@@ -208,6 +209,9 @@ async def start_workflow_run(
     if workflow.executor == "people.rb2b_visitor" and not _rb2b:
         # RB2B starts it: each visitor posted to the project's webhook is one run.
         raise WorkflowInputError("Tin reads a visitor when RB2B posts them to your webhook.")
+    if workflow.executor == "meetings.tasks" and not _meeting_tasks:
+        # Tin starts it for each call it files from Circleback.
+        raise WorkflowInputError("Tin files a call's tasks when it files the call itself.")
     if workflow.executor == "social.linkedin_requests":
         if not _linkedin_requests:
             # A LinkedIn read that finds people who fit, or choosing people in People, starts it

@@ -371,6 +371,17 @@ class Meetings:
         if updated is None:
             raise CirclebackError(f"project {project_id} has no Circleback address; set one up")
 
+    async def set_tasks(self, project_id: UUID, on: bool) -> None:
+        """Whether Tin files each new call's tasks on the Work board (meeting_tasks.py)."""
+
+        updated = await self.db.pool.fetchval(
+            "UPDATE circleback_hooks SET tasks = $2 WHERE project_id = $1 RETURNING project_id",
+            project_id,
+            on,
+        )
+        if updated is None:
+            raise CirclebackError(f"project {project_id} has no Circleback address; set one up")
+
     async def status(self, project_id: UUID) -> dict[str, Any]:
         hook = await self.db.pool.fetchrow(
             "SELECT * FROM circleback_hooks WHERE project_id = $1", project_id
@@ -387,9 +398,19 @@ class Meetings:
                FROM circleback_meetings WHERE project_id = $1""",
             project_id,
         )
+        tasks = await self.db.pool.fetchrow(
+            """SELECT count(*) FILTER (WHERE tasks_run_id IS NOT NULL) AS tasks_started,
+                      (SELECT tasks_error FROM circleback_meetings e WHERE e.project_id = $1
+                         AND e.tasks_run_id IS NULL AND e.tasks_error IS NOT NULL
+                       ORDER BY e.received_at DESC LIMIT 1) AS tasks_last_error
+               FROM circleback_meetings WHERE project_id = $1""",
+            project_id,
+        )
         return {
             "set_up": True,
             "signed": hook["secret_ciphertext"] is not None,
+            "tasks": hook["tasks"],
+            **dict(tasks),
             "created_by": hook["created_by"],
             "last_received_at": hook["last_received_at"] and hook["last_received_at"].isoformat(),
             **dict(counts),
@@ -650,9 +671,9 @@ async def circleback_webhook(token: str, request: Request) -> Response:
     return Response(status_code=200)
 
 
-async def waiting_meetings_loop(runtime) -> None:
-    """File meetings still waiting: kept while filing failed, or kept by the webhook intake
-    while this process restarted."""
+async def waiting_meetings_loop(runtime, settings=None) -> None:
+    """File meetings still waiting (kept while filing failed, or kept by the webhook intake
+    while this process restarted), then start the tasks of each call filed since."""
 
     while True:
         await asyncio.sleep(SWEEP_SECONDS)
@@ -660,7 +681,82 @@ async def waiting_meetings_loop(runtime) -> None:
             service = _meetings(runtime)
             for row_id in await service.waiting():
                 await service.file(row_id)
+            if settings is not None:
+                await start_tasks(runtime, settings)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             logger.exception("Circleback sweep failed")
+
+
+# Each filed call gets one tasks run (meeting_tasks.py), started by the main process's sweep;
+# a start that fails is tried again on later sweeps, then its reason is kept.
+TASKS_ATTEMPTS = 5
+TASKS_WITHIN = timedelta(days=2)
+
+
+async def start_tasks(runtime, settings, limit: int = 10) -> int:
+    """Start the tasks run of calls filed recently that have none: as the member who set up
+    Circleback, on the project the call is filed in. Returns how many started."""
+
+    from tin_lite import meeting_tasks
+    from tin_lite.failures import public_error_text
+    from tin_lite.run_service import start_workflow_run
+
+    db = runtime.database
+    team = getattr(settings, "work_team_project_id", None)
+    if team is None:
+        return 0
+    # Only calls filed in the team's project: the Work board is the team's.
+    rows = await db.pool.fetch(
+        """SELECT m.id, m.project_id, h.created_by FROM circleback_meetings m
+           JOIN circleback_hooks h ON h.project_id = m.project_id
+           WHERE h.tasks AND m.project_id = $3 AND m.filed_at IS NOT NULL
+             AND m.duplicate_of IS NULL
+             AND m.tasks_run_id IS NULL AND m.tasks_error IS NULL
+             AND m.filed_at > now() - $1::interval
+           ORDER BY m.filed_at LIMIT $2""",
+        TASKS_WITHIN,
+        limit,
+        UUID(str(team)),
+    )
+    if not rows:
+        return 0
+    workflow = await db.get_workflow(meeting_tasks.WORKFLOW_ID)
+    started = 0
+    for row in rows:
+        try:
+            if workflow is None:
+                raise RuntimeError("Filing a call's tasks isn't available here.")
+            if not await db.has_project_access(
+                project_id=row["project_id"], clerk_user_id=row["created_by"]
+            ):
+                raise PermissionError("the member who set up Circleback has left the project")
+            run = await start_workflow_run(
+                runtime=runtime,
+                settings=settings,
+                workflow=workflow,
+                project_id=row["project_id"],
+                started_by_clerk_user_id=row["created_by"],
+                start_idempotency_key=f"meeting-tasks:{row['id']}",
+                input_payload={"meeting": str(row["id"])},
+                trigger_source="api",
+                _meeting_tasks=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - kept with its reason; later sweeps retry
+            logger.warning("Tasks for a Circleback call didn't start: %s", type(exc).__name__)
+            reason = public_error_text(exc, "Tin couldn't start filing this call's tasks.")
+            await db.pool.execute(
+                """UPDATE circleback_meetings SET tasks_attempts = tasks_attempts + 1,
+                       tasks_error = CASE WHEN tasks_attempts + 1 >= $3 THEN $2 END
+                   WHERE id = $1""",
+                row["id"],
+                (reason or type(exc).__name__)[:500],
+                TASKS_ATTEMPTS,
+            )
+            continue
+        await db.pool.execute(
+            "UPDATE circleback_meetings SET tasks_run_id = $2 WHERE id = $1", row["id"], run.id
+        )
+        started += 1
+    return started

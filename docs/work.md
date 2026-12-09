@@ -72,7 +72,9 @@ the day it was added) and a state. On the page its circle maps to the state:
 
 People set a task's circle on the page without those; agents give them. An item someone has been
 doing for 48 hours without a change is `stale`. Every change is a row in `work_events`, naming who
-made it and whether through the page (`web`) or an agent (`mcp`). Each write may pass
+made it and whether through the page (`web`), an agent (`mcp`) or Tin itself (`tin`: the tasks
+it files from a call, shown as "Tin (meeting)"; the member whose access it used stays the
+recorded actor). Each write may pass
 `expected_version`; when the item changed since, Tin refuses with a conflict.
 
 ## Agents
