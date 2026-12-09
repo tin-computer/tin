@@ -127,8 +127,10 @@ banner first, and hide the dev server's badge (`nextjs-portal { display: none }`
 site). Tin posts it with its note about the post. Your other screenshots are for your
 own checking; don't save them in that folder.
 
-The dev server and the browser share the sandbox's memory. Start the dev server in the
-background with its output in a file, for example
+The sandbox has 4 GB of memory and no swap, and the dev server, the browser, the type check
+and you share it. Run one heavy process at a time: stop the dev server before
+`npx tsc --noEmit` or a build, and close each browser before you open the next. Start the
+dev server in the background with its output in a file, for example
 `(npx next dev -p 3000 > /home/tin-work/scratch/dev.log 2>&1 &)`, wait until the page
 answers, and stop it (`pkill -f "next dev"`) when you have finished looking. Never run it as
 a command you wait on: it never ends, so it blocks you, and Tin stops any command still
