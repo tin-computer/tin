@@ -2520,18 +2520,21 @@ BUILTIN_WORKFLOWS = (
         title="Write today's blog post",
         description="Every day, write one blog post from the news: an agent reads the day's "
         "stories from Read your market every morning and the world feed, company.md, blog.md "
-        "(your blog's own rules), your writing style and your earlier posts, picks the "
-        "subject your readers most need this week, researches it on the web, Hacker News and "
-        "X with subagents, writes the post in your website repository the way your posts are "
-        "built, draws its header, looks at the finished page at phone and desktop width and "
-        "fixes what it sees, and finds three places to share it. Tin opens a pull request "
-        "with the post, tells your team with the agent's places to share it, and keeps the "
-        "agent's notes in Files. Choose to merge without a review and Tin merges it once "
-        "your site's build passes, then asks Google to index the post when Search Console is "
-        "open to the project. Needs company.md and a connected website repository; "
-        "blog.md is optional.",
+        "(your blog's own rules), your writing style and your earlier posts, picks the one "
+        "subject your readers most need this week, researches it on the web, Hacker News "
+        "and X with subagents, plans the story, writes the post in your website repository "
+        "the way your posts are built, draws its header and looks at the finished page at "
+        "phone and desktop width. When the subject suits a LinkedIn feed it also drafts a "
+        "LinkedIn post with its image. A fresh editor then rewrites the words, a script "
+        "checks lengths, calls to action and machine-written wording, and the agent finds "
+        "three places to share the post. Tin opens a pull request with the post, tells your "
+        "team with a short summary and the LinkedIn draft (nothing is posted to LinkedIn), "
+        "and keeps the agent's notes in Files. Choose to merge without a review and Tin "
+        "merges it once your site's build passes, then asks Google to index the post when "
+        "Search Console is open to the project. Needs company.md and a connected website "
+        "repository; blog.md is optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.3.0",
+        version_label="1.4.0",
         schedule_modes=("on_demand", "daily"),
         # A missed day's post is gone; one more attempt costs less than the gap.
         retry_failed_scheduled_runs=True,
@@ -2544,21 +2547,29 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "rules", "store", "Your rules", "company.md, blog.md, writing style, posts"
                 ),
-                DiagramNode("pick", "step", "Pick the subject", "what your readers need this week"),
                 DiagramNode(
                     "research",
                     "surface",
-                    "Research with subagents",
-                    "primary sources, options, reaction, history",
+                    "Pick and research one subject",
+                    "subagents on primary sources, options, reaction",
                 ),
                 DiagramNode(
-                    "write", "step", "Write the post", "in your site's code, with its header"
-                ),
-                DiagramNode(
-                    "look",
+                    "write",
                     "step",
-                    "Look at the page",
-                    "phone and desktop, then fix and recheck",
+                    "Plan and write the post",
+                    "in your site's code, seen on phone and desktop",
+                ),
+                DiagramNode(
+                    "linkedin",
+                    "step",
+                    "Draft for LinkedIn",
+                    "a post and image, when the subject suits a feed",
+                ),
+                DiagramNode(
+                    "edit",
+                    "surface",
+                    "Edit and check",
+                    "a fresh editor, then a script on the wording",
                 ),
                 DiagramNode(
                     "pull_request",
@@ -2569,12 +2580,12 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode("receipt", "receipt", "Notes in Files", "reports/blog, PR linked"),
             ),
             edges=(
-                DiagramEdge("news", "pick"),
-                DiagramEdge("rules", "pick"),
-                DiagramEdge("pick", "research"),
+                DiagramEdge("news", "research"),
+                DiagramEdge("rules", "research"),
                 DiagramEdge("research", "write"),
-                DiagramEdge("write", "look"),
-                DiagramEdge("look", "pull_request"),
+                DiagramEdge("write", "linkedin"),
+                DiagramEdge("linkedin", "edit"),
+                DiagramEdge("edit", "pull_request"),
                 DiagramEdge("pull_request", "receipt"),
             ),
         ),

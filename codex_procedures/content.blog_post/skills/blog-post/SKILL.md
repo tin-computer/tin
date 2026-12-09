@@ -35,6 +35,10 @@ All in the project's files:
 - The writing style: `.agents/skills/writing-style/SKILL.md`, and a named author's file such as
   `.agents/skills/writing-style-<name>/SKILL.md` when `blog.md` names that author in the byline.
 - `brand/BRAND.md` and `DESIGN.md`, where they exist.
+- `reports/blog/<run id>.md`: earlier runs' notes, each with the run's "## Next subjects" when
+  it listed any. Search them for that heading rather than reading them all.
+
+Plan and rewrite with `$ste-writing`.
 
 ## The website repository
 
@@ -115,19 +119,31 @@ To see a header image as the page shows it, load a small HTML file that draws it
 the site does (for a one-colour mask: a block with the ink colour as background and the SVG as
 its mask) and screenshot that at the sizes you want.
 
-When the page is finished, save two screenshots for the client's team in
-`/home/tin-work/scratch/screenshots/` as PNG files, both at desktop width (1440 px), one
-screen each, not a full page:
-
-1. `1-header.png`: the top of the page, with the title and the header image.
-2. A second one of the part most worth seeing, such as the main chart, a key table or the
-   summary, named for what it shows (`2-main-chart.png`).
-
-Tin posts them, in name order, with its note about the post. Your phone-width screenshots are
-for your own checking; don't save them here.
+When the page is finished, save one screenshot for the client's team as
+`/home/tin-work/scratch/screenshots/1-header.png`: the top of the page at desktop width
+(1440 px), one screen, with the title and the header image. Dismiss any cookie or consent
+banner first. Tin posts it with its note about the post. Your other screenshots are for your
+own checking; don't save them in that folder.
 
 The dev server and the browser share the sandbox's memory. Start the dev server in the
 background, wait until the page answers, and stop it when you have finished looking.
+
+## The LinkedIn image
+
+When the LinkedIn draft stands, render its image with the script next to this file. Write
+`/home/tin-work/scratch/card.json` with the image headline and highlight, the colours, font and
+logo from the "Social image" section of `blog.md`, and the middle: the post's header as `art`
+(with `art_recolor` for a one-colour header), or, when the finding reads better as a short
+table, up to five `rows`. The script's top comment shows every field. Without a "Social image"
+section, take the colours and logo from the site and say so in your notes. Run it from the
+repository:
+
+```
+python3 /home/user/.agents/skills/blog-post/card.py --spec /home/tin-work/scratch/card.json
+```
+
+It saves `/home/tin-work/scratch/screenshots/linkedin-card.png`, which Tin shows with the
+draft. Open it and look: the headline must read at a glance and the middle must not crowd it.
 
 ## Where to share
 
@@ -229,24 +245,31 @@ Your final reply has four fields:
   you can't tell; Tin asks Google to index the post from it. Then a short summary of the post
   and what a reviewer should look at first. The repository may be public, so nothing private
   goes here.
-- `summary`: the post's introduction paragraph, word for word. Tin shows it under the title
-  when it tells the client's team the post is drafted.
+- `summary`: two sentences, at most 40 words, that Tin shows under the title when it tells the
+  client's team about the post. Plain enough for a teammate outside the field on one read. The
+  first sentence says when it happened or when it starts; then say what is at stake, with
+  rounded numbers. No label such as "Why today".
 - `message`: your notes on the run, which Tin keeps with the run's receipt in the project's
-  files. Open with one short paragraph, at most three plain sentences and about 50 words, on why you chose this
-  subject over the day's other stories: Tin shows that paragraph to the client's team with
-  the title. Then a section headed `## Where to share` holding one code block fenced as
-  `json share`, with each place in it:
+  files. Open with one short paragraph, at most three plain sentences, on why you chose this
+  subject over the day's other stories. Then these sections, each only when the run has it:
+  `## Plan`, `## Outline`, `## Survey test`, `## LinkedIn test`, `## LinkedIn draft` (the
+  draft as it should be posted, then `image_headline:` and `image_highlight:` lines),
+  `## Next subjects`, and `## Where to share` holding one code block fenced as `json share`,
+  with each place in it:
 
   ```json share
   {
     "emails": [{"to": "editor@example.com", "found_on": "https://example.com/contact",
                 "subject": "Post for ...", "body": "Hi,\n\n..."}],
     "x": [{"post": "https://x.com/someone/status/123", "text": "..."}],
-    "manual": [{"where": "https://news.ycombinator.com/item?id=123", "text": "..."}]
+    "manual": [{"where": "https://news.ycombinator.com/item?id=123", "text": "...",
+                "founder": true}]
   }
   ```
 
   `found_on` is the page that shows the email address, `post` is the X post to reply to, and a
-  list with nothing in it stays empty. Then what you found that the coverage got wrong or left
+  list with nothing in it stays empty. Mark a manual place `"founder": true` when it should come
+  from the client's founder's own account, such as a Hacker News submission or a community that
+  wants the author; Tin's team posts the rest. Then what you found that the coverage got wrong or left
   out; your sources; anything you are unsure of; and which checks you ran and what they
   showed.

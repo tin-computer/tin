@@ -1,9 +1,11 @@
 """The Slack note that says today's blog post is drafted.
 
 After `content.blog_post` opens its pull request, Tin posts once in the client's channel, the
-one its daily brief goes to (`intel_projects`, set by an operator): the post's title, its
-introduction, the screenshots the agent took of the finished page, a button to the pull
-request and, when the site's host built one, a button to the preview.
+one its daily brief goes to (`intel_projects`, set by an operator): the post's title, a
+two-sentence summary, a screenshot of the top of the page, a button to the pull request and,
+when the site's host built one, a button to the preview. Then one line on the pitches Tin will
+send, the places the client's founder posts from their own account, and the LinkedIn draft with
+its image when the run wrote one. Nothing posts the draft; the client's team decides.
 
 Slack shows an image only from a public address, and Tin's Slack app has no file upload. So
 each screenshot is kept in Postgres and served at an address nobody can guess
@@ -23,6 +25,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import intel_slack
+from tin_lite.blog_share import _quoted, _shown
 
 # Runaway guards, far above the handful of screenshots a post needs.
 MAX_SCREENSHOTS = 12
@@ -39,10 +42,11 @@ PREVIEW_URL = re.compile(
 )
 PREVIEW_SKIP = ("vercel.com/", "app.netlify.com/")
 TITLE_LIMIT = 150
-# The note shows two screenshots: the top of the page and the one part worth seeing. The
-# agent still looks at the page on a phone; those shots are for its own checking.
-NOTE_SCREENSHOTS = 2
+# The note shows one screenshot, the top of the page. The agent still looks at the page on a
+# phone; those shots are for its own checking. The LinkedIn image is shown with its draft.
+NOTE_SCREENSHOTS = 1
 PHONE_SHOT = re.compile(r"phone|mobile|390")
+CARD = "linkedin-card.png"
 # How long the note waits for the site's host to post a preview link: about four minutes.
 PREVIEW_TRIES = 8
 PREVIEW_WAIT_SECONDS = 30
@@ -109,23 +113,51 @@ def preview_url(texts: list[str]) -> str | None:
     return None
 
 
-WHY_LIMIT = 700
-_LABEL = re.compile(r"^(?:\*\*|__)?why[^:\n]{0,40}:(?:\*\*|__)?\s*", re.IGNORECASE)
+DRAFT_LIMIT = 2500
+_DRAFT = re.compile(r"^##[ \t]+LinkedIn draft[ \t]*$(.*?)(?=^##?[ \t]|\Z)", re.M | re.S | re.I)
+_IMAGE_FIELD = re.compile(r"^[ \t]*[`*_]*image_(?:headline|highlight)\b", re.I)
 
 
-def why(notes: Any) -> str:
-    """Why the agent chose this subject: the first paragraph of its notes on the run, which
-    the skill asks it to open with. Headings and a leading "Why this subject:" are dropped."""
-    if not isinstance(notes, str):
+def linkedin_draft(notes: Any) -> str:
+    """The LinkedIn draft from the agent's notes, without its image fields, or "" when the run
+    wrote none (the subject failed the LinkedIn test)."""
+    found = _DRAFT.search(notes) if isinstance(notes, str) else None
+    if not found:
         return ""
-    for paragraph in re.split(r"\n\s*\n", notes.strip()):
-        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
-        lines = [line for line in lines if not line.startswith("#")]
-        text = " ".join(lines)
-        text = _LABEL.sub("", text).replace("**", "").replace("`", "").strip()
-        if text:
-            return intel_slack.cut(text, WHY_LIMIT)
-    return ""
+    lines = [line.rstrip() for line in found.group(1).strip().splitlines()]
+    lines = [line for line in lines if not _IMAGE_FIELD.match(line) and line.strip() != "```"]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return intel_slack.cut(text, DRAFT_LIMIT)
+
+
+_FOR = re.compile(r"\bfor\s+(.{2,60}?)\s*:", re.I)
+
+
+def _outlet(item: dict) -> str:
+    """Who an email pitches: the newsletter its subject names ("Post for <name>: ..."), else
+    the host of the page that shows the address."""
+    named = _FOR.search(str(item.get("subject") or ""))
+    if named:
+        return " ".join(named.group(1).split())
+    host = str(item.get("found_on") or "").removeprefix("https://").split("/")[0]
+    return host.removeprefix("www.")
+
+
+def _listed(names: list[str]) -> str:
+    names = list(dict.fromkeys(name for name in names if name))
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def pitch_line(plan: dict[str, list[dict]] | None, *, published: bool) -> str:
+    """One line on the editors Tin will email, from the agent's share block. The note goes out
+    when the pull request opens, so nothing has been sent yet."""
+    emails = (plan or {}).get("emails") or []
+    if not emails:
+        return ""
+    when = "once the post is live" if published else "once the post is merged and live"
+    return f"Tin pitches it to {_listed([_outlet(item) for item in emails])} {when}."
 
 
 def _caption(name: str) -> str:
@@ -137,53 +169,68 @@ def message(
     *,
     client_name: str,
     title: str,
-    intro: str,
-    why: str = "",
+    summary: str,
     pull_request_url: str,
     preview: str | None,
     images: list[tuple[str, str]],
     merge: dict[str, Any] | None = None,
+    plan: dict[str, list[dict]] | None = None,
+    linkedin: str = "",
 ) -> dict:
-    """The Slack message: "Blog published: <title>", the introduction in italics, why this
-    subject, two screenshots, the buttons. Where to share the post goes to Tin's own channel
-    instead (blog_share).
+    """The Slack message: "Blog published: <title>", the summary, the top of the page, the
+    buttons, the pitches Tin will send, the founder's own places, and the LinkedIn draft with
+    its image. The full pitches go to Tin's own channel instead (blog_share).
     `merge` is the outcome when the project asked Tin to merge the post (blog_publish); a post
     left as an open pull request is headed as ready for review, not published."""
     title = " ".join(title.split())
     published = bool(merge and merge.get("status") == "merged")
     lead = "Blog published: " if published else "Blog ready for review: "
     blocks: list[dict] = [intel_slack.header(intel_slack.cut(lead + title, TITLE_LIMIT))]
-    intro = " ".join((intro or "").split())
-    if intro:
-        # The agent's words, shown as written: nothing in them becomes a link. Underscores
-        # would end the italics early, so they are shown as spaces.
-        shown = intel_slack.cut(intro.replace("_", " "), intel_slack.SECTION_LIMIT - 2)
-        blocks.append(intel_slack.section(f"_{intel_slack.plain(shown)}_"))
-    reason = " ".join((why or "").split())
-    if reason:
-        blocks.append(intel_slack.section("*Why this subject:* " + intel_slack.plain(reason)))
-    shown_images = [item for item in images if not PHONE_SHOT.search(item[0])]
-    for name, url in shown_images[:NOTE_SCREENSHOTS]:
-        caption = _caption(name)
-        blocks.append(
-            {
-                "type": "image",
-                "image_url": url,
-                "alt_text": caption,
-                "title": {"type": "plain_text", "text": caption},
-            }
-        )
+    summary = " ".join((summary or "").split())
+    if summary:
+        # The agent's words, shown as written: nothing in them becomes a link.
+        shown = intel_slack.cut(summary, intel_slack.SECTION_LIMIT)
+        blocks.append(intel_slack.section(intel_slack.plain(shown)))
+    page = [item for item in images if item[0] != CARD and not PHONE_SHOT.search(item[0])]
+    for name, url in page[:NOTE_SCREENSHOTS]:
+        blocks.append(_image(name, url))
     buttons = [intel_slack.button("Open pull request", pull_request_url, "blog_pr", primary=True)]
     if preview:
         buttons.append(intel_slack.button("Open preview", preview, "blog_preview"))
     blocks.append({"type": "actions", "elements": buttons})
-    status = "drafted by Tin"
-    if published:
-        status = "merged by Tin; it goes live with your site's next deploy"
-    elif merge:
+    if not published and merge:
         # Tin's own sentence for why the pull request is still open.
         reason = intel_slack.plain(" ".join(str(merge.get("reason") or "").split()))
         blocks.append(intel_slack.section(f"*Not merged.* {reason}"))
+    pitched = pitch_line(plan, published=published)
+    if pitched:
+        blocks.append(intel_slack.section(intel_slack.plain(pitched)))
+    for item in (plan or {}).get("manual") or []:
+        if item.get("founder"):
+            place = intel_slack.link(item["where"], _shown(item["where"]))
+            text = f"*For the founder:* post on {place}"
+            if item.get("text"):
+                text += "\n" + _quoted(item["text"])
+            blocks.append(intel_slack.section(intel_slack.cut(text, intel_slack.SECTION_LIMIT)))
+    if linkedin:
+        draft = f"*LinkedIn draft*, for your team to post if you want it:\n{_quoted(linkedin)}"
+        blocks.append(intel_slack.section(intel_slack.cut(draft, intel_slack.SECTION_LIMIT)))
+        for name, url in images:
+            if name == CARD:
+                blocks.append(_image(name, url, "The LinkedIn image"))
+    status = "drafted by Tin"
+    if published:
+        status = "merged by Tin; it goes live with your site's next deploy"
     blocks.append(intel_slack.context(f"Today's blog post for {client_name}, {status}"))
     text = intel_slack.cut(f"Today's blog post for {client_name}: {title}", intel_slack.TEXT_LIMIT)
     return {"text": intel_slack.plain(text), "blocks": blocks[: intel_slack.MAX_BLOCKS]}
+
+
+def _image(name: str, url: str, caption: str | None = None) -> dict:
+    caption = caption or _caption(name)
+    return {
+        "type": "image",
+        "image_url": url,
+        "alt_text": caption,
+        "title": {"type": "plain_text", "text": caption},
+    }

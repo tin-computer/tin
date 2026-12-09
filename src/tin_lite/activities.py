@@ -4204,17 +4204,18 @@ class TinActivities:
                     break
                 activity.heartbeat()
                 await asyncio.sleep(blog_announce.PREVIEW_WAIT_SECONDS)
-        from tin_lite import blog_publish
+        from tin_lite import blog_publish, blog_share
 
         body = blog_announce.message(
             merge=await blog_publish.merge_result(self._db, run_id),
             client_name=project.name,
             title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
-            intro=str(result.get("summary") or ""),
-            why=blog_announce.why(result.get("message")),
+            summary=str(result.get("summary") or ""),
             pull_request_url=pull_request_url,
             preview=preview,
             images=images,
+            plan=blog_share.pitches(result.get("message")),
+            linkedin=blog_announce.linkedin_draft(result.get("message")),
         )
         await intel_slack.recover(self._db)
         outcome = await intel_slack.send(

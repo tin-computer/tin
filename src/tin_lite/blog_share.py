@@ -108,7 +108,9 @@ def pitches(notes: Any) -> dict[str, list[dict]]:
     for item in _items(data.get("manual")):
         where, text = _text(item.get("where")), _text(item.get("text"))
         if _HTTPS.fullmatch(where) and len(text) <= MAX_TEXT:
-            plan["manual"].append({"where": where, "text": text})
+            plan["manual"].append(
+                {"where": where, "text": text, "founder": item.get("founder") is True}
+            )
     return {kind: items[:MAX_ITEMS] for kind, items in plan.items()}
 
 
@@ -240,7 +242,8 @@ def message(
         text = f"*Reply on X to {target}*\n{_quoted(item['text'])}"
         blocks.append(intel_slack.section(intel_slack.cut(text, limit)))
     for item in plan["manual"]:
-        lead = f"*Post on {intel_slack.link(item['where'], _shown(item['where']))}*"
+        who = "For the founder: post" if item.get("founder") else "Post"
+        lead = f"*{who} on {intel_slack.link(item['where'], _shown(item['where']))}*"
         text = f"{lead}\n{_quoted(item['text'])}" if item["text"] else lead
         blocks.append(intel_slack.section(intel_slack.cut(text, limit)))
     text = intel_slack.cut(f"Pitches for {client_name}'s post: {title}", intel_slack.TEXT_LIMIT)
