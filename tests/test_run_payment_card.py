@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -33,6 +34,25 @@ CARD = {
     "billing_address": "123 Example Street, Test City",
 }
 WORKFLOW = SimpleNamespace(key="qa.signup_walkthrough", project_id=None)
+
+
+def leaked(text: str) -> bool:
+    """Whether a response shows any card field.
+
+    A short field such as the security code is matched as a value of its own, not inside a
+    longer token: a run ID or a timestamp in the response may contain "987" by chance.
+    """
+
+    return any(
+        re.search(rf"(?<![\w.:-]){re.escape(value)}(?![\w-])", text) for value in CARD.values()
+    )
+
+
+def test_leaked_ignores_card_digits_inside_ids_and_times():
+    assert leaked('{"code": "987"}') and leaked("security code 987 was used")
+    assert leaked(f"card {CARD['number']}") and leaked(CARD["billing_address"])
+    assert not leaked('{"id": "5f3e9870-1c2d-4e98-a987-0b1c2d3e4f50"}')
+    assert not leaked('{"at": "2026-12-09T10:15:59.987+00:00"}')
 
 
 def integrations():
@@ -79,7 +99,7 @@ async def test_request_validation_does_not_echo_the_card():
         ]:
             response = await client.post("/runs", json=payload)
             assert response.status_code == 422
-            assert not any(value in response.text for value in CARD.values())
+            assert not leaked(response.text)
         response = await client.post(
             "/runs", json={"project_id": str(uuid4()), "payment_card": CARD}
         )
@@ -128,7 +148,7 @@ async def test_direct_and_saved_start_keep_card_separate_and_require_membership(
         assert response.status_code == 202
         assert calls[-1]["payment_card"] == CARD
         assert calls[-1]["input_payload"] == {}
-        assert not any(value in response.text for value in CARD.values())
+        assert not leaked(response.text)
         saved_path = f"/api/projects/{project.id}/workflows/{configuration_id}/runs"
         response = await client.post(saved_path, json={"payment_card": CARD})
         assert response.status_code == 202
@@ -138,7 +158,7 @@ async def test_direct_and_saved_start_keep_card_separate_and_require_membership(
         assert response.status_code == 202 and calls[-1]["payment_card"] is None
         response = await client.post(saved_path, json={"unexpected": CARD})
         assert response.status_code == 422
-        assert not any(value in response.text for value in CARD.values())
+        assert not leaked(response.text)
         response = await client.post(
             f"/api/workflows/{workflow.id}/runs",
             json={"project_id": str(uuid4()), "payment_card": CARD},
