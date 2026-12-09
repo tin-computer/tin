@@ -277,7 +277,9 @@ class ProjectFileService:
         expected_revision: str,
         message: str,
         changes: list[dict[str, Any]] | tuple[ProjectFileMutation, ...],
+        log_writer: bool = False,
     ) -> ProjectFileCommitResult:
+        """`log_writer` is for Tin's own render of log.md from the project's log rows."""
         if len(expected_revision) != 40:
             raise ValueError("expected_revision must be a 40-character commit SHA")
         normalized_message = " ".join(message.split()).strip()
@@ -288,6 +290,8 @@ class ProjectFileService:
             raise ValueError(f"message must contain 1-{MAX_PROJECT_FILE_MESSAGE_BYTES} UTF-8 bytes")
         normalized = normalize_project_file_mutations(changes)
         await self._refuse_pending_proposal_edits(project, normalized)
+        if not log_writer:
+            await self._refuse_log_edits(project, normalized)
         payload = [item.__dict__ for item in normalized]
         fingerprint = project_file_request_fingerprint(
             operation="commit", expected_revision=expected_revision, payload=payload
@@ -349,6 +353,18 @@ class ProjectFileService:
             raise ValueError(
                 "This file is a proposal waiting in Decisions. Revise it with "
                 f"{TOOL} (run_id {owner}) so Tin checks it, or approve or discard it there."
+            )
+
+    async def _refuse_log_edits(self, project: Project, changes) -> None:
+        """A project's log.md is rendered from its log rows (work_log.py) once it has them;
+        lines go in with log_work, so no edit to the file can drop someone else's."""
+        from tin_lite.work_log import LOG_PATH, has_log
+
+        paths = {path for item in changes for path in (item.path, item.new_path) if path}
+        if LOG_PATH in paths and await has_log(self._database, project.id):
+            raise ValueError(
+                "log.md is written by Tin from the project's log. Add lines with log_work "
+                "(one call per piece of work, no file read needed) and read them with read_log."
             )
 
     async def revert_latest(
