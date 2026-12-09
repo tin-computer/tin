@@ -126,9 +126,9 @@
     return m;
   }
 
-  // Done / In progress / Not started, plus Closed for tasks and streams: a closed one hides, and
-  // the eye shows it again.
-  const CHOICES = [["green", "Done"], ["yellow", "In progress"], ["none", "Not started"]];
+  // Done / In progress / Waiting / Not started, plus Closed for tasks and streams: a closed one
+  // hides, and the eye shows it again. Waiting (red) rolls up: one waiting item turns its parent red.
+  const CHOICES = [["green", "Done"], ["yellow", "In progress"], ["red", "Waiting"], ["none", "Not started"]];
   function statusDot(status, tip, onPick, o = {}) {
     if (!onPick) return el("span", { class: `dot ${status || "none"}`, "data-tip": tip || null });
     const b = el("button", { type: "button", class: `dot ${status || "none"}`, "data-tip": tip || null, "aria-label": "Status" });
