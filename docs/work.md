@@ -112,3 +112,12 @@ rows in Postgres and Tin is the file's only writer:
 - A project's existing log.md is imported on first use (`read_log`, `log_work` or a done task):
   its header as it was, each `- (<author>) <text>` line with its author and day, and any other
   line kept verbatim.
+
+## company.md and other client files
+
+Durable facts live in the client's `company.md` and wiki pages, which agents change with
+`commit_project_changes`. To change part of a file, an agent sends an `edit` with exact old text
+and its replacement instead of upserting the whole file (`project_files.py`). Each old text must
+appear exactly once, and the edits apply to the file as it is at the head. A commit of only
+edits therefore lands even when a teammate committed since the agent read the file, as long as
+the text it changes is still there. Otherwise the error names which edit failed and why.

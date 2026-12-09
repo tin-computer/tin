@@ -15,6 +15,8 @@ from tin_lite.db import Database
 from tin_lite.domain import Project, SideEffectConflictError
 
 MAX_PROJECT_FILE_CHANGES = 50
+MAX_PROJECT_FILE_EDITS = 50
+EDIT_TRIES = 4
 # A runaway guard, well above the largest files teams keep here (tracker files and CSV
 # exports run to a few MB).
 MAX_PROJECT_FILE_BYTES = 16_000_000
@@ -74,21 +76,41 @@ class ProjectFileMutation:
     path: str
     content: str | bytes | None = None
     new_path: str | None = None
+    # edit only: (old, new) pairs, each old text found exactly once, applied in order.
+    edits: tuple[tuple[str, str], ...] | None = None
+
+    def payload(self) -> dict[str, Any]:
+        """The request as fingerprinted; a change without edits keeps its earlier shape."""
+        data = dict(self.__dict__)
+        if data["edits"] is None:
+            del data["edits"]
+        return data
+
+
+class TextEditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    old: str = Field(min_length=1)
+    new: str
 
 
 class ProjectFileMutationInput(BaseModel):
     """One project file change as a client sends it over HTTP or MCP.
 
     upsert replaces the whole file at path with content; delete takes only path; rename moves
-    path to new_path. Unknown keys are rejected so a wrong shape fails with the field named.
+    path to new_path; edit replaces exact old text with new text in an existing file. Unknown
+    keys are rejected so a wrong shape fails with the field named.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    operation: Literal["upsert", "delete", "rename"]
+    operation: Literal["upsert", "delete", "rename", "edit"]
     path: str = Field(min_length=1, max_length=MAX_PROJECT_FILE_PATH_BYTES)
     content: str | None = None
     new_path: str | None = Field(default=None, min_length=1, max_length=MAX_PROJECT_FILE_PATH_BYTES)
+    edits: list[TextEditInput] | None = Field(
+        default=None, min_length=1, max_length=MAX_PROJECT_FILE_EDITS
+    )
 
 
 @dataclass(frozen=True)
@@ -146,12 +168,17 @@ def normalize_project_file_mutations(
     total_bytes = 0
     for raw in changes:
         item = raw if isinstance(raw, ProjectFileMutation) else ProjectFileMutation(**raw)
-        if item.operation not in {"upsert", "delete", "rename"}:
-            raise ValueError("project file operation must be upsert, delete, or rename")
+        if item.operation not in {"upsert", "delete", "rename", "edit"}:
+            raise ValueError("project file operation must be upsert, delete, rename, or edit")
         if not safe_project_file_path(item.path):
             raise ValueError(f"unsafe or protected project path: {item.path}")
+        if item.operation != "edit" and item.edits is not None:
+            raise ValueError("only an edit takes edits")
         paths = [item.path]
-        if item.operation == "upsert":
+        if item.operation == "edit":
+            item = _normalize_edit(item)
+            total_bytes += sum(len(new.encode()) for _, new in item.edits or ())
+        elif item.operation == "upsert":
             if not isinstance(item.content, str) or item.new_path is not None:
                 raise ValueError("upsert requires UTF-8 text content and no new_path")
             found = credential_findings(item.content)
@@ -177,6 +204,48 @@ def normalize_project_file_mutations(
     if total_bytes > MAX_PROJECT_FILE_BYTES:
         raise ValueError(f"project file changes exceed {MAX_PROJECT_FILE_BYTES} UTF-8 bytes")
     return tuple(normalized)
+
+
+def _normalize_edit(item: ProjectFileMutation) -> ProjectFileMutation:
+    if item.content is not None or item.new_path is not None:
+        raise ValueError("edit takes path and edits, not content or new_path")
+    raw = list(item.edits or ())
+    if not raw or len(raw) > MAX_PROJECT_FILE_EDITS:
+        raise ValueError(f"edit requires 1-{MAX_PROJECT_FILE_EDITS} edits, each {{old, new}}")
+    edits: list[tuple[str, str]] = []
+    for pair in raw:
+        old, new = (pair.get("old"), pair.get("new")) if isinstance(pair, dict) else pair
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError("each edit needs the exact old text and its new text")
+        if old == new:
+            raise ValueError("an edit's new text is the same as its old text")
+        if found := credential_findings(new):
+            raise ValueError(
+                f"an edit to {item.path} appears to contain {found[0]}; remove the "
+                "credential and commit the rest"
+            )
+        edits.append((old, new))
+    return ProjectFileMutation("edit", item.path, edits=tuple(edits))
+
+
+def apply_text_edits(path: str, text: str, edits, revision: str) -> str:
+    """Each old text must appear exactly once in the file as the earlier edits left it."""
+    for number, (old, new) in enumerate(edits, 1):
+        count = text.count(old)
+        if count == 0:
+            raise ValueError(
+                f"edit {number} to {path}: its old text isn't in the file at revision "
+                f"{revision}. Read the file again and copy the text exactly."
+            )
+        if count > 1:
+            raise ValueError(
+                f"edit {number} to {path}: its old text appears {count} times. Add "
+                "surrounding text so it matches once."
+            )
+        text = text.replace(old, new, 1)
+    if len(text.encode()) > MAX_PROJECT_FILE_BYTES:
+        raise ValueError(f"{path} would exceed {MAX_PROJECT_FILE_BYTES} UTF-8 bytes")
+    return text
 
 
 def project_file_request_fingerprint(
@@ -292,7 +361,7 @@ class ProjectFileService:
         await self._refuse_pending_proposal_edits(project, normalized)
         if not log_writer:
             await self._refuse_log_edits(project, normalized)
-        payload = [item.__dict__ for item in normalized]
+        payload = [item.payload() for item in normalized]
         fingerprint = project_file_request_fingerprint(
             operation="commit", expected_revision=expected_revision, payload=payload
         )
@@ -315,14 +384,19 @@ class ProjectFileService:
                 expected_head_sha=expected_revision,
             )
             try:
-                revision, changed_paths = await self._storage.commit_project_changes(
-                    repo_id=project.state_repo_id,
-                    branch=project.canonical_branch,
-                    expected_head_sha=expected_revision,
-                    request_id=str(request_id),
-                    message=normalized_message,
-                    changes=normalized,
-                )
+                if any(item.operation == "edit" for item in normalized):
+                    revision, changed_paths = await self._commit_edits(
+                        project, expected_revision, request_id, normalized_message, normalized
+                    )
+                else:
+                    revision, changed_paths = await self._storage.commit_project_changes(
+                        repo_id=project.state_repo_id,
+                        branch=project.canonical_branch,
+                        expected_head_sha=expected_revision,
+                        request_id=str(request_id),
+                        message=normalized_message,
+                        changes=normalized,
+                    )
             except Exception as exc:
                 await self._fail(project_id=project.id, request_id=request_id, exc=exc)
             await self._database.complete_project_file_change(
@@ -342,6 +416,61 @@ class ProjectFileService:
                 changed_paths=changed_paths,
                 operation="commit",
             )
+
+    async def _commit_edits(
+        self, project: Project, expected_revision: str, request_id: UUID, message: str, changes
+    ) -> tuple[str, tuple[str, ...]]:
+        """Edits apply to the current head, not to expected_revision: an edit whose old text
+        is still there lands even when someone else committed since, so two agents changing
+        different parts of company.md don't collide. A commit that also upserts, deletes or
+        renames keeps the strict expected_revision check."""
+        only_edits = all(item.operation == "edit" for item in changes)
+        for attempt in range(EDIT_TRIES):
+            paths, head = await self._storage.list_canonical_files(
+                repo_id=project.state_repo_id, branch=project.canonical_branch
+            )
+            if not only_edits and head != expected_revision:
+                raise ProjectStateChangedError("canonical project state changed before file commit")
+            resolved = tuple(
+                [
+                    await self._apply_edits(project, head, set(paths), item)
+                    if item.operation == "edit"
+                    else item
+                    for item in changes
+                ]
+            )
+            try:
+                return await self._storage.commit_project_changes(
+                    repo_id=project.state_repo_id,
+                    branch=project.canonical_branch,
+                    expected_head_sha=head,
+                    request_id=str(request_id),
+                    message=message,
+                    changes=resolved,
+                )
+            except ProjectStateChangedError:
+                if not only_edits or attempt == EDIT_TRIES - 1:
+                    raise
+        raise AssertionError("unreachable")
+
+    async def _apply_edits(
+        self, project: Project, head: str, paths: set[str], item: ProjectFileMutation
+    ) -> ProjectFileMutation:
+        if item.path not in paths:
+            raise ValueError(
+                f"{item.path} doesn't exist at revision {head}; edit changes an existing "
+                "file, upsert creates one"
+            )
+        data = await self._storage.read_canonical_artifact(
+            repo_id=project.state_repo_id, commit_sha=head, path=item.path
+        )
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{item.path} isn't UTF-8 text; edit works on text files") from exc
+        return ProjectFileMutation(
+            "upsert", item.path, apply_text_edits(item.path, text, item.edits or (), head)
+        )
 
     async def _refuse_pending_proposal_edits(self, project: Project, changes) -> None:
         """A brand or style proposal waiting in Decisions changes only through its revision

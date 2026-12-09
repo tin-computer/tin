@@ -106,7 +106,9 @@ async def test_stale_revision_is_a_conflict_with_its_text(monkeypatch):
     )
     assert "conflict: project revision is stale" in text
     sent = h.runtime.project_files.commit.await_args.kwargs["changes"]
-    assert sent == [{"operation": "upsert", "path": "notes.md", "content": "x", "new_path": None}]
+    assert sent == [
+        {"operation": "upsert", "path": "notes.md", "content": "x", "new_path": None, "edits": None}
+    ]
 
 
 async def test_bad_uuid_is_invalid_with_a_hint(monkeypatch):
@@ -193,7 +195,7 @@ async def test_tool_schemas_expose_the_typed_parameters(monkeypatch):
     h = harness(monkeypatch)
     schemas = {tool.name: tool.input_schema for tool in await h.server.list_tools()}
     mutation = schemas["commit_project_changes"]["$defs"]["ProjectFileMutationInput"]
-    assert mutation["properties"]["operation"]["enum"] == ["upsert", "delete", "rename"]
+    assert mutation["properties"]["operation"]["enum"] == ["upsert", "delete", "rename", "edit"]
     assert mutation["additionalProperties"] is False
     assert "ContentPlan" in schemas["edit_content_plan"]["$defs"]
     assert "WorkflowSchedule" in schemas["create_project_workflow"]["$defs"]

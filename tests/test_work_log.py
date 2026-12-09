@@ -244,3 +244,82 @@ class Racing(Storage):
             self.head = "f" * 40
             raise ProjectStateChangedError("moved")
         return await super().commit_project_changes(expected_head_sha=expected_head_sha, **kwargs)
+
+
+async def test_edits_change_part_of_a_file_on_top_of_a_teammates_commit(publication_db):
+    db = publication_db
+    paloma = await project(db, EGE, EMRE)
+    company = "# Paloma\n\n## Competitors\n- Acme\n\n## Rules\n- No prices\n"
+    storage = Storage({"company.md": company, "wiki/a.md": "one\none\n", "log.md": "# Log\n"})
+    files = ProjectFileService(database=db, storage=storage)
+    record = await db.get_project(paloma)
+    read_at = storage.head
+
+    async def commit(changes, revision=read_at):
+        return await files.commit(
+            project=record,
+            actor_clerk_user_id=EGE,
+            client_id=None,
+            request_id=uuid4(),
+            expected_revision=revision,
+            message="Edit",
+            changes=changes,
+        )
+
+    # A teammate commits after this agent read the file; its edit still lands on top.
+    storage.files["company.md"] = company.replace("- Acme\n", "- Acme\n- Globex\n")
+    storage.head = "b" * 40
+    edit = {"operation": "edit", "path": "company.md"}
+    done = await commit(
+        [{**edit, "edits": [{"old": "- No prices\n", "new": "- No prices\n- No logos\n"}]}]
+    )
+    assert storage.files["company.md"] == (
+        "# Paloma\n\n## Competitors\n- Acme\n- Globex\n\n## Rules\n- No prices\n- No logos\n"
+    )
+    assert done.revision == storage.head and done.changed_paths == ("company.md",)
+
+    with pytest.raises(ValueError, match="isn't in the file"):
+        await commit([{**edit, "edits": [{"old": "- Initech\n", "new": ""}]}])
+    with pytest.raises(ValueError, match="appears 2 times"):
+        await commit(
+            [{"operation": "edit", "path": "wiki/a.md", "edits": [{"old": "one", "new": "two"}]}]
+        )
+    with pytest.raises(ValueError, match="doesn't exist"):
+        await commit([{"operation": "edit", "path": "new.md", "edits": [{"old": "a", "new": "b"}]}])
+    with pytest.raises(ValueError, match="GitHub token"):
+        await commit([{**edit, "edits": [{"old": "- Acme\n", "new": "ghp_" + "a" * 36}]}])
+    # An upsert in the same commit keeps the strict revision check.
+    from tin_lite.project_files import StaleProjectRevisionError
+
+    with pytest.raises(StaleProjectRevisionError):
+        await commit(
+            [
+                {**edit, "edits": [{"old": "- Acme\n", "new": "- ACME\n"}]},
+                {"operation": "upsert", "path": "new.md", "content": "x"},
+            ]
+        )
+    # log.md stays Tin's, edits included.
+    await WorkLog(service(db, storage)).add(paloma, EGE, via="mcp", lines=["started"])
+    with pytest.raises(ValueError, match="log_work"):
+        await commit(
+            [{"operation": "edit", "path": "log.md", "edits": [{"old": "started", "new": "x"}]}],
+            storage.head,
+        )
+
+
+async def test_an_edit_retries_when_another_commit_lands_first(publication_db):
+    db = publication_db
+    paloma = await project(db, EGE)
+    storage = Racing({"company.md": "a\nb\n"})
+    files = ProjectFileService(database=db, storage=storage)
+    await files.commit(
+        project=await db.get_project(paloma),
+        actor_clerk_user_id=EGE,
+        client_id=None,
+        request_id=uuid4(),
+        expected_revision=storage.head,
+        message="Edit",
+        changes=[{"operation": "edit", "path": "company.md", "edits": [{"old": "b", "new": "c"}]}],
+    )
+    assert storage.raced == 1 and storage.files["company.md"] == "a\nc\n"
+    assert storage.files["other.md"] == "theirs"
