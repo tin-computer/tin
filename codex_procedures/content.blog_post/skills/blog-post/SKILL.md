@@ -128,7 +128,11 @@ site). Tin posts it with its note about the post. Your other screenshots are for
 own checking; don't save them in that folder.
 
 The dev server and the browser share the sandbox's memory. Start the dev server in the
-background, wait until the page answers, and stop it when you have finished looking.
+background with its output in a file, for example
+`(npx next dev -p 3000 > /home/tin-work/scratch/dev.log 2>&1 &)`, wait until the page
+answers, and stop it (`pkill -f "next dev"`) when you have finished looking. Never run it as
+a command you wait on: it never ends, so it blocks you, and Tin stops any command still
+running after 10 minutes, which can end the run.
 
 ## The LinkedIn image
 
