@@ -59,6 +59,9 @@ long-lived and never reset, so it applies every migration and catalog change in 
 production will, and a release that would crash production's boot (a changed executor, a
 reused built-in ID) crashes staging's first and never reaches production.
 
+A merge that changes only docs (`.github/scripts/docs-only.sh`) since the commit production
+last reported deployed ships nothing; the next merge with code deploys them together.
+
 Set the repository variable `PROD_AUTO_DEPLOY=false` to stop at staging. Run **deploy** by
 hand with a commit on `main` to redeploy it or roll back.
 

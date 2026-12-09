@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests that only change workflow packages skip the browser suite.
+  # A change to the docs alone (.github/scripts/docs-only.sh) skips the Python and browser
+  # suites; one to workflow packages alone skips the browser suite.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -22,8 +23,25 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      browser: ${{ github.event_name == 'push' || steps.filter.outputs.browser == 'true' }}
+      code: ${{ steps.docs.outputs.only != 'true' }}
+      browser: ${{ steps.docs.outputs.only != 'true' && (github.event_name == 'push' || steps.filter.outputs.browser == 'true') }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A pull request's merge commit has the base as its first parent; a push compares with
+      # what main was before it.
+      - id: docs
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base="${BEFORE}"
+          if [[ "${EVENT}" == "pull_request" ]]; then base="$(git rev-parse HEAD^1)"; fi
+          only="$(bash .github/scripts/docs-only.sh "${base}" HEAD)"
+          echo "only=${only}" >> "${GITHUB_OUTPUT}"
+          echo "docs only: ${only}"
       - if: github.event_name == 'pull_request'
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -52,6 +70,8 @@ jobs:
 
   # The Python tests in four parallel shards; tests/conftest.py splits them by TEST_SHARD.
   python:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -155,16 +175,17 @@ jobs:
       - if: matrix.part == 'extension'
         run: npm run test:extension
 
-  # The required status check; a skipped browser job counts as passed.
+  # The required status check; a skipped Python or browser job counts as passed, so changes
+  # is a need too: if it fails, nothing may pass for skipping.
   verify:
-    needs: [lint, python, browser]
+    needs: [changes, lint, python, browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: |
-          echo "lint: ${{ needs.lint.result }}, python: ${{ needs.python.result }}, browser: ${{ needs.browser.result }}"
+          echo "changes: ${{ needs.changes.result }}, lint: ${{ needs.lint.result }}, python: ${{ needs.python.result }}, browser: ${{ needs.browser.result }}"
           exit 1
       - run: echo "lint, python and browser checks passed"
 
