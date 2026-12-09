@@ -258,7 +258,10 @@ async def test_a_meeting_is_filed_once_with_a_log_line(hook):
     path = "meetings/cruvo/2026-12-10-cruvo-weekly-ai-gorunurluk-482913.md"
     assert path in hook.files.files and len(hook.files.commits) == 1
     assert hook.files.commits[0]["actor"] == USER
-    assert "- (Circleback) Call notes filed: Cruvo weekly" in hook.files.files["log.md"]
+    assert (
+        f"- (Circleback) Call notes filed in meetings/cruvo/. `{path}`"
+        in (hook.files.files["log.md"])
+    )
     row = await hook.db.pool.fetchrow("SELECT * FROM circleback_meetings")
     assert row["path"] == path and row["folder"] == "cruvo" and row["payload"] is None
     # Circleback retries: the same meeting again is answered and not filed twice.
@@ -303,6 +306,12 @@ async def test_a_meeting_that_cant_be_filed_waits_for_the_sweep(hook):
     assert await hook.service.waiting() == []
     status = await hook.service.status(hook.project.id)
     assert status["filed"] == 1 and status["waiting"] == 0 and status["signed"] is False
+
+
+async def test_an_oversized_meeting_is_refused_before_it_is_kept(hook, monkeypatch):
+    monkeypatch.setattr(circleback, "MAX_BODY", 100)
+    assert (await hook.post(payload())).status_code == 413
+    assert await hook.db.pool.fetchval("SELECT count(*) FROM circleback_meetings") == 0
 
 
 async def test_setting_up_needs_a_project_member(hook):

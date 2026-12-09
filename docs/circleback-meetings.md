@@ -20,8 +20,9 @@ Today this is operator set-up for the team's own projects; there is no Integrati
   secret removes it.
 - `tin-lite circleback status <project>` shows filed, duplicate and waiting meetings and the
   last error.
-- Answers: 404 for an unknown address, 401 for a bad signature, 400 for a body that isn't a
-  meeting, 503 when Tin couldn't keep it (Circleback retries on anything but 2xx), else 200.
+- Answers: 404 for an unknown address, 413 for a body over `MAX_BODY` (checked while
+  reading), 401 for a bad signature, 400 for a body that isn't a meeting, 503 when Tin
+  couldn't keep it (Circleback retries on anything but 2xx), else 200.
 
 ## Where a meeting goes
 
@@ -36,6 +37,10 @@ A domain also matches its subdomains. The folder with the most invited attendees
 the folder listed first. A meeting with nobody from a client (the team's own calls, huddles,
 which have no invite list, prospects) goes to `default`. Without the file everything goes to
 `tin`. The file is read at filing time, so a change applies to the next meeting.
+
+The log line is fixed-form (folder and path); the meeting's title comes from whoever sent the
+invite, so it stays in the meeting's own file. Meeting files are third-party words like any
+call notes.
 
 The file is `meetings/<folder>/<date>-<slug>-<id>.md`, dated in the project's timezone, with a
 summary (Circleback's notes), action items as checkboxes and the transcript.

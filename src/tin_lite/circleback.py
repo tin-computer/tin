@@ -293,8 +293,10 @@ def render(found: Meeting, zone: ZoneInfo) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def log_line(found: Meeting, folder: str, path: str) -> str:
-    return f"- (Circleback) Call notes filed: {found.name} ({folder}). `{path}`"
+def log_line(folder: str, path: str) -> str:
+    # Fixed form: the meeting's title is the invite's, written by whoever sent it, so it stays
+    # in the meeting's own file and out of the log agents read first.
+    return f"- (Circleback) Call notes filed in meetings/{folder}/. `{path}`"
 
 
 # Project files, behind a small seam the tests replace.
@@ -550,7 +552,7 @@ class Meetings:
                     {
                         "operation": "upsert",
                         "path": LOG_PATH,
-                        "content": append_log(current, today, log_line(found, folder, path)),
+                        "content": append_log(current, today, log_line(folder, path)),
                     }
                 )
             try:
@@ -559,7 +561,7 @@ class Meetings:
                     row["created_by"],
                     request_id,
                     revision,
-                    f"File Circleback meeting: {found.name}"[:200],
+                    f"File Circleback meeting {path}",
                     changes,
                 )
                 return path, folder
@@ -604,14 +606,33 @@ async def settled() -> None:
     await asyncio.gather(*list(_filing), return_exceptions=True)
 
 
+async def _bounded_body(request: Request) -> bytes | None:
+    """The body, or None as soon as it passes MAX_BODY (whatever Content-Length said)."""
+
+    parts, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY:
+            return None
+        parts.append(chunk)
+    return b"".join(parts)
+
+
 @router.post("/webhooks/circleback/{token}", include_in_schema=False)
 async def circleback_webhook(token: str, request: Request) -> Response:
     service = _meetings(request.app.state.runtime)
     try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_BODY:
+        return Response(status_code=413)
+    try:
         async with asyncio.timeout(RECEIVE_SECONDS):
-            row_id = await service.receive(
-                token, await request.body(), request.headers.get("x-signature")
-            )
+            body = await _bounded_body(request)
+            if body is None:
+                return Response(status_code=413)
+            row_id = await service.receive(token, body, request.headers.get("x-signature"))
     except CirclebackError as refusal:
         reason = str(refusal)
         status = 404 if reason == "unknown address" else 401 if "signature" in reason else 400
