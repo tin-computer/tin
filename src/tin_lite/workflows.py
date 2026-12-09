@@ -2517,6 +2517,10 @@ class ConnectionCollectionWorkflow:
 # Both intelligence parents retry their judge once after a temporary provider failure;
 # histories recorded before it replay without the retry step.
 INTEL_JUDGE_RETRY_PATCH = "intel-judge-retry-v1"
+# v2: up to two more judges, each after the latest attempt failed on a temporary failure or a
+# Tin restart; the parent owns its judge's retries (Tin's own auto-retry skips children).
+INTEL_JUDGE_RETRIES_PATCH = "intel-judge-retry-v2"
+INTEL_JUDGE_RETRY_ATTEMPTS = (2, 3)
 
 
 @workflow.defn(name="intel.world")
@@ -2579,7 +2583,17 @@ class IntelWorldWorkflow:
                     )
 
             await judge(await call("intel_world_judge_start", minutes=10))
-            if workflow.patched(INTEL_JUDGE_RETRY_PATCH):
+            if workflow.patched(INTEL_JUDGE_RETRIES_PATCH):
+                for attempt in INTEL_JUDGE_RETRY_ATTEMPTS:
+                    again = await call(
+                        "intel_world_judge_retry",
+                        {"run_id": run_id, "attempt": attempt},
+                        minutes=10,
+                    )
+                    if not (again or {}).get("temporal_workflow_id"):
+                        break
+                    await judge(again)
+            elif workflow.patched(INTEL_JUDGE_RETRY_PATCH):
                 # One more judge only when the first died on a temporary provider failure.
                 again = await call("intel_world_judge_retry", minutes=10)
                 if (again or {}).get("temporal_workflow_id"):
@@ -2662,7 +2676,18 @@ class IntelDailyWorkflow:
                         )
 
             await analyst(await call("intel_daily_judge_start", minutes=10))
-            if workflow.patched(INTEL_JUDGE_RETRY_PATCH):
+            if workflow.patched(INTEL_JUDGE_RETRIES_PATCH):
+                # Another analyst each time the latest died on a temporary failure.
+                for attempt in INTEL_JUDGE_RETRY_ATTEMPTS:
+                    again = await call(
+                        "intel_daily_judge_retry",
+                        {"run_id": run_id, "attempt": attempt},
+                        minutes=10,
+                    )
+                    if not (again or {}).get("temporal_workflow_id"):
+                        break
+                    await analyst(again)
+            elif workflow.patched(INTEL_JUDGE_RETRY_PATCH):
                 # One more analyst only when the first died on a temporary provider failure.
                 await analyst(await call("intel_daily_judge_retry", minutes=10))
             await call("intel_daily_judge_collect")

@@ -1018,8 +1018,12 @@ class TinActivities:
         return record["error_message"]
 
     async def _auto_retry_eligible(self, run: WorkflowRun) -> bool:
-        """Only unattended starts get a silent second attempt: schedules and onboarding setup."""
+        """Only unattended starts get a silent second attempt: schedules and onboarding setup.
+        A child run (an intelligence judge) is never retried here: its parent owns its retries,
+        and a retry started outside the parent would finish after the parent gave up on it."""
         if run.retry_of_run_id is not None:
+            return False
+        if (run.input or {}).get("parent_run_id"):
             return False
         if run.trigger_source == "schedule":
             return True

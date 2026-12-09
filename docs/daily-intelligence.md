@@ -38,11 +38,15 @@ happened, records it as stories, and writes a brief. Code renders and posts the 
    revision (start key `intel:<run>:judge`). If that child dies on a temporary provider
    failure (the model relay's `stream_unconfirmed`, an upstream 5xx or 429, a dropped
    connection, a sandbox server error, or E2B dropping its stream to the sandbox within the
-   attempt's first 30 minutes), Tin starts one more child (`intel:<run>:judge:2`) and
-   says so in the run's progress. The first attempt keeps its own receipts and charge, an
-   uncertain one stays uncertain, and the stories and brief it wrote stay; the second attempt
-   reads them as today's stories. Budget, limit and input refusals are never retried, and
-   there is never a third attempt. `intel.daily` does the same. A judge that finishes makes
+   attempt's first 30 minutes), or a Tin restart cuts it off, Tin starts another child
+   (`intel:<run>:judge:2`, then `intel:<run>:judge:3`) and says so in the run's progress, up
+   to three attempts in all. Earlier attempts keep their own receipts and charges, an
+   uncertain one stays uncertain, and the stories and brief they wrote stay; the next attempt
+   reads them as today's stories. Budget, limit and input refusals are never retried. The
+   parent owns these retries: Tin's automatic retry of failed scheduled runs skips a judge,
+   since a judge it started would finish after its parent had failed, and its brief would
+   never be published or posted. Runs started before `intel-judge-retry-v2` keep their single
+   retry. `intel.daily` does the same. A judge that finishes makes
    the day `ready`. A
    judge that stops with at least 10 stories makes it `partial`, and the run still posts. A
    judge that stops with fewer fails the run with the judge's reason. If no usable brief

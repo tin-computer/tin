@@ -174,15 +174,22 @@ class IntelWorldActivities(IntelActivities):
         )
 
     @activity.defn(name="intel_world_judge_retry")
-    async def judge_retry(self, run_id: str) -> dict:
-        """One more judge when the first died on a temporary provider failure; {} otherwise."""
+    async def judge_retry(self, argument: str | dict) -> dict:
+        """One more judge when the latest attempt died on a temporary failure; {} otherwise.
+        Takes the run ID (the second attempt) or {"run_id", "attempt"}."""
+        run_id, attempt = intel_judge.retry_argument(argument)
         run = await self._active(run_id)
 
         async def progress(note: str) -> None:
             await self._progress(run, "judge", 4, note)
 
         return await intel_judge.retry_child(
-            self, run, key=intel_judge.WORLD_JUDGE_KEY, scope="world", progress=progress
+            self,
+            run,
+            key=intel_judge.WORLD_JUDGE_KEY,
+            scope="world",
+            progress=progress,
+            attempt=attempt,
         )
 
     async def _today(self, run) -> tuple[dict, list[dict]]:

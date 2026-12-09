@@ -39,10 +39,10 @@ JUDGE_INPUT_SCHEMA = {
 }
 
 
-# A parent runs its judge at most twice: once, and once more when the first attempt died on a
-# temporary provider failure (retry_child).
-ATTEMPTS = (1, 2)
-RETRY_NOTE = "The analyst's first attempt failed on a temporary provider error; retrying once"
+# A parent runs its judge at most three times: once, and again each time the latest attempt
+# died on a temporary failure (retry_child). Runs before intel-judge-retry-v2 stop at two.
+ATTEMPTS = (1, 2, 3)
+RETRY_NOTE = "The analyst's last attempt failed on a temporary error; trying again"
 # The relay's own codes for a provider that failed or never answered, not a refusal of the
 # run's request (codex_api.record_relay_rejection). Budget, limit, bound and contract codes
 # are never here: another child would be refused the same way, or should not be bought.
@@ -220,6 +220,11 @@ async def transient_cause(db, child) -> str | None:
         return None
     if child.error_kind == "transient":
         return "transient"
+    from tin_lite.activities import RESTART_SUFFIX
+
+    if (child.error_message or "").endswith(RESTART_SUFFIX):
+        # A Tin restart cut the attempt off, nothing about the run itself.
+        return "restart"
     from tin_lite.codex_api import ATTEMPT
 
     rows = await db.pool.fetch(
@@ -255,20 +260,37 @@ async def transient_cause(db, child) -> str | None:
     return None
 
 
+def retry_argument(argument) -> tuple[str, int]:
+    """A retry activity's argument: the run ID alone (histories before intel-judge-retry-v2,
+    always the second attempt) or {"run_id", "attempt"}."""
+    if isinstance(argument, dict):
+        return str(argument["run_id"]), int(argument.get("attempt") or 2)
+    return str(argument), 2
+
+
 async def retry_child(
-    acts, run, *, key: str, scope: str, client_name: str | None = None, progress=None
+    acts,
+    run,
+    *,
+    key: str,
+    scope: str,
+    client_name: str | None = None,
+    progress=None,
+    attempt: int = 2,
 ) -> dict:
-    """At most one more judge for this parent, when its first child failed on a temporary
-    provider failure. The first attempt keeps its own receipts and charge (an uncertain one
-    stays uncertain); its stories and brief stay too, and the new child reads them as today's
+    """One more judge for this parent, when the attempt before `attempt` failed on a temporary
+    failure. Earlier attempts keep their own receipts and charges (an uncertain one stays
+    uncertain); their stories and brief stay too, and the new child reads them as today's
     stories. Returns the new child's identifiers, or {} when no retry is due."""
-    saved = await saved_child(acts.db, run.id, 2)
+    if attempt not in ATTEMPTS[1:]:
+        return {}
+    saved = await saved_child(acts.db, run.id, attempt)
     if saved:
         return _ids(saved)
-    first = await saved_child(acts.db, run.id, 1)
-    if not first:
+    previous = await saved_child(acts.db, run.id, attempt - 1)
+    if not previous:
         return {}
-    child = await acts.db.get_run(UUID(first["run_id"]))
+    child = await acts.db.get_run(UUID(previous["run_id"]))
     cause = await transient_cause(acts.db, child)
     if cause is None:
         return {}
@@ -280,8 +302,8 @@ async def retry_child(
         key=key,
         scope=scope,
         client_name=client_name,
-        attempt=2,
-        record={"retry_of": first["run_id"], "cause": cause},
+        attempt=attempt,
+        record={"retry_of": previous["run_id"], "cause": cause},
     )
 
 

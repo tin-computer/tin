@@ -85,8 +85,10 @@ def stubs(
             if name == "intel_world_judge_start":
                 return child_ids()
             if name == "intel_world_judge_retry":
-                # The activity decides from the first child's receipts; {} means no retry.
-                return {**child_ids(), "attempt": 2} if retry else {}
+                # The activity decides from the latest child's receipts; {} means no retry.
+                # Here only the second attempt is due.
+                attempt = control["attempt"]
+                return {**child_ids(), "attempt": attempt} if retry and attempt == 2 else {}
             if name == "intel_world_post" and post_fails:
                 raise ApplicationError("the summary didn't render", non_retryable=True)
             if name == "intel_world_judge_collect":
@@ -221,7 +223,9 @@ async def test_a_judge_that_died_on_a_provider_error_runs_once_more(env):
     run_id, outcome, history = await run_world(env, calls, retry=True)
     names = [name for name, _ in calls]
     assert outcome == "succeeded" and children(history) == 2
-    assert names.count("intel_world_judge_retry") == 1
+    # Asked again after the second judge; no third was due.
+    retries = [value for name, value in calls if name == "intel_world_judge_retry"]
+    assert retries == [{"run_id": run_id, "attempt": 2}, {"run_id": run_id, "attempt": 3}]
     assert names.index("intel_world_judge_retry") < names.index("intel_world_judge_collect")
     assert names[-1] == "intel_world_finish"
     assert_identifier_only(history, run_id)
