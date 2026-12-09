@@ -74,6 +74,7 @@ from tin_lite.integrations import AGENT_TRAFFIC_PROVIDER, IntegrationError
 from tin_lite.keyword_plan_control import stop_keyword_plan as stop_keyword_plan_service
 from tin_lite.linkedin_posting import visible as linkedin_visible
 from tin_lite.linkedin_posts import LinkedInPosts
+from tin_lite.mcp_connections import MCPConnections
 from tin_lite.mcp_errors import GuardedMCPServer
 from tin_lite.onboarding_experience import (
     delivery_destination,
@@ -888,7 +889,11 @@ def _first_call_in_session(key: str) -> bool:
 
 
 async def analytics_middleware(
-    ctx: Any, call_next: Callable[[Any], Any], *, emails: PersonEmails | None = None
+    ctx: Any,
+    call_next: Callable[[Any], Any],
+    *,
+    emails: PersonEmails | None = None,
+    connections: MCPConnections | None = None,
 ) -> Any:
     """Record call metadata and session starts; never export tool or error bodies."""
     if not analytics.current().enabled or ctx.method not in {"tools/call", "initialize"}:
@@ -899,6 +904,12 @@ async def analytics_middleware(
     if ctx.method == "initialize":
         info = params.get("clientInfo") or {}
         email = await emails.get(user_id) if emails is not None and user_id else None
+        # Only a person's first session with an agent alerts the team; returning ones don't.
+        first = (
+            await connections.first(user_id, info.get("name"))
+            if connections is not None and user_id
+            else None
+        )
         analytics.capture(
             "mcp_session_started",
             distinct_id=user_id,
@@ -909,6 +920,7 @@ async def analytics_middleware(
                 "client_name": info.get("name"),
                 "client_version": info.get("version"),
                 "protocol_version": params.get("protocolVersion"),
+                "first_connection": first,
             },
         )
         return await call_next(ctx)
@@ -1187,12 +1199,15 @@ def create_mcp_app(
     path = PUBLIC_MCP_PATH if public_plugin else "/mcp"
     resource = f"{settings.switchboard_public_url.rstrip('/')}{path}"
     emails = PersonEmails(lambda clerk_user_id: auth.primary_email(clerk_user_id))
+    connections = MCPConnections(lambda: runtime().database.pool)
     server = (PublicMCPServer if public_plugin else GuardedMCPServer)(
         "Tin",
         title="Tin workflow registry",
         description="Discover and run the workflows available to your Tin projects.",
         instructions=PUBLIC_INSTRUCTIONS if public_plugin else SERVER_INSTRUCTIONS,
-        middleware=[] if public_plugin else [partial(analytics_middleware, emails=emails)],
+        middleware=[]
+        if public_plugin
+        else [partial(analytics_middleware, emails=emails, connections=connections)],
         token_verifier=ClerkOAuthTokenVerifier(auth, resource=resource),
         auth=AuthSettings(
             # Clerk is the authorization server clients discover. Codex requires the

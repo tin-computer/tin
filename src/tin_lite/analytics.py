@@ -74,6 +74,8 @@ METADATA_FIELDS = frozenset(
         "client_name",
         "client_version",
         "protocol_version",
+        # mcp_session_started: the person's first session with this agent (None: unknown).
+        "first_connection",
         "run_id",
         "workflow",
         "status",

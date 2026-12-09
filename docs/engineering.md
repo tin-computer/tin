@@ -387,6 +387,10 @@ runs carry their times and cost.
 session, so a session that never calls a tool is not counted as use. The server is stateless, so
 the `Mcp-Session-Id` a client replays is the token PostHog's SDK mints at initialize;
 `_session_key` decodes its `ses_` id, the `$session_id` on PostHog's own `$mcp_*` events.
+`mcp_session_started` carries `first_connection`: true only the first time a person connects
+an agent (Clerk user and lowercased client name, kept in `mcp_connections`), null when Postgres
+could not say. The team's "agent connected" Slack alert is a PostHog destination that filters on
+it, so returning agents stay quiet.
 Unit tests passed while `result_bytes` was 2 and `session_id` null on every prod event: after an
 MCP change, check `mcp_tool_called` in PostHog (project Tin-lite) and call the deployed server
 from a headless agent before calling it done.
