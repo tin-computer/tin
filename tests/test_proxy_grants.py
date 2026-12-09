@@ -14,7 +14,12 @@ from temporalio.converter import DefaultFailureConverter, DefaultPayloadConverte
 from test_recovery import sandbox_input
 
 from tin_lite.e2b_runtime import E2BRuntime, SandboxProcedureInput, SandboxTaskInput, _run_secrets
-from tin_lite.proxy_grants import authorized, proxy_grant, validate_proxy_url
+from tin_lite.proxy_grants import (
+    MAX_TTL_SECONDS,
+    authorized,
+    proxy_grant,
+    validate_proxy_url,
+)
 from tin_lite.settings import Settings
 
 
@@ -242,7 +247,13 @@ def test_installer_fails_closed_and_only_replaces_its_firewall_table():
     assert "systemctl mask squid.service" in installer
     assert "TIN_LITE_PROXY_URL=https://" in installer
     assert "TIN_LITE_PROXY_URL=http://" not in installer
-    assert "ExecStartPre=/usr/bin/find /var/lib/tin-lite-proxy-grants -type f -delete" in installer
+    # Only grants older than any grant can live are removed: a procedure that runs across a
+    # restart keeps its grant (proxy_grants.MAX_TTL_SECONDS is 121 minutes).
+    assert (
+        "ExecStartPre=/usr/bin/find /var/lib/tin-lite-proxy-grants -type f -mmin +125 -delete"
+        in installer
+    )
+    assert MAX_TTL_SECONDS < 125 * 60
     service = Path("infra/install_forward_proxy.sh").read_text()
     assert "Requires=tin-lite-proxy-firewall.service" in service
     assert "User=proxy\nGroup=proxy" in service

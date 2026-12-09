@@ -388,15 +388,20 @@ class Settings(BaseSettings):
     )
     task_queue: str = Field(default="tin-lite-checkpoint-a", alias="TIN_LITE_TASK_QUEUE")
     # On SIGTERM the worker stops polling and in-flight activities get this long to
-    # finish before Temporal cancels them. HTTP (including the Codex relay those
-    # activities call) keeps serving meanwhile; systemd TimeoutStopSec must exceed it.
+    # finish before Temporal cancels them; a running procedure lets go at once instead
+    # (docs/procedure-restarts.md). HTTP keeps serving meanwhile; systemd TimeoutStopSec
+    # must exceed it.
     worker_graceful_shutdown_seconds: int = Field(
         default=300, ge=0, alias="TIN_LITE_WORKER_GRACEFUL_SHUTDOWN_SECONDS"
     )
     # A web-only process serves HTTP without the Temporal worker or the background loops: the
-    # webhook intake that keeps answering while the main process restarts for a deploy.
+    # intake (webhooks and the sandbox relays) that keeps answering while the main process
+    # restarts for a deploy.
     web_only: bool = Field(default=False, alias="TIN_LITE_WEB_ONLY")
     port: int = Field(default=8000, ge=1, le=65535, alias="TIN_LITE_PORT")
+    # Once HTTP stops listening, requests already in flight get this long to finish. The
+    # intake slots that serve the sandbox relays set it above the longest relay request.
+    http_drain_seconds: int = Field(default=20, ge=1, le=3600, alias="TIN_LITE_HTTP_DRAIN_SECONDS")
     # Postgres connections this process may hold; the database's own limit is shared.
     db_pool_max: int = Field(default=10, ge=1, le=50, alias="TIN_LITE_DB_POOL_MAX")
     switchboard_public_url: str = Field(

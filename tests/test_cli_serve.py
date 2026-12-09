@@ -22,10 +22,21 @@ def test_serve_bounds_connection_drain_without_logging_oauth_urls(monkeypatch):
     assert server.config.host == "0.0.0.0"  # noqa: S104
     assert server.config.port == 8000
     assert server.config.access_log is False
-    assert server.config.timeout_graceful_shutdown == 20
+    assert server.config.timeout_graceful_shutdown == 20  # TIN_LITE_HTTP_DRAIN_SECONDS default
     assert server._drain_timeout == 360
+
+    assert server._hand_over is server._drain  # SIGUSR1 drains the same way, HTTP stays
 
     asyncio.run(server._drain())  # before startup there is no worker to drain
     app.state.runtime = SimpleNamespace(worker=SimpleNamespace(shutdown=AsyncMock()))
-    asyncio.run(server._drain())
+
+    async def drain_with_a_loop() -> asyncio.Task:
+        # The hand-over stops the background loops before the next release starts its own.
+        loop = asyncio.create_task(asyncio.Event().wait())
+        app.state.background_loops = [loop]
+        await server._drain()
+        return loop
+
+    loop = asyncio.run(drain_with_a_loop())
+    assert loop.cancelled()
     app.state.runtime.worker.shutdown.assert_awaited_once()

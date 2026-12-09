@@ -79,6 +79,58 @@ chown -R tinlite:tinlite "${release_dir}"
 sudo -u tinlite env UV_CACHE_DIR=/var/cache/tin-lite-uv \
   /usr/local/bin/uv sync --frozen --no-dev --directory "${release_dir}"
 
+# A slot is free when its unit is neither serving nor finishing an older release's work and
+# nothing else listens on its port. Prints the first free port of those given.
+free_slot() {
+  local prefix="$1" port state
+  shift
+  for port in "$@"; do
+    state="$(systemctl show -p ActiveState --value "${prefix}@${port}.service")"
+    if [[ "${state}" != inactive && "${state}" != failed ]]; then
+      continue
+    fi
+    if ss -Hltn "sport = :${port}" | grep -q .; then
+      continue
+    fi
+    echo "${port}"
+    return 0
+  done
+  return 1
+}
+
+# The ports of a template's slots that are serving (not the ones already stopping).
+serving_slots() {
+  local prefix="$1" unit
+  while read -r unit _; do
+    if [[ "${unit}" =~ ^${prefix}@([0-9]+)\.service$ ]]; then
+      echo "${BASH_REMATCH[1]}"
+    fi
+  done < <(systemctl list-units "${prefix}@*.service" --all --plain --no-legend \
+    --state=active,activating,reloading)
+}
+
+# Open workflows replay against the new code before anything changes (replay_check.py). A
+# deploy no longer waits for running work, so a change that breaks a waiting history would
+# hang that run on the new worker. An incompatible change stops the deploy here; a check that
+# cannot finish is reported and the deploy goes on, since the new worker meets the same
+# Temporal.
+if [[ "${TIN_LITE_SKIP_REPLAY_CHECK:-0}" == "1" ]]; then
+  echo "the replay check was skipped (TIN_LITE_SKIP_REPLAY_CHECK=1)"
+else
+  replay_status=0
+  systemd-run --wait --pipe --collect --quiet -p User=tinlite -p WorkingDirectory="${release_dir}" \
+    -p EnvironmentFile=/etc/tin-lite/clerk.env -p EnvironmentFile=/etc/tin-lite/runtime.env \
+    -E UV_CACHE_DIR=/var/cache/tin-lite-uv \
+    /usr/local/bin/uv run --frozen --no-dev tin-lite replay-check || replay_status=$?
+  if (( replay_status == 1 )); then
+    echo "open workflows would not replay on this release; nothing was switched. Keep their" \
+      "history with workflow.patched, or deploy anyway with TIN_LITE_SKIP_REPLAY_CHECK=1" >&2
+    exit 76
+  elif (( replay_status != 0 )); then
+    echo "the replay check did not finish (status ${replay_status}); deploying without it" >&2
+  fi
+fi
+
 # Migrations run from the new release, under the service env, before it goes live.
 if [[ "${TIN_LITE_RUN_MIGRATIONS:-0}" == "1" ]]; then
   systemd-run --wait --pipe --collect -p User=tinlite -p WorkingDirectory="${release_dir}" \
@@ -87,64 +139,170 @@ if [[ "${TIN_LITE_RUN_MIGRATIONS:-0}" == "1" ]]; then
     /usr/local/bin/uv run --frozen --no-dev tin-lite migrate
 fi
 
-ln -sfn "${release_dir}" /opt/tin-lite/current
-systemctl enable tin-lite-switchboard
-restarts_before="$(systemctl show -p NRestarts --value tin-lite-switchboard)"
-restarted_at="$(date '+%Y-%m-%d %H:%M:%S')"
-restart_began=${SECONDS}
-# A restart drains the Temporal worker first (up to the unit's stop timeout).
-systemctl restart tin-lite-switchboard
+# The app (HTTP, the Temporal worker and the background loops) moves to the release without
+# waiting for the work the old one holds (tin-lite-app@.service):
+#   1. the old slot hands over (SIGUSR1): its worker stops taking work and finishes what it
+#      holds, its loops stop, and its HTTP keeps serving;
+#   2. the release starts in a free slot and its worker takes the work from there (a running
+#      procedure is followed where the old worker let go);
+#   3. once it answers, Caddy points at it (a reload keeps proxied requests running);
+#   4. the old slot is stopped without waiting: it finishes its activities, then stops HTTP.
+app_upstream=/etc/caddy/tin-lite-app.caddy
+if ! systemctl cat tin-lite-app@.service >/dev/null 2>&1 || [[ ! -f "${app_upstream}" ]]; then
+  echo "host setup has no app slots yet; deploy with TIN_LITE_FORCE_HOST_INSTALL=1" >&2
+  exit 69
+fi
+mapfile -t old_apps < <(serving_slots tin-lite-app)
+if ! app_port="$(free_slot tin-lite-app 8010 8011 8012 8013 8014 8015)"; then
+  echo "every app slot is still finishing an older release's work; nothing was switched" >&2
+  exit 73
+fi
+app_unit="tin-lite-app@${app_port}.service"
 
+ln -sfn "${release_dir}" /opt/tin-lite/current
 rm -f "${upload_dir}/tin-lite-release.tar.gz" "${upload_dir}/tin-lite.env"
 
-# /healthz stays 200 from the old process while it drains, so judge the new one by its own
-# startup line and the restart counter. A failure stops here and is reported; nothing is
-# rolled back automatically, because a release may have changed the catalog for good.
-deadline=$((SECONDS + ${TIN_LITE_STARTUP_TIMEOUT:-420}))
-# grep -c reads the whole journal: grep -q would stop early, journalctl would get SIGPIPE,
-# and pipefail would turn a found line into a failure.
-started() {
-  local count
-  count="$(journalctl -u tin-lite-switchboard --since "${restarted_at}" --no-pager -q |
-    grep -c "Application startup complete" || true)"
-  (( count > 0 ))
+for port in "${old_apps[@]}"; do
+  systemctl kill --kill-whom=main --signal=SIGUSR1 "tin-lite-app@${port}.service" || true
+done
+if [[ -f /etc/systemd/system/tin-lite-switchboard.service ]]; then
+  # The single unit from before the slots cannot hand over, and its background loops run until
+  # it exits. Once, it is stopped before the first slot starts, as a restart did: its worker
+  # drains (up to 300s) while its HTTP serves, then the app is down until the slot answers.
+  systemctl disable tin-lite-switchboard 2>/dev/null || true
+  systemctl stop tin-lite-switchboard || true
+fi
+
+systemctl reset-failed "${app_unit}" 2>/dev/null || true
+restarts_before="$(systemctl show -p NRestarts --value "${app_unit}")"
+started_at="$(date '+%Y-%m-%d %H:%M:%S')"
+start_began=${SECONDS}
+systemctl start "${app_unit}" || true
+
+# The slot listens only once its startup is complete. A failure stops here and is reported;
+# nothing is rolled back automatically, because a release may have changed the catalog for
+# good. The old slot has handed over: its HTTP keeps serving, but its worker takes no work.
+failed_start() {
+  echo "$1 (previous: ${previous}; the old slot serves HTTP but takes no work)" >&2
+  journalctl -u "${app_unit}" --since "${started_at}" --no-pager -q | tail -n 40 >&2
 }
-until started; do
-  if [[ "$(systemctl show -p NRestarts --value tin-lite-switchboard)" != "${restarts_before}" ]]; then
-    echo "the new release is restarting; it did not start cleanly (previous: ${previous})" >&2
-    journalctl -u tin-lite-switchboard --since "${restarted_at}" --no-pager -q | tail -n 40 >&2
+deadline=$((SECONDS + ${TIN_LITE_STARTUP_TIMEOUT:-420}))
+until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${app_port}/healthz" 2>/dev/null; do
+  if [[ "$(systemctl show -p NRestarts --value "${app_unit}")" != "${restarts_before}" ]] ||
+    [[ "$(systemctl show -p ActiveState --value "${app_unit}")" == failed ]]; then
+    failed_start "the new release is restarting; it did not start cleanly"
     exit 71
   fi
   if (( SECONDS > deadline )); then
-    echo "the new release did not report startup in time (previous: ${previous})" >&2
-    journalctl -u tin-lite-switchboard --since "${restarted_at}" --no-pager -q | tail -n 40 >&2
+    failed_start "the new release did not report startup in time"
     exit 72
   fi
-  sleep 5
+  sleep 3
 done
-echo "release ${release_sha} started after $((SECONDS - restart_began))s"
 
-# The webhook intake moves to the release only now, while the main process answers webhooks
-# in its place (Caddy falls back to it). Its failing to start is reported, not fatal: the main
-# process serves webhooks meanwhile.
-if systemctl cat tin-lite-intake.service >/dev/null 2>&1; then
-  intake_at="$(date '+%Y-%m-%d %H:%M:%S')"
-  systemctl restart tin-lite-intake
-  intake_deadline=$((SECONDS + 120))
-  intake_started() {
-    local count
-    count="$(journalctl -u tin-lite-intake --since "${intake_at}" --no-pager -q |
-      grep -c "Application startup complete" || true)"
-    (( count > 0 ))
-  }
-  until intake_started; do
-    if (( SECONDS > intake_deadline )); then
-      echo "the webhook intake did not report startup; webhooks go to the main process" >&2
-      break
-    fi
-    sleep 3
-  done
+cp -p "${app_upstream}" "${app_upstream}.previous"
+cat > "${app_upstream}.next" <<EOF
+reverse_proxy 127.0.0.1:${app_port} {
+    lb_try_duration 30s
+    lb_try_interval 250ms
+}
+EOF
+mv "${app_upstream}.next" "${app_upstream}"
+if ! systemctl reload caddy; then
+  mv "${app_upstream}.previous" "${app_upstream}"
+  systemctl reload caddy || true
+  echo "Caddy did not take app slot ${app_port}; it serves from the previous slot, which" \
+    "takes no work. Reload Caddy once fixed." >&2
+  exit 74
 fi
+echo "release ${release_sha} serves from app slot ${app_port} after $((SECONDS - start_began))s"
+systemctl enable "${app_unit}" 2>/dev/null || true
+for port in "${old_apps[@]}"; do
+  if [[ "${port}" != "${app_port}" ]]; then
+    systemctl disable "tin-lite-app@${port}.service" 2>/dev/null || true
+    systemctl stop --no-block "tin-lite-app@${port}.service"
+  fi
+done
+if [[ -f /etc/systemd/system/tin-lite-switchboard.service ]]; then
+  rm -f /etc/systemd/system/tin-lite-switchboard.service
+  systemctl daemon-reload
+  systemctl reset-failed tin-lite-switchboard.service 2>/dev/null || true
+fi
+
+# The intake (webhooks, and the relays running sandboxes call for every model request) moves to
+# the release without a gap. A new slot starts on a free port while the old one keeps serving;
+# once it answers, Caddy is pointed at it (a reload keeps proxied requests running) and the old
+# slot is stopped without waiting. It stops listening at once and finishes the requests it
+# holds within its drain (tin-lite-intake@.service). Any failure here is reported, not fatal:
+# the old slot, or the app behind it, keeps answering.
+intake_upstream=/etc/caddy/tin-lite-intake.caddy
+if systemctl cat tin-lite-intake@.service >/dev/null 2>&1 && [[ -f "${intake_upstream}" ]]; then
+  mapfile -t old_slots < <(serving_slots tin-lite-intake)
+  if ! slot="$(free_slot tin-lite-intake 8001 8002 8003 8004 8005 8006)"; then
+    slot=""
+    echo "every intake slot is still finishing requests; the intake stays on its release" >&2
+  else
+    systemctl reset-failed "tin-lite-intake@${slot}.service" 2>/dev/null || true
+    systemctl start "tin-lite-intake@${slot}.service" || true
+    intake_deadline=$((SECONDS + 180))
+    until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:${slot}/healthz" 2>/dev/null; do
+      if (( SECONDS > intake_deadline )) ||
+        [[ "$(systemctl show -p ActiveState --value "tin-lite-intake@${slot}.service")" == failed ]]; then
+        echo "intake slot ${slot} did not answer; the intake stays on its release" >&2
+        journalctl -u "tin-lite-intake@${slot}.service" --since "-5min" --no-pager -q |
+          tail -n 20 >&2
+        systemctl stop --no-block "tin-lite-intake@${slot}.service"
+        slot=""
+        break
+      fi
+      sleep 2
+    done
+  fi
+  if [[ -n "${slot}" ]]; then
+    cp -p "${intake_upstream}" "${intake_upstream}.previous"
+    cat > "${intake_upstream}.next" <<EOF
+reverse_proxy 127.0.0.1:${slot} 127.0.0.1:${app_port} {
+    lb_policy first
+    lb_try_duration 30s
+    lb_try_interval 250ms
+    fail_duration 10s
+}
+EOF
+    mv "${intake_upstream}.next" "${intake_upstream}"
+    if systemctl reload caddy; then
+      echo "intake moved to slot ${slot}"
+      systemctl enable "tin-lite-intake@${slot}.service" 2>/dev/null || true
+      for port in "${old_slots[@]}"; do
+        if [[ "${port}" != "${slot}" ]]; then
+          systemctl disable "tin-lite-intake@${port}.service" 2>/dev/null || true
+          systemctl stop --no-block "tin-lite-intake@${port}.service"
+        fi
+      done
+      # The older single intake unit (port 8001) is replaced by the slots.
+      if [[ -f /etc/systemd/system/tin-lite-intake.service ]]; then
+        systemctl disable tin-lite-intake.service 2>/dev/null || true
+        systemctl stop --no-block tin-lite-intake.service
+        rm -f /etc/systemd/system/tin-lite-intake.service
+        systemctl daemon-reload
+      fi
+      systemctl reset-failed tin-lite-intake.service 2>/dev/null || true
+    else
+      echo "Caddy did not take the new intake slot; it stays on the previous one" >&2
+      mv "${intake_upstream}.previous" "${intake_upstream}"
+      systemctl reload caddy || true
+      systemctl stop --no-block "tin-lite-intake@${slot}.service"
+    fi
+  else
+    # The intake stays, but its fallback follows the app to its new slot.
+    sed -i -E "s#^reverse_proxy (127\.0\.0\.1:[0-9]+) 127\.0\.0\.1:[0-9]+ #reverse_proxy \1 127.0.0.1:${app_port} #" \
+      "${intake_upstream}"
+    systemctl reload caddy || true
+  fi
+fi
+
+# Slots that ended badly before (a release that never started) keep their journal; only their
+# failed state is cleared, so the host's unit list shows what is serving.
+systemctl reset-failed 'tin-lite-app@*.service' 'tin-lite-intake@*.service' 2>/dev/null || true
 
 # Keep the newest 20 releases, plus whatever current and the previous release point at.
 keep_current="$(readlink -f /opt/tin-lite/current)"

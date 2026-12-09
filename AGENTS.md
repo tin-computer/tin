@@ -127,6 +127,12 @@ outside marketing, or were written without ever being run. Full rules:
   Files remain retrievable through code.storage after sandbox deletion.
 - Canonical writes are serialized per project and use expectedHeadSha. Validate the
   active sandbox lease, generation and fencing token before accepting results.
+- A deploy never ends a running procedure and never waits for running work. The stopping
+  worker lets go of its sandbox and the next attempt follows the same paid attempt; the old
+  app slot finishes its other activities while the new release serves; see
+  [procedures across restarts](docs/procedure-restarts.md). Never kill a sandbox or fail
+  an attempt on `ProcedureDetached`. A change that breaks an open history stops the deploy
+  (`tin-lite replay-check`): wrap it in `workflow.patched`.
 - Receipt external effects before dispatch. Reuse completed effects on retries;
   uncertain paid/provider attempts are not silently purchased again or counted as zero.
   The one exception: a Gemini request the agent relay abandoned (no answer in time, or a

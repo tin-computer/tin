@@ -30,10 +30,11 @@ founder has to turn it back on by hand. So:
   fails is retried by the main process's sweep (`waiting_visits_loop`, every minute, for
   visits waiting over half a minute) and with the project's next visitor.
 - Deploys restart the main process (30 to 50 seconds without HTTP). `/webhooks/*` goes
-  through Caddy to the webhook intake first (`tin-lite-intake.service`: the same release with
-  `TIN_LITE_WEB_ONLY=true`, port 8001, two database connections, no worker or loops) and to
-  the main process when the intake is down. `activate_release.sh` restarts the intake only
-  after the main process reports startup, so one of them always answers.
+  through Caddy to the intake first (`tin-lite-intake@<port>.service`: the same release with
+  `TIN_LITE_WEB_ONLY=true`, three database connections, no worker or loops) and to the main
+  process when no intake slot answers. `activate_release.sh` starts the new release's slot
+  before it stops the old one, so the intake always answers
+  ([procedures across restarts](procedure-restarts.md#the-relay-never-goes-away)).
 - Postgres allows 25 connections in all. A rating holds one for its whole model call, so
   `people_icp.PARALLEL` (4) stays well under the main process's pool (`TIN_LITE_DB_POOL_MAX`,
   10); at 10 a rating run took every connection and the webhook timed out.

@@ -27,9 +27,11 @@ zone=us-central1-a
 region=us-central1
 upload_env="${TIN_LITE_UPLOAD_ENV:-0}"
 run_migrations="${TIN_LITE_RUN_MIGRATIONS:-1}"
-for flag in "${upload_env}" "${run_migrations}" "${TIN_LITE_FORCE_HOST_INSTALL:-0}"; do
+for flag in "${upload_env}" "${run_migrations}" "${TIN_LITE_FORCE_HOST_INSTALL:-0}" \
+  "${TIN_LITE_SKIP_REPLAY_CHECK:-0}"; do
   if [[ "${flag}" != 0 && "${flag}" != 1 ]]; then
-    echo "TIN_LITE_UPLOAD_ENV, TIN_LITE_RUN_MIGRATIONS and TIN_LITE_FORCE_HOST_INSTALL are 0 or 1" >&2
+    echo "TIN_LITE_UPLOAD_ENV, TIN_LITE_RUN_MIGRATIONS, TIN_LITE_FORCE_HOST_INSTALL and" \
+      "TIN_LITE_SKIP_REPLAY_CHECK are 0 or 1" >&2
     exit 64
   fi
 done
@@ -150,13 +152,16 @@ if [[ "${upload_env}" == "1" ]]; then
   move_env="mv ${upload_dir}/.env ${upload_dir}/tin-lite.env && "
 fi
 force_install="${TIN_LITE_FORCE_HOST_INSTALL:-0}"
-# activate_release.sh takes the host lock, installs host setup only when it changed,
-# migrates, switches, and waits for the new process to report startup.
+skip_replay="${TIN_LITE_SKIP_REPLAY_CHECK:-0}"
+# activate_release.sh takes the host lock, installs host setup only when it changed, replays
+# the open workflows against the release, migrates, starts it in a new app slot and moves
+# Caddy to it once it answers.
 gcloud compute ssh "${instance}" \
   --project "${TIN_LITE_GCP_PROJECT}" --zone "${zone}" --quiet \
   --command="${move_env}sudo env TIN_LITE_STATIC_IP=${static_ip} TIN_LITE_PRODUCT_HOST=${product_host} \
 TIN_LITE_UPLOAD_DIR=${upload_dir} TIN_LITE_RUN_MIGRATIONS=${run_migrations} \
-TIN_LITE_FORCE_HOST_INSTALL=${force_install} bash ${upload_dir}/activate_release.sh ${release_sha}; \
+TIN_LITE_FORCE_HOST_INSTALL=${force_install} TIN_LITE_SKIP_REPLAY_CHECK=${skip_replay} \
+bash ${upload_dir}/activate_release.sh ${release_sha}; \
 status=\$?; sudo rm -rf ${upload_dir}; exit \$status"
 
 # The new process has reported startup; these confirm it serves through Caddy.

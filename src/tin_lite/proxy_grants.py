@@ -2,7 +2,9 @@
 
 Only the switchboard can write the directory. Squid can read it. No provider or
 broker authority is conferred by a proxy grant, and no reusable password is sent
-to a sandbox. A worker restart removes any orphaned grants before accepting work.
+to a sandbox. A grant outlives a worker restart when its procedure does (the next worker
+follows the procedure and revokes the grant at its end); every grant still expires on its own,
+and the switchboard unit deletes files older than any grant can live before it starts.
 """
 
 from __future__ import annotations
@@ -54,6 +56,9 @@ def proxy_grant(
     # O_EXCL prevents replacing another grant; the setgid directory supplies the
     # proxy-readable group. No cleartext credential is persisted.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    # A procedure Tin lets go of while its worker stops keeps running in its sandbox and still
+    # needs the proxy; the exception says so, and the next worker revokes the grant.
+    keep = False
     try:
         with os.fdopen(fd, "w") as handle:
             os.fchmod(handle.fileno(), 0o640)
@@ -66,9 +71,29 @@ def proxy_grant(
                 handle,
             )
         parsed = urlsplit(proxy_url)
-        yield urlunsplit(parsed._replace(netloc=f"tin-run:{token}@{parsed.netloc}"))
+        try:
+            yield urlunsplit(parsed._replace(netloc=f"tin-run:{token}@{parsed.netloc}"))
+        except BaseException as exc:
+            keep = getattr(exc, "keeps_proxy_grant", False) is True
+            raise
     finally:
-        path.unlink(missing_ok=True)
+        if not keep:
+            path.unlink(missing_ok=True)
+
+
+def grant_digest(proxy_url: str) -> str | None:
+    """The file name of the grant a scoped proxy URL carries, or None without one."""
+    password = urlsplit(proxy_url).password
+    if password is None or TOKEN_PATTERN.fullmatch(password) is None:
+        return None
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
+def revoke_proxy_grant(directory: Path, digest: str) -> None:
+    """Delete a grant a previous worker left for a procedure it let go of."""
+    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError("a proxy grant digest is 64 hexadecimal characters")
+    (directory / digest).unlink(missing_ok=True)
 
 
 def authorized(directory: Path, username: str, token: str) -> bool:

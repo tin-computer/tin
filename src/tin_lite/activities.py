@@ -57,6 +57,7 @@ from tin_lite.domain import (
 )
 from tin_lite.e2b_runtime import (
     E2BRuntime,
+    ProcedureDetached,
     RolloutSink,
     SandboxProcedureInput,
     SandboxTaskEvent,
@@ -295,8 +296,24 @@ def procedure_project_revision(run, procedure, content_source):
 
 
 class TinActivities:
-    async def _run_accounted_procedure(self, *, conn, run, sandbox_id, run_input):
-        if (
+    def _attempt_custody(self):
+        """Lets a procedure outlive this worker (codex_api.AttemptCustody), or None.
+
+        It needs Tin's credential key, to seal the secrets the sandbox holds, and a Temporal
+        activity, whose worker says when it is stopping.
+        """
+        key = getattr(self._settings, "integration_credential_key", None)
+        if key is None or not activity.in_activity():
+            return None
+        from tin_lite.codex_api import AttemptCustody, custody_cipher
+
+        seal, unseal = custody_cipher(key.get_secret_value())
+        return AttemptCustody(
+            seal=seal, unseal=unseal, detach_when=activity.wait_for_worker_shutdown
+        )
+
+    async def _run_accounted_procedure(self, *, conn, run, sandbox_id, run_input, following=False):
+        if not following and (
             getattr(run_input, "context", {}).get("output", {}).get("validator")
             in REVIEWED_DIAGRAM_VALIDATORS
         ):
@@ -320,6 +337,7 @@ class TinActivities:
                 call=lambda api_input: self._sandboxes.run_procedure_and_kill(
                     sandbox_id=sandbox_id, run_input=api_input
                 ),
+                custody=self._attempt_custody() if run.executor == "codex.procedure" else None,
             )
         raise ValueError("Codex procedures require protected API execution")
 
@@ -3233,7 +3251,12 @@ class TinActivities:
                 raise RuntimeError("procedure result has no checkpoint path")
             recovered_revision = None
             from tin_lite import content_repository_delivery
-            from tin_lite.codex_api import attempt_failure, attempt_key, record_attempt_failure
+            from tin_lite.codex_api import (
+                attempt_failure,
+                attempt_key,
+                follow_plan,
+                record_attempt_failure,
+            )
 
             api_attempt = await self._db.get_effect(attempt_key(run_id), conn=conn)
 
@@ -3377,13 +3400,38 @@ class TinActivities:
                         content=content,
                     )
 
-                if api_attempt is not None:
+                # A procedure whose worker stopped (a deploy) runs on in its sandbox: this
+                # attempt prepares the same inputs again and follows it to its result.
+                following = (
+                    api_attempt is not None
+                    and follow_plan(
+                        api_attempt,
+                        run=run,
+                        sandbox_id=run.sandbox_id,
+                        custody=self._attempt_custody(),
+                    )
+                    is not None
+                    and await self._sandboxes.is_running(run.sandbox_id)
+                )
+                if api_attempt is not None and not following:
                     sandbox_id = run.sandbox_id  # Cleanup the old attempt; never allocate another.
                     await record_attempt_failure(conn, attempt_key(run_id))
                     await retain_interrupted()
                     failure = attempt_failure(api_attempt.result or {})
                     raise ApplicationError(
                         str(failure), type=type(failure).__name__, non_retryable=True
+                    )
+                if following:
+                    await self._db.add_activity(
+                        run_id=run_id,
+                        event_type="procedure_followed_after_restart",
+                        details={
+                            "sandbox_id": run.sandbox_id,
+                            "activity_attempt": activity.info().attempt,
+                        },
+                        dedupe_key=(
+                            f"{execution_key}:followed_after_restart:{activity.info().attempt}"
+                        ),
                     )
                 await self._check_private_attempt(run, workflow_definition)
                 from tin_lite.codex_api import execution_profile, pinned_contract
@@ -3395,6 +3443,8 @@ class TinActivities:
                     run_id=str(run_id),
                     profile=runtime_profile,
                 )
+                if following and sandbox_id != run.sandbox_id:
+                    raise RuntimeError("The running procedure's sandbox was not found again")
                 if sandbox_id != run.sandbox_id:
                     previous_sandbox_id = run.sandbox_id
                     run = await self._db.attach_sandbox(
@@ -3787,6 +3837,7 @@ class TinActivities:
                         conn=conn,
                         run=run,
                         sandbox_id=sandbox_id,
+                        following=following,
                         run_input=SandboxProcedureInput(
                             execution_key=execution_key,
                             canonical_url=remotes.canonical_url,
@@ -3947,6 +3998,13 @@ class TinActivities:
                         "sandbox_killed": True,
                     },
                 )
+            except ProcedureDetached:
+                # This worker is stopping; the procedure runs on in its sandbox. Temporal retries
+                # this activity on the next worker, which follows the same paid attempt.
+                raise ApplicationError(
+                    "Tin is restarting; the running procedure continues on the next worker.",
+                    type="ProcedureDetached",
+                ) from None
             except BaseException as exc:
                 if sandbox_id is not None:
                     with suppress(Exception):
