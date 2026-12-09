@@ -132,7 +132,8 @@ outside marketing, or were written without ever being run. Full rules:
   app slot finishes its other activities while the new release serves; see
   [procedures across restarts](docs/procedure-restarts.md). Never kill a sandbox or fail
   an attempt on `ProcedureDetached`. A change that breaks an open history stops the deploy
-  (`tin-lite replay-check`): wrap it in `workflow.patched`.
+  (`tin-lite replay-check`): wrap it in `workflow.patched`. So does removing a workflow type
+  that still has open runs; end them first.
 - Receipt external effects before dispatch. Reuse completed effects on retries;
   uncertain paid/provider attempts are not silently purchased again or counted as zero.
   The one exception: a Gemini request the agent relay abandoned (no answer in time, or a

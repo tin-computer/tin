@@ -398,7 +398,8 @@ costs the client nothing: it is read through Tin's X reader, not bought from X's
 1. Set `TIN_LITE_INTEL_HOST_PROJECT_ID` to the project whose Slack connection is Tin's own app.
 2. Set the X reader: sign in to x.com as Tin's own account (`@tincomputer` in production), copy
    its `auth_token` and `ct0` cookies into `TIN_LITE_X_WEB_AUTH_TOKEN` and `TIN_LITE_X_WEB_CT0`
-   in the runtime env, restart the service and worker, and run `tin-lite x-web-check`. Don't
+   in the runtime env, run **deploy** by hand so a new app slot reads them, and run
+   `tin-lite x-web-check`. Don't
    sign that browser session out: the cookies are the session. Staging and production may share
    it.
 3. Set the client's channel with `tin-lite intel-channel <project_id> <channel_id> "<name>"`.

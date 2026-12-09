@@ -100,11 +100,18 @@ crashed restart was, and nothing is rolled back automatically, because a release
 changed the catalog for good. Six slots all still finishing work stop the deploy before
 anything switches.
 
-The single `tin-lite-switchboard.service` from before the slots is replaced on the first
-activation. It cannot hand over and its loops run until it exits, so that once it is stopped
-before the first slot starts, as a restart did: its worker drains for up to 300 seconds while
-its HTTP serves, then the app is down until the slot answers. Its unit file is removed; its
-journal stays under that name, and the slots log under `tin-lite-app@<port>`.
+The single `tin-lite-switchboard.service` from before the slots was replaced by the first
+activation (production on 2026-12-09, release bdb49b5a). It could not hand over, so it was
+stopped before the first slot started, and the app answered 502 for 20 seconds. Its journal
+keeps that name; the slots log under `tin-lite-app@<port>` and `tin-lite-intake@<port>`.
+
+### Operating the slots
+
+- Read the logs with `journalctl -u 'tin-lite-app@*'` (or `-u 'tin-lite-intake@*'`). The
+  serving slot is the port in `/etc/caddy/tin-lite-app.caddy`.
+- To pick up a runtime env change, run **deploy** by hand for main's commit. It moves to a fresh
+  slot like any deploy. `systemctl restart` on the serving slot instead waits for its worker
+  to finish (up to 90 minutes), and the app is down while the slot starts again.
 
 ## Open workflows replay before the switch
 
@@ -120,6 +127,10 @@ their histories and replays them with the release's workflows, sandbox and inter
 - If any would not replay, the deploy stops with nothing switched and names each workflow
   (type, ID, run and the first line of the error). Keep the history with `workflow.patched`,
   or deploy anyway with `TIN_LITE_SKIP_REPLAY_CHECK=1`.
+- An open workflow whose type the release no longer registers fails the check too, even when
+  the serving release cannot run it either. Remove a type only after its open runs end. On
+  2026-12-09 three runs of long-retired types, parked since September, stopped the production
+  deploy until an operator terminated them.
 - If the check cannot finish (Temporal unreachable, or past its 300-second budget), it says
   so and the deploy goes on, since the new worker meets the same Temporal.
 
