@@ -134,6 +134,16 @@ def test_team_calls_huddles_and_strangers_go_to_the_default_folder():
     assert circleback.folder_for(circleback.meeting(stranger), rules) == "tin"
 
 
+def test_a_teammate_at_a_clients_address_does_not_count_for_the_client():
+    rules = circleback.routing(
+        json.dumps({"team": ["alp@cruvo.app"], "clients": {"cruvo": ["cruvo.app", "getcruvo.com"]}})
+    )
+    team = payload(attendees=[{"email": "ege@tin.computer"}, {"email": "Alp@cruvo.app"}])
+    assert circleback.folder_for(circleback.meeting(team), rules) == "tin"
+    client = payload(attendees=[{"email": "alp@cruvo.app"}, {"email": "kaan@cruvo.app"}])
+    assert circleback.folder_for(circleback.meeting(client), rules) == "cruvo"
+
+
 def test_routing_without_a_usable_file_files_everything_to_tin():
     for text in (None, "", "{not json", "[]", json.dumps({"default": "../etc", "clients": 3})):
         assert circleback.routing(text) == circleback.Routing()

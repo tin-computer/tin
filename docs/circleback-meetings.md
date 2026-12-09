@@ -33,7 +33,9 @@ whole addresses:
 {"default": "tin", "clients": {"cruvo": ["getcruvo.com"], "databasin": ["databasin.ai"]}}
 ```
 
-A domain also matches its subdomains. The folder with the most invited attendees wins; ties go to
+A domain also matches its subdomains. `team` lists our own people's addresses that never count
+for a client, such as a teammate who came from a client and is still invited at the client's
+address (`"team": ["alp@cruvo.app"]` while Cruvo lists `cruvo.app`). The folder with the most invited attendees wins; ties go to
 the folder listed first. A meeting with nobody from a client (the team's own calls, huddles,
 which have no invite list, prospects) goes to `default`. Without the file everything goes to
 `tin`. The file is read at filing time, so a change applies to the next meeting.

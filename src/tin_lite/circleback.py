@@ -154,12 +154,16 @@ class Routing:
     default: str = DEFAULT_FOLDER
     # folder -> domains and whole addresses, lowercased, in the file's order
     clients: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # our own people's addresses (or domains) that never count for a client: a teammate who
+    # came from a client and is still invited at the client's address
+    team: tuple[str, ...] = ()
 
 
 def routing(text: str | None) -> Routing:
     """Read meetings/routing.json; a missing or unreadable file routes everything to `tin`.
 
-    {"default": "tin", "clients": {"cruvo": ["getcruvo.com", "kaan@gmail.com"], ...}}
+    {"default": "tin", "team": ["alp@cruvo.app"],
+     "clients": {"cruvo": ["getcruvo.com", "cruvo.app", "kaan@gmail.com"], ...}}
     """
 
     if not text:
@@ -174,6 +178,12 @@ def routing(text: str | None) -> Routing:
     default = str(data.get("default") or DEFAULT_FOLDER).strip().lower()
     if not FOLDER.fullmatch(default):
         default = DEFAULT_FOLDER
+    team = data.get("team")
+    team = tuple(
+        str(entry).strip().lower().lstrip("@")
+        for entry in (team if isinstance(team, list) else [])
+        if str(entry).strip()
+    )
     clients = []
     listed = data.get("clients")
     for folder, entries in (listed if isinstance(listed, dict) else {}).items():
@@ -185,22 +195,29 @@ def routing(text: str | None) -> Routing:
         )
         if cleaned:
             clients.append((folder, cleaned))
-    return Routing(default=default, clients=tuple(clients))
+    return Routing(default=default, clients=tuple(clients), team=team)
+
+
+def _matches(email: str, entries: tuple[str, ...]) -> bool:
+    """Whether an address is one of `entries`: a whole address, or a domain or its subdomain."""
+
+    domain = email.rsplit("@", 1)[1]
+    return any(
+        email == entry if "@" in entry else domain == entry or domain.endswith("." + entry)
+        for entry in entries
+    )
 
 
 def folder_for(found: Meeting, rules: Routing) -> str:
-    """The client folder with the most invited people, else the default folder."""
+    """The client folder with the most invited people, else the default folder. Addresses on
+    the team list never count."""
 
     counts: dict[str, int] = {}
     for _, email in found.attendees:
-        if "@" not in email:
+        if "@" not in email or _matches(email, rules.team):
             continue
-        domain = email.rsplit("@", 1)[1]
         for folder, entries in rules.clients:
-            if any(
-                email == entry if "@" in entry else domain == entry or domain.endswith("." + entry)
-                for entry in entries
-            ):
+            if _matches(email, entries):
                 counts[folder] = counts.get(folder, 0) + 1
                 break
     if not counts:
