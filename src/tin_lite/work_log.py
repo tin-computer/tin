@@ -13,6 +13,7 @@ author is their name or their agent ("Ege's agent").
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -407,10 +408,33 @@ class WorkLog:
         return out
 
     async def done(self, item, viewer: str, via: str, event_id: int, client_id) -> str:
-        """The done task's line: "written", "no log.md", or what went wrong. The task stays done
-        either way, and a line saved here reaches log.md with the next change if not now."""
+        """The done task's line, however it was closed (an agent, or a person on the page)."""
 
-        project = await self.db.get_project(item["project_id"])
+        return await self.board_line(
+            item["project_id"],
+            viewer,
+            via,
+            done_text(item["title"], item["result"], item["result_url"]),
+            source=f"work-event:{event_id}",
+            client_id=client_id,
+        )
+
+    async def board_line(
+        self,
+        project_id: UUID,
+        viewer: str,
+        via: str,
+        text: str,
+        *,
+        source: str,
+        daily: bool = False,
+        client_id: str | None = None,
+    ) -> str:
+        """A line the Work board writes for what was finished on it: "written", "no log.md", or
+        what went wrong. The board change stands either way, and a line saved here reaches
+        log.md with the next change if not now. `daily` keeps one line per source a day."""
+
+        project = await self.db.get_project(project_id)
         if project is None:
             return "not written: project not found"
         try:
@@ -419,17 +443,22 @@ class WorkLog:
             if not await ensure_log(self.db, self.files, project, create=False):
                 return "no log.md"
             short, _ = await self._names(project.id, viewer)
+            today = datetime.now(project_zone(project)).date()
+            if daily:
+                source = f"{source}:{today.isoformat()}"
+            if len(source) > 200:  # never truncate: two long keys would share a line
+                source = "sha256:" + hashlib.sha256(source.encode()).hexdigest()
             async with self.db.pool.acquire() as conn, conn.transaction():
                 await add_line(
                     conn,
                     project.id,
-                    day=datetime.now(project_zone(project)).date(),
+                    day=today,
                     author="Tin" if via == "tin" else f"{short}'s agent" if via == "mcp" else short,
-                    text=done_text(item["title"], item["result"], item["result_url"]),
+                    text=text,
                     via=via,
                     actor=viewer,
                     client_id=client_id,
-                    source=f"work-event:{event_id}",
+                    source=source,
                 )
         except Exception as error:  # noqa: BLE001
             logger.warning("Work log line not saved: %s", type(error).__name__)
@@ -455,7 +484,10 @@ class WorkLog:
             }
         zone = project_zone(project)
         now = datetime.now(zone)
-        start = given.astimezone(zone).date() if given else (now - RECENT).date()
+        if given and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(since).strip()):
+            start = given.date()  # a bare date is that day in the project's own timezone
+        else:
+            start = given.astimezone(zone).date() if given else (now - RECENT).date()
         rows = await self.db.pool.fetch(
             """SELECT id, day, author, author_clerk_user_id, text FROM work_log_entries
                 WHERE project_id = $1 AND removed_at IS NULL AND day >= $2
