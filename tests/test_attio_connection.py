@@ -18,7 +18,7 @@ from tin_lite.integrations import (
     ServiceCallRefused,
 )
 
-CLIENT_ID = "83ce3c11-55f0-49f5-8e99-b5b3e742c903"
+CLIENT_ID = "00000000-0000-4000-8000-00000000a771"
 SCOPES = " ".join(sorted(attio_connection.REQUIRED_SCOPES))
 
 
