@@ -3,7 +3,8 @@
 Circleback records a member's calls (Google Meet, Zoom, Teams, Slack huddles) and writes notes,
 action items and a transcript. An automation in Circleback with a "Send webhook request" step
 posts each meeting to a project's own address. Tin files it as one Markdown file under
-`meetings/<folder>/` in the project's files, and adds a line to `log.md` when the project has one.
+`meetings/<folder>/` in the project's files, and adds a line to the project's log when it has one
+(see [Work](work.md#the-log)); the same commit brings log.md up to date.
 
 Today this is operator set-up for the team's own projects; there is no Integrations card yet.
 

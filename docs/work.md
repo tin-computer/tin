@@ -88,9 +88,38 @@ status after marks and `changed_at` from the newest mark. `set_stream_owner` cha
 owner, like the owner picker on the page: it takes a Tin team member's name, first name, initials,
 "me" or "none", and refuses anyone outside the team.
 
-## log.md
+## The log
 
-Marking a task done with a result appends one line to the project's root `log.md`, when it has
-one, under today's `## YYYY-MM-DD` heading in the project's timezone:
-`- (Ege's agent) <title>: <result>. <link>`. The task stays done if the line can't be written; the
-response's `log` says what happened.
+Each client project keeps a running log: what the team and their agents did, one line per piece
+of work, shown as the root `log.md` (`work_log.py`, `migrations/108_work_log.sql`). The lines are
+rows in Postgres and Tin is the file's only writer:
+
+- `log_work(project_id, lines=[...])` adds lines under today, in the project's timezone, naming
+  the writer (`Ege's agent`; `Ege` from the page). The agent sends only the text, never the file,
+  so two agents logging at once never collide. The same line twice on one day is kept once.
+  `fix=[{"id", "text"}]` changes or (with `""`) removes the writer's own lines; an imported line
+  is theirs when it names them or their agent.
+- `read_log(project_id)` returns the last 48 hours, or the 10 newest lines when fewer were
+  logged, oldest first as log.md shows them, within the answer budget (`next` pages older lines,
+  `since=` reads from a day, `older_lines` counts what's before). The reader's own lines end in
+  their id, `[123]`.
+- Marking a task done with a result adds `<title>: <result>. <link>` (once per change, even when
+  retried), when the project has a log; a filed [Circleback meeting](circleback-meetings.md)
+  adds its line too. The task stays done if the line can't be written; the response's `log`
+  says what happened.
+- After each change Tin renders log.md from the rows: its header, then a `## YYYY-MM-DD`
+  section per day. A commit that races another is redone on the new revision with both, and a
+  line saved while files were unavailable reaches the file with the next change. Any other
+  commit that touches log.md is refused once the project has a log.
+- A project's existing log.md is imported on first use (`read_log`, `log_work` or a done task):
+  its header as it was, each `- (<author>) <text>` line with its author and day, and any other
+  line kept verbatim.
+
+## company.md and other client files
+
+Durable facts live in the client's `company.md` and wiki pages, which agents change with
+`commit_project_changes`. To change part of a file, an agent sends an `edit` with exact old text
+and its replacement instead of upserting the whole file (`project_files.py`). Each old text must
+appear exactly once, and the edits apply to the file as it is at the head. A commit of only
+edits therefore lands even when a teammate committed since the agent read the file, as long as
+the text it changes is still there. Otherwise the error names which edit failed and why.

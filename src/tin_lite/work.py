@@ -6,7 +6,7 @@ update_work) and people on the /work page; both go through this service, which c
 membership and records every change as an event naming who made it and how. A write may name
 the version it read; when the item changed since, Tin refuses it rather than overwrite.
 
-Marking an item done appends one line to the project's root `log.md`, when it has one, so the
+Marking an item done adds its line to the project's log (work_log.py), when it has one, so the
 running log stays the narrative while the state lives here. A log line that can't be written
 never undoes the item's change; the result says what happened.
 """
@@ -20,8 +20,7 @@ import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
-from zoneinfo import ZoneInfo
+from uuid import UUID, uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +35,6 @@ CLOSED_SHOWN = timedelta(days=60)
 # A member's first list marks what others filed for them this recently as new.
 FIRST_READ = timedelta(days=3)
 LIST_LIMIT = 300
-LOG_PATH = "log.md"
 LIMITS = {
     "title": 200,
     "detail": 4000,
@@ -822,65 +820,12 @@ class Work:
     # The project's running log.
 
     async def _log_done(self, item, viewer, names, via, event_id, client_id) -> str:
-        """Append the done item to the project's root log.md: "written", "no log.md", or why
-        not. The item stays done either way."""
+        """The done item's line in the project's log (work_log.py): "written", "no log.md", or
+        why not. The item stays done either way."""
 
-        if self.storage is None:
-            return "not written: project files aren't available here"
-        from tin_lite.project_files import ProjectFileService, StaleProjectRevisionError
+        from tin_lite.work_log import WorkLog
 
-        project = await self.db.get_project(item["project_id"])
-        if project is None:
-            return "not written: project not found"
-        async with self.db.pool.acquire() as conn:
-            members = (await self._members(conn, [item["project_id"]]))[item["project_id"]]
-        everyone = await member_names(self.profiles, members | {viewer})
-        who = short_name(everyone.get(viewer, "A teammate"), everyone.values())
-        author = "Tin" if via == "tin" else f"{who}'s agent" if via == "mcp" else who
-        line = log_line(author, item["title"], item["result"], item["result_url"])
-        try:
-            zone = ZoneInfo(project.timezone or "UTC")
-        except Exception:  # noqa: BLE001
-            zone = ZoneInfo("UTC")
-        today = datetime.now(zone).date().isoformat()
-        files = ProjectFileService(database=self.db, storage=self.storage)
-        request_id = uuid5(NAMESPACE_URL, f"tin:work-log:{item['id']}:{event_id}")
-        for _ in range(3):
-            try:
-                paths, revision = await self.storage.list_canonical_files(
-                    repo_id=project.state_repo_id, branch=project.canonical_branch
-                )
-                if LOG_PATH not in paths:
-                    return "no log.md"
-                current = (
-                    await self.storage.read_canonical_artifact(
-                        repo_id=project.state_repo_id, commit_sha=revision, path=LOG_PATH
-                    )
-                ).decode()
-                await files.commit(
-                    project=project,
-                    actor_clerk_user_id=viewer,
-                    client_id=client_id,
-                    request_id=request_id,
-                    expected_revision=revision,
-                    message=f"Log work #{item['number']} done",
-                    changes=[
-                        {
-                            "operation": "upsert",
-                            "path": LOG_PATH,
-                            "content": append_log(current, today, line),
-                        }
-                    ],
-                )
-                return "written"
-            except StaleProjectRevisionError:
-                # Someone committed in between; a fresh request ID retries on the new revision.
-                request_id = uuid4()
-                continue
-            except Exception as error:  # noqa: BLE001
-                logger.warning("Work log line not written: %s", type(error).__name__)
-                return f"not written: {str(error)[:200] or type(error).__name__}"
-        return "not written: the project's files kept changing; add the line by hand"
+        return await WorkLog(self).done(item, viewer, via, event_id, client_id)
 
 
 def _members_of(item) -> set[str]:
@@ -917,29 +862,12 @@ def short_name(name: str, others) -> str:
     return f"{words[0]} {words[-1][0]}." if same else words[0]
 
 
-def log_line(author: str, title: str, result: str, url: str | None) -> str:
+def done_text(title: str, result: str, url: str | None) -> str:
+    """A done task's log text: "<title>: <result>. <link>"."""
+
     text = " ".join(f"{title.rstrip('. ')}: {result}".split()).rstrip()
-    if url:
-        text = f"{text.rstrip('.')}. {url}"
-    return f"- ({author}) {text}"
+    return f"{text.rstrip('.')}. {url}" if url else text
 
 
-def append_log(current: str, today: str, line: str) -> str:
-    """The log with `line` added under today's `## YYYY-MM-DD` section, made if missing."""
-
-    lines = current.rstrip("\n").split("\n") if current.strip() else []
-    heading = f"## {today}"
-    if heading in lines:
-        start = lines.index(heading)
-        end = next(
-            (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines)
-        )
-        last = end
-        while last > start + 1 and not lines[last - 1].strip():
-            last -= 1
-        lines.insert(last, line)
-    else:
-        if lines:
-            lines.append("")
-        lines += [heading, "", line]
-    return "\n".join(lines) + "\n"
+def log_line(author: str, title: str, result: str, url: str | None) -> str:
+    return f"- ({author}) {done_text(title, result, url)}"

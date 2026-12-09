@@ -10,7 +10,7 @@ import pytest
 from test_procedure_publication import publication_db as publication_db
 
 from tin_lite import work as work_module
-from tin_lite.work import UNCHANGED, Work, WorkError, append_log, log_line
+from tin_lite.work import UNCHANGED, Work, WorkError, log_line
 
 EGE, EMRE, ALP, OUTSIDER = "user_ege", "user_emre", "user_alp", "user_outsider"
 NAMES = {EGE: "Ege Demir", EMRE: "Emre Sarbak", ALP: "Alp Atamer", "user_ege2": "Ege Ozgirin"}
@@ -62,14 +62,9 @@ def test_a_shared_first_name_gets_the_last_initial():
     assert work_module.short_name("Emre Sarbak", ["Ege Demir", "Emre Sarbak"]) == "Emre"
 
 
-def test_log_lines_go_under_todays_heading():
+def test_a_done_line_says_what_was_delivered_and_where():
     line = log_line("Ege's agent", "Send the AEO report.", "sent to Selin", "https://x.test/r")
     assert line == "- (Ege's agent) Send the AEO report: sent to Selin. https://x.test/r"
-    assert append_log("", "2026-12-08", line) == f"## 2026-12-08\n\n{line}\n"
-    earlier = "# Log\n\n## 2026-12-07\n\n- (Emre) older\n"
-    assert append_log(earlier, "2026-12-08", line) == f"{earlier}\n## 2026-12-08\n\n{line}\n"
-    today = "## 2026-12-08\n\n- (Emre) first\n\n"
-    assert append_log(today, "2026-12-08", line) == f"## 2026-12-08\n\n- (Emre) first\n{line}\n"
 
 
 async def test_emre_files_work_for_ege_and_ege_sees_it_as_new(publication_db):
@@ -285,8 +280,8 @@ async def test_done_appends_the_log_line(publication_db):
     assert done["log"] == "written"
     log = storage.files["log.md"]
     assert log.endswith("- (Ege's agent) Ship the FAQ page: live. https://p.test/faq\n")
-    assert "## 2026-12-01\n\n- (Emre) earlier\n\n## " in log
-    assert storage.commits == [f"Log work #{item['number']} done"]
+    assert log.startswith("# Paloma log\n\n## 2026-12-01\n- (Emre) earlier\n\n## ")
+    assert storage.commits == ["Update log.md from the project's log"]
     # A project without a log.md keeps its files as they are.
     bare = Storage({"company.md": "x"})
     other = await project(db, EGE, name="Bare")
