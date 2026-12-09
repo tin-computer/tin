@@ -28,7 +28,10 @@ def test_serve_bounds_connection_drain_without_logging_oauth_urls(monkeypatch):
     assert server._hand_over is server._drain  # SIGUSR1 drains the same way, HTTP stays
 
     asyncio.run(server._drain())  # before startup there is no worker to drain
-    app.state.runtime = SimpleNamespace(worker=SimpleNamespace(shutdown=AsyncMock()))
+    app.state.runtime = SimpleNamespace(
+        worker=SimpleNamespace(shutdown=AsyncMock()),
+        database=SimpleNamespace(retire_to=AsyncMock()),
+    )
 
     async def drain_with_a_loop() -> asyncio.Task:
         # The hand-over stops the background loops before the next release starts its own.
@@ -40,3 +43,5 @@ def test_serve_bounds_connection_drain_without_logging_oauth_urls(monkeypatch):
     loop = asyncio.run(drain_with_a_loop())
     assert loop.cancelled()
     app.state.runtime.worker.shutdown.assert_awaited_once()
+    # The slot moves to a small database pool so the next release has connections left.
+    app.state.runtime.database.retire_to.assert_awaited_once()

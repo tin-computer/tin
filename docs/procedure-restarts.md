@@ -146,9 +146,13 @@ their histories and replays them with the release's workflows, sandbox and inter
   the old slot, so it finishes unless it outlasts the slot's 90-minute drain. A message sent
   to a running task after Caddy moves reaches the new release, which does not hold the turn's
   stdin, so the task reads it at its next turn instead.
-- Overlapping slots cost memory and Postgres connections: an app slot holds up to 10 and an
-  intake slot 3, but a draining slot keeps only what its unfinished work uses, and idle
-  connections close after five minutes. The staging VM (2 GB) has the least room.
+- Overlapping slots cost memory and Postgres connections. Production's Postgres allows 25,
+  3 of them reserved. An app slot's pool holds up to 10 and an intake slot's 3, so a
+  retiring slot moves to a pool of 3 (`Database.retire_to`) when its hand-over or stop
+  begins, and closes the large one once its connections come back. Until that existed, the
+  old pool's idle connections and the new release's together hit the limit: on 2026-12-09
+  two deploys answered 500 for 20 and 90 seconds, and the new intake slot failed to start
+  until the old app slot exited. The staging VM (2 GB) has the least memory to spare.
 - An app slot no longer wipes every proxy grant before it starts. It deletes only
   grants older than any grant can live (125 minutes, see
   [forward proxy security](forward-proxy-security.md)).

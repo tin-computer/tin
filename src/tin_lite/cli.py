@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import getpass
 import json
+import logging
 from pathlib import Path
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from tin_lite.settings import get_settings
 from tin_lite.system_wiki import sync_system_wiki
 
 ROOT = Path(__file__).parents[2]
+logger = logging.getLogger(__name__)
 
 
 async def _migrate() -> None:
@@ -726,14 +728,20 @@ def _serve() -> None:
     settings = get_settings()
 
     async def drain_worker() -> None:
-        # A web-only process never ran the worker or the loops; there is nothing to drain.
+        # Whatever this slot still does needs few connections; the next release needs its own.
+        runtime = getattr(app.state, "runtime", None)
+        if runtime is not None:
+            try:
+                await runtime.database.retire_to()
+            except Exception:
+                logger.exception("Could not move to a smaller database pool; keeping the pool")
+        # A web-only process never ran the worker or the loops; there is nothing more to drain.
         if getattr(settings, "web_only", False):
             return
         loops = getattr(app.state, "background_loops", [])
         for task in loops:
             task.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
-        runtime = getattr(app.state, "runtime", None)
         if runtime is not None:
             await runtime.worker.shutdown()
 
