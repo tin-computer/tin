@@ -1,5 +1,6 @@
-"""One more judge after a temporary provider failure (intel_judge.retry_child), never more, and
-never for a failure another child would meet again. The first attempt keeps its receipts."""
+"""Another judge after a temporary failure or a Tin restart (intel_judge.retry_child), at most
+three in all, and never for a failure another child would meet again. Earlier attempts keep
+their receipts."""
 
 from __future__ import annotations
 
@@ -196,13 +197,70 @@ async def test_a_non_transient_failure_is_not_retried(db, world):
     assert len(world.started) == 1
 
 
-async def test_there_is_no_third_attempt(db, world):
-    with pytest.raises(ValueError, match="at most 2 attempts"):
-        await intel_judge.start_child(world.acts, world.run, key=WORLD, scope="world", attempt=3)
+async def test_there_is_no_fourth_attempt(db, world):
+    with pytest.raises(ValueError, match="at most 3 attempts"):
+        await intel_judge.start_child(world.acts, world.run, key=WORLD, scope="world", attempt=4)
     assert intel_judge.start_keys(world.run.id) == {
         f"intel:{world.run.id}:judge",
         f"intel:{world.run.id}:judge:2",
+        f"intel:{world.run.id}:judge:3",
     }
+    assert (
+        await intel_judge.retry_child(world.acts, world.run, key=WORLD, scope="world", attempt=4)
+        == {}
+    )
+
+
+async def test_a_restart_that_cut_the_judge_off_is_a_cause(db, world):
+    # Prod 2026-12-08: a deploy ended the judge, and the parent gave up on it.
+    await db.pool.execute(
+        "UPDATE workflow_runs SET status='failed', error_kind='explained', error_message=$2 "
+        "WHERE id=$1",
+        world.first,
+        "The agent execution was interrupted. The paid attempt will not be repeated "
+        "automatically. (Tin had just restarted)",
+    )
+    assert await intel_judge.transient_cause(db, await db.get_run(world.first)) == "restart"
+    again = await intel_judge.retry_child(world.acts, world.run, key=WORLD, scope="world")
+    assert again["attempt"] == 2
+    assert (await intel_judge.saved_child(db, world.run.id, 2))["cause"] == "restart"
+
+
+async def test_a_third_judge_follows_a_second_temporary_failure(db, world):
+    # Prod 2026-12-09: the first judge lost its sandbox stream, a deploy ended the second.
+    await fail(db, world.first)
+    await attempt_receipt(db, world.first, failure_type="ConnectionResetError")
+    second = await intel_judge.retry_child(world.acts, world.run, key=WORLD, scope="world")
+    # Not due while the second attempt runs.
+    assert (
+        await intel_judge.retry_child(world.acts, world.run, key=WORLD, scope="world", attempt=3)
+        == {}
+    )
+    await db.pool.execute(
+        "UPDATE workflow_runs SET status='failed', error_kind='explained', "
+        "error_message='It stopped. (Tin had just restarted)' WHERE id=$1",
+        UUID(second["run_id"]),
+    )
+    third = await intel_judge.retry_child(
+        world.acts, world.run, key=WORLD, scope="world", attempt=3
+    )
+    assert third["attempt"] == 3 and third["run_id"] not in {second["run_id"], str(world.first)}
+    saved = await intel_judge.saved_child(db, world.run.id, 3)
+    assert saved["retry_of"] == second["run_id"] and saved["cause"] == "restart"
+    parent = world.run.id
+    assert world.started[-1] == f"intel:{parent}:judge:3"
+    # An activity retry returns the same third child.
+    assert (
+        await intel_judge.retry_child(world.acts, world.run, key=WORLD, scope="world", attempt=3)
+        == third
+    )
+    found = await intel_judge.collect(world.acts, world.run)
+    assert found["child_run_id"] == third["run_id"] and found["attempts"] == 3
+
+
+def test_a_retry_argument_from_before_v2_is_the_second_attempt():
+    assert intel_judge.retry_argument("r") == ("r", 2)
+    assert intel_judge.retry_argument({"run_id": "r", "attempt": 3}) == ("r", 3)
 
 
 async def test_collect_reads_the_retry_and_keeps_the_first_attempts_work(db, world):

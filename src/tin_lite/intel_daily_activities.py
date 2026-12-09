@@ -426,8 +426,10 @@ class IntelDailyActivities(IntelActivities):
         )
 
     @activity.defn(name="intel_daily_judge_retry")
-    async def judge_retry(self, run_id: str) -> dict:
-        """One more analyst when the first died on a temporary provider failure; {} otherwise."""
+    async def judge_retry(self, argument: str | dict) -> dict:
+        """One more analyst when the latest attempt died on a temporary failure; {} otherwise.
+        Takes the run ID (the second attempt) or {"run_id", "attempt"}."""
+        run_id, attempt = intel_judge.retry_argument(argument)
         run = await self._active(run_id)
         project = await self.db.get_project(run.project_id)
 
@@ -441,6 +443,7 @@ class IntelDailyActivities(IntelActivities):
             scope=intel_daily.SCOPE,
             client_name=project.name,
             progress=progress,
+            attempt=attempt,
         )
 
     @activity.defn(name="intel_daily_judge_collect")

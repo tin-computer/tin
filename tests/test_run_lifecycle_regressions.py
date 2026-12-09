@@ -121,6 +121,28 @@ async def test_a_scheduled_code_run_is_retried_after_a_transient_failure(billed,
     assert (await f.db.get_project_workflow(UUID(configured["id"]))).next_run_at == next_run_at
 
 
+async def test_a_child_run_is_left_to_its_parent_to_retry(billed, monkeypatch):
+    # Prod 2026-12-08: a deploy ended an intel judge; Tin's own retry of it finished after its
+    # parent had failed, so the brief it wrote was never published or posted.
+    f = billed
+    _server, common, _code, configured, _handle = await prepared(f, monkeypatch)
+    dispatched = await common.dispatch_scheduled_workflow(occurrence(configured))
+    failed = UUID(dispatched["run_id"])
+    await f.db.pool.execute(
+        "UPDATE workflow_runs SET input = input || jsonb_build_object('parent_run_id', $2::text) "
+        "WHERE id=$1",
+        failed,
+        str(uuid4()),
+    )
+    common._temporal.start_workflow = AsyncMock()
+    message = "Code workflow failed during execution (ConnectError: connection refused)."
+    await f.db.project_failure(run_id=failed, error_message=message)
+    assert await common._auto_retry_after_failure(failed, message=message, restarted=True) is None
+    assert not await f.db.pool.fetchval(
+        "SELECT count(*) FROM workflow_runs WHERE retry_of_run_id=$1", failed
+    )
+
+
 async def test_a_paused_schedule_gets_no_automatic_retry(billed, monkeypatch):
     f = billed
     _server, common, _code, configured, _handle = await prepared(f, monkeypatch)

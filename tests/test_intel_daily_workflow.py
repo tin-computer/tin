@@ -20,6 +20,9 @@ from tin_lite.workflows import IntelDailyWorkflow
 
 FIXTURE = Path(__file__).parent / "fixtures" / "intel_daily_history.json"
 FIXTURE_ID = "intel.daily:6f0c4a52-1e3b-4d7a-9c2e-8b5f1a3d7e90"
+# Recorded under intel-judge-retry-v1: one retry, called with the run ID alone.
+RETRY_V1 = Path(__file__).parent / "fixtures" / "intel_daily_history_retry_v1.json"
+RETRY_V1_ID = "intel.daily:3c1e9a7b-5d2f-4e8a-b6c4-1f9d0e2a7b35"
 
 
 @workflow.defn(name="codex.procedure")
@@ -31,7 +34,9 @@ class Analyst:
 
 
 def stubs(calls: list, *, judge_fails=False, broken_group=None, slack_breaks=False, retry=None):
-    """`retry`: None (no retry due), "ok" or "fail" (the second analyst's outcome)."""
+    """`retry`: None (no retry due), or the outcome of each later analyst in turn ("ok" or
+    "fail"; a string is the second analyst's alone). No retry is due after the last one."""
+    outcomes = [retry] if isinstance(retry, str) else list(retry or [])
 
     def note(name, value):
         calls.append((name, value))
@@ -62,22 +67,23 @@ def stubs(calls: list, *, judge_fails=False, broken_group=None, slack_breaks=Fal
         return {"run_id": child, "executor": "codex.procedure", "temporal_workflow_id": child}
 
     @activity.defn(name="intel_daily_judge_retry")
-    async def judge_retry(run_id):
-        note("judge_retry", run_id)
-        if retry is None:
+    async def judge_retry(argument):
+        note("judge_retry", argument)
+        attempt = argument["attempt"]
+        if attempt - 2 >= len(outcomes):
             return {}
-        child = f"{retry}-{uuid4()}"
+        child = f"{outcomes[attempt - 2]}-{uuid4()}"
         return {
             "run_id": child,
             "executor": "codex.procedure",
             "temporal_workflow_id": child,
-            "attempt": 2,
+            "attempt": attempt,
         }
 
     @activity.defn(name="intel_daily_judge_collect")
     async def judge_collect(run_id):
         note("judge_collect", run_id)
-        if retry == "fail":
+        if outcomes and outcomes[-1] == "fail":
             raise ApplicationError(
                 "The agent execution failed before a completed result was recovered.",
                 {"tin_failure": {"kind": "explained", "message": "The analyst failed twice."}},
@@ -181,10 +187,12 @@ async def test_a_day_with_x_skipped_and_no_world_stories_succeeds_with_identifie
         "reddit",
         "x",
     ]
-    # History holds the run ID and group names only: no items, configs, briefs or messages.
+    # History holds the run ID, group names and attempt numbers only: no items, configs,
+    # briefs or messages.
     for value in scheduled_inputs(history):
         assert value == run_id or value in [
-            {"run_id": run_id, "group": g} for g in ("rss", "gnews", "reddit", "x")
+            *({"run_id": run_id, "group": g} for g in ("rss", "gnews", "reddit", "x")),
+            {"run_id": run_id, "attempt": 2},
         ]
     started = [
         event.start_child_workflow_execution_initiated_event_attributes
@@ -231,7 +239,8 @@ async def test_an_analyst_that_died_on_a_provider_error_runs_once_more():
     names = [name for name, _ in calls]
     started = children(history)
     assert len(started) == 2 and started[0].startswith("fail") and started[1].startswith("ok")
-    assert names.count("judge_retry") == 1 and names[-2:] == ["post", "finish"]
+    # Asked again after the second analyst, which succeeded, so no third was due.
+    assert names.count("judge_retry") == 2 and names[-2:] == ["post", "finish"]
     for value in scheduled_inputs(history):
         assert value == run_id or (isinstance(value, dict) and value.get("run_id") == run_id)
 
@@ -240,10 +249,27 @@ async def test_a_second_provider_failure_ends_the_run_with_its_reason():
     run_id, calls = str(uuid4()), []
     history = await execute(run_id, stubs(calls, judge_fails=True, retry="fail"), fails=True)
     names = [name for name, _ in calls]
-    assert len(children(history)) == 2 and names.count("judge_retry") == 1
+    # The third ask finds no retry due (the stub's second failure was not temporary).
+    assert len(children(history)) == 2 and names.count("judge_retry") == 2
     assert "publish" not in names and names[-1] == "failure"
     failure = calls[-1][1]
     assert failure["kind"] == "explained" and "failed twice" in failure["reason"]
+
+
+async def test_a_third_analyst_follows_two_temporary_failures():
+    run_id, calls = str(uuid4()), []
+    history = await execute(run_id, stubs(calls, judge_fails=True, retry=["fail", "ok"]))
+    names = [name for name, _ in calls]
+    started = children(history)
+    assert [child.split("-")[0] for child in started] == ["fail", "fail", "ok"]
+    retries = [value for name, value in calls if name == "judge_retry"]
+    assert retries == [{"run_id": run_id, "attempt": 2}, {"run_id": run_id, "attempt": 3}]
+    assert names[-2:] == ["post", "finish"]
+
+
+async def test_a_history_from_the_single_retry_still_replays():
+    history = WorkflowHistory.from_json(RETRY_V1_ID, RETRY_V1.read_text())
+    await Replayer(workflows=[IntelDailyWorkflow]).replay_workflow(history)
 
 
 async def test_no_retry_due_means_one_analyst():
