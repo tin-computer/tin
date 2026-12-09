@@ -14,7 +14,7 @@ from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.workflow_inputs import WorkflowInputError
 
 KEY = crm_sync.KEY
-STEPS = 2
+STEPS = 3
 FALLBACK = "Tin couldn't finish reading your Attio lists. Starting it again picks them up."
 PATHS = {"sync.md": crm_sync.REPORT}
 LIMITS = {"sync.md": 64_000}
@@ -67,6 +67,9 @@ class CrmSyncActivities:
         await self._progress(run, "read", 1, "Reading your mapped Attio lists")
         client = await self.integrations.attio.client(run.project_id)
         plan = await crm_sync.plan_attio(mapping, client)
+        await self._progress(
+            run, "write", 2, f"Writing {len(plan.people):,} people from Attio into People"
+        )
         connection = await self.integrations.attio.connection(run.project_id)
         member = run.started_by_clerk_user_id or connection.connected_by_clerk_user_id or KEY
         # People writes take their own per-project lock (people_records.upsert_person); one
@@ -82,7 +85,7 @@ class CrmSyncActivities:
         """crm/sync.md and the run's one line."""
 
         run = await self._active(control["run_id"])
-        await self._progress(run, "publish", 2, "Writing what changed")
+        await self._progress(run, "publish", 3, "Writing the sync report")
         project = await self.db.get_project(run.project_id)
         counts = control.get("counts") or {}
         key = f"{run.id}:crm_sync:files"
