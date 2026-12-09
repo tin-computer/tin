@@ -95,6 +95,9 @@ change. CI runs the broader browser and backend suites; start locally with tests
 your change. `npm run test:browser` runs the whole browser suite CI runs: `test:web`, the web pages'
 tests (`TEST_SHARD=2/3` runs one third of the files, as CI's parallel jobs do), then
 `test:extension`. CI skips it for pull requests that change only `workflow_packages/`.
+A change to the docs alone skips both the browser and the Python suites: Markdown at the
+root and anything in `docs/`, except the generated `docs/workflows.md` and the diagram
+studies, which tests read (`.github/scripts/docs-only.sh`).
 
 Ordinary tests use fixtures and mocked provider responses. Live provider, E2B and integration
 acceptance tests are separate opt-in checks: inspect their prerequisites, use authorized test

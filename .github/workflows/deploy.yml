@@ -30,6 +30,9 @@ jobs:
        github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
     steps:
@@ -40,6 +43,7 @@ jobs:
           persist-credentials: false
       - id: pick
         env:
+          GH_TOKEN: ${{ github.token }}
           DISPATCHED: ${{ inputs.sha }}
           FROM_CI: ${{ github.event.workflow_run.head_sha }}
           EVENT: ${{ github.event_name }}
@@ -70,6 +74,22 @@ jobs:
           if [[ "${EVENT}" == "workflow_run" && "${sha}" != "$(git rev-parse origin/main)" ]]; then
             echo "::notice::${sha} is no longer main's tip; the newer merge deploys instead"
             exit 0
+          fi
+          # A merge that changes only docs ships nothing. Compare with the newest commit
+          # production reports deployed, not the merge's parent: a newer merge replaces a
+          # waiting deploy, so the commits since then may hold code that never shipped.
+          if [[ "${EVENT}" == "workflow_run" ]]; then
+            deployed=""
+            for commit in $(git rev-list --first-parent --max-count=40 "${sha}^"); do
+              state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${commit}/status" \
+                --jq '[.statuses[] | select(.context == "deploy/production")][0].state // ""')"
+              if [[ "${state}" == "success" ]]; then deployed="${commit}"; break; fi
+            done
+            if [[ -n "${deployed}" &&
+              "$(bash .github/scripts/docs-only.sh "${deployed}" "${sha}")" == "true" ]]; then
+              echo "::notice::only docs changed since ${deployed}, which production runs; nothing to deploy"
+              exit 0
+            fi
           fi
           echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
 
