@@ -81,7 +81,23 @@ if [[ -n "${legacy_url}" && "${legacy_url}" != "https://${product_host}" && "${l
   public_hosts="${public_hosts}, ${legacy_url#https://}"
 fi
 intake_upstream=/etc/caddy/tin-lite-intake.caddy
+app_upstream=/etc/caddy/tin-lite-app.caddy
+# Logs never keep a credential. Caddy already hides Authorization and cookies; this drops the
+# run grants sandboxes send to the relays (X-Tin-Codex-Grant, and X-Goog-Api-Key for the agent
+# relay) and the extension's identity, and masks the RB2B webhook token in its path and the
+# OAuth code and state in callback query strings. The access log and the default log (the
+# proxy's error lines carry the request) both import it; it is written below.
+redact=/etc/caddy/tin-lite-redact.caddy
 cat > /etc/caddy/Caddyfile <<EOF
+{
+    log default {
+        output stderr
+        format filter {
+            import ${redact}
+        }
+    }
+}
+
 http://${proxy_host} {
     handle /.well-known/acme-challenge/* {
         root * /var/lib/tin-lite-proxy-acme
@@ -95,7 +111,7 @@ http://${proxy_host} {
 ${technical_host} {
     @health path /healthz
     handle @health {
-        reverse_proxy 127.0.0.1:8000
+        import ${app_upstream}
     }
     handle {
         redir https://${product_host}{uri} permanent
@@ -111,15 +127,16 @@ ${public_hosts} {
     encode zstd gzip
     # Webhooks (RB2B, Stripe, GitHub, Twilio) and the relays that running sandboxes call for
     # their model requests go to the intake: a web-only slot that a deploy replaces without a
-    # gap (activate_release.sh writes the upstream into ${intake_upstream}). The main process
-    # answers when no slot does. A procedure never retries a refused model request, so the
-    # relays must never be without a listener.
+    # gap (activate_release.sh writes the upstream into ${intake_upstream}). The app answers
+    # when no slot does. A procedure never retries a refused model request, so the relays
+    # must never be without a listener.
     @intake path /webhooks/* /internal/codex-api/* /internal/agent-api/*
     handle @intake {
         import ${intake_upstream}
     }
+    # Everything else goes to the app slot of the current release (${app_upstream}).
     handle {
-        reverse_proxy 127.0.0.1:8000
+        import ${app_upstream}
     }
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -128,12 +145,31 @@ ${public_hosts} {
     }
     log {
         output file /var/log/caddy/tin-lite-access.log
-        format json
+        format filter {
+            import ${redact}
+        }
     }
 }
 EOF
-# The intake's upstream lives in its own file; each deploy points it at the new slot. A new
-# host starts with the slot on 8001.
+cat > "${redact}" <<'EOF'
+wrap json
+fields {
+    request>headers>X-Tin-Codex-Grant delete
+    request>headers>X-Goog-Api-Key delete
+    request>headers>X-Tin-Extension-Id delete
+    request>uri regexp "(/webhooks/rb2b/)[^/?]+|([?&](?:code|state)=)[^&]*" "${1}${2}REDACTED"
+}
+EOF
+# The app's and the intake's upstreams live in their own files; each deploy points them at
+# its new slots. A host from before the slots keeps its app on 8000 until then.
+if [[ ! -f "${app_upstream}" ]]; then
+  cat > "${app_upstream}" <<'EOF'
+reverse_proxy 127.0.0.1:8000 {
+    lb_try_duration 30s
+    lb_try_interval 250ms
+}
+EOF
+fi
 if [[ ! -f "${intake_upstream}" ]]; then
   cat > "${intake_upstream}" <<'EOF'
 reverse_proxy 127.0.0.1:8001 127.0.0.1:8000 {
@@ -206,9 +242,17 @@ mv "${runtime_env_next}" "${runtime_env}"
 chmod 640 /etc/tin-lite/runtime.env
 chown root:tinlite /etc/tin-lite/runtime.env
 
-cat > /etc/systemd/system/tin-lite-switchboard.service <<'EOF'
+# The app (HTTP, the Temporal worker and the background loops) runs in slots, one per port, so
+# a deploy never waits for the work a release holds. activate_release.sh hands the old slot
+# over (SIGUSR1: its worker stops taking work and finishes what it holds, its loops stop, HTTP
+# keeps serving), starts the new release in a free slot, points Caddy at it, then stops the
+# old slot without waiting. The old slot finishes its activities within
+# TIN_LITE_WORKER_GRACEFUL_SHUTDOWN_SECONDS (the longest native activity is 85 minutes), then
+# stops HTTP. The venv's own entry point runs as the main process, so the hand-over signal
+# reaches the server itself.
+cat > /etc/systemd/system/tin-lite-app@.service <<'UNIT'
 [Unit]
-Description=Tin Lite API and Temporal worker
+Description=Tin Lite app on port %i (API, Temporal worker and background loops)
 After=network-online.target tin-lite-proxy.service caddy.service
 Wants=network-online.target
 
@@ -219,15 +263,16 @@ Group=tinlite
 WorkingDirectory=/opt/tin-lite/current
 EnvironmentFile=/etc/tin-lite/clerk.env
 EnvironmentFile=/etc/tin-lite/runtime.env
+Environment=TIN_LITE_PORT=%i
+Environment=TIN_LITE_WORKER_GRACEFUL_SHUTDOWN_SECONDS=5400
 # A procedure running across a restart keeps its proxy grant; only grants older than any can
 # live (proxy_grants.MAX_TTL_SECONDS, 121 minutes) are removed here.
 ExecStartPre=/usr/bin/find /var/lib/tin-lite-proxy-grants -type f -mmin +125 -delete
-ExecStart=/usr/local/bin/uv run --frozen --no-dev tin-lite serve
+ExecStart=/opt/tin-lite/current/.venv/bin/tin-lite serve
 Restart=always
 RestartSec=5
-# SIGTERM drains the Temporal worker (TIN_LITE_WORKER_GRACEFUL_SHUTDOWN_SECONDS,
-# default 300s) while HTTP keeps serving, then HTTP gets 20s. Stay above both.
-TimeoutStopSec=420
+# The worker's drain (5400s) and its margin (60s), then HTTP's 20s.
+TimeoutStopSec=5700
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -236,7 +281,7 @@ ReadWritePaths=/var/cache/tin-lite-uv /var/lib/tin-lite-proxy-grants
 
 [Install]
 WantedBy=multi-user.target
-EOF
+UNIT
 
 # The intake: the same release, web-only (no Temporal worker, no background loops), one slot
 # per port. activate_release.sh starts a slot on a free port for each release, points Caddy at
@@ -277,8 +322,9 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-# A new host has no intake slot yet; the first release activation starts one. A host with the
-# older single intake unit keeps it until activate_release.sh replaces it.
+# A new host has no app or intake slot yet; the first release activation starts them. A host
+# with the older single units (tin-lite-switchboard, tin-lite-intake) keeps them until
+# activate_release.sh replaces them.
 systemctl enable caddy
 # A reload keeps proxied requests running (a sandbox's model request among them); a restart
 # would cut them.

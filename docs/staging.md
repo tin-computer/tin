@@ -41,10 +41,14 @@ goes through `infra/activate_release.sh` on the host:
 - It stops if inode use is above 90%.
 - It reinstalls host setup (Caddy, forward proxy, units) only when those scripts changed,
   because that restarts the proxy in-flight sandboxes use.
-- It unpacks the release with the host's `/etc/tin-lite/release.env`, runs
-  `tin-lite migrate`, switches `current` and restarts, which drains the Temporal worker first.
-- It waits for the new process to log "Application startup complete" and fails if it
-  restarts instead. `/healthz` alone is not proof: the old process answers during the drain.
+- It unpacks the release with the host's `/etc/tin-lite/release.env`, replays the open
+  workflows against it (`tin-lite replay-check`; any that would not replay stop the deploy)
+  and runs `tin-lite migrate`.
+- It switches `current`, has the serving app slot hand over, starts the release in a free app
+  slot (`tin-lite-app@<port>`) and moves Caddy to it once the slot's own `/healthz` answers.
+  It fails if the slot restarts instead. The old slot finishes its work in the background;
+  nothing waits for it. See [procedures across restarts](procedure-restarts.md).
+- It moves the intake (webhooks and the sandbox relays) to a new slot the same way.
 - It keeps the newest 20 releases.
 
 `/healthz/temporal` answers 503 when the service can't reach Temporal (cached for 30

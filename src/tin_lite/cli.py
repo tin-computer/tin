@@ -29,6 +29,25 @@ async def _migrate() -> None:
     print("applied migrations:", ", ".join(applied) if applied else "none")
 
 
+async def _replay_check() -> int:
+    from tin_lite.replay_check import UNCHECKED, render, replay_open_workflows
+
+    settings = get_settings()
+    try:
+        temporal = await Client.connect(
+            settings.temporal_endpoint,
+            namespace=settings.temporal_namespace,
+            api_key=settings.temporal_api_key.get_secret_value(),
+            tls=True,
+        )
+        report = await replay_open_workflows(temporal, task_queue=settings.task_queue)
+    except Exception as exc:  # noqa: BLE001 — reported; the deploy decides what follows
+        print(f"the replay check could not run: {type(exc).__name__}: {str(exc)[:300]}")
+        return UNCHECKED
+    print(render(report))
+    return report.exit_code
+
+
 async def _repair_schedule_timeouts(*, apply: bool) -> None:
     settings = get_settings()
     temporal = await Client.connect(
@@ -701,9 +720,15 @@ def _serve() -> None:
     settings = get_settings()
 
     async def drain_worker() -> None:
+        # A web-only process never ran the worker or the loops; there is nothing to drain.
+        if getattr(settings, "web_only", False):
+            return
+        loops = getattr(app.state, "background_loops", [])
+        for task in loops:
+            task.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
         runtime = getattr(app.state, "runtime", None)
-        # A web-only process never ran the worker; there is nothing to drain.
-        if runtime is not None and not getattr(settings, "web_only", False):
+        if runtime is not None:
             await runtime.worker.shutdown()
 
     # OAuth providers return short-lived authorization codes in callback query
@@ -725,6 +750,9 @@ def _serve() -> None:
         # The worker cancels activities at its graceful timeout; the margin covers
         # reporting their results and stopping the pollers.
         drain_timeout=settings.worker_graceful_shutdown_seconds + 60,
+        # SIGUSR1 from a deploy: the same drain, but HTTP keeps serving until the
+        # SIGTERM that follows once Caddy points at the next release.
+        hand_over=drain_worker,
     ).run()
 
 
@@ -734,6 +762,10 @@ def main() -> None:
     commands.add_parser("migrate")
     commands.add_parser("sync-builtins")
     commands.add_parser("serve")
+    commands.add_parser(
+        "replay-check",
+        help="replay the open workflows against this release (exit 1 if any would not replay)",
+    )
     schedule_timeouts = commands.add_parser(
         "repair-schedule-timeouts", help="remove legacy 24-hour dispatcher deadlines"
     )
@@ -876,6 +908,8 @@ def main() -> None:
         asyncio.run(_validate_community(args.root, args.private, args.package))
     elif args.command == "serve":
         _serve()
+    elif args.command == "replay-check":
+        raise SystemExit(asyncio.run(_replay_check()))
     elif args.command == "create-project":
         asyncio.run(_create_project(args.name, args.repo_id))
     elif args.command == "grant-project-access":

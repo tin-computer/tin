@@ -88,6 +88,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     runtime, resolved_settings
                 )
             background = [asyncio.create_task(loop, name=name) for name, loop in loops.items()]
+        # A deploy's hand-over stops these before the next release starts its own
+        # (cli._serve), so two releases never run the same loop.
+        app.state.background_loops = background
         try:
             async with (
                 mcp_app.router.lifespan_context(mcp_app),

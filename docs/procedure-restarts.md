@@ -7,7 +7,11 @@ cancelled the activity. The activity's cleanup deleted the healthy sandbox, and 
 refused to buy the attempt again. Between 2026-12-03 and 12-08 five deploys ended seven paid
 attempts this way, and three daily briefs with them.
 
-A restart now ends nothing that is still running in a sandbox.
+A deploy now ends nothing that is still running in a sandbox, and waits for nothing that is
+running anywhere. Three parts make that work: a procedure outlives its worker, the relays never
+lose their listener, and the app moves to a new release in a new slot while the old one
+finishes its work. A replay check before each switch keeps open workflows from meeting code
+they cannot replay.
 
 ## How a procedure outlives its worker
 
@@ -52,8 +56,8 @@ go and the next worker followed, but Codex's first request arrived while the mai
 restarting and got a 502, and the procedure exited.
 
 So the relays (`/internal/codex-api/*`, `/internal/agent-api/*`) and webhooks are not served
-by the main process. Caddy sends them to the intake, a web-only process run as slots
-(`tin-lite-intake@<port>.service`), and to the main process only when no slot answers. Each
+by the app. Caddy sends them to the intake, a web-only process run as slots
+(`tin-lite-intake@<port>.service`), and to the app only when no slot answers. Each
 release activation (`infra/activate_release.sh`):
 
 1. starts a slot of the new release on a free port (8001 to 8006) and waits for its
@@ -64,21 +68,84 @@ release activation (`infra/activate_release.sh`):
    `TIN_LITE_HTTP_DRAIN_SECONDS` (26 minutes, above an agent's 25-minute relay request) to
    finish what it holds.
 
-A deploy therefore waits for nothing that is running. A failed slot start, or six slots all
-still draining, leaves the intake on its previous release and says so; it never stops the
-deploy. Host setup reloads Caddy rather than restarting it, for the same reason.
+A failed slot start, or six slots all still draining, leaves the intake on its previous
+release and says so; it never stops the deploy. Host setup reloads Caddy rather than
+restarting it, for the same reason.
+
+## The app moves without waiting
+
+The app (HTTP, the Temporal worker and the background loops) runs as slots too
+(`tin-lite-app@<port>.service`, ports 8010 to 8015). Caddy sends everything but the intake's
+paths to the port in `/etc/caddy/tin-lite-app.caddy`. Each activation:
+
+1. **Hands over.** It sends the serving slot SIGUSR1 (`serving.DrainingServer`). The slot's
+   worker stops taking work and finishes what it holds; a running procedure lets go at once.
+   Its background loops stop, so two releases never run the same loop. Its HTTP keeps serving.
+2. **Starts the release** in a free slot. Its worker takes new work, and retried activities
+   (procedures among them) land there.
+3. **Moves Caddy** to it once its `/healthz` answers, with a reload.
+4. **Stops the old slot without waiting.** It finishes its activities within
+   `TIN_LITE_WORKER_GRACEFUL_SHUTDOWN_SECONDS` (90 minutes for a slot, above the longest
+   native activity), then stops HTTP and exits.
+
+So a long native step, such as writing a Start here plan or measuring AI answers, finishes
+on the release it started on. Nothing is cut or done twice, and the deploy only waits for the new
+release to start. The worker polls nowhere for the minute the new release takes to start; work
+queues in Temporal meanwhile. The two releases never poll at the same time, so a workflow
+never moves back to older code.
+
+A failed start stops the activation and says so. The old slot has handed over by then: its
+HTTP keeps serving, but no worker takes work until a release starts. That is no worse than a
+crashed restart was, and nothing is rolled back automatically, because a release may have
+changed the catalog for good. Six slots all still finishing work stop the deploy before
+anything switches.
+
+The single `tin-lite-switchboard.service` from before the slots is replaced on the first
+activation. It cannot hand over and its loops run until it exits, so that once it is stopped
+before the first slot starts, as a restart did: its worker drains for up to 300 seconds while
+its HTTP serves, then the app is down until the slot answers. Its unit file is removed; its
+journal stays under that name, and the slots log under `tin-lite-app@<port>`.
+
+## Open workflows replay before the switch
+
+A deploy no longer waits for running work, so an open workflow (a blog post waiting days for
+review, a weekly organic loop) continues on the new code. If that code schedules a different
+command than the history holds, for example a step added without `workflow.patched`, the new
+worker fails the workflow's task on every retry and the run hangs.
+
+Before anything changes, activation runs `tin-lite replay-check` from the new release
+(`replay_check.py`). It lists the open workflows on the deployment's task queue, fetches
+their histories and replays them with the release's workflows, sandbox and interceptors.
+
+- If any would not replay, the deploy stops with nothing switched and names each workflow
+  (type, ID, run and the first line of the error). Keep the history with `workflow.patched`,
+  or deploy anyway with `TIN_LITE_SKIP_REPLAY_CHECK=1`.
+- If the check cannot finish (Temporal unreachable, or past its 300-second budget), it says
+  so and the deploy goes on, since the new worker meets the same Temporal.
 
 ## Limits
 
 - Procedure activities allow ten attempts (`codex_execution.py`). Every restart a run lives
   through uses one, so a run can survive several deploys in an hour.
-- The main process still serves the relay when no intake slot answers (a host whose slot
-  failed to start). A restart then refuses a sandbox's requests for about a minute, which
-  ends its procedure.
+- The app still serves the relay when no intake slot answers (a host whose slot failed to
+  start).
 - Host setup still restarts the forward proxy when its scripts change, which cuts the
   sandboxes' open outside connections.
-- Task turns (`project.task`) and design runs still end on restart. Task steering is sent on
-  the command's stdin, which only the starting worker holds.
-- The switchboard unit no longer wipes every proxy grant before it starts. It deletes only
+- A task turn (`project.task`) or design run is not handed to the next worker. It runs on in
+  the old slot, so it finishes unless it outlasts the slot's 90-minute drain. A message sent
+  to a running task after Caddy moves reaches the new release, which does not hold the turn's
+  stdin, so the task reads it at its next turn instead.
+- Overlapping slots cost memory and Postgres connections: an app slot holds up to 10 and an
+  intake slot 3, but a draining slot keeps only what its unfinished work uses, and idle
+  connections close after five minutes. The staging VM (2 GB) has the least room.
+- An app slot no longer wipes every proxy grant before it starts. It deletes only
   grants older than any grant can live (125 minutes, see
   [forward proxy security](forward-proxy-security.md)).
+
+## Logs
+
+Caddy's access log and its default log (where the proxy's error lines carry the request) go
+through `/etc/caddy/tin-lite-redact.caddy`. It drops the run grants sandboxes send to the
+relays (`X-Tin-Codex-Grant`, `X-Goog-Api-Key`) and the extension identity header, and masks
+the RB2B webhook token in its path and OAuth `code` and `state` in callback query strings.
+Caddy hides `Authorization` and cookies itself.

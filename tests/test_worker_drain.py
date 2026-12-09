@@ -136,3 +136,44 @@ async def test_worker_group_shutdown_does_not_hang_on_unstarted_workers():
     with pytest.raises(RuntimeError, match="namespace check failed"):
         await asyncio.wait_for(WorkerGroup(healthy, broken).run(), 1)  # type: ignore[arg-type]
     assert healthy.shutdowns == 1
+
+
+@pytest.mark.asyncio
+async def test_hand_over_drains_the_worker_and_keeps_serving_until_sigterm():
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def drain() -> None:
+        calls.append("drain")
+        await release.wait()
+
+    config = uvicorn.Config(_ok_app, host="127.0.0.1", port=0, lifespan="off", log_level="error")
+    server = DrainingServer(config, drain=drain, drain_timeout=5, hand_over=drain)
+    serving = asyncio.create_task(server.serve())
+    for _ in range(500):
+        if server.started:
+            break
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    # serve() installed the SIGUSR1 handler; a deploy sends the signal for real.
+    assert signal.getsignal(signal.SIGUSR1) == server.handle_hand_over
+    signal.raise_signal(signal.SIGUSR1)
+    signal.raise_signal(signal.SIGUSR1)  # a repeated hand-over changes nothing
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    assert calls == ["drain"]
+    async with httpx.AsyncClient() as client:
+        response = await client.get(f"http://127.0.0.1:{port}/")
+    assert response.status_code == 200
+    assert server.should_exit is False and not serving.done()
+    # The SIGTERM after Caddy moved waits for the same drain, then HTTP stops.
+    server.handle_exit(signal.SIGTERM, None)
+    server._captured_signals.clear()
+    await asyncio.sleep(0.05)
+    assert server.should_exit is False
+    release.set()
+    await asyncio.wait_for(serving, 5)
+    assert server._hand_over_task is not None and server._hand_over_task.done()
+    signal.signal(signal.SIGUSR1, signal.SIG_DFL)
