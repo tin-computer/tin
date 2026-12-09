@@ -7118,6 +7118,9 @@ class Database:
             "DELETE FROM work_marks WHERE project_id = $1",
             "DELETE FROM work_streams WHERE project_id = $1",
             "DELETE FROM work_clients WHERE project_id = $1",
+            # The project's log lines (log.md is rendered from them).
+            "DELETE FROM work_log_entries WHERE project_id = $1",
+            "DELETE FROM work_logs WHERE project_id = $1",
             # Model call logs: full prompts, with people's details in them.
             "DELETE FROM model_call_logs WHERE project_id = $1",
             "DELETE FROM record_events WHERE project_id = $1",
