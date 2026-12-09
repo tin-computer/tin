@@ -356,6 +356,38 @@ async def test_a_note_marks_the_score_old_and_the_next_run_reads_it(collection_d
     assert await f.db.pool.fetchval("SELECT count(*) FROM record_notes") == 0
 
 
+async def test_mcp_people_fit_the_answer_budget_and_page_by_offset(collection_db, monkeypatch):
+    from tin_lite.mcp_server import ANSWER_BUDGET, PEOPLE_TEXT_CHARS
+
+    f = await fixture(collection_db)
+    long = "Founder building a long story " * 20
+    await ran(f, [person(i, headline=f"{i} {long}") for i in range(1, 61)])
+    server = mcp(f, monkeypatch)
+    project = str(f.project.id)
+    first = structured(await server.call_tool("list_people", {"project_id": project}))
+    assert first["total"] == 60 and first["offset"] == 0
+    assert 1 < len(first["people"]) < 60 and first["next"] == len(first["people"])
+    assert len(json.dumps(first["people"], ensure_ascii=False)) <= ANSWER_BUDGET + 1_000
+    assert all(len(p["headline"]) == PEOPLE_TEXT_CHARS for p in first["people"])
+    assert first["people"][0]["headline"].endswith("…")
+
+    seen = [p["id"] for p in first["people"]]
+    offset = first["next"]
+    while offset is not None:
+        page = structured(
+            await server.call_tool("list_people", {"project_id": project, "offset": offset})
+        )
+        assert page["offset"] == offset and page["people"]
+        seen += [p["id"] for p in page["people"]]
+        offset = page["next"]
+    assert len(seen) == len(set(seen)) == 60
+
+    short = structured(await server.call_tool("list_people", {"project_id": project, "limit": 5}))
+    assert len(short["people"]) == 5 and short["next"] == 5
+    with pytest.raises(ToolError, match="invalid: offset must be 0"):
+        await server.call_tool("list_people", {"project_id": project, "offset": -1})
+
+
 async def test_mcp_reads_and_corrects_people_like_a_member(collection_db, monkeypatch):
     f = await fixture(collection_db)
     await ran(f, [person(1), person(2, headline="Designer")])

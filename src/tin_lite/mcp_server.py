@@ -722,6 +722,10 @@ FILE_PART_CHARS = 60_000
 # longer answer comes in parts the agent pages through with `next`.
 ANSWER_BUDGET = 20_000
 
+# list_people cuts these at PEOPLE_TEXT_CHARS; get_person returns them whole.
+PEOPLE_LONG_TEXT = ("headline", "fit_reason", "newest_note", "last_visit", "came_from_detail")
+PEOPLE_TEXT_CHARS = 300
+
 STATUS_LABELS = {
     "pending": "queued",
     "running": "working",
@@ -1428,6 +1432,7 @@ def create_mcp_app(
         query: str | None = None,
         limit: int = 100,
         tag: str | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """List a project's people, best ICP fit first: who they are and their company, the ICP
         profile they come closest to, their fit (1 not a fit to 4 strong fit, named in
@@ -1450,8 +1455,14 @@ def create_mcp_app(
         a good or strong lead. query matches name, headline, company, email, phone, last visit,
         ICP, notes and tags. tag keeps only people with that tag (tag_people), within the segment.
         `profiles` are the ICP file's profiles.
+
+        An answer holds up to `limit` people and stops early at about 20K characters; `next` is
+        the offset to pass for the rest (null at the end). Long text (fit_reason, notes, last
+        visit) is cut at 300 characters; get_person has all of it.
         """
         parsed, viewer, people = await people_service(project_id, "list_people")
+        if offset < 0:
+            raise ToolError("invalid: offset must be 0 or more")
         segments = (
             "all", "visitors", "hot", "social", "connections", "icp_fit", "not_connected",
             "on_the_site", "from_ads",
@@ -1509,13 +1520,27 @@ def create_mcp_app(
             ]
         rows.sort(key=lambda r: (r["icp_fit"] is None, -(r["icp_fit"] or 0), r["name"].casefold()))
         limit = max(1, min(int(limit), 500))
-        shown = rows[:limit]
-        ways = await people_result(people.ways_in(parsed, viewer, shown))
-        for row in shown:
+        page = rows[offset : offset + limit]
+        ways = await people_result(people.ways_in(parsed, viewer, page))
+        shown: list[dict[str, Any]] = []
+        used = 0
+        for row in page:
             row["way_in"] = ways.get(row["id"])
+            for key in PEOPLE_LONG_TEXT:
+                text = row.get(key)
+                if isinstance(text, str) and len(text) > PEOPLE_TEXT_CHARS:
+                    row[key] = text[: PEOPLE_TEXT_CHARS - 1].rstrip() + "…"
+            size = len(json.dumps(row, ensure_ascii=False, default=str))
+            if shown and used + size > ANSWER_BUDGET:
+                break
+            shown.append(row)
+            used += size
+        end = offset + len(shown)
         return {
             "people": shown,
             "total": len(rows),
+            "offset": offset,
+            "next": end if end < len(rows) else None,
             "fit_shown": listed["fit_shown"],
             "ratings": listed["ratings"],
             "profiles": listed["profiles"],
