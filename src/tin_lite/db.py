@@ -3633,18 +3633,70 @@ class Database:
         )
         return _run(row) if row else None
 
-    async def list_runs(self, *, project_id: UUID, limit: int = 100) -> list[WorkflowRun]:
+    async def list_runs(
+        self, *, project_id: UUID, limit: int = 100, since: datetime | None = None
+    ) -> list[WorkflowRun]:
         rows = await self.pool.fetch(
             """
             SELECT * FROM workflow_runs
             WHERE project_id = $1
+              AND ($3::timestamptz IS NULL OR created_at >= $3)
             ORDER BY created_at DESC, id DESC
             LIMIT $2
             """,
             project_id,
             limit,
+            since,
         )
         return [_run(row) for row in rows]
+
+    async def list_recent_runs(
+        self, *, project_ids: list[UUID], since: datetime, limit: int = 500
+    ) -> list[tuple[WorkflowRun, str, str]]:
+        """Runs created since `since` across several projects, newest first, with their
+        workflow's key and title. Superseded review versions are left out."""
+        rows = await self.pool.fetch(
+            """
+            SELECT runs.*, workflows.key AS workflow_key, workflows.title AS workflow_title
+            FROM workflow_runs AS runs
+            JOIN workflows ON workflows.id = runs.workflow_id
+            WHERE runs.project_id = ANY($1::uuid[])
+              AND runs.created_at >= $2
+              AND runs.status <> 'superseded'
+            ORDER BY runs.created_at DESC, runs.id DESC
+            LIMIT $3
+            """,
+            project_ids,
+            since,
+            limit,
+        )
+        return [(_run(row), row["workflow_key"], row["workflow_title"]) for row in rows]
+
+    async def run_costs(self, run_ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
+        """Each billed run's charge (settled) or usage so far, in nanos; runs Tin doesn't bill
+        are absent. A child funded by its parent run says so."""
+        if not run_ids:
+            return {}
+        rows = await self.pool.fetch(
+            """
+            SELECT budgets.run_id, budgets.root_run_id, roots.status, roots.charged_nanos,
+                   COALESCE((SELECT sum(ops.observed_nanos) FROM billing_operations AS ops
+                             WHERE ops.root_run_id = budgets.root_run_id), 0) AS used_nanos
+            FROM billing_run_budgets AS budgets
+            JOIN billing_run_budgets AS roots ON roots.run_id = budgets.root_run_id
+            WHERE budgets.run_id = ANY($1::uuid[])
+            """,
+            run_ids,
+        )
+        return {
+            row["run_id"]: {
+                "status": row["status"],
+                "charged_nanos": row["charged_nanos"],
+                "used_nanos": int(row["used_nanos"] or 0),
+                "in_parent": row["run_id"] != row["root_run_id"],
+            }
+            for row in rows
+        }
 
     async def list_runs_between(
         self, *, project_id: UUID, start: datetime, end: datetime, limit: int = 500

@@ -247,7 +247,7 @@ async def test_mcp_exposes_personal_project_bootstrap_explicitly() -> None:
     } <= {tool.name for tool in tools}
     update_work = next(tool for tool in tools if tool.name == "update_work")
     assert "confirm" in update_work.description and "log.md" in update_work.description
-    assert len(tools) == 150
+    assert len(tools) == 151
     assert "refund_billing_payment" not in {tool.name for tool in tools}
     start = next(tool for tool in tools if tool.name == "start_workflow")
     assert "instruction and title are only for project.task" in start.description
@@ -288,30 +288,55 @@ def test_mcp_workflow_contract_omits_bound_project_and_accepts_key_or_uuid() -> 
 def test_server_instructions_open_with_the_offer_and_the_one_message_rule() -> None:
     from tin_lite.mcp_server import SERVER_INSTRUCTIONS
 
+    # Claude Code keeps the first 4,096 characters of a server's instructions; stay well under.
+    assert len(SERVER_INSTRUCTIONS) < 3500
     opening = SERVER_INSTRUCTIONS[:512]  # Codex prioritizes the first 512 characters
     assert "First turn:" in opening and "ask\nfor a go-ahead before calling anything" in opening
     assert "Every business gets its own project" in opening
+    assert "get_started(project_id)" in opening
+    text = " ".join(SERVER_INSTRUCTIONS.split())  # phrases may wrap across lines
     # Two founder-facing fields, treated apart: quote as given, relay in the agent's words.
-    assert "`quote` is Tin's own words" in SERVER_INSTRUCTIONS
-    assert "`relay` is a list of facts" in SERVER_INSTRUCTIONS
-    assert "Never quote a relay item, and never paraphrase a quote." in SERVER_INSTRUCTIONS
-    assert "`tell_the_founder` is the two joined for older clients" in SERVER_INSTRUCTIONS
-    assert "word for word" not in SERVER_INSTRUCTIONS
-    # The plan's minutes: one optional question for context and connections.
-    assert "start_workflow's `meanwhile`" in SERVER_INSTRUCTIONS
-    assert "`context/<slug>.md`" in SERVER_INSTRUCTIONS
-    assert "never open files they did not name" in SERVER_INSTRUCTIONS
-    assert "Guess how the founder sees the project" in SERVER_INSTRUCTIONS
-    assert "set up whole systems" in SERVER_INSTRUCTIONS
-    assert "default to side and signups" in SERVER_INSTRUCTIONS
-    assert "refuses growth.onboarding" not in SERVER_INSTRUCTIONS
-    assert "What do you want Tin to take on?" in SERVER_INSTRUCTIONS
-    assert "AskUserQuestion in Claude Code" in SERVER_INSTRUCTIONS
-    assert "request_user_input in Codex" in SERVER_INSTRUCTIONS
-    assert "ONE open question" not in SERVER_INSTRUCTIONS
-    assert "expand the scope" not in SERVER_INSTRUCTIONS
-    assert "A to D" not in SERVER_INSTRUCTIONS
-    assert "get_started return them as `links`" not in SERVER_INSTRUCTIONS
+    assert "`quote` is Tin's own words" in text
+    assert "`relay` is a list of facts" in text
+    assert "Never quote a relay item, and never paraphrase a quote." in text
+    assert "`tell_the_founder` is the two joined for older clients" in text
+    assert "word for word" not in text
+    assert "`context/<slug>.md`" in text
+    assert "never open files they did not name" in text
+    assert "Guess how the founder sees the project" in text
+    assert "default to side and signups" in text
+    # The error legend sits inside what clients keep, with every code Tin's tools use.
+    legend = text[text.index("Tool errors start with a code") :]
+    for code in ("forbidden", "not_found", "invalid", "conflict", "not_ready", "internal"):
+        assert code in legend
+    assert "refuses growth.onboarding" not in text
+    assert "ONE open question" not in text
+    assert "A to D" not in text
+
+
+def test_get_started_steps_carry_the_onboarding_detail() -> None:
+    """The onboarding steps moved out of the server instructions live in get_started."""
+    import ast
+    import inspect
+
+    from tin_lite import mcp_server
+
+    tree = ast.parse(inspect.getsource(mcp_server))
+    texts = "\n".join(
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    )
+    for phrase in (
+        "start_workflow's meanwhile",
+        "never open files they did not name",
+        "What do you want Tin to take on?",
+        "AskUserQuestion in Claude Code, request_user_input in Codex",
+        "set up whole systems",
+        "default to side and signups",
+        "Ask for mailbox access only for selected work that needs it",
+    ):
+        assert phrase in texts, phrase
 
 
 def test_missing_founder_answers_become_stated_defaults() -> None:

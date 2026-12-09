@@ -177,6 +177,86 @@ async def test_middleware_records_tool_calls_and_session_start(monkeypatch) -> N
     analytics.configure(None, "")
 
 
+@pytest.mark.asyncio
+async def test_middleware_reads_the_wire_dict_the_sdk_returns(monkeypatch) -> None:
+    """call_next returns the serialized wire dict: errors, codes and sizes come from its keys."""
+    from tin_lite import mcp_server
+
+    client = analytics.configure("phc_test", "https://ph.example", source="test")
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(client, "capture", lambda event, **kw: calls.append((event, kw)))
+    monkeypatch.setattr(
+        "tin_lite.mcp_server.get_access_token",
+        lambda: SimpleNamespace(subject="user_9", client_id="client_9"),
+    )
+    monkeypatch.setattr(mcp_server, "_SESSIONS_WITH_A_CALL", mcp_server.OrderedDict())
+    request = SimpleNamespace(headers={"mcp-session-id": "sess-1"})
+    ctx = SimpleNamespace(
+        method="tools/call",
+        params={"name": "read_run_output", "arguments": {"project_id": "p1"}},
+        session=SimpleNamespace(client_params=None),
+        request=request,
+    )
+    failing = {
+        "content": [{"type": "text", "text": "not_ready: the run is still working; call get_run"}],
+        "isError": True,
+    }
+
+    async def fail(ctx):
+        return failing
+
+    await analytics_middleware(ctx, fail)
+    first, called = calls[-2], calls[-1]
+    assert first[0] == "mcp_session_first_tool_call"
+    assert first[1]["properties"]["session_id"] == "sess-1"
+    props = called[1]["properties"]
+    assert props["is_error"] is True and props["error_code"] == "not_ready"
+    assert props["result_bytes"] > 2 and props["session_id"] == "sess-1"
+
+    big = {"structuredContent": {"rows": ["x" * 1000] * 60}, "content": [], "isError": False}
+
+    async def large(ctx):
+        return big
+
+    await analytics_middleware(ctx, large)
+    assert calls[-1][0] == "mcp_tool_called"  # no second first-call event in the same session
+    props = calls[-1][1]["properties"]
+    assert props["is_error"] is False and props["error_code"] is None
+    assert props["result_bytes"] >= 60_000
+
+    sdk = "Error executing tool read_run_output: not_ready: still working"
+    coded = {"content": [{"type": "text", "text": sdk}], "isError": True}
+
+    async def prefixed(ctx):
+        return coded
+
+    await analytics_middleware(ctx, prefixed)
+    assert calls[-1][1]["properties"]["error_code"] == "not_ready"
+
+    crash = {"content": [{"type": "text", "text": "Error executing tool x"}], "isError": True}
+
+    async def crashed(ctx):
+        return crash
+
+    await analytics_middleware(ctx, crashed)
+    assert calls[-1][1]["properties"]["error_code"] == "crash"
+    analytics.configure(None, "")
+
+
+def test_error_codes_and_session_ids_are_checked_before_they_reach_analytics() -> None:
+    from tin_lite.mcp_server import _error_code, _session_key
+
+    assert _error_code({"code": "secret value with spaces"}) == "uncoded"
+    assert _error_code('{"code": {"nested": 1}}') == "uncoded"
+    assert _error_code('{"code": "github_required", "message": "x"}') == "github_required"
+    assert _error_code("Error executing tool a: Error executing tool b") == "crash"
+    ctx = SimpleNamespace(
+        session=None, request=SimpleNamespace(headers={"mcp-session-id": "x" * 500})
+    )
+    key, session_id = _session_key(ctx, "user_1", None)
+    assert session_id is None and len(key) == 32
+
+
 def test_large_structured_values_are_redacted_before_clipping():
     clipped, size = clip({"password": "SYNTHETIC_SECRET", "notes": "x" * (PAYLOAD_CAP + 10)})
     assert size["truncated"]
@@ -227,7 +307,8 @@ async def test_analytics_excludes_tool_content_errors_and_activity_prose(monkeyp
         },
     )
     assert "PRIVATE_" not in json.dumps(list(client._queue))
-    assert client._queue[0]["properties"]["result_bytes"] > 0
+    called = [e for e in client._queue if e["event"] == "mcp_tool_called"]
+    assert called[0]["properties"]["result_bytes"] > 0
     assert client._queue[-1]["properties"]["run_id"] == "run"
 
 

@@ -630,6 +630,44 @@ SERVICE_ERRORS_GUIDE = (
 )
 
 
+GUIDE_FILE_SECTIONS = (
+    "creator_files",
+    "code_example_files",
+    "model_example_files",
+    "connection_example_files",
+    "example_files",
+)
+
+
+def authoring_guide_part(guide: dict, file: str | None = None) -> dict:
+    """The guide an agent reads in one answer: everything but the example files' text, which
+    it lists by path and size, or one example file in full when `file` names it."""
+    if file is not None:
+        for section in GUIDE_FILE_SECTIONS:
+            content = (guide.get(section) or {}).get(file)
+            if content is not None:
+                return {"section": section, "path": file, "content": content}
+        known = [path for section in GUIDE_FILE_SECTIONS for path in guide.get(section) or {}]
+        raise LookupError(
+            f"{file} is not one of the guide's example files; files lists them: " + ", ".join(known)
+        )
+    part = {key: value for key, value in guide.items() if key not in GUIDE_FILE_SECTIONS}
+    part["files"] = {
+        section: [
+            {"path": path, "chars": len(content if isinstance(content, str) else str(content))}
+            for path, content in (guide.get(section) or {}).items()
+        ]
+        for section in GUIDE_FILE_SECTIONS
+        if guide.get(section)
+    }
+    part["read_a_file"] = (
+        "Each example file's text is one call away: get_workflow_authoring_guide(project_id, "
+        "file=<path>). Start with creator_files' CONTRACT.md and SKILL.md, then the example "
+        "closest to the workflow you build."
+    )
+    return part
+
+
 def authoring_guide(*, settings, project_id):
     from tin_lite.code_project_files import MAX_FILE_BYTES as MAX_READ_BYTES
     from tin_lite.workflow_code import (

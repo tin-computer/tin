@@ -65,6 +65,8 @@ METADATA_FIELDS = frozenset(
         "duration_ms",
         "is_error",
         "error_type",
+        "error_code",
+        "session_id",
         "arguments_bytes",
         "result_bytes",
         "clerk_user_id",

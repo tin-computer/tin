@@ -115,12 +115,52 @@ async def test_bad_uuid_is_invalid_with_a_hint(monkeypatch):
     assert "project_id must be a UUID" in text
 
 
-async def test_crashes_stay_masked(monkeypatch):
+async def test_crashes_reach_the_agent_as_internal_without_detail(monkeypatch, caplog):
     h = harness(monkeypatch)
     h.runtime.database.has_project_access = AsyncMock(side_effect=TypeError("boom"))
-    with pytest.raises(UnexpectedToolError) as caught:
-        await h.server.call_tool("list_project_files", {"project_id": str(h.project.id)})
-    assert "boom" not in str(caught.value)
+    text = await failure(h.server, "list_project_files", {"project_id": str(h.project.id)})
+    assert "internal: Tin hit an unexpected error" in text
+    assert "boom" not in text
+    assert "raised an unexpected exception" in caplog.text  # the traceback stays in the log
+
+
+async def test_schema_failures_name_each_field_with_a_code(monkeypatch):
+    h = harness(monkeypatch)
+    text = await failure(h.server, "list_project_files", {"projectid": "x"})
+    assert "invalid: `project_id` is required" in text
+    assert "validation error for" not in text
+
+
+async def test_unknown_tool_is_not_found(monkeypatch):
+    h = harness(monkeypatch)
+    with pytest.raises(ToolError) as caught:
+        await h.server.call_tool("no_such_tool", {})
+    assert str(caught.value).startswith("not_found: Unknown tool: no_such_tool")
+
+
+def test_uncoded_tool_errors_get_a_code():
+    from tin_lite.mcp_errors import coded
+
+    assert str(coded(ToolError("workflow not found"))) == "not_found: workflow not found"
+    assert str(coded(ToolError("period must be day or week"))) == (
+        "invalid: period must be day or week"
+    )
+    try:
+        try:
+            raise PermissionError("not yours")
+        except PermissionError as exc:
+            raise ToolError(str(exc)) from None
+    except ToolError as plain:
+        # `from None` keeps the context; the code still follows the original exception.
+        assert str(coded(plain)) == "forbidden: not yours"
+    already = ToolError("conflict: moved")
+    assert coded(already) is already
+    assert (
+        coded(ToolError('{"code": "github_required", "message": "x"}'))
+        .args[0]
+        .startswith('{"code": "github_required"')
+    )
+    assert '"code": "invalid"' in str(coded(ToolError('{"error": "bad"}')))
 
 
 def test_tool_error_maps_the_anticipated_families():

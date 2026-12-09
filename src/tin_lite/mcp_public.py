@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 from tin_lite.catalog import BUILTIN_WORKFLOWS, REGISTRY_REPO_ID, BuiltinWorkflow
-from tin_lite.mcp_errors import GuardedMCPServer
+from tin_lite.mcp_errors import INTERNAL, GuardedMCPServer
 from tin_lite.public_workflows import PUBLIC_WORKFLOWS, PublicWorkflow
 from tin_lite.workflow_inputs import client_input_schema
 
@@ -371,7 +371,9 @@ class PublicMCPServer(GuardedMCPServer):
             # Shared handlers can return internal next-call/billing setup diagnostics.
             # Public errors use categories instead, never a checkout or hidden tool call.
             message = str(exc).lower()
-            if "insufficient" in message or "credit" in message or "fund" in message:
+            if "internal: tin hit an unexpected error" in message:
+                explanation = INTERNAL
+            elif "insufficient" in message or "credit" in message or "fund" in message:
                 explanation = (
                     "insufficient_funds: existing Tin credits or spending limits "
                     "prevent this action"
