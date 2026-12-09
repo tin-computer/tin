@@ -30,9 +30,15 @@ async def _migrate() -> None:
 
 
 async def _replay_check() -> int:
-    from tin_lite.replay_check import UNCHECKED, render, replay_open_workflows
+    from tin_lite.replay_check import (
+        UNCHECKED,
+        quiet_temporal_logs,
+        render,
+        replay_open_workflows,
+    )
 
     settings = get_settings()
+    quiet_temporal_logs()
     try:
         temporal = await Client.connect(
             settings.temporal_endpoint,

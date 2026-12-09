@@ -86,6 +86,27 @@ async def test_a_workflow_type_the_release_dropped_is_named(monkeypatch):
     assert report.failures[0].workflow_type == "codex.procedure"
 
 
+def test_failures_are_grouped_with_the_reason_only():
+    reason = (
+        "[TMPRL1100] Nondeterminism error: Non-deprecated patch marker encountered for change"
+        " codex-procedure-trusted-preparation-v1, but there is no corresponding change command!"
+    )
+    error = RuntimeError(
+        'Workflow activation completion failed: Failure { failure: Some(Failure { message: "'
+        + reason
+        + '", source: "", stack_trace: "" }) }'
+    )
+    assert replay_check._first_line(error) == reason[: replay_check.ERROR_CHARS]
+    failures = [
+        ReplayFailure("codex.procedure", f"codex.procedure:{n}", f"run-{n}", reason)
+        for n in range(5)
+    ]
+    text = render(ReplayReport(replayed=9, failures=failures))
+    assert text.count(reason) == 1
+    assert "5 codex.procedure:" in text and "and 2 more" in text
+    assert "codex.procedure:0 (run-0)" in text and "codex.procedure:4" not in text
+
+
 def test_exit_codes_and_query():
     assert ReplayReport(replayed=3).exit_code == COMPATIBLE
     assert ReplayReport(replayed=3, incomplete="stopped after 300s").exit_code == UNCHECKED

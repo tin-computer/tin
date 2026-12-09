@@ -14,10 +14,13 @@ reading them here is the same access the worker has.
 from __future__ import annotations
 
 import asyncio
+import re
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from temporalio.client import Client, WorkflowHistory
+from temporalio.runtime import LoggingConfig, Runtime, TelemetryConfig, TelemetryFilter
 from temporalio.worker import Replayer
 
 from tin_lite.activity_lanes import ActivityLaneInterceptor, workflow_runner
@@ -28,6 +31,8 @@ from tin_lite.workflows import registered_workflows
 MAX_WORKFLOWS = 5000
 BUDGET_SECONDS = 300
 ERROR_CHARS = 300
+# Workflows named per distinct failure; the rest are counted.
+NAMED_PER_FAILURE = 3
 
 # Exit codes for activate_release.sh.
 COMPATIBLE = 0
@@ -71,9 +76,32 @@ def replayer() -> Replayer:
     )
 
 
+def quiet_temporal_logs() -> None:
+    """Keep the SDK core from logging every failed replay a second time, as a warning."""
+    Runtime.set_default(
+        Runtime(
+            telemetry=TelemetryConfig(
+                logging=LoggingConfig(
+                    filter=TelemetryFilter(core_level="ERROR", other_level="ERROR")
+                )
+            )
+        ),
+        error_if_already_set=False,
+    )
+
+
+# The SDK wraps the reason ("[TMPRL1100] Nondeterminism error: ...") in a Rust debug dump.
+_MESSAGE = re.compile(r'message: "((?:[^"\\]|\\.)*)"')
+
+
 def _first_line(error: BaseException) -> str:
-    text = str(error).strip().splitlines()
-    line = text[0] if text else type(error).__name__
+    text = str(error).strip()
+    found = _MESSAGE.search(text)
+    if found:
+        line = found.group(1)
+    else:
+        lines = text.splitlines()
+        line = lines[0] if lines else type(error).__name__
     return line[:ERROR_CHARS]
 
 
@@ -136,11 +164,15 @@ def render(report: ReplayReport) -> str:
             f"{len(report.failures)} would not replay; the new code must keep their history"
             " (wrap the changed step in workflow.patched):"
         )
+        grouped: dict[tuple[str, str], list[ReplayFailure]] = defaultdict(list)
         for failure in report.failures:
-            lines.append(
-                f"  {failure.workflow_type} {failure.workflow_id} ({failure.run_id}):"
-                f" {failure.error}"
-            )
+            grouped[(failure.workflow_type, failure.error)].append(failure)
+        for (workflow_type, error), failures in grouped.items():
+            lines.append(f"  {len(failures)} {workflow_type}: {error}")
+            for failure in failures[:NAMED_PER_FAILURE]:
+                lines.append(f"    {failure.workflow_id} ({failure.run_id})")
+            if len(failures) > NAMED_PER_FAILURE:
+                lines.append(f"    and {len(failures) - NAMED_PER_FAILURE} more")
     if report.incomplete:
         lines.append(f"the check is incomplete: {report.incomplete}")
     return "\n".join(lines)
