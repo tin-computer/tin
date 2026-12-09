@@ -20,8 +20,9 @@ first. Workflow pull requests that don't meet it are closed automatically.
   so a stale branch hands every agent old rules. Every change, however small, goes in its own
   worktree on its own branch (`git worktree add ../tin-<topic> -b <branch> origin/main`);
   remove the worktree once its pull request merges.
-- Preserve unrelated edits; never discard another agent's uncommitted work. Do not deploy, change provider configuration, rewrite history or publish repositories
-  without explicit authority. Merging to main deploys to production: once ci passes, the
+- Preserve unrelated edits; never discard another agent's uncommitted work. Do not deploy,
+  change provider configuration, rewrite history or publish repositories without explicit
+  authority. Merging to main deploys to production: once ci passes, the
   deploy workflow ships that commit to staging and then production, so a merge needs the
   same authority as a deploy. Run a service change on staging before merging it; see
   [staging](docs/staging.md).
