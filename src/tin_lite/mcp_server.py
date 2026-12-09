@@ -708,8 +708,8 @@ Where to look: list_activity (what Tin did, across projects), list_project_runs 
 list_project_workflows (what runs on a schedule), list_open_decisions (what waits for the
 founder). To automate something they do by hand: get_workflow_authoring_guide, then
 create_project_workflow. Delete, forget, publish or send only on the founder's own words; each
-tool says what it needs. Tin team only: call list_work before client work, and ask the person
-before update_work(state="done").
+tool says what it needs. Tin team only: call read_log and list_work before client work, add a
+log_work line as each piece of work finishes, and ask the person before update_work(state="done").
 
 Long answers come in parts: follow `next` (a cursor, an offset or a narrower filter) to read on.
 Tool errors start with a code, then the reason: forbidden (sign in or scope; stop), not_found
@@ -6289,12 +6289,17 @@ def create_mcp_app(
     ) -> dict[str, Any]:
         """Atomically commit 1-50 UTF-8 project file changes on top of expected_revision.
 
-        Each change is {"operation": "upsert"|"delete"|"rename", "path": "..."}. upsert replaces
-        the whole file with "content": read the file first and send its complete new text, there
-        are no patches. delete takes only path. rename takes path and "new_path". Paths are
-        repo-relative POSIX; .git, keys and credentials are protected. Reuse request_id when
-        retrying the same commit. A stale expected_revision fails with conflict: read the
-        current revision (list_project_files) and retry with a new request_id.
+        Each change is {"operation": "upsert"|"edit"|"delete"|"rename", "path": "..."}.
+        To change part of an existing text file (company.md, a wiki page), use edit with
+        "edits": [{"old": "exact text now in the file", "new": "its replacement"}]: each old
+        text must appear exactly once, edits apply in order, and an empty new deletes the text.
+        Edits apply to the file as it is now, so a commit of only edits lands even if someone
+        committed since expected_revision. upsert replaces the whole file with "content" (send
+        its complete new text); use it for new files. delete takes only path. rename takes path
+        and "new_path". Paths are repo-relative POSIX; .git, keys and credentials are protected.
+        Reuse request_id when retrying the same commit. A stale expected_revision on a commit
+        with upsert, delete or rename fails with conflict: read the current revision
+        (list_project_files) and retry with a new request_id.
         """
         token = await caller()
         clerk_user_id = token.subject

@@ -40,12 +40,14 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request, Response
 
+from tin_lite import work_log
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 ROUTING_PATH = "meetings/routing.json"
 DEFAULT_FOLDER = "tin"
-LOG_PATH = "log.md"
+LOG_PATH = work_log.LOG_PATH
 # A meeting with its whole transcript: a runaway guard well above a three-hour call.
 MAX_BODY = 8_000_000
 # Keeping the meeting must finish well inside Circleback's five minutes.
@@ -313,7 +315,7 @@ def render(found: Meeting, zone: ZoneInfo) -> str:
 def log_line(folder: str, path: str) -> str:
     # Fixed form: the meeting's title is the invite's, written by whoever sent it, so it stays
     # in the meeting's own file and out of the log agents read first.
-    return f"- (Circleback) Call notes filed in meetings/{folder}/. `{path}`"
+    return f"Call notes filed in meetings/{folder}/. `{path}`"
 
 
 # Project files, behind a small seam the tests replace.
@@ -329,35 +331,8 @@ class Files(Protocol):
     ) -> None: ...
 
 
-class StorageFiles:
-    """Project files through code.storage and the project file service."""
-
-    def __init__(self, database, storage) -> None:
-        self.database, self.storage = database, storage
-
-    async def snapshot(self, project) -> tuple[list[str], str]:
-        return await self.storage.list_canonical_files(
-            repo_id=project.state_repo_id, branch=project.canonical_branch
-        )
-
-    async def read(self, project, revision: str, path: str) -> str:
-        data = await self.storage.read_canonical_artifact(
-            repo_id=project.state_repo_id, commit_sha=revision, path=path
-        )
-        return data.decode()
-
-    async def commit(self, project, actor, request_id, revision, message, changes) -> None:
-        from tin_lite.project_files import ProjectFileService
-
-        await ProjectFileService(database=self.database, storage=self.storage).commit(
-            project=project,
-            actor_clerk_user_id=actor,
-            client_id=None,
-            request_id=request_id,
-            expected_revision=revision,
-            message=message,
-            changes=changes,
-        )
+# Commits here render log.md from the project's log rows (work_log.py).
+StorageFiles = work_log.StorageFiles
 
 
 # The service.
@@ -534,7 +509,6 @@ class Meetings:
 
     async def _write(self, row) -> tuple[str, str]:
         from tin_lite.project_files import StaleProjectRevisionError
-        from tin_lite.work import append_log
 
         if self.files is None:
             raise CirclebackError("project files aren't available here")
@@ -562,14 +536,26 @@ class Meetings:
             folder = folder_for(found, rules)
             path = file_path(found, folder, zone)
             changes = [{"operation": "upsert", "path": path, "content": render(found, zone)}]
-            if LOG_PATH in paths:
-                today = datetime.now(zone).date().isoformat()
-                current = await self.files.read(project, revision, LOG_PATH)
+            if await work_log.ensure_log(
+                self.db, self.files, project, create=False, snapshot=(paths, revision)
+            ):
+                # The line is a row; log.md is rendered from the rows in the same commit.
+                async with self.db.pool.acquire() as conn, conn.transaction():
+                    await work_log.add_line(
+                        conn,
+                        project.id,
+                        day=datetime.now(zone).date(),
+                        author="Circleback",
+                        text=log_line(folder, path),
+                        via="tin",
+                        actor=row["created_by"],
+                        source=f"circleback:{row['id']}",
+                    )
                 changes.append(
                     {
                         "operation": "upsert",
                         "path": LOG_PATH,
-                        "content": append_log(current, today, log_line(folder, path)),
+                        "content": await work_log.log_text(self.db, project.id),
                     }
                 )
             try:
