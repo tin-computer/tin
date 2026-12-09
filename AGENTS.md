@@ -15,9 +15,14 @@ first. Workflow pull requests that don't meet it are closed automatically.
   product projections, Temporal orchestration, code.storage artifacts and E2B compute.
 - Keep one explicitly registered workflow engine. Do not introduce a node-graph engine,
   frontend framework, provider fallback or plugin marketplace as incidental work.
-- Preserve unrelated edits and use an isolated worktree when another agent is working.
-  Do not deploy, change provider configuration, rewrite history or publish repositories
-  without explicit authority. Merging to main deploys to production: once ci passes, the
+- Never work in the repository's main checkout. Keep it on `main`, clean and current with
+  `origin/main` (`git pull --ff-only`): sessions started there read these instructions from it,
+  so a stale branch hands every agent old rules. Every change, however small, goes in its own
+  worktree on its own branch (`git worktree add ../tin-<topic> -b <branch> origin/main`);
+  remove the worktree once its pull request merges.
+- Preserve unrelated edits; never discard another agent's uncommitted work. Do not deploy,
+  change provider configuration, rewrite history or publish repositories without explicit
+  authority. Merging to main deploys to production: once ci passes, the
   deploy workflow ships that commit to staging and then production, so a merge needs the
   same authority as a deploy. Run a service change on staging before merging it; see
   [staging](docs/staging.md).
