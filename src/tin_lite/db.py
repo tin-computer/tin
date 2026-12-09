@@ -7097,6 +7097,9 @@ class Database:
             "DELETE FROM linkedin_post_readings WHERE project_id = $1",
             "DELETE FROM linkedin_posts WHERE project_id = $1",
             "DELETE FROM linkedin_follower_counts WHERE project_id = $1",
+            # LinkedIn analytics: each account's own numbers and members' profile view counts.
+            "DELETE FROM linkedin_account_stats WHERE project_id = $1",
+            "DELETE FROM linkedin_profile_views WHERE project_id = $1",
             # People records: other people's names and headlines, the timeline, members' notes
             # and who was forgotten. Children first; merged records point at others in the same
             # project.

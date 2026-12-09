@@ -34,7 +34,10 @@ _teams: dict[int, object] = {}
 
 
 async def team(db):
-    if id(db) not in _teams:
+    # Keyed by the object's id, which a later database can reuse once this one is gone, so a
+    # cached project must still exist in this database.
+    cached = _teams.get(id(db))
+    if cached is None or await db.get_project(cached) is None:
         created = await db.create_project(name="Tin Computer", state_repo_id="p/" + uuid4().hex)
         for member in TEAM:
             await db.grant_project_membership(project_id=created.id, clerk_user_id=member)

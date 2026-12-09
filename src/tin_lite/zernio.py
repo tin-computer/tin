@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -186,6 +186,71 @@ def metrics(value: Any) -> dict[str, Any]:
         else None
     )
     return result
+
+
+# An account's own numbers over a span of days, as Tin keeps them. A page's come from
+# LinkedIn's organization statistics, a profile's from its member post analytics; reach,
+# unique impressions and page views count people or visits once per span, so they come only
+# as a span's total.
+PAGE_DAILY = (
+    "impressions",
+    "unique_impressions",
+    "clicks",
+    "likes",
+    "comments",
+    "shares",
+    "engagement_rate",
+    "followers_gained",
+    "followers_lost",
+)
+PAGE_TOTAL = (*PAGE_DAILY, "page_views_total", "page_views_overview")
+# Zernio's page names, as Tin keeps them: reactions for likes, page views for the total.
+PAGE_NAMES = {"likes": "reactions", "page_views_total": "page_views"}
+PROFILE_NAMES = {
+    "impressions": "impressions",
+    "reach": "reach",
+    "reactions": "reactions",
+    "comments": "comments",
+    "shares": "shares",
+    "saves": "saves",
+    "sends": "sends",
+    "engagementRate": "engagement_rate",
+}
+DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+def _count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value < MAX_METRIC else None
+
+
+def _rate(value: Any, *, scale: float = 1.0) -> float | None:
+    """LinkedIn's engagement rate as a percentage; pages report it as a fraction."""
+
+    if type(value) not in {int, float} or value != value:
+        return None
+    rate = float(value) * scale
+    return round(rate, 2) if 0 <= rate <= 10_000 else None
+
+
+def _page_value(name: str, value: Any) -> int | float | None:
+    return _rate(value, scale=100) if name == "engagement_rate" else _count(value)
+
+
+def _days(series: Any, start: date, end: date) -> dict[str, Any]:
+    """{day: value} from Zernio's [{date, value or count}], kept to the asked span."""
+
+    values: dict[str, Any] = {}
+    for item in series if isinstance(series, list) else []:
+        day = item.get("date") if isinstance(item, dict) else None
+        if not isinstance(day, str) or not DAY.fullmatch(day):
+            continue
+        try:
+            when = date.fromisoformat(day)
+        except ValueError:
+            continue
+        if start <= when <= end:
+            values[day] = item.get("value", item.get("count"))
+    return values
 
 
 def _https(url: Any, hosts: set[str] | None = None, *, suffix: str | None = None) -> bool:
@@ -570,3 +635,131 @@ class Zernio:
             if type(followers) is int and 0 <= followers < 2**31:
                 counts[value["_id"]] = followers
         return counts
+
+    async def _analytics(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        """One analytics read; a refusal names what the founder can do about it."""
+
+        status, payload = await self._call("GET", path, params=params)
+        if status == 200 and isinstance(payload, dict):
+            return payload
+        code = payload.get("code") if isinstance(payload, dict) else None
+        if status == 404:
+            raise IntegrationAuthorizationError(ACCOUNT_GONE)
+        if status in {401, 403}:
+            raise IntegrationAuthorizationError(ANALYTICS_REFUSED)
+        code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else None
+        logger.warning(
+            "Zernio did not return LinkedIn analytics (status %s, code %s)", status, code
+        )
+        raise IntegrationUpstreamError(RESULTS_UNAVAILABLE)
+
+    async def _page(self, account_id: str, start: date, end: date, kind: str, names) -> dict:
+        payload = await self._analytics(
+            "/analytics/linkedin/org-aggregate-analytics",
+            {
+                "accountId": zernio_id(account_id),
+                "metricType": kind,
+                "metrics": ",".join(names),
+                "fromDate": start.isoformat(),
+                "toDate": end.isoformat(),
+            },
+        )
+        found = payload.get("metrics")
+        return found if isinstance(found, dict) else {}
+
+    async def page_days(self, account_id: str, start: date, end: date) -> dict[str, dict]:
+        """A page's numbers for each day from start to end: {day: {metric: value}}."""
+
+        found = await self._page(account_id, start, end, "time_series", PAGE_DAILY)
+        days: dict[str, dict] = {}
+        for name in PAGE_DAILY:
+            entry = found.get(name)
+            series = entry.get("values") if isinstance(entry, dict) else None
+            for day, raw in _days(series, start, end).items():
+                value = _page_value(name, raw)
+                if value is not None:
+                    days.setdefault(day, {})[PAGE_NAMES.get(name, name)] = value
+        return days
+
+    async def page_totals(self, account_id: str, start: date, end: date) -> dict[str, Any]:
+        """A page's totals from start to end, page views and unique impressions included."""
+
+        found = await self._page(account_id, start, end, "total_value", PAGE_TOTAL)
+        totals: dict[str, Any] = {}
+        for name in PAGE_TOTAL:
+            entry = found.get(name)
+            value = _page_value(name, entry.get("total") if isinstance(entry, dict) else None)
+            if value is not None:
+                totals[PAGE_NAMES.get(name, name)] = value
+        return totals
+
+    async def _profile(self, account_id: str, start: date, end: date, aggregation: str):
+        payload = await self._analytics(
+            f"/accounts/{zernio_id(account_id)}/linkedin-aggregate-analytics",
+            {
+                "aggregation": aggregation,
+                "startDate": start.isoformat(),
+                "endDate": end.isoformat(),
+            },
+        )
+        found = payload.get("analytics")
+        return found if isinstance(found, dict) else {}
+
+    async def profile_days(self, account_id: str, start: date, end: date) -> dict[str, dict]:
+        """A member's numbers across all their posts, for each day: {day: {metric: value}}.
+
+        LinkedIn counts members reached only over a span, so reach is in the totals."""
+
+        found = await self._profile(account_id, start, end, "DAILY")
+        days: dict[str, dict] = {}
+        for name, kept in PROFILE_NAMES.items():
+            for day, raw in _days(found.get(name), start, end).items():
+                value = _count(raw)
+                if value is not None:
+                    days.setdefault(day, {})[kept] = value
+        return days
+
+    async def profile_totals(self, account_id: str, start: date, end: date) -> dict[str, Any]:
+        """A member's totals across all their posts from start to end, reach included."""
+
+        found = await self._profile(account_id, start, end, "TOTAL")
+        totals: dict[str, Any] = {}
+        for name, kept in PROFILE_NAMES.items():
+            raw = found.get(name)
+            value = _rate(raw) if kept == "engagement_rate" else _count(raw)
+            if value is not None:
+                totals[kept] = value
+        return totals
+
+    async def follower_history(
+        self, account_ids: list[str], start: date, end: date
+    ) -> dict[str, dict[str, int]]:
+        """Each account's follower count on each day Zernio counted it: {id: {day: count}}."""
+
+        ids = [zernio_id(value) for value in account_ids]
+        if not ids:
+            return {}
+        status, payload = await self._call(
+            "GET",
+            "/accounts/follower-stats",
+            params={
+                "accountIds": ",".join(ids),
+                "fromDate": start.isoformat(),
+                "toDate": end.isoformat(),
+            },
+        )
+        stats = payload.get("stats") if status == 200 and isinstance(payload, dict) else None
+        if not isinstance(stats, dict):
+            raise IntegrationUpstreamError(RESULTS_UNAVAILABLE)
+        history: dict[str, dict[str, int]] = {}
+        for account_id in ids:
+            counted = {}
+            series = stats.get(account_id)
+            for item in series if isinstance(series, list) else []:
+                if isinstance(item, dict):
+                    point = {"date": item.get("date"), "value": item.get("followers")}
+                    counted.update(_days([point], start, end))
+            kept = {day: _count(value) for day, value in counted.items()}
+            if any(value is not None for value in kept.values()):
+                history[account_id] = {day: v for day, v in kept.items() if v is not None}
+        return history

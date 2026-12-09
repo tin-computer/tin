@@ -224,7 +224,9 @@ comments, shares, clicks (pages), saves and sends (profiles) and LinkedIn's enga
   default. It reads every tracked post published in the last 30 days, as `d<N>` for N days
   after posting, and each connected account's follower count. It also picks up page posts made
   directly on LinkedIn, and posts Tin published whose listening run never started. Their
-  early readings have passed, so they start with a daily one.
+  early readings have passed, so they start with a daily one. Since 1.1.0 it also reads each
+  account's own numbers across all its posts, Tin's or not, and writes one dated file a week
+  per account (see [Week over week](#week-over-week)).
 
 LinkedIn lists a page's posts but not a personal profile's, so listening covers page posts,
 Tin's and those made on LinkedIn, and personal posts Tin sent. A personal post made directly
@@ -253,6 +255,37 @@ Both are Tin's own: each write replaces the last, and edits to them are replaced
 60 most recent posts from the last 90 days; every daily reading stays in Postgres. Writes are
 serialized per project. The rendered bytes wait in the write's receipt until the commit lands,
 so a retry after a lost answer reconciles the same bytes.
+
+### Week over week
+
+Each daily run also reads, for every account in the connection:
+- the days from the Monday of the week before the latest whole week through today, day by day.
+  A page has impressions, clicks, reactions, comments, reposts, engagement rate and followers
+  gained and lost. A profile has impressions, reactions, comments, reposts, saves and sends;
+- both whole weeks (Monday to Sunday) as totals. A page adds unique impressions and page views,
+  which LinkedIn gives only as a total. A profile adds members reached;
+- each day's follower count over the same days. Before, the record held only the count on days
+  a run happened.
+
+A profile's numbers cover every post the member made, including posts made directly on
+LinkedIn. LinkedIn lists no profile's posts to apps, so those posts have totals but no row of
+their own. Profile views come from the founder's own `social.linkedin_profile_viewers` runs,
+which read LinkedIn's 90-day count with the founder's saved session. Tin matches a profile to
+that session by the member's name, because Zernio and the session know the member by different
+IDs. A name that matches no session, or more than one, gets no profile views.
+
+`linkedin_account_stats` keeps one row per account, period (`day` or `week`) and start date,
+and `linkedin_profile_views` keeps one row per member and day (`109_linkedin_analytics.sql`,
+which backfills profile views from earlier viewer runs). Deleting the project purges both.
+
+Each run rewrites `social/linkedin/analytics/<account>/<Monday>.md` and `.json`
+(`tin.social.linkedin_week.v1`) for the latest whole week: totals against the week before,
+followers and profile views at each week's end, both weeks day by day, and the account's posts
+from the four weeks to the week's end with their latest reading. LinkedIn fills in the latest
+days up to two days late, so the file settles by mid-week. After the next Monday, runs write
+the next week's file and leave this one alone. `RESULTS.md` links each account's latest file.
+An account whose numbers LinkedIn refuses is named in the summary. Its posts and followers are
+still read.
 
 Both workflows read only accounts in the project's own profile, make no model calls and are
 included in billing like posting, since Tin pays Zernio. The catalog lists them only for
@@ -312,9 +345,14 @@ For listening, read-only calls on the same page and a founder's profile confirme
 - lifetime totals for a profile;
 - `post_not_found` for a deleted post;
 - the page's recent posts;
-- current follower counts, with no history before the connection.
+- current follower counts, with no history before the connection;
+- each account's daily follower counts since the connection (`/accounts/follower-stats`);
+- a page's organization statistics by day and as totals, where page views exist only as a
+  total (`/analytics/linkedin/org-aggregate-analytics`);
+- a member's analytics across all their posts by day and as totals
+  (`/accounts/{id}/linkedin-aggregate-analytics`), including reach in the totals only.
 
 Fixture tests use a synthetic Zernio (`tests/test_linkedin_posting.py`,
 `tests/test_linkedin_publish.py`, `tests/test_linkedin_listening.py`, which also runs the
-timetable on a time-skipping Temporal). `web/linkedin-posts.browser.test.js` and
+timetable on a time-skipping Temporal, and `tests/test_linkedin_analytics.py`). `web/linkedin-posts.browser.test.js` and
 `web/linkedin-reader-page.browser.test.js` cover the reader.
