@@ -14,6 +14,7 @@ from tin_lite.api import router
 from tin_lite.auth import ClerkAuth
 from tin_lite.billing_api import router as billing_router
 from tin_lite.billing_recovery import billing_reconciliation_loop
+from tin_lite.circleback import router as circleback_router
 from tin_lite.mcp_oauth import install_shell_probe_hint
 from tin_lite.mcp_oauth import router as mcp_oauth_router
 from tin_lite.mcp_server import create_mcp_app
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not getattr(resolved_settings, "web_only", False):
             worker_task = asyncio.create_task(runtime.worker.run(), name="temporal-worker")
             from tin_lite.agent_traffic_connection import removal_loop
+            from tin_lite.circleback import waiting_meetings_loop
             from tin_lite.connection_collection_connection import (
                 session_cleanup_loop,
                 session_keepalive_loop,
@@ -82,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "run-summary-posts": summary_posts_loop(runtime, resolved_settings),
                 "rb2b-digests": digest_loop(runtime, resolved_settings),
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
+                "circleback-waiting-meetings": waiting_meetings_loop(runtime),
             }
             if runtime.database.billing is not None:
                 loops["billing-reconciliation"] = billing_reconciliation_loop(
@@ -140,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(billing_router)
     app.include_router(sms_router)
     app.include_router(rb2b_router)
+    app.include_router(circleback_router)
     app.include_router(search_indexing_router)
     app.mount("/internal/run-tools", run_tools_app)
     # Exact routes retain the original path and the SDK's auth/CORS middleware.

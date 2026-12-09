@@ -79,6 +79,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   lists `crm/universes.yaml` maps into People, each person tagged with their universe.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a
   visitor in People, reads their visit in PostHog and rates them against the ICP.
+- [Circleback meetings](circleback-meetings.md): each project's Circleback webhook, and the
+  meeting notes it files under `meetings/<folder>/` by who attended.
 - [Connection requests](linkedin-requests.md): LinkedIn requests to the people who fit and the
   people a member chooses, sent one at a time from the member's session; the member's LinkedIn
   reads then read who accepted.
