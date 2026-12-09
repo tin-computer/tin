@@ -237,12 +237,17 @@ async def test_mcp_exposes_personal_project_bootstrap_explicitly() -> None:
     assert {"get_site_analytics", "get_analytics_install"} <= {tool.name for tool in tools}
     assert {"request_indexing", "get_indexing_requests"} <= {tool.name for tool in tools}
     assert "read_linkedin_inbox" in {tool.name for tool in tools}
-    assert {"list_work", "add_work", "update_work", "list_work_streams", "set_work_status"} <= {
-        tool.name for tool in tools
-    }
+    assert {
+        "list_work",
+        "add_work",
+        "update_work",
+        "list_work_streams",
+        "set_work_status",
+        "set_stream_owner",
+    } <= {tool.name for tool in tools}
     update_work = next(tool for tool in tools if tool.name == "update_work")
     assert "confirm" in update_work.description and "log.md" in update_work.description
-    assert len(tools) == 149
+    assert len(tools) == 150
     assert "refund_billing_payment" not in {tool.name for tool in tools}
     start = next(tool for tool in tools if tool.name == "start_workflow")
     assert "instruction and title are only for project.task" in start.description

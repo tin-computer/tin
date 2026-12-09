@@ -1,5 +1,5 @@
-"""Work for members' agents: list_work, add_work, update_work, list_work_streams and
-set_work_status, over the same services as the /work pages."""
+"""Work for members' agents: list_work, add_work, update_work, list_work_streams,
+set_work_status and set_stream_owner, over the same services as the /work pages."""
 
 from __future__ import annotations
 
@@ -233,7 +233,8 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         """A client project's streams on the /work pages (Onboarding, AEO/SEO, ...), each with its
         state, owner and steps, every step with the key set_work_status takes. Each step comes
         with its items: the circles on its page, with the key set_work_status takes for each, its
-        status and when it last changed (changed_at, when someone set it).
+        status and when it last changed (changed_at, when someone set it). To change a stream's
+        owner use set_stream_owner.
 
         Work is internal to the Tin team; anyone else is refused with forbidden. States are
         none (not started), yellow (in progress), red (waiting), green (done) and closed. Step
@@ -280,3 +281,17 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         done = await answer(run())
         await used(token, project, "set_work_status")
         return done
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    async def set_stream_owner(project_id: str, stream: str, owner: str) -> dict[str, Any]:
+        """Change who owns one of a client's streams (its stream id from list_work_streams).
+        owner is a Tin team member's name, first name or initials, "me", or "none" for nobody.
+
+        Owners are Tin team members only, never the client's people. Returns the stream and its
+        new owner's name.
+        """
+        token = await caller()
+        project = _uuid(project_id, "project_id")
+        changed = await answer(hub().set_owner_for(token.subject, project, stream, owner))
+        await used(token, project, "set_stream_owner")
+        return changed

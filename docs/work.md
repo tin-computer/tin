@@ -82,7 +82,9 @@ made it and whether through the page (`web`) or an agent (`mcp`). Each write may
 `list_work_streams` lists a client project's streams and steps with their keys, and
 `set_work_status` sets one step's or stream's circle (only keys its tracker has). Each step also
 lists its items, the circles on its page (sections, rows, stages, tree items) with their keys, the
-status after marks and `changed_at` from the newest mark.
+status after marks and `changed_at` from the newest mark. `set_stream_owner` changes a stream's
+owner, like the owner picker on the page: it takes a Tin team member's name, first name, initials,
+"me" or "none", and refuses anyone outside the team.
 
 ## log.md
 

@@ -719,6 +719,55 @@ class Hub:
         files = await HubFiles(self.db, self.storage, self.team_project_id).load()
         return file_status(await self._tracker(files, client_slug, stream), key)
 
+    async def set_owner_for(self, viewer: str, project_id: UUID, stream: str, owner: Any) -> dict:
+        """Make a Tin team member (by name, first name, initials or user ID; "me"; or "none"
+        for nobody) the owner of one of a client project's streams, for set_stream_owner."""
+
+        if not isinstance(owner, str):
+            raise HubError(422, "owner must be text.")
+        async with self.db.pool.acquire() as conn:
+            await self.work._team(viewer)
+            await self.work._project(conn, project_id, viewer)
+            slug = await conn.fetchval(
+                "SELECT slug FROM work_clients WHERE project_id = $1", project_id
+            )
+            if slug is None:
+                raise HubError(404, "this project has no streams on the Work pages")
+            people = await self._people(conn, viewer)
+        person = _owner(viewer, owner, people)
+        try:
+            await self.set_owner(viewer, slug, stream, person["id"] if person else "")
+        except HubError as error:
+            if error.status != 404:
+                raise
+            raise HubError(404, "no such stream: take stream from list_work_streams") from None
+        return {"stream": canon(stream), "owner": person["name"] if person else None}
+
+
+def _owner(viewer: str, value: str, people: dict[str, dict]) -> dict | None:
+    """The Tin team member a stream's owner names, or None for nobody."""
+
+    wanted = " ".join(value.split()).casefold()
+    if wanted in ("", "none", "nobody", "unassigned"):
+        return None
+    member = viewer if wanted == "me" else value.strip()
+    if member in people:
+        return people[member]
+    persons = _unique(people.values())
+    for match in (
+        lambda p: p["name"].casefold() == wanted,
+        lambda p: p["initials"].casefold() == wanted,
+        lambda p: p["name"].split()[0].casefold() == wanted,
+    ):
+        found = [p for p in persons if match(p)]
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            listed = ", ".join(f"{p['name']} ({p['initials']})" for p in found)
+            raise HubError(422, f"{value!r} could be {listed}. Use the full name.")
+    known = ", ".join(f"{p['name']} ({p['initials']})" for p in persons)
+    raise HubError(422, f"No member of the Tin team is called {value!r}. Members: {known}.")
+
 
 def _unique(people) -> list[dict]:
     seen, out = set(), []

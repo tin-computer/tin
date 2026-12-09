@@ -411,6 +411,41 @@ async def test_agents_list_streams_and_set_known_steps(publication_db):
     assert await hub.file_status("acme", "aeo-seo", "made-up") is None
 
 
+async def test_agents_change_a_streams_owner(publication_db):
+    db = publication_db
+    _, acme, hub = await setup(db)
+
+    async def owner():
+        return (await hub.streams_for(EGE, acme))["streams"][0]["owner"]
+
+    # By full name, initials or first name; a team member outside the client's project counts.
+    assert await hub.set_owner_for(EGE, acme, "aeo-seo", "Alp Atamer") == {
+        "stream": "aeo-seo",
+        "owner": "Alp Atamer",
+    }
+    assert await owner() == "Alp Atamer"
+    assert (await hub.set_owner_for(EGE, acme, "aeo-seo", "es"))["owner"] == "Emre Sarbak"
+    assert (await hub.set_owner_for(EGE, acme, "aeo-seo", "me"))["owner"] == "Ege Demir"
+    # "none" clears it.
+    assert (await hub.set_owner_for(EGE, acme, "aeo-seo", "none"))["owner"] is None
+    assert await owner() is None
+    # Unknown, ambiguous and client people are refused, and nothing changes.
+    for name in ("Nobody Here", "Ege", CLIENT):
+        with pytest.raises(HubError) as refused:
+            await hub.set_owner_for(EGE, acme, "aeo-seo", name)
+        assert refused.value.status == 422
+    assert await owner() is None
+    with pytest.raises(HubError) as missing:
+        await hub.set_owner_for(EGE, acme, "made-up", "Alp")
+    assert missing.value.status == 404 and "list_work_streams" in missing.value.message
+    # Only the Tin team, and only members of the client's project.
+    for viewer, status in ((CLIENT, 403), (OUTSIDER, 403), (ALP, 404)):
+        with pytest.raises(WorkError) as refused:
+            await hub.set_owner_for(viewer, acme, "aeo-seo", "Alp")
+        assert refused.value.status == status
+    assert await owner() is None
+
+
 def http(db, user, hub):
     import httpx
     from fastapi import FastAPI
