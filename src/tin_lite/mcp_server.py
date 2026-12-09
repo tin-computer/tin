@@ -708,8 +708,9 @@ Where to look: list_activity (what Tin did, across projects), list_project_runs 
 list_project_workflows (what runs on a schedule), list_open_decisions (what waits for the
 founder). To automate something they do by hand: get_workflow_authoring_guide, then
 create_project_workflow. Delete, forget, publish or send only on the founder's own words; each
-tool says what it needs. Tin team only: call read_log and list_work before client work, add a
-log_work line as each piece of work finishes, and ask the person before update_work(state="done").
+tool says what it needs. Tin team only: call read_log and list_work before client work. Done
+tasks and green steps log themselves; log_work only work that isn't on the board. Ask before
+marking done.
 
 Long answers come in parts: follow `next` (a cursor, an offset or a narrower filter) to read on.
 Tool errors start with a code, then the reason: forbidden (sign in or scope; stop), not_found

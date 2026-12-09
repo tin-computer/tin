@@ -278,12 +278,13 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         why, done with result. Before done, tell the person you think it's finished, with the
         one-line result, and ask them to confirm; only after their yes, call this with
         state="done", result and result_url when there's a link. Done also adds its line to the
-        project's log ("log" in the response says whether it was written): don't log_work that
-        line yourself as well.
+        project's log ("log" in the response says whether it was written), so never log_work
+        work on a task: progress goes in a note, the result in done.
 
         Leave a field out to keep it; pass "" to clear an optional one (assignee "none" for
-        nobody). note adds a line to the item's history. Pass expected_version (the version you
-        read) to be refused with conflict if someone changed it since.
+        nobody). note adds a line to the item's history, for progress along the way. Pass
+        expected_version (the version you read) to be refused with conflict if someone changed it
+        since.
         """
         token = await caller()
         item = _uuid(item_id, "item_id")
@@ -368,7 +369,8 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         (done) or closed (stream only).
 
         Tell the person what you're about to mark and get their yes before marking a step done.
-        For a work item's state use update_work instead.
+        Green adds the step's line to the project's log ("log" in the response): don't log_work
+        it. For a work item's state use update_work instead.
         """
         token = await caller()
         project = _uuid(project_id, "project_id")
@@ -415,15 +417,15 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         lines: list[str] | None = None,
         fix: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Add lines to a client project's log, its log.md: one line per piece of work, as each
-        finishes, without asking. Tin files them under today and names you ("Ege's agent"), so
-        send only the text: what was done, the result, and a link or path ("Published the FAQ
-        page: live. https://..."). Facts only: no credentials, prices or chatter; the client's
-        team can read it. No need to read the file first, and lines from teammates logging at
-        the same time never collide.
+        """Log work that isn't on the Work board, in a client project's log (its log.md): one
+        line per finished piece, without asking. Work on the board logs itself: a task logs
+        when it's marked done and a step when it turns green, so for a task put progress on it
+        with update_work(note=...) instead, and never log_work it.
 
-        A task marked done with update_work logs its own line; don't add it again. To change or
-        remove one of your own lines (read_log marks them with their id in brackets), pass
+        Tin files lines under today and names you ("Ege's agent"), so send only the text: what
+        was done, the result, and a link or path ("Published the FAQ page: live. https://...").
+        Facts only: no credentials, prices or chatter; the client's team can read it. To change
+        or remove one of your own lines (read_log marks them with their id in brackets), pass
         fix=[{"id": 123, "text": "new text"}]; text "" removes it. The same line sent twice on
         one day is kept once. Tin writes log.md from these lines and refuses other edits to it.
         """

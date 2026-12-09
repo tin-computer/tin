@@ -147,8 +147,8 @@ async def test_waiting_and_dropping_say_why(publication_db):
     for state in ("waiting", "dropped", "done"):
         changed = await work.update(clicked["id"], EGE, via="web", state=state)
         assert changed["item"]["state"] == state
-    # Done without a result writes no log line.
-    assert "log" not in changed
+    # Done from the page logs too, result or not (this project has no files to write to).
+    assert changed["log"].startswith("not written")
 
 
 async def test_a_stale_version_is_refused(publication_db):

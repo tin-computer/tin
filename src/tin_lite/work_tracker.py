@@ -9,6 +9,7 @@ API see the same statuses.
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Callable
 from typing import Any
@@ -386,6 +387,26 @@ def summary(tracker: dict) -> dict:
         "updated": tracker.get("updated") or "",
         "groups": groups,
     }
+
+
+def step_label(tracker: dict | None, key: str) -> str | None:
+    """How a circle reads in the log: "<page>: <item>", the page's title for a page's own
+    circle, or None when the tracker has no such circle."""
+
+    if not tracker:
+        return None
+    tracker = copy.deepcopy(tracker)
+    titles = {
+        page.get("id"): str(page.get("title") or page.get("id"))
+        for page in tracker.get("pages") or []
+    }
+    if key in titles:
+        return titles[key]
+    for page_id, items in page_items(tracker).items():
+        for item in items:
+            if item["key"] == key:
+                return f"{titles.get(page_id, page_id)}: {item['text']}"
+    return None
 
 
 def file_status(tracker: dict | None, key: str) -> str | None:

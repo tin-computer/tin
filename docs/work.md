@@ -92,7 +92,19 @@ owner, like the owner picker on the page: it takes a Tin team member's name, fir
 
 Each client project keeps a running log: what the team and their agents did, one line per piece
 of work, shown as the root `log.md` (`work_log.py`, `migrations/108_work_log.sql`). The lines are
-rows in Postgres and Tin is the file's only writer:
+rows in Postgres and Tin is the file's only writer.
+
+The board comes first: work on it logs itself, and nobody logs it by hand.
+
+- Marking a task done adds `<title>: <result>. <link>`, or `<title>: done` when a person closes
+  it on the page without a result. It's written once per change, even when retried. Progress on
+  a task goes on the task as a note (`update_work(note=...)`), not in the log.
+- A stream step turning green, on the page or with `set_work_status`, adds `<stream>, <page>:
+  <step> done` (`<stream> done` for the stream itself), once per step a day.
+- A filed [Circleback meeting](circleback-meetings.md) adds its line.
+- The board change stands if its line can't be written; the response's `log` says what happened.
+
+For work that isn't a task or step on the board:
 
 - `log_work(project_id, lines=[...])` adds lines under today, in the project's timezone, naming
   the writer (`Ege's agent`; `Ege` from the page). The agent sends only the text, never the file,
@@ -103,10 +115,6 @@ rows in Postgres and Tin is the file's only writer:
   logged, oldest first as log.md shows them, within the answer budget (`next` pages older lines,
   `since=` reads from a day, `older_lines` counts what's before). The reader's own lines end in
   their id, `[123]`.
-- Marking a task done with a result adds `<title>: <result>. <link>` (once per change, even when
-  retried), when the project has a log; a filed [Circleback meeting](circleback-meetings.md)
-  adds its line too. The task stays done if the line can't be written; the response's `log`
-  says what happened.
 - After each change Tin renders log.md from the rows: its header, then a `## YYYY-MM-DD`
   section per day. A commit that races another is redone on the new revision with both, and a
   line saved while files were unavailable reaches the file with the next change. Any other

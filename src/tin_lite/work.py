@@ -657,7 +657,7 @@ class Work:
                 item = await self._one(conn, item_id)
         names = await member_names(self.profiles, _members_of(item) | {viewer})
         out = {"item": self._row(item, names, now=now), "replayed": False}
-        if item["state"] == "done" and item["result"]:
+        if item["state"] == "done":
             out["log"] = await self._log_done(item, viewer, names, via, event_id, client_id)
         return out
 
@@ -789,7 +789,7 @@ class Work:
                 fresh = await self._one(conn, item_id)
         names = await member_names(self.profiles, _members_of(fresh) | {viewer})
         out = {"item": self._row(fresh, names, now=now), "changed": True}
-        if "state" in diff and fresh["state"] == "done" and fresh["result"]:
+        if "state" in diff and fresh["state"] == "done":
             out["log"] = await self._log_done(fresh, viewer, names, via, event_id, client_id)
         return out
 
@@ -862,10 +862,11 @@ def short_name(name: str, others) -> str:
     return f"{words[0]} {words[-1][0]}." if same else words[0]
 
 
-def done_text(title: str, result: str, url: str | None) -> str:
-    """A done task's log text: "<title>: <result>. <link>"."""
+def done_text(title: str, result: str | None, url: str | None) -> str:
+    """A done task's log text: "<title>: <result>. <link>", or "<title>: done" without one
+    (a person closing it on the page)."""
 
-    text = " ".join(f"{title.rstrip('. ')}: {result}".split()).rstrip()
+    text = " ".join(f"{title.rstrip('. ')}: {result or 'done'}".split()).rstrip()
     return f"{text.rstrip('.')}. {url}" if url else text
 
 

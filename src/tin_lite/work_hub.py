@@ -28,6 +28,7 @@ from tin_lite.work_tracker import (
     has_export_file,
     page_items,
     rollup,
+    step_label,
     summary,
 )
 
@@ -513,6 +514,13 @@ class Hub:
             raise HubError(422, "stream must be a stream id.")
         async with self.db.pool.acquire() as conn:
             target = await self._client(conn, viewer, client)
+            before = await conn.fetchval(
+                """SELECT status FROM work_marks WHERE project_id = $1 AND stream = $2
+                   AND key = $3 ORDER BY id DESC LIMIT 1""",
+                target["project_id"],
+                stream,
+                key,
+            )
             await conn.execute(
                 """INSERT INTO work_marks
                      (project_id, stream, key, status, actor_clerk_user_id, via)
@@ -524,7 +532,36 @@ class Hub:
                 viewer,
                 via,
             )
-        return {"ok": True}
+        out: dict[str, Any] = {"ok": True}
+        if status == "green" and before != "green" and not key.startswith("x:"):
+            out["log"] = await self._log_step(viewer, target, stream, key, via, before)
+        return out
+
+    async def _log_step(self, viewer: str, target, stream: str, key: str, via: str, before):
+        """A step turned green writes its line in the client's log, once a day per step."""
+
+        from tin_lite.work_log import WorkLog
+
+        files = await HubFiles(self.db, self.storage, self.team_project_id).load()
+        tracker = await self._tracker(files, target["slug"], stream)
+        if before is None and file_status(tracker, key) == "green":
+            return "already done"
+        name = await self.db.pool.fetchval(
+            "SELECT name FROM work_streams WHERE project_id = $1 AND stream = $2",
+            target["project_id"],
+            stream,
+        )
+        name = name or (tracker or {}).get("title") or stream
+        label = None if key == "_state" else step_label(tracker, key)
+        text = f"{name}, {label} done" if label else f"{name} done"
+        return await WorkLog(self.work).board_line(
+            target["project_id"],
+            viewer,
+            via,
+            text,
+            source=f"work-step:{stream}:{key}",
+            daily=True,
+        )
 
     async def save_task(
         self,

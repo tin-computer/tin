@@ -12,7 +12,7 @@ from test_procedure_publication import publication_db as publication_db
 from test_work import ALP, CLIENT, EGE, EMRE, OUTSIDER, Profiles, team
 
 from tin_lite import work as work_module
-from tin_lite import work_hub
+from tin_lite import work_hub, work_log
 from tin_lite import work_tracker as tracker_module
 from tin_lite.work import WorkError
 from tin_lite.work_hub import Hub, HubError
@@ -504,3 +504,26 @@ async def test_the_hub_routes(publication_db):
         assert "sandbox" in logo.headers["content-security-policy"]
     async with http(db, OUTSIDER, hub) as client:
         assert (await client.get("/api/work/hub")).status_code == 403
+
+
+async def test_a_step_turned_green_writes_its_log_line_once(publication_db):
+    db = publication_db
+    _, acme, hub = await setup(db)
+    green = await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:schema", "green", via="mcp")
+    assert green["log"].startswith(("written", "saved"))
+    # Green again, or back and forth the same day, keeps one line; other colours write none.
+    await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:schema", "green", via="mcp")
+    await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:schema", "yellow", via="mcp")
+    again = await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:schema", "green", via="mcp")
+    assert "log" in again
+    await hub.set_status(EGE, "acme", "aeo-seo", "audit:launch", "yellow")
+    # A circle the file already shows green isn't news.
+    assert (await hub.set_status(EGE, "acme", "aeo-seo", "r:audit:titles", "green"))["log"] == (
+        "already done"
+    )
+    await hub.set_status(EGE, "acme", "aeo-seo", "_state", "green")
+    text = await work_log.log_text(db, acme)
+    assert text.count("AEO/SEO, Audit: Schema done") == 1
+    assert "- (Ege's agent) AEO/SEO, Audit: Schema done\n" in text
+    assert "- (Ege) AEO/SEO done\n" in text
+    assert "Launch" not in text and "Titles" not in text

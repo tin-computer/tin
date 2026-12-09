@@ -323,3 +323,17 @@ async def test_an_edit_retries_when_another_commit_lands_first(publication_db):
     )
     assert storage.raced == 1 and storage.files["company.md"] == "a\nc\n"
     assert storage.files["other.md"] == "theirs"
+
+
+async def test_a_task_closed_on_the_page_logs_without_a_result(publication_db):
+    db = publication_db
+    paloma = await project(db, EGE)
+    storage = Storage({"log.md": "# Log\n"})
+    work = service(db, storage)
+    item = (await work.add(paloma, EGE, via="web", title="Send the brief"))["item"]
+    done = await work.update(item["id"], EGE, via="web", state="done")
+    assert done["log"] == "written"
+    assert files_log(storage).endswith(f"## {TODAY.isoformat()}\n- (Ege) Send the brief: done\n")
+    # since= with a bare date reads from that day in the project's timezone.
+    today = (await WorkLog(work).read(paloma, EGE))["today"]
+    assert (await WorkLog(work).read(paloma, EGE, since=today))["from"] == today
