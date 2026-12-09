@@ -146,8 +146,8 @@ out any call that earlier posts or `blog.md` still carry.
 If the client's posts carry a survey, write it as `blog.md` says. Use the standing first
 question and the role question exactly as `blog.md` gives them, with their ids. Write the
 question about this post yourself: about how teams work inside (who does it, how they decide,
-what they measure), never about what outsiders can see. Each question has three options that
-together fit every reader exactly once, and no yes, no or unsure sets. Guess how readers will
+what they measure), never about what outsiders can see. Each question has three options of up
+to four words that together fit every reader exactly once, and no yes, no or unsure sets. Guess how readers will
 split, then write the headline a data post on the result would use, for a reader who knows
 nothing about this post or the company in it. If that headline is dull, change the question.
 Put the guess and the headline in your notes under "## Survey test".

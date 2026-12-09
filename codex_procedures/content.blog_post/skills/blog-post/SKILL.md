@@ -42,7 +42,8 @@ Plan and rewrite with `$ste-writing`.
 
 ## The website repository
 
-It is checked out as your working directory. Edit files in place and leave them uncommitted;
+It is checked out at `/home/user/project`; your shell starts in `/home/tin-work/scratch`, so
+`cd` there first. Edit files in place and leave them uncommitted;
 Tin opens the pull request from what you changed. Images and other binary files are fine.
 Installing the site's dependencies and running it there is fine too: when you finish, Tin
 removes whatever the repository's `.gitignore` ignores (`node_modules`, build output) before it
@@ -122,7 +123,8 @@ its mask) and screenshot that at the sizes you want.
 When the page is finished, save one screenshot for the client's team as
 `/home/tin-work/scratch/screenshots/1-header.png`: the top of the page at desktop width
 (1440 px), one screen, with the title and the header image. Dismiss any cookie or consent
-banner first. Tin posts it with its note about the post. Your other screenshots are for your
+banner first, and hide the dev server's badge (`nextjs-portal { display: none }` on a Next.js
+site). Tin posts it with its note about the post. Your other screenshots are for your
 own checking; don't save them in that folder.
 
 The dev server and the browser share the sandbox's memory. Start the dev server in the
