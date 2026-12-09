@@ -63,4 +63,33 @@ summary (Circleback's notes), action items as checkboxes and the transcript.
 - The payload stays in Postgres only until the meeting is filed, then it is cleared; a
   duplicate's is never kept.
 
-Code: `circleback.py`, the `circleback` CLI command, migration 107.
+## Tasks from a call
+
+Once a call is filed, the main process's sweep starts `meetings.tasks` for it (`start_tasks`,
+as the member who set up the address, within two days of filing). It runs only when the call's
+folder is a client on the [Work board](work.md) (`work_clients.slug`); a team call files nothing.
+
+- One Gemini 4 Neon call (route `meetings.tasks`, high reasoning) reads the call next to the
+  client's `company.md`, its log from the week before the call up to the call's day, its board
+  (open items and those closed in the last 30 days), its streams with their steps and circles,
+  the stream brief (`client-work/compendium/INDEX.md`) and the team members on the client's
+  project. It answers in a fixed schema: tasks, changes to open items, circles, and what it
+  left out and why.
+- Code checks every answer before it reaches the board: each one quotes the call (most of its
+  word triples are in the transcript), a task that matches an open item's title is dropped as
+  already there, owners and streams must be the ones it was given, a waiting task must say on
+  whom. An answer that can't be used files nothing; it never fails the run.
+- Tin files new tasks (`source: meeting`, `meeting_on` the call's day, the quote and the call's
+  path in the detail) and adds notes or waiting/open changes to open items, as the member who
+  set it up, `via: mcp`, `client_id: tin:meeting-tasks`. It never marks anything done or
+  changes a circle: those go in "For a person to confirm" in `<call>.tasks.md`, written next
+  to the call with what was filed, changed and left out.
+- Each write has its receipt and each task an idempotency key from the meeting, so retries
+  file nothing twice; the model is bought once per run.
+- `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls
+  filed before migration 109 are marked as such and never get a run. A start that keeps
+  failing gives up after `TASKS_ATTEMPTS` with its reason on the meeting row
+  (`circleback status` shows it).
+
+Code: `circleback.py`, `meeting_tasks.py`, `meeting_tasks_activities.py`, the `circleback` CLI
+command, migrations 107 and 109.

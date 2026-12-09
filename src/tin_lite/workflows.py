@@ -36,6 +36,7 @@ from tin_lite.domain import (
     LINKEDIN_REQUESTS_STEPS,
     LINKEDIN_REQUESTS_WORKFLOW_NAME,
     LINKEDIN_RESULTS_WORKFLOW_NAME,
+    MEETING_TASKS_WORKFLOW_NAME,
     PAID_ADS_ASSESSMENT_WORKFLOW_NAME,
     PAID_ADS_LAUNCH_WORKFLOW_NAME,
     PAID_ADS_MONITOR_WORKFLOW_NAME,
@@ -2304,6 +2305,39 @@ class PeopleRateWorkflow:
             raise
 
 
+@workflow.defn(name=MEETING_TASKS_WORKFLOW_NAME)
+class MeetingTasksWorkflow:
+    """File Work items from one call Tin filed (meeting_tasks.py): one model call, then the
+    board writes. History holds the run ID and counts; the call and the tasks stay in Postgres
+    and project files."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(initial_interval=timedelta(seconds=30), maximum_attempts=3)
+        try:
+            await workflow.execute_activity(
+                "meeting_tasks_propose",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=10),
+                heartbeat_timeout=timedelta(minutes=2),
+                retry_policy=policy,
+            )
+            await workflow.execute_activity(
+                "meeting_tasks_file",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "meeting_tasks_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=CRM_SYNC_WORKFLOW_NAME)
 class CrmSyncWorkflow:
     """Read the CRM lists crm/universes.yaml maps into People, then report counts. History
@@ -2740,6 +2774,7 @@ def registered_workflows() -> list[type]:
         IntelDailyWorkflow,
         IntelXListSeedWorkflow,
         PeopleRateWorkflow,
+        MeetingTasksWorkflow,
         CrmSyncWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
@@ -2792,6 +2827,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         "intel.world": IntelWorldWorkflow,
         "intel.daily": IntelDailyWorkflow,
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
+        MEETING_TASKS_WORKFLOW_NAME: MeetingTasksWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,

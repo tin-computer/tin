@@ -31,6 +31,7 @@ from tin_lite import (
     linkedin_profile_viewers,
     linkedin_requests,
     linkedin_slots,
+    meeting_tasks,
     organic_system,
     paid_ads,
     paid_ads_launch,
@@ -549,7 +550,7 @@ class BuiltinWorkflow:
             definition["proposal_revision"] = AGENT_REVISION
         if self.key == x_draft.KEY:
             definition["x_draft_policy"] = dict(x_draft.POLICY)
-        if self.key in {linkedin_listening.LISTEN_KEY, linkedin_requests.KEY}:
+        if self.key in {linkedin_listening.LISTEN_KEY, linkedin_requests.KEY, meeting_tasks.KEY}:
             # Tin starts these: when it publishes a post, or when requests are approved.
             definition["public_discovery"] = False
         if self.key == x_feedback.KEY:
@@ -2030,6 +2031,60 @@ BUILTIN_WORKFLOWS = (
         agent_only=True,
         input_schema=people_rate.INPUT_SCHEMA,
         model_route=people_icp.ROUTE,
+    ),
+    BuiltinWorkflow(
+        id=meeting_tasks.WORKFLOW_ID,
+        key=meeting_tasks.KEY,
+        title="File the tasks from a call",
+        description=(
+            "When Tin files a call from Circleback under meetings/<client>/, read it next to "
+            "the client's company.md, last week of its log, its Work board and its streams, and "
+            "put on the board what the call means: new tasks for the team (waiting ones for "
+            "what the client owes), notes and changes on open items, each quoting the call. "
+            "Tasks already on the board are not filed again. Items the call says are done and "
+            "stream circles it says moved are listed for a person to confirm, not changed. "
+            "What Tin did is written next to the call, <call>.tasks.md. Tin starts it for each "
+            "call it files."
+        ),
+        executor=meeting_tasks.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("call", "surface", "A call is filed", "by Circleback, under meetings/"),
+                DiagramNode(
+                    "context",
+                    "store",
+                    "What the team knows",
+                    "company.md, log, Work board and streams",
+                ),
+                DiagramNode("read", "step", "Read the call", "one model call, Gemini 4 Neon"),
+                DiagramNode(
+                    "check",
+                    "step",
+                    "Check every answer",
+                    "quoted from the call, never filed twice",
+                ),
+                DiagramNode("board", "receipt", "The client's Work board", "new tasks and notes"),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "What Tin did, in Files",
+                    "a .tasks.md file next to the call",
+                ),
+            ),
+            edges=(
+                DiagramEdge("call", "read"),
+                DiagramEdge("context", "read"),
+                DiagramEdge("read", "check"),
+                DiagramEdge("check", "board"),
+                DiagramEdge("check", "files", label="done items and circles to confirm"),
+            ),
+        ),
+        schedule_modes=("on_demand",),
+        agent_only=True,
+        input_schema=meeting_tasks.INPUT_SCHEMA,
+        model_route=meeting_tasks.ROUTE,
     ),
     BuiltinWorkflow(
         id=crm_sync.WORKFLOW_ID,
