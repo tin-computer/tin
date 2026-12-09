@@ -6,6 +6,8 @@ import json
 import logging
 import re
 import shlex
+import socket
+import ssl
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
@@ -92,6 +94,9 @@ class ProcedureFollow:
 # the procedure starts (each is safe to repeat) and while it follows a running procedure.
 TRANSIENT_SECONDS = 120
 FOLLOW_POLL_SECONDS = 5
+# How long a follow keeps trying when E2B fails to read the sandbox in a way that does not look
+# transient. Transient failures are retried until the sandbox's own time is up.
+FOLLOW_UNREACHABLE_SECONDS = 15 * 60
 # The intel CLI version an image must carry (sandbox/intel/intel.py VERSION), and where an intel
 # judge's snapshot lands for the root helper to load.
 INTEL_CLI_VERSION = "2"
@@ -107,7 +112,48 @@ def _being_deleted(exc: SandboxException) -> bool:
     return text.startswith("409") and "delet" in text.lower()
 
 
-TRANSIENT_ERRORS = (TimeoutException, httpx.TransportError, ConnectionError)
+TRANSIENT_ERRORS = (
+    TimeoutException,
+    httpx.TransportError,
+    ConnectionError,
+    TimeoutError,
+    ssl.SSLError,
+    socket.gaierror,
+)
+# The libraries under E2B's SDK that only ever raise for the connection itself. The SDK reports
+# a connection reset mid-stream as connectrpc's ConnectError caused by pyqwest's ReadError, and
+# neither derives from anything above (prod 2026-12-09: a healthy sandbox's stream dropped and
+# Tin killed it). Matching them by module keeps an SDK upgrade from reopening the gap.
+_TRANSPORT_MODULES = frozenset({"pyqwest", "httpcore", "httpcore2", "httpx2", "h2", "h11"})
+# Connect RPC codes for "not reached" rather than "refused": worth asking the sandbox again.
+_TRANSIENT_RPC_CODES = frozenset(
+    {"unavailable", "deadline_exceeded", "aborted", "resource_exhausted", "unknown", "internal"}
+)
+_GATEWAY_STATUS = re.compile(r"^\s*(408|425|429|500|502|503|504)\b")
+
+
+def is_transient(exc: BaseException | None) -> bool:
+    """Whether E2B failed to reach the sandbox for a moment, whichever layer reported it.
+
+    Walks the cause chain: the SDK wraps transport errors in RPC errors and its own exceptions.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen and len(seen) < 12:
+        seen.add(id(exc))
+        if isinstance(exc, TRANSIENT_ERRORS):
+            return True
+        root = type(exc).__module__.partition(".")[0]
+        if root in _TRANSPORT_MODULES:
+            return True
+        if root == "connectrpc":
+            code = getattr(getattr(exc, "code", None), "value", None)
+            if code in _TRANSIENT_RPC_CODES:
+                return True
+        if isinstance(exc, SandboxException) and not isinstance(exc, NotFoundException):
+            if _GATEWAY_STATUS.match(str(exc)):
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 async def _pause(seconds: float) -> None:
@@ -125,8 +171,8 @@ async def retry_transient(make, *, what: str, seconds: float = TRANSIENT_SECONDS
     while True:
         try:
             return await make()
-        except TRANSIENT_ERRORS as exc:
-            if loop.time() + delay > deadline:
+        except Exception as exc:
+            if not is_transient(exc) or loop.time() + delay > deadline:
                 raise
             logger.warning("E2B step %s failed (%s); retrying", what, type(exc).__name__)
             await _pause(delay)
@@ -727,15 +773,22 @@ class E2BRuntime:
         seen = {"lines": 0}
         receive_line = _line_reader(run_input, seen)
         detached = False
+        # Tin's own refusal of a stdout line. It ends the stream too, but unlike E2B losing the
+        # stream it is a verdict on the procedure, so it is never followed past.
+        refused: list[BaseException] = []
 
         async def receive_stdout(chunk: str) -> None:
             nonlocal stdout_buffer
-            stdout_buffer += chunk
-            if len(stdout_buffer) > 128_000:
-                raise RuntimeError("isolated controller stream exceeded its bound")
-            while "\n" in stdout_buffer:
-                line, stdout_buffer = stdout_buffer.split("\n", 1)
-                await receive_line(line)
+            try:
+                stdout_buffer += chunk
+                if len(stdout_buffer) > 128_000:
+                    raise RuntimeError("isolated controller stream exceeded its bound")
+                while "\n" in stdout_buffer:
+                    line, stdout_buffer = stdout_buffer.split("\n", 1)
+                    await receive_line(line)
+            except BaseException as exc:
+                refused.append(exc)
+                raise
 
         async def check(command: str, seconds: float):
             return await retry_transient(
@@ -868,12 +921,19 @@ class E2BRuntime:
             async def outcome():
                 try:
                     result = await handle.wait() if handle is not None else None
-                except TRANSIENT_ERRORS as exc:
-                    # The stream to the sandbox ended; the procedure inside may well run on.
+                except CommandExitException:
+                    raise  # The procedure itself ended and said how.
+                except Exception as exc:
+                    # Anything else ended only the stream to the sandbox, whatever the SDK
+                    # called it: the procedure inside may well run on, and its stdout and exit
+                    # files say whether it does. The follow decides from those, not from the
+                    # error's type, so a new SDK error never kills a healthy procedure.
+                    if refused:
+                        raise
                     if asyncio.get_running_loop().time() >= deadline - 60:
                         raise  # The sandbox's own time is up; nothing is left to follow.
                     logger.warning(
-                        "E2B procedure stream dropped (%s); following sandbox=%s",
+                        "E2B procedure stream ended (%s); following sandbox=%s",
                         type(exc).__name__,
                         sandbox_id,
                     )
@@ -994,7 +1054,8 @@ class E2BRuntime:
                     timeout=seconds,
                     on_stdout=on_stdout,
                 )
-            except TRANSIENT_ERRORS:
+            except Exception:
+                # Whatever E2B said, the stdout file decides whether the process began.
                 if tries == 3:
                     raise
                 await _pause(3 * tries)
@@ -1015,50 +1076,76 @@ class E2BRuntime:
 
     async def _follow_procedure(self, sandbox_id, *, pid, seen, receive_line, deadline):
         """Follow a procedure whose stream dropped, through its stdout and exit files, until
-        it ends or the sandbox's time is up. Lines already handled are not handled again."""
+        it ends or the sandbox's time is up. Lines already handled are not handled again.
+
+        Only the procedure's own files end the follow: an exit status, a process gone without
+        one, or a sandbox E2B no longer has. Failing to read them is never a verdict. A
+        transient failure is retried for as long as the sandbox has time; any other failure
+        to read for FOLLOW_UNREACHABLE_SECONDS in a row, so a broken key or API cannot hold a
+        run until its sandbox expires.
+        """
         loop = asyncio.get_running_loop()
         delay = FOLLOW_POLL_SECONDS
         missing = 0
+        unreachable_since: float | None = None
         while True:
             if loop.time() >= deadline:
                 raise TimeoutException("The procedure's sandbox time ran out while Tin followed it")
             try:
-                sandbox = await AsyncSandbox.connect(sandbox_id, api_key=self._api_key)
-                try:
-                    status = (await sandbox.files.read(PROCEDURE_EXIT_PATH)).strip()
-                except NotFoundException:
-                    status = None
-                stdout = await sandbox.files.read(PROCEDURE_STDOUT_PATH)
-                if len(stdout) > PROCEDURE_STDOUT_MAX:
-                    raise RuntimeError("isolated controller stream exceeded its bound")
-                lines = stdout.split("\n")
-                # The last piece is a line still being written, unless the process ended.
-                complete = lines[:-1] if status is None or not lines[-1] else lines
-                for line in complete[seen["lines"] :]:
-                    await receive_line(line)
-                if status is not None:
-                    code = int(status) if status.lstrip("-").isdigit() else 1
-                    if code != 0:
-                        raise CommandExitException(
-                            stderr="", stdout=stdout, exit_code=code, error=None
-                        )
-                    return sandbox, CommandResult(stderr="", stdout=stdout, exit_code=0, error=None)
-                running = pid is None or any(p.pid == pid for p in await sandbox.commands.list())
-                if not running:
-                    # It may have ended between the two reads; look once more before failing.
-                    missing += 1
-                    if missing > 1:
-                        raise RuntimeError("The procedure's process ended without an exit status")
-                else:
-                    missing = 0
-                delay = FOLLOW_POLL_SECONDS
+                sandbox, status, stdout, running = await self._read_procedure(sandbox_id, pid)
             except SandboxNotFoundException:
                 raise RuntimeError("The procedure's sandbox ended while Tin followed it") from None
-            except TRANSIENT_ERRORS as exc:
-                # E2B still can't reach the sandbox; the procedure inside runs on.
+            except Exception as exc:
+                # E2B can't reach the sandbox; the procedure inside runs on.
+                now = loop.time()
+                if unreachable_since is None:
+                    unreachable_since = now
+                if not is_transient(exc) and now - unreachable_since >= FOLLOW_UNREACHABLE_SECONDS:
+                    raise
                 logger.warning("E2B follow of %s failed (%s)", sandbox_id, type(exc).__name__)
                 delay = min(delay * 2, 30)
+                await _pause(delay)
+                continue
+            unreachable_since = None
+            delay = FOLLOW_POLL_SECONDS
+            if len(stdout) > PROCEDURE_STDOUT_MAX:
+                raise RuntimeError("isolated controller stream exceeded its bound")
+            lines = stdout.split("\n")
+            # The last piece is a line still being written, unless the process ended.
+            complete = lines[:-1] if status is None or not lines[-1] else lines
+            for line in complete[seen["lines"] :]:
+                await receive_line(line)
+            if status is not None:
+                code = int(status) if status.lstrip("-").isdigit() else 1
+                if code != 0:
+                    raise CommandExitException(stderr="", stdout=stdout, exit_code=code, error=None)
+                return sandbox, CommandResult(stderr="", stdout=stdout, exit_code=0, error=None)
+            if not running:
+                # It may have ended between the reads; look once more before failing.
+                missing += 1
+                if missing > 1:
+                    raise RuntimeError("The procedure's process ended without an exit status")
+            else:
+                missing = 0
             await _pause(delay)
+
+    async def _read_procedure(self, sandbox_id, pid):
+        """One look at a followed procedure: its exit status (None while it runs), its stdout
+        so far, and whether its process is still listed."""
+        sandbox = await AsyncSandbox.connect(sandbox_id, api_key=self._api_key)
+        try:
+            status = (await sandbox.files.read(PROCEDURE_EXIT_PATH)).strip()
+        except SandboxNotFoundException:
+            raise  # The sandbox is gone, not just the file.
+        except NotFoundException:
+            status = None
+        stdout = await sandbox.files.read(PROCEDURE_STDOUT_PATH)
+        running = (
+            status is not None
+            or pid is None
+            or any(p.pid == pid for p in await sandbox.commands.list())
+        )
+        return sandbox, status, stdout, running
 
     async def _unpack_references(self, sandbox, references) -> None:
         """Unpack each connected repository's snapshot read-only beside the workspace.

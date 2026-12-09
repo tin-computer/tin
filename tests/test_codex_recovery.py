@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from e2b import CommandExitException
 from fastapi import HTTPException
 from temporalio.exceptions import ApplicationError
 from test_billing import billed as billed
@@ -564,7 +565,12 @@ async def test_runtime_revokes_freezes_captures_then_kills_even_on_capture_error
             if command.endswith("codex_api_config.py --check-v5"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V5")
             if command == PROCEDURE_COMMAND:
-                return SimpleNamespace(wait=AsyncMock(side_effect=RuntimeError("original failure")))
+                # The procedure itself failed. A stream that merely ended is followed instead
+                # (test_procedure_stream_drop.py).
+                failed = CommandExitException(
+                    stderr="original failure", stdout="", exit_code=1, error="original failure"
+                )
+                return SimpleNamespace(pid=7, wait=AsyncMock(side_effect=failed))
             if command.endswith("isolated-procedure freeze"):
                 order.append("freeze")
                 return SimpleNamespace(stdout="")
@@ -593,7 +599,7 @@ async def test_runtime_revokes_freezes_captures_then_kills_even_on_capture_error
     runtime = E2BRuntime(
         api_key="synthetic", template="test", timeout_seconds=60, egress_allow_hosts=()
     )
-    with pytest.raises(RuntimeError, match="original failure"):
+    with pytest.raises(CommandExitException, match="original failure"):
         await runtime.run_procedure_and_kill(
             sandbox_id="sandbox",
             run_input=procedure_input(

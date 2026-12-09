@@ -114,19 +114,30 @@ The resumes are separate from the three turns that send the agent back to fix it
 
 **E2B's stream drops.** The procedure's stdout also goes to
 `/home/user/.tin-lite/procedure-stdout`, and its exit status to `procedure-exit`. When the
-stream ends while the sandbox has time left, Tin follows the process through those files
-instead of killing it:
+stream ends for any reason other than the process exiting or Tin refusing a line, and the
+sandbox has time left, Tin follows the process through those files instead of killing it. The
+error the SDK raised doesn't matter: on 2026-12-09 a connection reset surfaced as connectrpc's
+`ConnectError` caused by pyqwest's `ReadError`, matched no listed type, and Tin killed a healthy
+sandbox. While following:
 
 - It passes each line it hadn't yet seen to progress and accounting.
 - It returns the result when the process exits.
-- It fails plainly when the process is gone with no exit status.
+- It fails plainly when the process is gone with no exit status, or E2B no longer has the
+  sandbox.
+- A read that fails is tried again: a transient failure until the sandbox's time is up, any
+  other for 15 minutes in a row.
+
+`is_transient` decides what counts as transient by walking the cause chain: E2B timeouts,
+httpx, socket and TLS errors, anything from the transport libraries under the SDK (pyqwest,
+httpcore, h2), Connect RPC codes such as `unavailable`, and gateway statuses (429, 5xx).
 
 Steps before the procedure starts (checks, file writes, unpacking references) are safe to
 repeat, and are retried for up to 2 minutes while E2B can't reach the sandbox. If E2B fails the
 start itself, Tin checks whether the stdout file exists before starting again, so a procedure
 is never started twice.
 
-A worker restart (a deploy) still ends a running attempt.
+A worker restart (a deploy) lets go of a running procedure, and the next worker follows it to
+its result: see [procedure restarts](procedure-restarts.md).
 
 Daily intelligence's judges (`intel.world_judge`, `intel.client_judge`) run on Antigravity
 only. They read the day through the image's `intel` command over a read-only file the root
