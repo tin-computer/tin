@@ -333,6 +333,18 @@ async def _current_revision(storage: Any, project: Any) -> str | None:
     return revision
 
 
+def _activity_cursor(value: str | None) -> tuple[datetime, UUID] | None:
+    """list_activity's `before`: the `next` an earlier answer gave (created_at|run id)."""
+    if value is None or not value.strip():
+        return None
+    at, _, run_id = value.strip().partition("|")
+    try:
+        parsed = datetime.fromisoformat(at)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)), UUID(run_id)
+    except ValueError:
+        raise ValueError("before must be the `next` list_activity gave") from None
+
+
 def _since(value: str | None) -> datetime | None:
     """A `since` argument (a date like 2026-12-01 or an ISO time) as an aware datetime."""
     if value is None or not value.strip():
@@ -5331,13 +5343,18 @@ def create_mcp_app(
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def list_activity(
-        since: str | None = None, project_id: str | None = None, limit: int = 50
+        since: str | None = None,
+        project_id: str | None = None,
+        limit: int = 50,
+        before: str | None = None,
     ) -> dict[str, Any]:
         """What Tin did, across every project you can open (or one, with project_id): runs
         created since `since` (a date or ISO time; default the last 7 days), newest first,
         grouped by project, with when each ran, its status, what it produced and what it
         cost. `waiting` lists runs that wait for the founder (a review or an answer); read
-        list_open_decisions for the details. Use this for "what did Tin do this week?"."""
+        list_open_decisions for the details. Use this for "what did Tin do this week?".
+        When older runs remain, `next` is the `before` to pass for them; `counts` cover the
+        runs in this answer."""
         token = await caller()
         clerk_user_id = token.subject
         assert clerk_user_id is not None
@@ -5351,14 +5368,28 @@ def create_mcp_app(
             if not projects:
                 raise LookupError("project not found")
         names = {project.id: project.name for project in projects}
-        rows = [
-            (run, key, title)
-            for run, key, title in await runtime().database.list_recent_runs(
-                project_ids=list(names), since=start, limit=limit + 1
+        cursor = _activity_cursor(before)
+        # A teammate's personal runs are dropped after the query, so read on until the page is
+        # full or the runs end; a page short of `limit` must not hide older runs.
+        rows: list[tuple[Any, str, str]] = []
+        more = False
+        for _ in range(20):
+            batch = await runtime().database.list_recent_runs(
+                project_ids=list(names), since=start, limit=limit + 1, before=cursor
             )
-            if not _teammates(run.executor, run.started_by_clerk_user_id, clerk_user_id)
-        ]
-        more = len(rows) > limit
+            rows += [
+                (run, key, title)
+                for run, key, title in batch
+                if not _teammates(run.executor, run.started_by_clerk_user_id, clerk_user_id)
+            ]
+            if len(rows) > limit:
+                more = True
+                break
+            if len(batch) <= limit:
+                break
+            cursor = (batch[-1][0].created_at, batch[-1][0].id)
+        else:
+            more = True
         rows = rows[:limit]
         costs = await runtime().database.run_costs([run.id for run, _, _ in rows])
         grouped: dict[UUID, list[tuple[Any, dict[str, Any]]]] = {}
@@ -5399,8 +5430,11 @@ def create_mcp_app(
             "projects": projects_out,
             "quiet_projects": [names[pid] for pid in names if pid not in grouped],
             **(
-                {"truncated": True, "next": "narrow with project_id or a later since"}
-                if more
+                {
+                    "truncated": True,
+                    "next": f"{rows[-1][0].created_at.isoformat()}|{rows[-1][0].id}",
+                }
+                if more and rows
                 else {}
             ),
         }

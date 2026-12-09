@@ -3651,10 +3651,16 @@ class Database:
         return [_run(row) for row in rows]
 
     async def list_recent_runs(
-        self, *, project_ids: list[UUID], since: datetime, limit: int = 500
+        self,
+        *,
+        project_ids: list[UUID],
+        since: datetime,
+        limit: int = 500,
+        before: tuple[datetime, UUID] | None = None,
     ) -> list[tuple[WorkflowRun, str, str]]:
         """Runs created since `since` across several projects, newest first, with their
-        workflow's key and title. Superseded review versions are left out."""
+        workflow's key and title, older than `before` (created_at, id) when given.
+        Superseded review versions are left out."""
         rows = await self.pool.fetch(
             """
             SELECT runs.*, workflows.key AS workflow_key, workflows.title AS workflow_title
@@ -3663,12 +3669,15 @@ class Database:
             WHERE runs.project_id = ANY($1::uuid[])
               AND runs.created_at >= $2
               AND runs.status <> 'superseded'
+              AND ($4::timestamptz IS NULL OR (runs.created_at, runs.id) < ($4, $5::uuid))
             ORDER BY runs.created_at DESC, runs.id DESC
             LIMIT $3
             """,
             project_ids,
             since,
             limit,
+            before[0] if before else None,
+            before[1] if before else None,
         )
         return [(_run(row), row["workflow_key"], row["workflow_title"]) for row in rows]
 
