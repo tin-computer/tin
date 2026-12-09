@@ -555,11 +555,14 @@ async def test_each_filed_call_starts_one_tasks_run_and_failures_give_up_by_name
 
     monkeypatch.setattr(run_service, "start_workflow_run", start_workflow_run)
     runtime = SimpleNamespace(database=collection_db)
-    assert await circleback.start_tasks(runtime, None) == 1
+    settings = SimpleNamespace(work_team_project_id=b.team.id)
+    # Without a team project nothing starts.
+    assert await circleback.start_tasks(runtime, SimpleNamespace()) == 0
+    assert await circleback.start_tasks(runtime, settings) == 1
     assert started[0]["_meeting_tasks"] is True
     assert started[0]["input_payload"] == {"meeting": str(b.meeting)}
     assert started[0]["start_idempotency_key"] == f"meeting-tasks:{b.meeting}"
-    assert await circleback.start_tasks(runtime, None) == 0
+    assert await circleback.start_tasks(runtime, settings) == 0
 
     # A call filed before this existed, an old one, and one whose starts keep failing.
     old = uuid4()
@@ -585,7 +588,7 @@ async def test_each_filed_call_starts_one_tasks_run_and_failures_give_up_by_name
 
     monkeypatch.setattr(run_service, "start_workflow_run", refused)
     for _ in range(circleback.TASKS_ATTEMPTS):
-        assert await circleback.start_tasks(runtime, None) == 0
+        assert await circleback.start_tasks(runtime, settings) == 0
     row = await collection_db.pool.fetchrow(
         "SELECT tasks_attempts, tasks_error FROM circleback_meetings WHERE id=$1", failing
     )
@@ -602,4 +605,47 @@ async def test_each_filed_call_starts_one_tasks_run_and_failures_give_up_by_name
     )
     await circleback.Meetings(collection_db, None, None).set_tasks(b.team.id, False)
     monkeypatch.setattr(run_service, "start_workflow_run", start_workflow_run)
-    assert await circleback.start_tasks(runtime, None) == 0
+    assert await circleback.start_tasks(runtime, settings) == 0
+
+
+async def test_a_call_filed_outside_the_team_project_never_reaches_a_clients_board(
+    collection_db, monkeypatch
+):
+    b = await board(collection_db)
+    other = await collection_db.create_project(
+        name="Someone else", state_repo_id="projects/" + uuid4().hex
+    )
+    await collection_db.grant_project_membership(project_id=other.id, clerk_user_id=EGE)
+    await collection_db.pool.execute(
+        "INSERT INTO circleback_hooks (project_id, token_hash, created_by) VALUES ($1, $2, $3)",
+        other.id,
+        "e" * 64,
+        EGE,
+    )
+    await collection_db.pool.execute(
+        "UPDATE circleback_meetings SET project_id=$1 WHERE id=$2", other.id, b.meeting
+    )
+    started = []
+
+    async def start_workflow_run(**kwargs):
+        started.append(kwargs)
+
+    from tin_lite import run_service
+
+    monkeypatch.setattr(run_service, "start_workflow_run", start_workflow_run)
+    runtime = SimpleNamespace(database=collection_db)
+    settings = SimpleNamespace(work_team_project_id=b.team.id)
+    assert await circleback.start_tasks(runtime, settings) == 0 and started == []
+
+    # Even a run started there by hand reads nothing of the client's.
+    run_id = await tasks_run(b)
+    await collection_db.pool.execute(
+        "UPDATE workflow_runs SET project_id=$1 WHERE id=$2", other.id, UUID(run_id)
+    )
+    router = Router(answer())
+    steps = activities(b, router)
+    await steps.propose(run_id)
+    await steps.file(run_id)
+    assert router.requests == []
+    rows = await b.work.list(EGE, project_id=b.client.id, state="all", assignee="anyone")
+    assert len(rows["items"]) == 2

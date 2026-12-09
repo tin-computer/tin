@@ -145,7 +145,13 @@ class MeetingTasksActivities:
             "day": day.isoformat(),
             "client": client_row["name"] if client_row else found["folder"],
         }
-        if client_row is None or self.team_project_id is None:
+        # Only the team's own calls reach a client's board: a call filed in any other project
+        # never reads or writes a client's, whatever folder its routing named.
+        if (
+            client_row is None
+            or self.team_project_id is None
+            or run.project_id != UUID(str(self.team_project_id))
+        ):
             return await self._keep(key, {**base, "no_board": True})
         if not available(self.router):
             return await self._keep(key, {**base, "available": False})

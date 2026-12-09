@@ -718,15 +718,21 @@ async def start_tasks(runtime, settings, limit: int = 10) -> int:
     from tin_lite.run_service import start_workflow_run
 
     db = runtime.database
+    team = getattr(settings, "work_team_project_id", None)
+    if team is None:
+        return 0
+    # Only calls filed in the team's project: the Work board is the team's.
     rows = await db.pool.fetch(
         """SELECT m.id, m.project_id, h.created_by FROM circleback_meetings m
            JOIN circleback_hooks h ON h.project_id = m.project_id
-           WHERE h.tasks AND m.filed_at IS NOT NULL AND m.duplicate_of IS NULL
+           WHERE h.tasks AND m.project_id = $3 AND m.filed_at IS NOT NULL
+             AND m.duplicate_of IS NULL
              AND m.tasks_run_id IS NULL AND m.tasks_error IS NULL
              AND m.filed_at > now() - $1::interval
            ORDER BY m.filed_at LIMIT $2""",
         TASKS_WITHIN,
         limit,
+        UUID(str(team)),
     )
     if not rows:
         return 0
