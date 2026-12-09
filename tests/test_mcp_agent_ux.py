@@ -245,3 +245,43 @@ def test_work_details_are_cut_unless_asked_for_in_full():
     assert len(cut["detail"]) <= DETAIL_CUT + 2 and cut["detail_cut"] is True
     assert "stale" not in cut and cut["assignee"] is None
     assert _compact(item)["detail"] == "d" * 3000 and "detail_cut" not in _compact(item)
+
+
+def test_big_steps_show_twenty_circles_with_counts_and_page_by_name() -> None:
+    import pytest
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from tin_lite.work_mcp import STEP_ITEMS, shape_streams
+
+    people = [
+        {"key": f"s:plan:p{i}:{stage}", "text": f"P{i}: {stage}", "status": "none", "tip": "t"}
+        for i in range(300)
+        for stage in ("messaged", "replied", "meeting")
+    ]
+    people[0]["status"] = "green"
+    streams = [
+        {
+            "stream": "warm-outreach",
+            "name": "Warm outreach",
+            "steps": [
+                {"key": "setup", "title": "Setup", "items": people[:3]},
+                {"key": "outreach-plan", "title": "Outreach plan", "items": people},
+            ],
+        }
+    ]
+
+    overview = shape_streams(streams)
+    small, big = overview[0]["steps"]
+    assert "items_cut" not in small and len(small["items"]) == 3
+    assert len(big["items"]) == STEP_ITEMS and big["items_total"] == 900
+    assert big["item_counts"] == {"green": 1, "none": 899} and big["items_cut"] is True
+    assert all("tip" not in item for item in big["items"])
+
+    page = shape_streams(streams, step="outreach-plan", keep_tips=True, offset=850, limit=40)
+    (only,) = page[0]["steps"]
+    assert len(only["items"]) == 40 and only["next"] == 890 and only["items"][0]["tip"] == "t"
+    last = shape_streams(streams, step="Outreach plan", offset=890, limit=40)
+    assert len(last[0]["steps"][0]["items"]) == 10 and "next" not in last[0]["steps"][0]
+
+    with pytest.raises(ToolError, match="not_found: no step 'plan' here; steps: setup"):
+        shape_streams(streams, step="plan")

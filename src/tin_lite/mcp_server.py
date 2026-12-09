@@ -5293,7 +5293,7 @@ def create_mcp_app(
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def list_activity(
-        since: str | None = None, project_id: str | None = None, limit: int = 100
+        since: str | None = None, project_id: str | None = None, limit: int = 50
     ) -> dict[str, Any]:
         """What Tin did, across every project you can open (or one, with project_id): runs
         created since `since` (a date or ISO time; default the last 7 days), newest first,

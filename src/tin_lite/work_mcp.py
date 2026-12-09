@@ -24,6 +24,67 @@ def _uuid(value: str, field: str) -> UUID:
 
 LIST_PAGE = 25
 DETAIL_CUT = 400
+# A step's circles in the overview; a step can hold hundreds (one per person in an outreach plan).
+STEP_ITEMS = 20
+ITEM_PAGE = 100
+
+
+def shape_streams(
+    streams: list[dict[str, Any]],
+    *,
+    step: str | None = None,
+    keep_tips: bool = False,
+    offset: int = 0,
+    limit: int = ITEM_PAGE,
+) -> list[dict[str, Any]]:
+    """Fit streams into an answer: drop tips unless asked, cap each step's circles at
+    STEP_ITEMS with counts, or page one named step's circles."""
+
+    def item_view(item: dict[str, Any]) -> dict[str, Any]:
+        return item if keep_tips else {k: v for k, v in item.items() if k != "tip"}
+
+    def step_view(it: dict[str, Any]) -> dict[str, Any]:
+        items = it.get("items", [])
+        if step is not None:
+            page = items[offset : offset + limit]
+            more = offset + len(page) < len(items)
+            return {
+                **it,
+                "items": [item_view(item) for item in page],
+                "items_total": len(items),
+                "offset": offset,
+                **({"next": offset + len(page)} if more else {}),
+            }
+        if len(items) <= STEP_ITEMS:
+            return {**it, "items": [item_view(item) for item in items]}
+        counts: dict[str, int] = {}
+        for item in items:
+            counts[str(item.get("status"))] = counts.get(str(item.get("status")), 0) + 1
+        return {
+            **it,
+            "items": [item_view(item) for item in items[:STEP_ITEMS]],
+            "items_total": len(items),
+            "item_counts": counts,
+            "items_cut": True,
+        }
+
+    out = []
+    for it in streams:
+        steps = it["steps"]
+        if step is not None:
+            wanted = step.strip().casefold()
+            steps = [
+                st
+                for st in steps
+                if wanted in (str(st["key"]).casefold(), str(st.get("title", "")).casefold())
+            ]
+            if not steps:
+                continue
+        out.append({**it, "steps": [step_view(st) for st in steps]})
+    if step is not None and not out:
+        known = ", ".join(str(st["key"]) for it in streams for st in it["steps"]) or "none"
+        raise ToolError(f"not_found: no step {step!r} here; steps: {known}")
+    return out
 
 
 def _compact(item: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
@@ -252,7 +313,12 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def list_work_streams(
-        project_id: str, stream: str | None = None, tips: bool | None = None
+        project_id: str,
+        stream: str | None = None,
+        tips: bool | None = None,
+        step: str | None = None,
+        offset: int = 0,
+        limit: int = ITEM_PAGE,
     ) -> dict[str, Any]:
         """A client project's streams on the /work pages (Onboarding, AEO/SEO, ...), each with its
         state, owner and steps, every step with the key set_work_status takes. Each step comes
@@ -262,7 +328,9 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
 
         stream (an id or name) narrows the answer to one stream. Items carry their `tip` (why a
         circle has its status) when you name a stream or pass tips=true; across every stream
-        they are left out to keep the answer short.
+        they are left out to keep the answer short. A step with many circles (an outreach plan
+        has one per person) shows its first 20 with items_total and item_counts by status; name
+        it with step=<its key> to page through all of them (offset, limit, next).
 
         Work is internal to the Tin team; anyone else is refused with forbidden. States are
         none (not started), yellow (in progress), red (waiting), green (done) and closed. Step
@@ -270,6 +338,8 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         """
         token = await caller()
         project = _uuid(project_id, "project_id")
+        if offset < 0 or not 1 <= limit <= 500:
+            raise ToolError("invalid: offset must be 0 or more and limit between 1 and 500")
         listed = await answer(hub().streams_for(token.subject, project))
         await used(token, project, "list_work_streams")
         streams = listed["streams"]
@@ -284,24 +354,8 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
                 known = ", ".join(it["stream"] for it in listed["streams"]) or "none"
                 raise ToolError(f"not_found: no stream {stream!r} here; streams: {known}")
         keep_tips = tips if tips is not None else stream is not None
-        if not keep_tips:
-            streams = [
-                {
-                    **it,
-                    "steps": [
-                        {
-                            **step,
-                            "items": [
-                                {k: v for k, v in item.items() if k != "tip"}
-                                for item in step.get("items", [])
-                            ],
-                        }
-                        for step in it["steps"]
-                    ],
-                }
-                for it in streams
-            ]
-        return {**listed, "streams": streams}
+        shaped = shape_streams(streams, step=step, keep_tips=keep_tips, offset=offset, limit=limit)
+        return {**listed, "streams": shaped}
 
     @server.tool()
     async def set_work_status(
