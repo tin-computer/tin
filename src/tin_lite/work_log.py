@@ -13,6 +13,7 @@ author is their name or their agent ("Ege's agent").
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -444,7 +445,9 @@ class WorkLog:
             short, _ = await self._names(project.id, viewer)
             today = datetime.now(project_zone(project)).date()
             if daily:
-                source = f"{source[:188]}:{today.isoformat()}"
+                source = f"{source}:{today.isoformat()}"
+            if len(source) > 200:  # never truncate: two long keys would share a line
+                source = "sha256:" + hashlib.sha256(source.encode()).hexdigest()
             async with self.db.pool.acquire() as conn, conn.transaction():
                 await add_line(
                     conn,
