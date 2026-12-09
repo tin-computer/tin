@@ -207,12 +207,22 @@ MIRRORED_ON_PAGE = (
 )
 
 
+# A slot that hands over to the next release keeps this many connections. Postgres allows
+# few (production: 25, 3 of them reserved), and during a deploy both releases' app and
+# intake slots hold pools at once: the new app's 10 and intake's 3 plus this for each old
+# slot stays under the limit, with room for migrations and timers (procedure-restarts.md).
+RETIRING_POOL_MAX = 3
+# Callers that fetched the old pool just before the swap finish their queries on it.
+RETIRING_POOL_GRACE_SECONDS = 10.0
+
+
 class Database:
     def __init__(self, dsn: str, *, pool_max: int = 10) -> None:
         self._dsn = dsn
         self._pool_max = pool_max
         self.billing = None
         self._pool: asyncpg.Pool | None = None
+        self._retired: set[asyncio.Task[None]] = set()
         self._chat_request_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def connect(self) -> None:
@@ -223,6 +233,31 @@ class Database:
         if self._pool is not None:
             await self._pool.close()
             self._pool = None
+
+    async def retire_to(self, pool_max: int = RETIRING_POOL_MAX) -> None:
+        """Serve from a smaller pool and close the larger one once its connections return.
+
+        A slot handing over to the next release needs few connections, but its pool keeps
+        idle ones for minutes; together with the new release's they exceeded Postgres's
+        limit (2026-12-09). Requests block on the smaller pool rather than fail. Repeating
+        it, or a pool already this small, changes nothing.
+        """
+        if self._pool is None or pool_max >= self._pool_max:
+            return
+        old = self._pool
+        self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=pool_max)
+        self._pool_max = pool_max
+        task = asyncio.create_task(self._close_retired(old), name="retire-db-pool")
+        self._retired.add(task)
+        task.add_done_callback(self._retired.discard)
+
+    @staticmethod
+    async def _close_retired(pool: asyncpg.Pool) -> None:
+        await asyncio.sleep(RETIRING_POOL_GRACE_SECONDS)
+        try:
+            await pool.close()  # waits for acquired connections to come back
+        except Exception:
+            logger.exception("Closing the retired database pool failed")
 
     @property
     def pool(self) -> asyncpg.Pool:
