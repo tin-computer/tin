@@ -27,6 +27,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import linkedin_engagers as engagers
+from tin_lite import people_rating
 from tin_lite import people_records as records
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME
@@ -67,6 +68,7 @@ INPUT_SCHEMA: dict[str, Any] = {
             ),
             "x-tin-ui": {"advanced": True},
         },
+        "rating": people_rating.RATING,
     },
     "required": ["project_id"],
 }

@@ -1,10 +1,12 @@
 """The model step that rates People against the ICP file, for every run that rates them.
 
-LinkedIn reads rate everyone they found who has no current rating; an RB2B visitor's run rates
-that one person. Each person is one model call (people_icp's prompt, web search on), kept in an
-effect receipt before any value is written: a call that can't be confirmed isn't bought again,
-and an answer that came but can't be used is kept as such under the ICP definition, so it isn't
-bought again either. A check on the answer never fails the run that paid for it.
+A LinkedIn read rates whom its `rating` input says (RATING): by default the people that run
+read, or nobody, or also everyone in People without a current rating; an RB2B visitor's run
+rates that one person, and people.rate works through the rest. Each person is one model call
+(people_icp's prompt, web search on), kept in an effect receipt before any value is written: a
+call that can't be confirmed isn't bought again, and an answer that came but can't be used is
+kept as such under the ICP definition, so it isn't bought again either. A check on the answer
+never fails the run that paid for it.
 """
 
 from __future__ import annotations
@@ -29,6 +31,42 @@ from tin_lite.model_providers import (
 from tin_lite.model_usage import model_usage_scope
 
 logger = logging.getLogger(__name__)
+
+
+# Whom a LinkedIn read (profile viewers, engagers) rates against the ICP.
+RATING_CHOICES = ("newcomers", "none", "backlog")
+RATING: dict = {
+    "type": "string",
+    "enum": list(RATING_CHOICES),
+    "default": "newcomers",
+    "title": "Rate people against your ICP",
+    "description": (
+        "newcomers: only the people this run read who aren't rated yet. none: nobody; the list "
+        "keeps earlier ratings. backlog: also everyone else in People not rated yet, up to 14 "
+        "minutes a run."
+    ),
+    "x-tin-ui": {"advanced": True},
+}
+
+
+def rating_of(run) -> str:
+    """The run's `rating` input. A workflow saved before the input existed gives its runs none:
+    they keep rating the backlog, as they always did. New saves get the default, newcomers."""
+
+    chosen = (getattr(run, "input", None) or {}).get("rating")
+    return chosen if chosen in RATING_CHOICES else "backlog"
+
+
+async def read_by(conn, run_id: UUID) -> list[UUID]:
+    """The people a run read: everyone it recorded something for, as they are now (merged)."""
+
+    rows = await conn.fetch(
+        """SELECT DISTINCT COALESCE(r.merged_into, r.id) AS id FROM records r
+           WHERE r.source_run_id = $1
+              OR r.id IN (SELECT e.record_id FROM record_events e WHERE e.run_id = $1)""",
+        run_id,
+    )
+    return [row["id"] for row in rows]
 
 
 def available(router) -> bool:
@@ -221,10 +259,12 @@ async def rate_unrated(
     operation: str,
     step: str,
     only: UUID | None = None,
+    among: list[UUID] | None = None,
     heartbeat: Callable[[dict], None] = lambda detail: None,
 ) -> int:
-    """Rate everyone (or `only` that person) without a current rating, a few at once, until
-    nobody is left, the run's guard is reached or its time is up. Returns how many it tried.
+    """Rate everyone (or `only` that person, or those `among`) without a current rating, a few
+    at once, until nobody is left, the run's guard is reached or its time is up. Returns how
+    many it tried.
 
     A new person starts as soon as one finishes, so one slow rating doesn't hold up the rest."""
 
@@ -248,7 +288,13 @@ async def rate_unrated(
             if room > 0 and not (exhausted or failed) and loop.time() < stop:
                 async with db.pool.acquire() as conn:
                     batch = await people_icp.unscored(
-                        conn, run.project_id, definition, limit=room, skip=tried, only=only
+                        conn,
+                        run.project_id,
+                        definition,
+                        limit=room,
+                        skip=tried,
+                        only=only,
+                        among=among,
                     )
                 exhausted = len(batch) < room
                 tried += [person["id"] for person in batch]

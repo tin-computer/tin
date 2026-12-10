@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from tin_lite import people_rating
 from tin_lite import people_records as records
 from tin_lite.domain import LINKEDIN_ENGAGERS_WORKFLOW_NAME
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName
@@ -46,7 +47,10 @@ LEGACY_ROUTE = ModelRoute(
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "properties": {"project_id": {"type": "string", "format": "uuid"}},
+    "properties": {
+        "project_id": {"type": "string", "format": "uuid"},
+        "rating": people_rating.RATING,
+    },
     "required": ["project_id"],
 }
 

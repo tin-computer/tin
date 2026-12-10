@@ -325,11 +325,12 @@ async def unscored(
     limit: int,
     skip: list[UUID] = (),
     only: UUID | None = None,
+    among: list[UUID] | None = None,
 ) -> list[dict]:
     """People who did something worth rating and have no current rating, leaving out those
     this run already tried: site visitors first, then oldest first. A rating is current under
     the ICP definition and newer than the person's notes and what they did; a rating a member
-    set is never replaced. `only` limits it to one person."""
+    set is never replaced. `only` limits it to one person, `among` to those people."""
 
     rows = await conn.fetch(
         """SELECT r.id,
@@ -364,6 +365,7 @@ async def unscored(
                                  '-infinity'))
              AND NOT (r.id = ANY($4::uuid[]))
              AND ($9::uuid IS NULL OR r.id = $9)
+             AND ($10::uuid[] IS NULL OR r.id = ANY($10::uuid[]))
            ORDER BY EXISTS (SELECT 1 FROM record_events e WHERE e.project_id = $1
                             AND e.record_id = r.id AND e.kind = 'visited') DESC,
                     r.created_at, r.id
@@ -377,6 +379,7 @@ async def unscored(
         list(TEXT_FIELDS),
         EVENTS_READ,
         only,
+        None if among is None else list(among),
     )
     people = []
     for row in rows:
