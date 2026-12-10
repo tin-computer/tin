@@ -47,8 +47,10 @@ from tin_lite.workflow_diagrams import validate_workflow_diagram
 from tin_lite.workflow_services import ServiceBinding, service_bindings
 
 MAX_PROCEDURE_PROMPT_BYTES = 32_000
-MAX_PROCEDURE_RESOURCE_BYTES = 128_000
-MAX_PROCEDURE_RESOURCE_FILE_BYTES = 80_000
+# Runaway guards on a procedure's skill files. A skill may ship a script with its data (the blog
+# post's slop list is about 85 KB), which the agent runs and never reads whole.
+MAX_PROCEDURE_RESOURCE_BYTES = 512_000
+MAX_PROCEDURE_RESOURCE_FILE_BYTES = 256_000
 MAX_PROCEDURE_ARTIFACT_BYTES = 1_000_000
 # Only declared binary media may exceed the text cap; today that is the demo video.
 MAX_PROCEDURE_BINARY_ARTIFACT_BYTES = MAX_DEMO_VIDEO_BYTES
@@ -809,7 +811,12 @@ class CodexProcedureSource:
         skills_source = self.root / "skills"
         if not skills_source.is_dir() or skills_source.is_symlink():
             raise ValueError("Codex procedure requires a skills directory")
-        source_files = sorted(path for path in skills_source.rglob("*") if path.is_file())
+        # A skill's script leaves a bytecode cache wherever it is run or imported; never shipped.
+        source_files = sorted(
+            path
+            for path in skills_source.rglob("*")
+            if path.is_file() and "__pycache__" not in path.relative_to(skills_source).parts
+        )
         if not source_files:
             raise ValueError("Codex procedure has no skill files")
 
