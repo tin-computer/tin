@@ -468,6 +468,11 @@ async def test_actual_app_routes_both_resources_without_shadowing_consent(monkey
             )
             assert response.status_code == 401
             assert f"oauth-protected-resource{path}" in response.headers["www-authenticate"]
+        # The server card is public and sits ahead of the root MCP mount.
+        card = await client.get("/.well-known/mcp/server-card.json")
+        assert card.status_code == 200
+        assert card.json()["serverUrl"] == "https://tin.test/mcp"
+        assert len(card.json()["tools"]) > 100
         # Authorize remains the existing Clerk redirect, not the public MCP app.
         response = await client.get("/mcp/authorize", params={"client_id": "fixture"})
         assert response.status_code in {302, 307}
