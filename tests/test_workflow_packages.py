@@ -8,7 +8,7 @@ import pytest
 from test_procedure_publication import HistoryStorage
 
 from tin_lite.catalog import BUILTIN_WORKFLOWS
-from tin_lite.procedures import load_pinned_codex_procedure
+from tin_lite.procedures import MAX_PROCEDURE_RESOURCE_FILE_BYTES, load_pinned_codex_procedure
 from tin_lite.workflow_packages import (
     MAX_DEFINITION_BYTES,
     PACKAGE_FORMAT,
@@ -182,7 +182,7 @@ async def test_declared_skill_contents_and_total_size_are_validated():
     for index in range(3):
         path = f"skills/research-deep-dive/references/large-{index}.md"
         manifest["definition"]["procedure"]["skill_files"].append(path)
-        files[f"workflow_packages/{KEY}/{path}"] = b"x" * 50000
+        files[f"workflow_packages/{KEY}/{path}"] = b"x" * (MAX_PROCEDURE_RESOURCE_FILE_BYTES - 1)
     files[PATH] = json.dumps(manifest).encode()
     with pytest.raises(ValueError, match="too large"):
         await load(storage, storage.repo.edit(files))
