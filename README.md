@@ -34,7 +34,7 @@ Gemini CLI:
 gemini extensions install https://github.com/tin-computer/tin
 ```
 
-Gemini CLI opens the browser sign-in the first time it uses Tin.
+Then run `/mcp auth tin` inside Gemini CLI and sign in through your browser.
 
 Codex:
 
