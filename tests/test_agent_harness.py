@@ -1300,6 +1300,10 @@ def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypat
     (brain / linked).mkdir()
     (brain / linked / ".system_generated").symlink_to(elsewhere)
     (brain / "notes").mkdir()
+    # A FIFO in a transcript's place is skipped without waiting for a writer.
+    fifo = "55555555-5555-4555-8555-555555555555"
+    (brain / fifo / ".system_generated" / "logs").mkdir(parents=True)
+    os.mkfifo(brain / fifo / ".system_generated" / "logs" / "transcript.jsonl")
     monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", home)
     monkeypatch.setattr(helper, "TRANSCRIPTS_TO", sessions / "agy")
     monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)

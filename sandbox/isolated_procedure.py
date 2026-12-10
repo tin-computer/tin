@@ -697,7 +697,12 @@ def _read_transcript(conversation: int) -> bytes | None:
     logs = -1
     try:
         logs = _open_below(conversation, TRANSCRIPT_PATH[:-1])
-        descriptor = os.open(TRANSCRIPT_PATH[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=logs)
+        # Non-blocking, so a FIFO the worker left in its place cannot hold the root helper.
+        descriptor = os.open(
+            TRANSCRIPT_PATH[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+            dir_fd=logs,
+        )
     except OSError:
         return None
     finally:
