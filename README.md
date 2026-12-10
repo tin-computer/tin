@@ -22,6 +22,20 @@ claude mcp add --transport http tin https://app.tin.computer/mcp
 
 Then open Claude Code and use `/mcp` to authenticate Tin.
 
+Or install Tin as a Claude Code plugin, which adds the same connection:
+
+```text
+/plugin install tin --marketplace tin-computer/tin
+```
+
+Gemini CLI:
+
+```bash
+gemini extensions install https://github.com/tin-computer/tin
+```
+
+Then run `/mcp auth tin` inside Gemini CLI and sign in through your browser.
+
 Codex:
 
 ```bash

@@ -1040,6 +1040,72 @@ def test_the_brief_says_how_to_run_servers_without_blocking():
     assert "IsDaemon" in text and "10 minutes" in text
 
 
+def test_the_brief_says_when_the_sandbox_ends(monkeypatch):
+    import time
+
+    module = controller()
+    monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", str(int(time.time()) + 50 * 60 + 30))
+    text = module.brief(context(), "project.artifact", "reports/R.md")
+    assert "This sandbox ends at" in text and "about 50 minutes from now" in text
+    assert "give subagents a time to report back by" in text
+    # No end, an unreadable one or one already past: the brief says nothing about it.
+    for value in (None, "soon", str(int(time.time()) - 60)):
+        if value is None:
+            monkeypatch.delenv("TIN_SANDBOX_ENDS_AT")
+        else:
+            monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", value)
+        assert "This sandbox ends" not in module.brief(context(), "project.artifact", "R.md")
+
+
+def _main_with(monkeypatch, module, *, execute, freeze_fails):
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command[-1] if command[-1] != "freeze" else "freeze")
+        if command[-1] == "freeze" and freeze_fails:
+            raise module.subprocess.CalledProcessError(1, command)
+        return module.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(module.pas, "ISOLATED", True)
+    monkeypatch.setenv("TIN_CODEX_API_URL", "https://tin.test/relay")
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(module, "execute", execute)
+    monkeypatch.setattr(module, "_pull_request_output", lambda: True)
+    monkeypatch.setattr(module.pas, "_decode_context", lambda: {"verification": {}})
+    return calls
+
+
+def test_a_failed_run_still_cleans_ignored_files_and_keeps_its_own_error(monkeypatch, capsys):
+    module = controller()
+
+    def execute():
+        raise RuntimeError("the agent stopped")
+
+    calls = _main_with(monkeypatch, module, execute=execute, freeze_fails=True)
+    with pytest.raises(RuntimeError, match="the agent stopped"):
+        module.main()
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze", "collect-transcripts"]
+    assert "freeze also failed" in capsys.readouterr().err
+
+
+def test_a_finished_run_still_fails_on_a_freeze_it_cannot_do(monkeypatch):
+    module = controller()
+    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=True)
+    with pytest.raises(module.subprocess.CalledProcessError):
+        module.main()
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
+    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=False)
+    assert module.main() == 0
+    assert calls == [
+        "prepare",
+        module.CLEAN_IGNORED,
+        "freeze",
+        "collect-transcripts",
+        "collect-screenshots",
+    ]
+
+
 def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
     module = controller()
     clock = {"now": 1000.0}
@@ -1071,14 +1137,31 @@ def test_only_the_stalled_commands_processes_are_chosen():
         100: (1, worker, 10),  # the harness
         101: (100, worker, 20),  # its long-lived shell
         102: (101, worker, 30),  # a server started in the background earlier
-        103: (101, worker, 60),  # npx next dev, the command it waits on
-        104: (103, worker, 61),  # next's own child
-        105: (100, other, 70),  # not the worker's
-        106: (100, worker, 70),  # a command started in its own shell
-        107: (106, worker, 71),
+        103: (101, worker, 600),  # npx next dev, the command it waits on
+        104: (103, worker, 601),  # next's own child
+        105: (100, other, 610),  # not the worker's
+        106: (100, worker, 650),  # another command, started in its own shell half a second on
+        107: (106, worker, 651),
+        108: (102, worker, 6000),  # a worker the background server forked a minute later
+        109: (100, worker, 9000),  # a subagent's command, started a while later
     }
-    assert helper.stalled_command_roots(processes, 100, 50, worker) == [103, 106]
+    # The step began at tick 598; only the process that started closest to it is stopped.
+    assert helper.stalled_command_roots(processes, 100, 598, worker, 500) == [103]
     assert sorted(helper._subtree(processes, 103)) == [103, 104]
+
+
+def test_a_late_event_still_finds_its_command_and_nothing_else():
+    helper = load_sandbox_module("isolated_procedure")
+    worker = 1001
+    processes = {
+        100: (1, worker, 10),
+        103: (100, worker, 600),  # the command
+        109: (100, worker, 4000),  # a subagent's command 34 seconds later
+    }
+    # The controller read the step's event 2 seconds after the command started.
+    assert helper.stalled_command_roots(processes, 100, 800, worker, 500) == [103]
+    # Nothing started near the step: nothing is stopped, not the next command along.
+    assert helper.stalled_command_roots(processes, 100, 2000, worker, 500) == []
 
 
 def test_stopping_a_command_returns_the_call_with_tins_note(monkeypatch):
@@ -1178,3 +1261,95 @@ async def test_the_escalation_rater_is_refused_before_anything_is_bought():
         )
     assert response.status_code == 400
     assert response.json()["error"]["status"] == "INVALID_ARGUMENT"
+
+
+def _isolation_helper():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "isolated_procedure_transcripts_test",
+        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
+    )
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    from tin_lite.rollouts import parse_rollout_filename
+
+    helper = _isolation_helper()
+    home, sessions = tmp_path / "gemini", tmp_path / "user" / ".codex" / "sessions"
+    lead, sub, linked = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    )
+    brain = home / "antigravity-cli" / "brain"
+    for conversation, text in ((lead, b'{"lead":1}\n'), (sub, b'{"sub":1}\n')):
+        logs = brain / conversation / ".system_generated" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript.jsonl").write_bytes(text)
+    # A conversation whose logs are a link elsewhere, and a name that is not one, are skipped.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "logs").mkdir(parents=True)
+    (elsewhere / "logs" / "transcript.jsonl").write_bytes(b"secret\n")
+    (brain / linked).mkdir()
+    (brain / linked / ".system_generated").symlink_to(elsewhere)
+    (brain / "notes").mkdir()
+    # A FIFO in a transcript's place is skipped without waiting for a writer.
+    fifo = "55555555-5555-4555-8555-555555555555"
+    (brain / fifo / ".system_generated" / "logs").mkdir(parents=True)
+    os.mkfifo(brain / fifo / ".system_generated" / "logs" / "transcript.jsonl")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", home)
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", sessions / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    (tmp_path / "user").mkdir(exist_ok=True)
+
+    assert helper.collect_transcripts() == 2
+    first = sorted(path.name for path in (sessions / "agy").iterdir())
+    assert [parse_rollout_filename(name)[1] for name in first] == [lead, sub]
+
+    # A later copy keeps each file's name and replaces its content.
+    (brain / sub / ".system_generated" / "logs" / "transcript.jsonl").write_bytes(
+        b'{"sub":1}\n{"sub":2}\n'
+    )
+    assert helper.collect_transcripts() == 2
+    assert sorted(path.name for path in (sessions / "agy").iterdir()) == first
+    copy = next(path for path in (sessions / "agy").iterdir() if sub in path.name)
+    assert copy.read_bytes() == b'{"sub":1}\n{"sub":2}\n'
+
+
+def test_a_transcript_past_the_cap_is_cut_at_a_line_end(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    helper = _isolation_helper()
+    conversation = "44444444-4444-4444-8444-444444444444"
+    logs = tmp_path / "gemini" / "antigravity-cli" / "brain" / conversation
+    logs = logs / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "transcript.jsonl").write_bytes(b"a" * 9 + b"\n" + b"b" * 9 + b"\n")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "gemini")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    monkeypatch.setattr(helper, "TRANSCRIPT_MAX_BYTES", 15)
+    (tmp_path / "user").mkdir()
+    assert helper.collect_transcripts() == 1
+    (copy,) = (tmp_path / "user" / ".codex" / "sessions" / "agy").iterdir()
+    assert copy.read_bytes() == b"a" * 9 + b"\n"
+
+
+def test_no_antigravity_home_copies_nothing(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    helper = _isolation_helper()
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "missing")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    (tmp_path / "user").mkdir()
+    assert helper.collect_transcripts() == 0

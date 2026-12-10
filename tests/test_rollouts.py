@@ -25,6 +25,7 @@ from tin_lite.e2b_runtime import (
 )
 from tin_lite.rollouts import (
     RolloutCapture,
+    RolloutFile,
     parse_rollout_filename,
     redact_rollout,
     render_rollout_trace,
@@ -646,3 +647,65 @@ async def test_cli_rollouts_writes_files_and_prints_a_trace(
 
     with pytest.raises(SystemExit, match="no rollouts captured"):
         await cli._rollouts(uuid4(), out=None, trace=False, max_output_chars=100)
+
+
+@pytest.mark.asyncio
+async def test_rollouts_are_snapshotted_while_the_procedure_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = E2BRuntime(api_key="k", template="t", timeout_seconds=10, egress_allow_hosts=())
+    captured: list[str] = []
+
+    async def capture(sandbox, *, sandbox_id, run_input, secrets=None) -> None:
+        captured.append(sandbox_id)
+
+    monkeypatch.setattr(e2b_runtime, "ROLLOUT_SNAPSHOT_SECONDS", 0.01)
+    monkeypatch.setattr(runtime, "_capture_rollouts", capture)
+    task = runtime._rollout_snapshots(object(), sandbox_id="sbx", run_input=SimpleNamespace())
+    await asyncio.sleep(0.08)
+    task.cancel()
+    count = len(captured)
+    await asyncio.sleep(0.03)
+    # Several captures while it ran, none after it was let go.
+    assert count >= 2 and len(captured) == count and set(captured) == {"sbx"}
+
+
+@pytest.mark.asyncio
+async def test_a_fuller_snapshot_replaces_the_stored_rollout_and_nothing_else_does() -> None:
+    from disposable_db import migrated_database
+    from intel_fixtures import project, run
+
+    def rollout(content: bytes) -> RolloutFile:
+        return RolloutFile(
+            path=f"{SESSIONS}/2026/09/04/{ROLLOUT_NAME}",
+            filename=ROLLOUT_NAME,
+            thread_id=THREAD,
+            content=content,
+            size_bytes=len(content),
+        )
+
+    async with migrated_database(max_size=2) as db:
+        run_id = await run(db, await project(db), "codex.procedure")
+        values = {
+            "run_id": run_id,
+            "generation": 1,
+            "execution_key": "k",
+            "activity_attempt": 1,
+            "stage": "codex_procedure",
+            "sandbox_id": "sbx",
+        }
+        assert await db.insert_run_rollouts(**values, files=[rollout(b"one\n")]) == 1
+        assert await db.insert_run_rollouts(**values, files=[rollout(b"one\ntwo\n")]) == 1
+        assert await db.insert_run_rollouts(**values, files=[rollout(b"one\n")]) == 0
+        # A file grown past the capture caps comes as metadata only; it never replaces content.
+        past_caps = RolloutFile(
+            path=f"{SESSIONS}/2026/09/04/{ROLLOUT_NAME}",
+            filename=ROLLOUT_NAME,
+            thread_id=THREAD,
+            content=b"",
+            size_bytes=64 * 1024 * 1024,
+            truncated=True,
+        )
+        assert await db.insert_run_rollouts(**values, files=[past_caps]) == 0
+        stored = await db.list_run_rollouts(run_id)
+        assert [(item.size_bytes, item.stored_bytes) for item in stored] == [(8, 8)]

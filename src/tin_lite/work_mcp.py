@@ -8,7 +8,6 @@ from typing import Any
 from uuid import UUID
 
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
 
 from tin_lite.work import UNCHANGED, Work, WorkError
 from tin_lite.work_hub import Hub
@@ -106,6 +105,18 @@ def _compact(item: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
     return out
 
 
+WORK_TOOLS = {
+    "list_work",
+    "add_work",
+    "update_work",
+    "list_work_streams",
+    "set_work_status",
+    "set_stream_owner",
+    "log_work",
+    "read_log",
+}
+
+
 def register_work_tools(server, *, runtime, settings, auth, caller):
     def service() -> Work:
         services = runtime()
@@ -125,6 +136,15 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
             team_project_id=getattr(settings, "work_team_project_id", None),
         )
 
+    async def on_team(subject: str) -> bool:
+        team = getattr(settings, "work_team_project_id", None)
+        return team is not None and await runtime().database.has_project_access(
+            project_id=team, clerk_user_id=subject
+        )
+
+    # Work is the Tin team's own board: nobody else sees these tools in tools/list.
+    server.hide_unless(WORK_TOOLS, on_team)
+
     async def answer(call):
         try:
             return await call
@@ -139,7 +159,7 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
             tool_name=tool_name,
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    @server.tool()
     async def list_work(
         project_id: str | None = None,
         assignee: str = "me",
@@ -314,7 +334,7 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         await used(token, UUID(changed["item"]["project_id"]), "update_work")
         return {**changed, "item": _compact(changed["item"])}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def list_work_streams(
         project_id: str,
         stream: str | None = None,
@@ -397,7 +417,7 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         await used(token, project, "set_work_status")
         return done
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True))
+    @server.tool()
     async def set_stream_owner(project_id: str, stream: str, owner: str) -> dict[str, Any]:
         """Change who owns one of a client's streams (its stream id from list_work_streams).
         owner is a Tin team member's name, first name or initials, "me", or "none" for nobody.
@@ -439,7 +459,7 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
         await used(token, project, "log_work")
         return logged
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_log(
         project_id: str, since: str | None = None, offset: int = 0
     ) -> dict[str, Any]:

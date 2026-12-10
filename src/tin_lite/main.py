@@ -18,6 +18,7 @@ from tin_lite.circleback import router as circleback_router
 from tin_lite.mcp_oauth import install_shell_probe_hint
 from tin_lite.mcp_oauth import router as mcp_oauth_router
 from tin_lite.mcp_server import create_mcp_app
+from tin_lite.mcp_server_card import install_server_card
 from tin_lite.rb2b_api import router as rb2b_router
 from tin_lite.run_tools import create_run_tools_app
 from tin_lite.runtime import build_runtime
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(router)
     app.include_router(mcp_oauth_router)
     install_shell_probe_hint(app, resolved_settings)
+    install_server_card(app, mcp_server, str(resolved_settings.switchboard_public_url))
     if resolved_settings.billing_enabled:
         app.include_router(billing_router)
     app.include_router(sms_router)

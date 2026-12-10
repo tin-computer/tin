@@ -1,0 +1,10 @@
+{
+  "name": "tin",
+  "version": "0.1.0",
+  "description": "Open-source marketing system, designed for coding agents.",
+  "mcpServers": {
+    "tin": {
+      "httpUrl": "https://app.tin.computer/mcp"
+    }
+  }
+}

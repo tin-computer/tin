@@ -1,0 +1,21 @@
+{
+  "name": "tin",
+  "version": "0.1.0",
+  "description": "Open-source marketing system, designed for coding agents.",
+  "author": {
+    "name": "Emotion Machine Inc",
+    "url": "https://tin.computer"
+  },
+  "homepage": "https://tin.computer",
+  "repository": "https://github.com/tin-computer/tin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "marketing",
+    "seo",
+    "content",
+    "social",
+    "outreach",
+    "mcp"
+  ],
+  "privacyPolicyUrl": "https://tin.computer/legal/privacy"
+}

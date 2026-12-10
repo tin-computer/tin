@@ -177,6 +177,19 @@ credentials do not create a second user or tenancy system. Workspace membership 
 creation and administration only; every project operation still requires an explicit
 `project_memberships` row.
 
+Every unauthenticated request to `/mcp`, `initialize` and `tools/list` included, answers 401 with
+the `WWW-Authenticate` challenge: that challenge is what makes Claude Code, Codex and Cursor open
+the browser sign-in, so never answer them anonymously. Directories that scan a server's tools
+(Smithery, Glama, agent-readiness checks) read the public server card at
+`/.well-known/mcp/server-card.json` (also `/.well-known/mcp.json`) instead: name, endpoint, OAuth,
+and the tool list any signed-in user sees (`mcp_server_card.py`). It holds no project data.
+
+Every tool declares its read-only, destructive, idempotent and open-world hints in
+`mcp_tool_annotations.py`; the server refuses to start with a tool missing there. Tools only
+some people can use are hidden from everyone else's `tools/list` with `hide_unless` (today the
+Tin team's Work tools, `WORK_TOOLS`), and left off the card. The tools still refuse such calls
+themselves: hiding is presentation, not authorization.
+
 MCP exposes the same distinction. `start_workflow` creates an unsaved run;
 `create_project_workflow`, `list_project_workflows`, `update_project_workflow`, and
 `start_project_workflow` explicitly manage and run reusable configurations. Each write uses the

@@ -22,10 +22,11 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from pydantic import ValidationError
 
@@ -152,10 +153,46 @@ def _field_problems(error: ValidationError) -> str:
 
 
 class GuardedMCPServer(MCPServer):
-    """An MCPServer whose every tool runs behind ``guarded``, with coded argument errors."""
+    """An MCPServer whose every tool runs behind ``guarded``, with coded argument errors.
+
+    Tools only some people can use (``hide_unless``) stay out of their tools/list, so an
+    agent never offers what would only come back forbidden. Calls are still refused by
+    the tool itself; hiding is presentation, not the authorization boundary.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._restricted: list[tuple[frozenset[str], Callable[[str], Awaitable[bool]]]] = []
+        super().__init__(*args, **kwargs)
 
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         super().add_tool(guarded(fn), *args, **kwargs)
+
+    def hide_unless(self, names: set[str], allowed: Callable[[str], Awaitable[bool]]) -> None:
+        """List ``names`` only to a signed-in caller for whom ``allowed(subject)`` is true."""
+        self._restricted.append((frozenset(names), allowed))
+
+    def restricted_tool_names(self) -> frozenset[str]:
+        return frozenset().union(*(names for names, _ in self._restricted))
+
+    async def hidden_tool_names(self, subject: str | None) -> frozenset[str]:
+        hidden: set[str] = set()
+        for names, allowed in self._restricted:
+            try:
+                shown = subject is not None and await allowed(subject)
+            except Exception:
+                logger.warning("MCP tool visibility check failed; hiding its tools", exc_info=True)
+                shown = False
+            if not shown:
+                hidden |= names
+        return frozenset(hidden)
+
+    async def _handle_list_tools(self, ctx: Any, params: Any) -> Any:
+        result = await super()._handle_list_tools(ctx, params)
+        if self._restricted:
+            token = get_access_token()
+            hidden = await self.hidden_tool_names(token.subject if token else None)
+            result.tools = [tool for tool in result.tools if tool.name not in hidden]
+        return result
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
         try:
