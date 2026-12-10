@@ -1,0 +1,19 @@
+{
+  "name": "tin",
+  "owner": {
+    "name": "Tin",
+    "url": "https://tin.computer"
+  },
+  "metadata": {
+    "description": "Tin's plugin for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "tin",
+      "source": "./plugins/claude-code",
+      "description": "Open-source marketing system, designed for coding agents.",
+      "category": "marketing",
+      "homepage": "https://tin.computer"
+    }
+  ]
+}
