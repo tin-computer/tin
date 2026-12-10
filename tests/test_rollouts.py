@@ -671,7 +671,7 @@ async def test_rollouts_are_snapshotted_while_the_procedure_runs(
 
 
 @pytest.mark.asyncio
-async def test_a_longer_snapshot_replaces_the_stored_rollout_and_a_shorter_one_does_not() -> None:
+async def test_a_fuller_snapshot_replaces_the_stored_rollout_and_nothing_else_does() -> None:
     from disposable_db import migrated_database
     from intel_fixtures import project, run
 
@@ -697,5 +697,15 @@ async def test_a_longer_snapshot_replaces_the_stored_rollout_and_a_shorter_one_d
         assert await db.insert_run_rollouts(**values, files=[rollout(b"one\n")]) == 1
         assert await db.insert_run_rollouts(**values, files=[rollout(b"one\ntwo\n")]) == 1
         assert await db.insert_run_rollouts(**values, files=[rollout(b"one\n")]) == 0
+        # A file grown past the capture caps comes as metadata only; it never replaces content.
+        past_caps = RolloutFile(
+            path=f"{SESSIONS}/2026/09/04/{ROLLOUT_NAME}",
+            filename=ROLLOUT_NAME,
+            thread_id=THREAD,
+            content=b"",
+            size_bytes=64 * 1024 * 1024,
+            truncated=True,
+        )
+        assert await db.insert_run_rollouts(**values, files=[past_caps]) == 0
         stored = await db.list_run_rollouts(run_id)
         assert [(item.size_bytes, item.stored_bytes) for item in stored] == [(8, 8)]

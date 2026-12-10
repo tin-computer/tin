@@ -73,8 +73,8 @@ Google's harness rather than its own loop.
   by.
 - **Rollouts.** The controller writes the harness's event stream (the lead agent's steps, with
   tool output as the harness reports it) to a rollout file. Tin reads it every five minutes
-  while the procedure runs and once more at the end, and a longer copy replaces the stored
-  one, so a sandbox that ends early still leaves the transcript up to the last snapshot.
+  while the procedure runs and once more at the end, and a copy holding more replaces the
+  stored one (never one cut to metadata by the size caps), so a sandbox that ends early still leaves the transcript up to the last snapshot.
   Subagents' own transcripts aren't in it.
 - **A failed run's error.** The ignored-file clean-up (`git clean -fdX`) runs whether or not
   the run succeeded, and when the freeze then fails after a failed run, its error is printed

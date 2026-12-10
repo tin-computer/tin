@@ -8864,8 +8864,8 @@ class Database:
         sandbox_id: str,
         files: Sequence[RolloutFile],
     ) -> int:
-        """Store redacted rollout files for one sandbox; a longer copy of a file replaces the
-        stored one, and the same or a shorter one is a no-op."""
+        """Store redacted rollout files for one sandbox; a copy of a file holding more content
+        replaces the stored one, and the same, a shorter or a metadata-only one is a no-op."""
         inserted = 0
         async with self.pool.acquire() as conn, conn.transaction():
             for file in files:
@@ -8889,9 +8889,10 @@ class Database:
                         sha256 = EXCLUDED.sha256,
                         truncated = EXCLUDED.truncated,
                         redactions = EXCLUDED.redactions
-                    -- A transcript only grows: a later snapshot replaces a shorter copy, and
-                    -- the same or an older one changes nothing.
-                    WHERE run_rollouts.size_bytes < EXCLUDED.size_bytes
+                    -- A transcript only grows: a later snapshot that holds more of it
+                    -- replaces the stored copy. The same, an older or a metadata-only copy
+                    -- (a file past the capture caps) changes nothing.
+                    WHERE run_rollouts.stored_bytes < EXCLUDED.stored_bytes
                     RETURNING id
                     """,
                     run_id,
