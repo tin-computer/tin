@@ -4,7 +4,8 @@
 that 401 is what makes Claude Code, Codex and Cursor open the browser sign-in. Directories
 that scan a server's tools (Smithery, Glama, agent-readiness checks) stop there. They read
 this card instead: the server's name, where to connect, that it signs in with OAuth, and the
-same tool list a signed-in agent sees. It holds no project data and changes nothing on /mcp.
+tool list any signed-in user sees (tools only the Tin team can use are left out). It holds no
+project data and changes nothing on /mcp.
 
 The shape follows the MCP Server Card draft (SEP-1649) and the fields Smithery reads.
 """
@@ -37,9 +38,11 @@ def _version() -> str:
 
 async def server_card(server: MCPServer, public_url: str) -> dict[str, Any]:
     origin = public_url.rstrip("/")
+    restricted = getattr(server, "restricted_tool_names", frozenset)()
     tools = [
         tool.model_dump(mode="json", by_alias=True, exclude_none=True)
         for tool in await server.list_tools()
+        if tool.name not in restricted
     ]
     return {
         "version": "1.0",

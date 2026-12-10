@@ -105,6 +105,18 @@ def _compact(item: dict[str, Any], *, full: bool = True) -> dict[str, Any]:
     return out
 
 
+WORK_TOOLS = {
+    "list_work",
+    "add_work",
+    "update_work",
+    "list_work_streams",
+    "set_work_status",
+    "set_stream_owner",
+    "log_work",
+    "read_log",
+}
+
+
 def register_work_tools(server, *, runtime, settings, auth, caller):
     def service() -> Work:
         services = runtime()
@@ -123,6 +135,15 @@ def register_work_tools(server, *, runtime, settings, auth, caller):
             auth,
             team_project_id=getattr(settings, "work_team_project_id", None),
         )
+
+    async def on_team(subject: str) -> bool:
+        team = getattr(settings, "work_team_project_id", None)
+        return team is not None and await runtime().database.has_project_access(
+            project_id=team, clerk_user_id=subject
+        )
+
+    # Work is the Tin team's own board: nobody else sees these tools in tools/list.
+    server.hide_unless(WORK_TOOLS, on_team)
 
     async def answer(call):
         try:
