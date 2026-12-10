@@ -488,26 +488,21 @@ def test_secrets_module_makes_grants_the_follow_plan_accepts():
     assert digest is not None and len(digest) == 64
 
 
-class Hangs:
-    """Preparation that never finishes, as on staging 2026-12-09 while the new worker rebuilt
-    the procedure's inputs."""
+async def cancel_follower(activities, run, details):
+    """Cancel a follower while it prepares, as on staging 2026-12-09 while the new worker
+    rebuilt the procedure's inputs."""
+    env = ActivityEnvironment()
+    started = asyncio.Event()
 
-    def __init__(self):
-        self.started = asyncio.Event()
-
-    async def __call__(self, **_):
-        self.started.set()
+    async def hangs(**_):
+        started.set()
         await asyncio.Event().wait()
 
-
-async def cancel_follower(activities, run, details):
-    env = ActivityEnvironment()
-    hangs = Hangs()
-    activities._sandboxes.create = AsyncMock(side_effect=hangs)
+    activities._sandboxes.create = hangs
     attempt = asyncio.ensure_future(
         env.run(activities.persist_codex_procedure_artifact, str(run.id))
     )
-    await asyncio.wait_for(hangs.started.wait(), 5)
+    await asyncio.wait_for(started.wait(), 5)
     env.cancel(details)
     return attempt
 
