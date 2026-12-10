@@ -65,6 +65,14 @@ that earlier runs listed too: one not yet written may come with half its researc
 the news and the client both in mind, choose the subject and the angle yourself. Don't repeat
 an earlier post.
 
+The sandbox ends an hour after the run starts, and nothing can extend it. Tin's brief gives
+the time; if it doesn't, run `date -u` first and count an hour from then. Whatever isn't
+finished and handed back by then is lost, post included, so a finished post on thinner
+research beats a better one that never lands. Spend about the first half of the hour on
+research. With 25 minutes left, write with what you have and list what is still missing under
+Uncertainties; keep the last 15 minutes for the editor pass, the checks, the card and the
+screenshots.
+
 Before any deep reading, structure the research. Write down what the post has to establish:
 what changed, according to the primary source; every practical way a reader can deal with it;
 what the people affected and the vendors have said; when things changed; and related changes
@@ -75,9 +83,13 @@ Then give the research to subagents, one per part of that structure, and run the
 Tell each one exactly what to find, that the events are newer than its training data so it
 must read the pages, and to return what it found with the links and the exact wording. Have
 them check the news stories' own claims against the primary pages, which are often already
-out of date, and test a claim directly wherever something public can be tested. Read what they
-bring back, check it holds together, and send one back out where a part is thin. You make the
-judgements and you write the post.
+out of date, and test a claim directly wherever something public can be tested. Tell each one
+the time to report back by, ten minutes or less, and to fetch many pages in parallel with
+short timeouts rather than one after another, checking a sample when there are too many to
+read in time. Tin stops your own commands after ten minutes but not a subagent's, so when one
+hasn't reported by its time, go on without it and say what is missing. Read what they bring
+back, check it holds together, and send one back out where a part is thin and time allows. You
+make the judgements and you write the post.
 
 ## Plan first
 
