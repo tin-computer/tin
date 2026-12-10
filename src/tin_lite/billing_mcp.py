@@ -97,7 +97,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
         project_workflow_id: str | None = None,
         inputs: dict | None = None,
     ) -> dict[str, Any]:
-        """Preview a configuration's reusable cost estimate without paid work or a quote.
+        """Estimate what a workflow run would cost, without paid work or a quote.
 
         Optional when discussing setup/cost. Normal starts check funds automatically;
         do not call this or ask for billing approval before every run. Use one workflow
@@ -117,7 +117,8 @@ def register_billing_tools(server, *, runtime, settings, caller):
         project_workflow_id: str | None = None,
         inputs: dict | None = None,
     ) -> dict[str, Any]:
-        """Optional compatibility quote. Normal starts do NOT require billing_quote_id.
+        """Get a price quote for a run; kept for older clients. Normal starts do NOT require
+        billing_quote_id.
 
         Prefer estimate_workflow_run for a read-only setup preview. Do not add a quote
         approval loop to ordinary starts; the backend checks funds and project limits.
