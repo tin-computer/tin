@@ -1085,7 +1085,7 @@ def test_a_failed_run_still_cleans_ignored_files_and_keeps_its_own_error(monkeyp
     calls = _main_with(monkeypatch, module, execute=execute, freeze_fails=True)
     with pytest.raises(RuntimeError, match="the agent stopped"):
         module.main()
-    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze", "collect-transcripts"]
     assert "freeze also failed" in capsys.readouterr().err
 
 
@@ -1097,7 +1097,13 @@ def test_a_finished_run_still_fails_on_a_freeze_it_cannot_do(monkeypatch):
     assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
     calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=False)
     assert module.main() == 0
-    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze", "collect-screenshots"]
+    assert calls == [
+        "prepare",
+        module.CLEAN_IGNORED,
+        "freeze",
+        "collect-transcripts",
+        "collect-screenshots",
+    ]
 
 
 def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
@@ -1255,3 +1261,91 @@ async def test_the_escalation_rater_is_refused_before_anything_is_bought():
         )
     assert response.status_code == 400
     assert response.json()["error"]["status"] == "INVALID_ARGUMENT"
+
+
+def _isolation_helper():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "isolated_procedure_transcripts_test",
+        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
+    )
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    from tin_lite.rollouts import parse_rollout_filename
+
+    helper = _isolation_helper()
+    home, sessions = tmp_path / "gemini", tmp_path / "user" / ".codex" / "sessions"
+    lead, sub, linked = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    )
+    brain = home / "antigravity-cli" / "brain"
+    for conversation, text in ((lead, b'{"lead":1}\n'), (sub, b'{"sub":1}\n')):
+        logs = brain / conversation / ".system_generated" / "logs"
+        logs.mkdir(parents=True)
+        (logs / "transcript.jsonl").write_bytes(text)
+    # A conversation whose logs are a link elsewhere, and a name that is not one, are skipped.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "logs").mkdir(parents=True)
+    (elsewhere / "logs" / "transcript.jsonl").write_bytes(b"secret\n")
+    (brain / linked).mkdir()
+    (brain / linked / ".system_generated").symlink_to(elsewhere)
+    (brain / "notes").mkdir()
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", home)
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", sessions / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    (tmp_path / "user").mkdir(exist_ok=True)
+
+    assert helper.collect_transcripts() == 2
+    first = sorted(path.name for path in (sessions / "agy").iterdir())
+    assert [parse_rollout_filename(name)[1] for name in first] == [lead, sub]
+
+    # A later copy keeps each file's name and replaces its content.
+    (brain / sub / ".system_generated" / "logs" / "transcript.jsonl").write_bytes(
+        b'{"sub":1}\n{"sub":2}\n'
+    )
+    assert helper.collect_transcripts() == 2
+    assert sorted(path.name for path in (sessions / "agy").iterdir()) == first
+    copy = next(path for path in (sessions / "agy").iterdir() if sub in path.name)
+    assert copy.read_bytes() == b'{"sub":1}\n{"sub":2}\n'
+
+
+def test_a_transcript_past_the_cap_is_cut_at_a_line_end(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    helper = _isolation_helper()
+    conversation = "44444444-4444-4444-8444-444444444444"
+    logs = tmp_path / "gemini" / "antigravity-cli" / "brain" / conversation
+    logs = logs / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "transcript.jsonl").write_bytes(b"a" * 9 + b"\n" + b"b" * 9 + b"\n")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "gemini")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    monkeypatch.setattr(helper, "TRANSCRIPT_MAX_BYTES", 15)
+    (tmp_path / "user").mkdir()
+    assert helper.collect_transcripts() == 1
+    (copy,) = (tmp_path / "user" / ".codex" / "sessions" / "agy").iterdir()
+    assert copy.read_bytes() == b"a" * 9 + b"\n"
+
+
+def test_no_antigravity_home_copies_nothing(tmp_path, monkeypatch):
+    import os
+    import pwd
+
+    helper = _isolation_helper()
+    monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "missing")
+    monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
+    monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
+    (tmp_path / "user").mkdir()
+    assert helper.collect_transcripts() == 0

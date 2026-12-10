@@ -16,6 +16,7 @@ the outside effects only Tin performs after review.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -68,6 +69,9 @@ IDLE_SECONDS = 65 * 60
 # foreground never does.
 COMMAND_SECONDS = 10 * 60
 POLL_SECONDS = 30
+# Subagents' transcripts are copied to the rollout tree this often, a little faster than Tin
+# captures rollouts, so a run the sandbox's end cuts off still leaves most of them.
+TRANSCRIPT_COPY_SECONDS = 4 * 60
 MAX_FIX_TURNS = 3
 # Removes what the repository's own .gitignore ignores, and nothing else.
 CLEAN_IGNORED = "git clean -fdXq"
@@ -412,6 +416,18 @@ class CommandWatch:
         return None
 
 
+def _copy_transcripts() -> None:
+    """Every conversation's transcript, subagents' included, to where Tin collects rollouts.
+    Diagnostics only: a copy that fails is never the run's failure."""
+    with contextlib.suppress(Exception):
+        subprocess.run(  # noqa: S603 — fixed helper action, no arguments
+            [*ISOLATION_HELPER, "collect-transcripts"],
+            check=False,
+            capture_output=True,
+            timeout=60,
+        )
+
+
 def _stop_stalled(proc: subprocess.Popen[str], watch: CommandWatch) -> None:
     found = watch.stalled()
     if found is None:
@@ -519,6 +535,7 @@ def execute() -> int:
     narrated = None
     watch = CommandWatch()
     last_event = time.monotonic()
+    copied_at = time.monotonic()
 
     def resume() -> None:
         """Start the harness again in the conversation it left, after a pause."""
@@ -538,6 +555,9 @@ def execute() -> int:
     try:
         _send(harness.proc, text)
         while True:
+            if time.monotonic() - copied_at >= TRANSCRIPT_COPY_SECONDS:
+                _copy_transcripts()
+                copied_at = time.monotonic()
             try:
                 line = harness.incoming.get(timeout=POLL_SECONDS)
             except queue.Empty:
@@ -680,6 +700,8 @@ def main() -> int:
                 f"agent procedure freeze also failed: {type(exc).__name__}: {str(exc)[:240]}",
                 file=sys.stderr,
             )
+        # Last, so a failed run keeps its subagents' transcripts too.
+        _copy_transcripts()
     # Screenshots the agent saved for the run's note; their absence is never a failure.
     subprocess.run(  # noqa: S603
         [*ISOLATION_HELPER, "collect-screenshots"], check=False, timeout=60

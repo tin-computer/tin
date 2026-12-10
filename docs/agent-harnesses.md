@@ -74,8 +74,12 @@ Google's harness rather than its own loop.
 - **Rollouts.** The controller writes the harness's event stream (the lead agent's steps, with
   tool output as the harness reports it) to a rollout file. Tin reads it every five minutes
   while the procedure runs and once more at the end, and a copy holding more replaces the
-  stored one (never one cut to metadata by the size caps), so a sandbox that ends early still leaves the transcript up to the last snapshot.
-  Subagents' own transcripts aren't in it.
+  stored one (never one cut to metadata by the size caps), so a sandbox that ends early still
+  leaves the transcript up to the last snapshot. The stream carries the lead conversation only,
+  so every four minutes and once after the freeze the root helper's `collect-transcripts` also
+  copies each Antigravity conversation's own `transcript.jsonl` (subagents' included, from
+  `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/`) into
+  `sessions/agy/`, one file per conversation, cut at a line end past 16 MB.
 - **A failed run's error.** The ignored-file clean-up (`git clean -fdX`) runs whether or not
   the run succeeded, and when the freeze then fails after a failed run, its error is printed
   beside the run's own instead of replacing it.
