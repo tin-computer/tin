@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 from e2b import NotFoundException, TimeoutException
 from pydantic import SecretStr
+from temporalio.activity import ActivityCancellationDetails
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from test_codex_recovery import pin_api, procedure_input
@@ -485,3 +486,44 @@ def test_secrets_module_makes_grants_the_follow_plan_accepts():
     token = secrets.token_urlsafe(32)
     digest = grant_digest(f"https://tin-run:{token}@proxy.test:8888")
     assert digest is not None and len(digest) == 64
+
+
+async def cancel_follower(activities, run, details):
+    """Cancel a follower while it prepares, as on staging 2026-12-09 while the new worker
+    rebuilt the procedure's inputs."""
+    env = ActivityEnvironment()
+    started = asyncio.Event()
+
+    async def hangs(**_):
+        started.set()
+        await asyncio.Event().wait()
+
+    activities._sandboxes.create = hangs
+    attempt = asyncio.ensure_future(
+        env.run(activities.persist_codex_procedure_artifact, str(run.id))
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    env.cancel(details)
+    return attempt
+
+
+async def test_a_follower_temporal_gives_up_on_lets_the_procedure_run_on(publication_db):
+    activities, run = await followable_fixture(publication_db)
+    attempt = await cancel_follower(activities, run, ActivityCancellationDetails(timed_out=True))
+    with pytest.raises(ApplicationError) as restarting:
+        await attempt
+    assert restarting.value.type == "ProcedureDetached"
+    assert activities._sandboxes.calls == 0
+    persist = await publication_db.get_effect(f"{run.id}:procedure_artifact_persist")
+    assert persist.status == "started"
+
+
+async def test_a_follower_someone_stopped_still_ends_the_procedure(publication_db):
+    activities, run = await followable_fixture(publication_db)
+    attempt = await cancel_follower(
+        activities, run, ActivityCancellationDetails(cancel_requested=True)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await attempt
+    persist = await publication_db.get_effect(f"{run.id}:procedure_artifact_persist")
+    assert persist.status == "failed"

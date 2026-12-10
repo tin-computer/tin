@@ -191,6 +191,21 @@ class CodeExecutionError(RuntimeError):
 CONTEXT_ENV_MAX = 96 * 1024
 """Largest base64 context still passed as a variable, under the 128 KiB per-string cap."""
 
+SANDBOX_ENDS_AT_ENV = "TIN_SANDBOX_ENDS_AT"
+"""Epoch seconds at which E2B ends the procedure's sandbox."""
+
+
+async def _sandbox_end(sandbox: Any, *, fallback: float) -> float:
+    """The sandbox's own end time as E2B reports it, or `fallback` when it can't be read."""
+    try:
+        async with asyncio.timeout(10):
+            info = await sandbox.get_info()
+        end = info.end_at.timestamp()
+    except Exception:  # noqa: BLE001 — a hint for the agent, never a reason to fail the run
+        return fallback
+    return min(end, fallback) if end > time.time() else fallback
+
+
 RolloutSink = Callable[[RolloutCapture], Awaitable[None]]
 CodexUsageSink = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -244,6 +259,7 @@ ROLLOUT_MAX_DEPTH = 5
 ROLLOUT_LIST_TIMEOUT_SECONDS = 20.0
 ROLLOUT_READ_TIMEOUT_SECONDS = 45.0
 ROLLOUT_CAPTURE_BUDGET_SECONDS = 90.0
+ROLLOUT_SNAPSHOT_SECONDS = 300.0
 # Controller narration frames; the dashboard stores a shorter projection.
 PROGRESS_MAX_CHARS = 1000
 
@@ -721,6 +737,11 @@ class E2BRuntime:
             what="connect",
         )
         envs = self._run_env(sandbox_id=sandbox_id, run_input=run_input)
+        # When E2B ends the sandbox, whatever the run is doing; the agent is told, so it can
+        # finish in time instead of losing its work.
+        envs[SANDBOX_ENDS_AT_ENV] = str(
+            int(await _sandbox_end(sandbox, fallback=time.time() + timeout))
+        )
         run_context = run_input.context.get("run")
         if isinstance(run_context, dict) and run_context.get("id"):
             # The same ID the brief names; the controller hands it to the agent's commands.
@@ -948,7 +969,11 @@ class E2BRuntime:
                     )
                 return sandbox, result
 
-            sandbox, result = await _until_detached(outcome(), run_input, seen, handle)
+            snapshots = self._rollout_snapshots(sandbox, sandbox_id=sandbox_id, run_input=run_input)
+            try:
+                sandbox, result = await _until_detached(outcome(), run_input, seen, handle)
+            finally:
+                snapshots.cancel()
             return _procedure_result(result, run_input, _run_secrets(run_input))
         except ProcedureDetached:
             detached = True
@@ -1001,7 +1026,13 @@ class E2BRuntime:
                 receive_line=receive_line,
                 deadline=asyncio.get_running_loop().time() + remaining,
             )
-            sandbox, result = await _until_detached(followed, run_input, seen)
+            snapshots = self._rollout_snapshots(
+                sandbox, sandbox_id=sandbox_id, run_input=run_input, secrets=follow.secrets
+            )
+            try:
+                sandbox, result = await _until_detached(followed, run_input, seen)
+            finally:
+                snapshots.cancel()
             return _procedure_result(result, run_input, follow.secrets)
         except ProcedureDetached:
             detached = True
@@ -1326,6 +1357,27 @@ class E2BRuntime:
             (Path(__file__).parent / "static" / "app.css").read_bytes(),
             user="root",
         )
+
+    def _rollout_snapshots(
+        self,
+        sandbox: Any,
+        *,
+        sandbox_id: str,
+        run_input: SandboxRunInput,
+        secrets: tuple[str, ...] | None = None,
+    ) -> asyncio.Task[None]:
+        """Capture the rollouts every few minutes while the procedure runs, so a sandbox that
+        ends before the run can hand anything back (E2B's hour, a crash) still leaves its
+        transcript up to the last snapshot. Each capture replaces a shorter earlier copy."""
+
+        async def snapshot() -> None:
+            while True:
+                await asyncio.sleep(ROLLOUT_SNAPSHOT_SECONDS)
+                await self._capture_rollouts(
+                    sandbox, sandbox_id=sandbox_id, run_input=run_input, secrets=secrets
+                )
+
+        return asyncio.create_task(snapshot())
 
     async def _capture_rollouts(
         self,

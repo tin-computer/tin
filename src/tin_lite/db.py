@@ -8864,7 +8864,8 @@ class Database:
         sandbox_id: str,
         files: Sequence[RolloutFile],
     ) -> int:
-        """Store redacted rollout files for one sandbox; re-inserts are no-ops."""
+        """Store redacted rollout files for one sandbox; a copy of a file holding more content
+        replaces the stored one, and the same, a shorter or a metadata-only one is a no-op."""
         inserted = 0
         async with self.pool.acquire() as conn, conn.transaction():
             for file in files:
@@ -8876,7 +8877,22 @@ class Database:
                         truncated, redactions
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                    ON CONFLICT (run_id, generation, filename) DO NOTHING
+                    ON CONFLICT (run_id, generation, filename) DO UPDATE SET
+                        execution_key = EXCLUDED.execution_key,
+                        activity_attempt = EXCLUDED.activity_attempt,
+                        stage = EXCLUDED.stage,
+                        sandbox_id = EXCLUDED.sandbox_id,
+                        thread_id = EXCLUDED.thread_id,
+                        content_gzip = EXCLUDED.content_gzip,
+                        size_bytes = EXCLUDED.size_bytes,
+                        stored_bytes = EXCLUDED.stored_bytes,
+                        sha256 = EXCLUDED.sha256,
+                        truncated = EXCLUDED.truncated,
+                        redactions = EXCLUDED.redactions
+                    -- A transcript only grows: a later snapshot that holds more of it
+                    -- replaces the stored copy. The same, an older or a metadata-only copy
+                    -- (a file past the capture caps) changes nothing.
+                    WHERE run_rollouts.stored_bytes < EXCLUDED.stored_bytes
                     RETURNING id
                     """,
                     run_id,

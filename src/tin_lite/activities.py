@@ -3389,6 +3389,7 @@ class TinActivities:
                 return
 
             sandbox_id: str | None = None
+            following = False
             try:
                 from tin_lite import interrupted_procedure
 
@@ -4010,6 +4011,15 @@ class TinActivities:
                     type="ProcedureDetached",
                 ) from None
             except BaseException as exc:
+                if following and _cancelled_by_tin(exc):
+                    # A follower Temporal gave up on (a missed heartbeat while the new worker
+                    # was busy starting, or a second restart) is not the procedure ending: it
+                    # runs on, and the next attempt follows it again. Staging 2026-12-09 lost a
+                    # running post this way when the cleanup below killed its sandbox.
+                    raise ApplicationError(
+                        "Tin is restarting; the running procedure continues on the next worker.",
+                        type="ProcedureDetached",
+                    ) from None
                 if sandbox_id is not None:
                     with suppress(Exception):
                         await self._sandboxes.kill(sandbox_id)
@@ -6305,6 +6315,15 @@ class TinActivities:
     def _require_active_lease(run) -> None:
         if not run.lease_active:
             raise StaleGenerationError("run generation does not own the active lease")
+
+
+def _cancelled_by_tin(exc: BaseException) -> bool:
+    """Temporal cancelled this attempt for its own reasons (a heartbeat timeout, a worker
+    stopping), not because someone stopped the run."""
+    if not isinstance(exc, asyncio.CancelledError):
+        return False
+    details = activity.cancellation_details()
+    return details is not None and not details.cancel_requested
 
 
 def _safe_failure(exc: BaseException) -> str:
