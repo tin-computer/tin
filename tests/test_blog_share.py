@@ -74,7 +74,7 @@ def test_the_share_block_is_read_and_items_that_do_not_fit_are_left_out() -> Non
         "pulse@pragmaticengineer.com",
     ]
     assert plan["x"] == [{**PLAN["x"][0], "post_id": "2128716458159190202"}]
-    assert plan["manual"] == PLAN["manual"]
+    assert plan["manual"] == [{**PLAN["manual"][0], "founder": False}]
     empty = {"emails": [], "x": [], "manual": []}
     assert blog_share.pitches("## Where to share\n- a bullet, no block") == empty
     assert blog_share.pitches(notes("{not json")) == empty
@@ -328,17 +328,20 @@ def test_the_agents_words_never_become_links_or_markup_in_tins_channel() -> None
     assert "&lt;https://evil.example" in text
 
 
-def test_the_clients_note_no_longer_lists_places_to_share() -> None:
+def test_the_clients_note_names_the_pitches_but_keeps_their_drafts_in_tins_channel() -> None:
     body = blog_announce.message(
         client_name="Acme",
         title="A post",
-        intro="The intro.",
-        why="Google changed the rules.",
+        summary="The summary.",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview=None,
         images=[],
+        plan=blog_share.pitches(notes(PLAN)),
     )
-    assert "Where to share" not in json.dumps(body)
+    text = json.dumps(body)
+    assert "Where to share" not in text and "Tin pitches it to" in text
+    assert EMAIL_BODY[:40] not in text and "ZeroTB wrote it up" not in text
+    assert "A reply." not in text  # a place for Tin's team, not the founder
     assert not hasattr(blog_announce, "share_places")
 
 
@@ -400,3 +403,22 @@ def test_tins_accounts_speak_only_for_the_clients_an_operator_named() -> None:
         outreach_client_projects=frozenset({named}),
     )
     assert asyncio.run(activities._share_blog_post(uuid4())) == {"outcome": "off"}
+
+
+def test_a_place_for_the_founder_is_marked_in_tins_channel() -> None:
+    block = {
+        "emails": [],
+        "x": [],
+        "manual": [
+            {"where": "https://news.ycombinator.com/submit", "text": "A title", "founder": True},
+            {"where": "https://forum.example/t/1", "text": "A reply.", "founder": "yes"},
+        ],
+    }
+    plan = blog_share.pitches(notes(block))
+    assert [item["founder"] for item in plan["manual"]] == [True, False]
+    body = blog_share.message(
+        client_name="Acme", title="A post", url=None, held=None, plan=plan, outcomes={"emails": []}
+    )
+    leads = [b["text"]["text"].split("\n")[0] for b in body["blocks"] if b["type"] == "section"]
+    assert leads[0].startswith("*For the founder: post on ")
+    assert leads[1].startswith("*Post on ")

@@ -13,19 +13,32 @@ the inputs and where things are, and chooses its own method:
    brief, written by [daily intelligence](daily-intelligence.md), and the world stories where
    the project holds them. Then `company.md`, `blog.md`, the writing-style files and the
    earlier posts in the repository.
-2. It picks the subject and angle. Every run ends with a post.
+2. It picks one subject and angle. Every run ends with a post. A second story worth its own
+   post goes under "Next subjects" in the notes, and a later run may pick it up.
 3. It writes down what the post has to establish and hands the research to subagents: the
    primary source, every practical option, what people said, when things changed.
    reddit.com refuses the sandbox, so the agent reads Reddit through Arctic Shift, as
    [daily intelligence](daily-intelligence.md) does.
-4. It writes the post in the site's own code, the way the newest posts are built, and draws
+4. It writes a plan (`plan.md`: the reader's question, the finding, the stakes, the work done,
+   each heading with its opening sentence), and every output comes from it. It plans and
+   rewrites with the `ste-writing` skill, a loose plain-English foundation; the client's own
+   rules win where they differ.
+5. It writes the post in the site's own code, the way the newest posts are built, and draws
    the header where the client's posts have one. The title as the page renders it, brand
    suffix included, keeps to 60 characters and the description to 120–155, so Google shows
-   both whole; this holds for every client, whatever `blog.md` says.
-5. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
+   both whole; this holds for every client, whatever `blog.md` says. A post sells nothing: no
+   call booking or product pitch, only the site's email capture or survey.
+6. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
    width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
-6. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
-   agent's notes on the run (subject and why, sources, what it is unsure of, checks it ran).
+7. When the subject passes a three-question LinkedIn test (reach, size, a hook a stranger
+   gets), it drafts a LinkedIn post and renders its image with the skill's `card.py`, in the
+   colours and logo of `blog.md`'s "Social image" section. Nothing posts it.
+8. One fresh subagent edits: it reads the post as a reader would, without the research,
+   rewrites the words in place and reviews the survey and LinkedIn draft. Then the agent runs
+   the `blog-check` script on the final text (see below) and fixes what it reports.
+9. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
+   agent's notes on the run (subject and why, plan, outline, tests, the LinkedIn draft, next
+   subjects, sources, what it is unsure of, checks it ran).
 
 Tin reruns nothing on the agent's behalf: the definition declares no verification commands,
 so a check never fails a run that already wrote its post. The pull request's own CI is the
@@ -45,6 +58,16 @@ subjects, the shape of a post, calls to action, where posts live in the reposito
 the site locally, header art, and corrections people have made to earlier posts. The workflow
 works without it and then follows the newest posts in the repository. Facts and banned words
 stay in `company.md`; voice stays in the writing-style files.
+
+## The check script
+
+`skills/blog-check/check.py` reads the post as Markdown and the other outputs as JSON
+(description, survey, LinkedIn draft and image headline, Slack summary) and lists what to fix:
+lengths, three survey questions with three options each and no yes/no sets, calls to action,
+unrounded numbers in the lines people skim, and the hard entries of a slop list of wording
+that reads as machine-written (`slop_terms.json`, from Emre's list). The agent runs the script
+and never reads the list. Quotes, code, names mid-sentence, FAQ questions and the sources are
+left alone. The script always exits 0: it reports and the agent fixes; it never fails a run.
 
 ## X search
 
@@ -89,11 +112,12 @@ first in the pull request's description; see [request indexing](search-indexing.
 Once the pull request is open (and merged or left open, when `delivery` is `main`), Tin posts
 in the client's channel. The header reads "Blog published: <title>" once Tin merged the post,
 and "Blog ready for review: <title>" while its pull request is open. Then come the
-introduction in italics, why the agent chose the subject, two
-desktop screenshots (the top of the page and the one part most worth seeing; phone shots are
-left out), and buttons to the pull request and the preview.
+agent's two-sentence summary, one desktop screenshot of the top of the page, and buttons to
+the pull request and the preview. Below them: one line naming the editors Tin will pitch once
+the post is live, the places the client's founder should post from their own account (share
+items marked `"founder": true`), and the LinkedIn draft with its image when the run wrote one.
 
-Where to share the post is no longer in the client's note; it goes to Tin's own channel.
+The full pitches and their texts go to Tin's own channel, not the client's.
 
 ## Where to share
 

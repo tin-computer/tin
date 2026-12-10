@@ -121,6 +121,22 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "arctic-shift.photon-reddit.com/api" in skill and "query=" in skill
     # Replies and community posts make one point and leave the rest to the post.
     assert "Make one point" in skill and "about 40 words" in skill
+    # 1.4.0: one subject from a written plan, a LinkedIn draft only when it passes the test,
+    # one fresh editor, and the check script run on the final text.
+    assert "## Next subjects" in prompt and "plan.md" in prompt
+    assert "## LinkedIn test" in prompt and "Nobody posts the draft automatically" in prompt
+    assert "start one fresh subagent as the" in prompt and "$blog-check" in prompt
+    assert "The post sells nothing" in prompt
+    for path in (
+        "skills/ste-writing/SKILL.md",
+        "skills/ste-writing/references/ste-style.md",
+        "skills/blog-check/SKILL.md",
+        "skills/blog-check/check.py",
+        "skills/blog-check/slop_terms.json",
+        "skills/blog-post/card.py",
+    ):
+        assert f"procedures/content.blog_post/{path}" in files
+    assert "linkedin-card.png" in skill and "1-header.png" in skill
 
 
 @pytest.mark.parametrize(
@@ -449,13 +465,13 @@ def test_the_preview_is_the_hosts_own_link_not_its_dashboard() -> None:
     assert blog_announce.preview_url(["no link here", ""]) is None
 
 
-def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
+def test_the_note_has_the_title_summary_one_screenshot_and_both_buttons() -> None:
     from tin_lite import blog_announce
 
     body = blog_announce.message(
         client_name="Acme",
         title="What changes for agents on 1 February",
-        intro="Google set a date. Here is what it covers and what to do first.",
+        summary="Google set a date. Here is what it covers and what to do first.",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview="https://site-git-tin-abc123-acme.vercel.app",
         images=[("1-header.png", "https://tin.example/api/procedure-screenshots/t.png")],
@@ -467,7 +483,7 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
         "Blog ready for review: What changes for agents on 1 February"
     )
     assert body["blocks"][1]["text"]["text"] == (
-        "_Google set a date. Here is what it covers and what to do first._"
+        "Google set a date. Here is what it covers and what to do first."
     )
     assert body["blocks"][2]["alt_text"] == "1 header"
     buttons = body["blocks"][3]["elements"]
@@ -476,11 +492,12 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
         "https://site-git-tin-abc123-acme.vercel.app",
     ]
     assert "Acme" in body["text"]
+    assert "Why this subject" not in json.dumps(body)
 
     plain = blog_announce.message(
         client_name="Acme",
         title="A post",
-        intro="",
+        summary="",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview=None,
         images=[],
@@ -489,33 +506,32 @@ def test_the_note_has_the_title_intro_screenshots_and_both_buttons() -> None:
     assert len(plain["blocks"][1]["elements"]) == 1
 
 
-def test_the_note_shows_two_desktop_screenshots_and_no_phone_shots() -> None:
+def test_the_note_shows_the_top_of_the_page_and_no_phone_shots() -> None:
     from tin_lite import blog_announce
 
     base = "https://tin.example/api/procedure-screenshots/"
-    names = ["1-header.png", "1-phone-top.png", "2-main-chart.png", "3-mobile-table.png"]
-    names.append("4-end.png")
+    names = ["1-phone-top.png", "1-header.png", "2-main-chart.png", "linkedin-card.png"]
     body = blog_announce.message(
         client_name="Acme",
         title="A post",
-        intro="Snake_case words stay inside the italics.",
+        summary="A summary.",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview=None,
         images=[(name, base + name) for name in names],
     )
     shown = [block["image_url"] for block in body["blocks"] if block["type"] == "image"]
 
-    assert shown == [base + "1-header.png", base + "2-main-chart.png"]
-    assert body["blocks"][1]["text"]["text"] == "_Snake case words stay inside the italics._"
+    # The LinkedIn image is shown only with a LinkedIn draft.
+    assert shown == [base + "1-header.png"]
 
 
-def test_the_intro_is_shown_as_written_and_never_becomes_a_link() -> None:
+def test_the_summary_is_shown_as_written_and_never_becomes_a_link() -> None:
     from tin_lite import blog_announce
 
     body = blog_announce.message(
         client_name="Acme",
         title="A post",
-        intro="Read <https://evil.example|the official notice> at evil.example today.",
+        summary="Read <https://evil.example|the official notice> at evil.example today.",
         pull_request_url="https://github.com/acme/site/pull/9",
         preview=None,
         images=[],
@@ -526,39 +542,80 @@ def test_the_intro_is_shown_as_written_and_never_becomes_a_link() -> None:
     assert "evil.example" not in text  # the dots are broken so Slack links nothing
 
 
+NOTES_WITH_DRAFT = """We chose this because it broke today.
+
+## Plan
+
+- The reader's question.
+
+## LinkedIn draft
+
+Google just wiped a cybersecurity giant's homepage from search.
+
+Even searches for its own name came up empty.
+
+https://tin.computer/blog/fortinet
+
+image_headline: Google wiped a cybersecurity giant's homepage from search
+`image_highlight`: "homepage"
+
+## Where to share
+
+```json share
+{"emails": [{"to": "ed@risky.biz", "found_on": "https://risky.biz/contact",
+             "subject": "Post for Risky Business News: a takedown", "body": "Hi,"},
+            {"to": "pulse@example.com", "found_on": "https://www.example.com/about",
+             "subject": "A post you may like", "body": "Hi,"}],
+ "x": [],
+ "manual": [{"where": "https://news.ycombinator.com/submit", "text": "Show the title",
+             "founder": true},
+            {"where": "https://forum.example/t/1", "text": "A reply."}]}
+```
+"""
+
+
+def test_the_note_carries_the_pitches_the_founders_places_and_the_linkedin_draft() -> None:
+    from tin_lite import blog_announce, blog_share
+
+    draft = blog_announce.linkedin_draft(NOTES_WITH_DRAFT)
+    assert draft.startswith("Google just wiped") and draft.endswith("tin.computer/blog/fortinet")
+    assert "image_" not in draft and "Where to share" not in draft
+    assert blog_announce.linkedin_draft("## LinkedIn test\n- Reach: fails") == ""
+    assert blog_announce.linkedin_draft(None) == ""
+
+    base = "https://tin.example/api/procedure-screenshots/"
+    body = blog_announce.message(
+        client_name="Acme",
+        title="A post",
+        summary="A summary.",
+        pull_request_url="https://github.com/acme/site/pull/9",
+        preview=None,
+        images=[(name, base + name) for name in ("1-header.png", "linkedin-card.png")],
+        plan=blog_share.pitches(NOTES_WITH_DRAFT),
+        linkedin=draft,
+    )
+    sections = [
+        b["text"]["text"].replace("\u200b", "") for b in body["blocks"] if b["type"] == "section"
+    ]
+    images = [b["image_url"] for b in body["blocks"] if b["type"] == "image"]
+
+    assert "Risky Business News and example.com once the post is merged and live" in sections[1]
+    assert sections[2].startswith("*For the founder:* post on `https://news.ycombinator.com")
+    assert "<https://news.ycombinator.com" not in json.dumps(body)  # shown, never linked
+    assert "forum.example" not in json.dumps(body)  # Tin's team posts that one
+    assert sections[3].startswith("*LinkedIn draft*") and "cybersecurity giant" in sections[3]
+    assert images == [base + "1-header.png", base + "linkedin-card.png"]
+
+    merged = blog_announce.pitch_line(blog_share.pitches(NOTES_WITH_DRAFT), published=True)
+    assert merged.endswith("once the post is live.")
+    assert blog_announce.pitch_line(None, published=True) == ""
+
+
 def test_only_deploy_bots_can_supply_a_preview_link() -> None:
     from tin_lite.integrations import DEPLOY_PREVIEW_BOTS
 
     assert "vercel[bot]" in DEPLOY_PREVIEW_BOTS
     assert all(login.endswith("[bot]") for login in DEPLOY_PREVIEW_BOTS)
-
-
-def test_the_note_says_why_the_agent_chose_the_subject() -> None:
-    from tin_lite import blog_announce
-
-    notes = (
-        "## Notes\n\n**Why this subject:** Cloudflare shipped search for agents today and "
-        "nobody has compared it with the others. It had 600 points on Hacker News.\n\n"
-        "## Sources\n- https://example.com"
-    )
-    reason = blog_announce.why(notes)
-
-    assert reason.startswith("Cloudflare shipped search for agents today")
-    assert "Sources" not in reason and "**" not in reason
-    assert blog_announce.why(None) == "" and blog_announce.why("# Only a heading") == ""
-
-    body = blog_announce.message(
-        client_name="Acme",
-        title="A post",
-        intro="The intro.",
-        why=reason + " See <https://evil.example|this>.",
-        pull_request_url="https://github.com/acme/site/pull/9",
-        preview=None,
-        images=[],
-    )
-    section = body["blocks"][2]["text"]["text"]
-    assert section.startswith("*Why this subject:* Cloudflare shipped")
-    assert "<https://" not in section
 
 
 def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_the_default() -> (
@@ -694,7 +751,7 @@ def test_the_note_says_whether_the_post_was_merged():
         body = blog_announce.message(
             client_name="Acme",
             title="A post",
-            intro="",
+            summary="",
             pull_request_url="https://github.com/acme/site/pull/7",
             preview=None,
             images=[],
