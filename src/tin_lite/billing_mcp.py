@@ -4,7 +4,6 @@ from typing import Any
 from uuid import UUID
 
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
 
 from tin_lite.billing import BillingService
 from tin_lite.billing_contracts import BillingError, ProjectSpendingPolicy, usd_nanos
@@ -21,7 +20,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
         except (BillingError, LookupError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_project_spending(project_id: str, transactions: int = 20) -> dict[str, Any]:
         """Read your project's spending, or workspace billing if you are its billing admin.
 
@@ -90,7 +89,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
             )
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def estimate_workflow_run(
         project_id: str,
         workflow_id: str | None = None,
@@ -127,7 +126,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
             project_id, workflow_id, project_workflow_id, inputs, preview_only=False
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_run_charge(run_id: str) -> dict[str, Any]:
         """Read workflow spending so far or its final charge; no holds need managing."""
         token = await caller()
@@ -173,7 +172,7 @@ def register_billing_tools(server, *, runtime, settings, caller):
             )
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def list_billing_payments(workspace_id: str) -> dict[str, Any]:
         """Billing admin: read payments, invoices and refundable balances."""
         token = await caller()

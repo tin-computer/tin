@@ -20,7 +20,6 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
 from pydantic import Field, StrictBool, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
@@ -75,6 +74,7 @@ from tin_lite.keyword_plan_control import stop_keyword_plan as stop_keyword_plan
 from tin_lite.linkedin_posting import visible as linkedin_visible
 from tin_lite.linkedin_posts import LinkedInPosts
 from tin_lite.mcp_errors import GuardedMCPServer
+from tin_lite.mcp_tool_annotations import apply_tool_annotations
 from tin_lite.mcp_tool_titles import apply_tool_titles
 from tin_lite.onboarding_experience import (
     delivery_destination,
@@ -1268,7 +1268,7 @@ def create_mcp_app(
 
         register_work_tools(server, runtime=runtime, settings=settings, auth=auth, caller=caller)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_brand_guide(project_id: str) -> dict[str, Any]:
         """Get ready to capture the project's brand and design, without starting a run or a
         model call.
@@ -1289,7 +1289,7 @@ def create_mcp_app(
             result["limitation"] = str(exc)
         return result
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_brand(project_id: str, revision: str | None = None) -> dict[str, Any]:
         """Read the active brand guide, tokens and advisory assessment at one project revision.
 
@@ -1306,7 +1306,7 @@ def create_mcp_app(
             revision = await runtime().storage.head_sha(repo, project.canonical_branch)
         return await resolve_brand(runtime().storage, project, revision)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def list_project_authors(project_id: str, members: bool = False) -> dict[str, Any]:
         """List the project's authors and the writing guide each one uses. Only a member
         binding supplies a default; never match by name or silently use a project's shared guide."""
@@ -1322,7 +1322,7 @@ def create_mcp_app(
             else await service.list(parsed, token.subject)
         )
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    @server.tool()
     async def select_project_member_author(project_id: str, member_clerk_user_id: str) -> dict:
         """Select a current project member as author. Reuses their guide binding, or
         reserves an empty guide destination. List project authors with members=true first.
@@ -1339,7 +1339,7 @@ def create_mcp_app(
         except LookupError:
             raise ToolError("Project member not found.") from None
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    @server.tool()
     async def save_project_author(
         project_id: str,
         author_id: str,
@@ -1440,7 +1440,7 @@ def create_mcp_app(
             "note_count": (person.get("note") or {}).get("count", 0),
         }
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def list_people(
         project_id: str,
         segment: str = "all",
@@ -1604,7 +1604,7 @@ def create_mcp_app(
             service.tag(parsed, viewer, ids, add=add or [], remove=remove or [])
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def connection_request_results(project_id: str, tag: str | None = None) -> dict[str, Any]:
         """How the project's connection requests went, by tag: per group, how many wait to go
         out, went out, were accepted, are still pending, weren't asked (already connected or
@@ -1615,7 +1615,7 @@ def create_mcp_app(
         parsed, viewer, service = await people_service(project_id, "connection_request_results")
         return await people_result(service.request_results(parsed, viewer, tag))
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_person(project_id: str, person_id: str) -> dict[str, Any]:
         """Read one person: their fields with who set each and why, their company, position
         and location, way_in (who on the team is connected to them or knows someone at their
@@ -1627,7 +1627,7 @@ def create_mcp_app(
         )
         return jsonable_encoder(person)
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    @server.tool()
     async def update_person(
         project_id: str,
         person_id: str,
@@ -1665,7 +1665,7 @@ def create_mcp_app(
         )
         return jsonable_encoder(person)
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool()
     async def add_person_note(project_id: str, person_id: str, note: str) -> dict[str, Any]:
         """Add a note about a person: what the founder's team knows, such as that they are a
         customer, a former intern or not a buyer. Write what the founder told you, plainly;
@@ -1677,7 +1677,7 @@ def create_mcp_app(
         )
         return jsonable_encoder(person)
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    @server.tool()
     async def delete_person_note(project_id: str, person_id: str, note_id: str) -> dict[str, Any]:
         """Delete one of your own notes about a person (get_person lists them with their
         ids); a teammate's note stays."""
@@ -1692,7 +1692,7 @@ def create_mcp_app(
         )
         return jsonable_encoder(person)
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    @server.tool()
     async def forget_person(project_id: str, person_id: str, confirm_name: str) -> dict[str, Any]:
         """Forget a person, only when the founder asked for it in their words: Tin deletes
         their fields, notes and timeline in this project and never adds them again, even
@@ -1705,7 +1705,7 @@ def create_mcp_app(
         await people_result(people.forget(parsed, person_uuid, viewer))
         return {"forgotten": True, "person_id": str(person_uuid)}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_writing_style_guide(
         project_id: str, author_id: str | None = None
     ) -> dict[str, Any]:
@@ -1741,7 +1741,7 @@ def create_mcp_app(
                 raise ToolError(str(exc)) from None
         return writing_style_guide(author=author)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_content_draft_sources(
         project_id: str, program_id: str | None = None
     ) -> dict[str, Any]:
@@ -1773,7 +1773,7 @@ def create_mcp_app(
                 "Content plan unavailable. Choose an initialized program in this project."
             ) from exc
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_content_delivery_settings(project_id: str, program_id: str) -> dict[str, Any]:
         """Read a content program's GitHub delivery settings and current Files revision.
 
@@ -1850,7 +1850,7 @@ def create_mcp_app(
             )
         }
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def list_open_decisions(project_id: str) -> dict[str, Any]:
         """Everything on the project's Decisions page that waits for the founder, in one call.
 
@@ -1914,7 +1914,7 @@ def create_mcp_app(
             ],
         }
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool()
     async def get_film(project_id: str, slug: str, guide: bool = False) -> dict[str, Any]:
         """A film the coding agent makes for the project: where it stands, what to do next, and
         a fresh link to upload its next version. `slug` names it (lowercase words joined by
@@ -1943,7 +1943,7 @@ def create_mcp_app(
         except FilmError as error:
             raise ToolError(str(error)) from None
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    @server.tool()
     async def prepare_file_upload(project_id: str, folder: str) -> dict[str, Any]:
         """A link to put files you made on this machine into project Files: card images, a
         video, an SVG or another text file. MCP carries no file bytes, so send each file to
@@ -1967,7 +1967,7 @@ def create_mcp_app(
         except FileUploadError as error:
             raise ToolError(f"invalid: {error}") from None
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    @server.tool()
     async def decide_film(
         project_id: str,
         slug: str,
@@ -2213,7 +2213,7 @@ def create_mcp_app(
         relay = found.pop("relay")
         return {**found, **_founder_words(relay=relay)}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_protected_paths(project_id: str) -> dict[str, Any]:
         """Read the project's protected pages: site paths whose changes always wait for the
         founder's merge, even when approved.
@@ -2277,7 +2277,7 @@ def create_mcp_app(
             ),
         }
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_intel_stories(
         project_id: str,
         scope: str = "world",
@@ -2324,7 +2324,7 @@ def create_mcp_app(
             "world_day": await intel_store.latest_world_status(pool),
         }
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def get_official_profiles(project_id: str) -> dict[str, Any]:
         """Read the business's confirmed official profiles and parent company.
 
@@ -2610,7 +2610,7 @@ def create_mcp_app(
         except SideEffectConflictError as exc:
             raise ToolError("request_conflict: this request ID is already in use") from exc
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def get_workflow_authoring_guide(
         project_id: str, file: str | None = None
     ) -> dict[str, Any]:
@@ -2639,7 +2639,7 @@ def create_mcp_app(
                     problems.append(f"{field}: {error['msg']}")
             raise ToolError("invalid: " + "; ".join(problems)) from exc
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def validate_workflow_package(
         project_id: str,
         path: Annotated[
@@ -2663,7 +2663,7 @@ def create_mcp_app(
             service.validate(project_id=parsed, actor=token.subject, selection=selection)
         )
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def inspect_workflow_candidate(project_id: str, run_id: str) -> dict[str, Any]:
         """Check a creator's saved candidate and return proposed package/case file changes.
 
@@ -2687,7 +2687,7 @@ def create_mcp_app(
             )
         )
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def qualify_workflow_package(
         project_id: str, path: str, revision: str, runs: list[dict[str, str]] | None = None
     ) -> dict[str, Any]:
@@ -2919,7 +2919,7 @@ def create_mcp_app(
             for workflow in workflows
         ]
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def get_started(project_id: str) -> dict[str, Any]:
         """Start with a concrete first deliverable, outcome-linked access needs, and where
         results arrive. The structured handoff fields also appear in get_run.
@@ -4082,7 +4082,7 @@ def create_mcp_app(
             ),
         }
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def get_run_usage(run_id: str) -> dict[str, Any]:
         """Read what a run used: model calls, tools and sandbox time, including runs it started.
 
@@ -5347,7 +5347,7 @@ def create_mcp_app(
             ),
         }
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    @server.tool()
     async def list_activity(
         since: str | None = None,
         project_id: str | None = None,
@@ -5554,7 +5554,7 @@ def create_mcp_app(
             raise ToolError(str(exc)) from exc
         return {"project_id": str(project), **page}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_bookmarks(
         project_id: str, max_results: int = 25, pagination_token: str | None = None
     ) -> dict[str, Any]:
@@ -5574,7 +5574,7 @@ def create_mcp_app(
             "read_x_bookmarks", "bookmarks", project_id, max_results, pagination_token
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_likes(
         project_id: str, max_results: int = 25, pagination_token: str | None = None
     ) -> dict[str, Any]:
@@ -5594,7 +5594,7 @@ def create_mcp_app(
             "read_x_likes", "likes", project_id, max_results, pagination_token
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_feed(
         project_id: str,
         max_results: int = 25,
@@ -5703,7 +5703,7 @@ def create_mcp_app(
         except IntegrationError as exc:
             raise ToolError(str(exc)) from exc
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_lists(project_id: str) -> dict[str, Any]:
         """Read the X Lists this project's connected X account owns, with each `list_id`.
 
@@ -5748,7 +5748,7 @@ def create_mcp_app(
             lambda name: x.list_member(project, member, list_id=list_id, username=name, add=False),
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_list(
         project_id: str, list_id: str, max_results: int = 25, pagination_token: str | None = None
     ) -> dict[str, Any]:
@@ -5773,7 +5773,7 @@ def create_mcp_app(
             raise ToolError(str(exc)) from exc
         return {"project_id": str(project), **page}
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_x_user_posts(
         project_id: str,
         username: str,
@@ -6046,7 +6046,7 @@ def create_mcp_app(
             project, token.subject, path=path, post_ids=post_ids
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_linkedin_queue(project_id: str) -> dict[str, Any]:
         """The posts queued for the project's posting slots, in order, each with the slot time
         it posts at, and the slots' schedule."""
@@ -6058,7 +6058,7 @@ def create_mcp_app(
         assert token.subject is not None
         return await Queue(LinkedInPosts(runtime(), settings)).state(project, token.subject)
 
-    @server.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+    @server.tool()
     async def remove_from_linkedin_queue(
         project_id: str, path: str | None = None, post_id: str | None = None
     ) -> dict[str, Any]:
@@ -6074,7 +6074,7 @@ def create_mcp_app(
             project, token.subject, path=path, post_id=post_id
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @server.tool()
     async def read_linkedin_inbox(
         project_id: str,
         days: int = 14,
@@ -6884,6 +6884,8 @@ def create_mcp_app(
         server.configure(
             start=start_workflow, start_saved=start_project_workflow, caller=caller, runtime=runtime
         )
+    else:
+        apply_tool_annotations(server)
     apply_tool_titles(server)
     host = urlsplit(settings.switchboard_public_url).hostname or "127.0.0.1"
     app = server.streamable_http_app(
