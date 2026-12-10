@@ -339,6 +339,11 @@ def agent_command(value: dict[str, str], conversation: str | None = None) -> lis
     return worker_command(*environment, *command, fenced_hosts=AGENT_FENCED_HOSTS)
 
 
+# How far a process's start may sit from the step's start and still be that step's command:
+# the controller timestamps the step when its event arrives, a little after or before the
+# harness spawned the process.
+STOP_SLACK_SECONDS = 5
+
 STALLED_COMMAND_NOTE = (
     "\n[Tin] This command was still running after {minutes} minutes, so Tin stopped it. A "
     "command that keeps running (a dev server, a watcher, `tail -f`) blocks you until it "
@@ -366,28 +371,41 @@ def _processes() -> dict[int, tuple[int, int, int]]:
 
 
 def stalled_command_roots(
-    processes: dict[int, tuple[int, int, int]], agent: int, since_ticks: int, worker_uid: int
+    processes: dict[int, tuple[int, int, int]],
+    agent: int,
+    since_ticks: int,
+    worker_uid: int,
+    slack_ticks: int = 0,
 ) -> list[int]:
-    """The worker processes under the harness that started at or after `since_ticks` and whose
-    parent did not: the stalled command's process trees, not the harness, nor the servers
-    and shells it started before that command."""
+    """The stalled command's process tree root: of the worker processes under the harness
+    whose parent started before them, the one that started closest to the command's start
+    (`since_ticks`, give or take `slack_ticks` for the time the event took to arrive).
+
+    Only that one: the harness runs every shell command as its own child, subagents' commands
+    included, so a process that merely started later belongs to someone else's work. Neither
+    the harness nor the servers and shells it started before the command are candidates."""
+    lower = since_ticks - slack_ticks
+    upper = since_ticks + slack_ticks
     children: dict[int, list[int]] = {}
     for pid, (parent, _uid, _start) in processes.items():
         children.setdefault(parent, []).append(pid)
-    roots = []
+    candidates = []
     pending = list(children.get(agent, []))
     while pending:
         pid = pending.pop()
         parent, uid, start = processes[pid]
         if (
             uid == worker_uid
-            and start >= since_ticks
-            and (parent == agent or processes.get(parent, (0, 0, 0))[2] < since_ticks)
+            and start >= lower
+            and (parent == agent or processes.get(parent, (0, 0, 0))[2] < lower)
         ):
-            roots.append(pid)
+            if start <= upper:
+                candidates.append(pid)
             continue
         pending.extend(children.get(pid, []))
-    return sorted(roots)
+    if not candidates:
+        return []
+    return [min(candidates, key=lambda pid: (abs(processes[pid][2] - since_ticks), pid))]
 
 
 def _subtree(processes: dict[int, tuple[int, int, int]], root: int) -> list[int]:
@@ -435,7 +453,8 @@ def _write_note_as_worker(pid: int, note: bytes) -> None:
 
 
 def stop_command(agent: int, since: float, minutes: int) -> int:
-    """Stop the command the harness has waited on since `since` (epoch seconds), so its tool
+    """Stop the command the harness has waited on since `since` (epoch seconds, when its step
+    began), and only that command, so its tool
     call returns and the agent carries on. Writes a note to the command's own output first,
     which the harness reads back to the agent. Returns how many processes were stopped."""
     worker_uid = pwd.getpwnam(WORKER).pw_uid
@@ -445,9 +464,12 @@ def stop_command(agent: int, since: float, minutes: int) -> int:
     # Process start times count clock ticks since boot; /proc/stat's btime is whole seconds,
     # so measure back from the boot clock instead.
     ago = time.time() - since
-    since_ticks = int((time.clock_gettime(time.CLOCK_BOOTTIME) - ago) * os.sysconf("SC_CLK_TCK"))
+    ticks = os.sysconf("SC_CLK_TCK")
+    since_ticks = int((time.clock_gettime(time.CLOCK_BOOTTIME) - ago) * ticks)
     processes = _processes()
-    roots = stalled_command_roots(processes, agent, since_ticks, worker_uid)
+    roots = stalled_command_roots(
+        processes, agent, since_ticks, worker_uid, int(STOP_SLACK_SECONDS * ticks)
+    )
     note = STALLED_COMMAND_NOTE.format(minutes=minutes).encode()
     for root in roots:
         _write_note_as_worker(root, note)
@@ -642,6 +664,137 @@ def collect_screenshots() -> None:
     os.close(folder)
 
 
+# Antigravity keeps every conversation, each subagent's included, at
+# <appData>/brain/<conversation>/.system_generated/logs/transcript.jsonl. Its stream to the
+# controller carries the lead conversation only, so these are copied to where Tin collects
+# rollouts. Bounds match Tin's rollout capture.
+TRANSCRIPTS_FROM = AGENT_HOME / ".gemini"
+TRANSCRIPT_APPS = ("antigravity-cli", "antigravity")
+TRANSCRIPT_PATH = (".system_generated", "logs", "transcript.jsonl")
+TRANSCRIPTS_TO = Path("/home/user/.codex/sessions/agy")
+TRANSCRIPT_MAX_BYTES = 16 * 1024 * 1024
+TRANSCRIPTS_MAX_FILES = 24
+
+
+def _open_below(folder: int, parts: tuple[str, ...]) -> int:
+    """Open a directory below ``folder`` one component at a time, refusing a link at each."""
+    current = folder
+    try:
+        for part in parts:
+            below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            if current != folder:
+                os.close(current)
+            current = below
+    except OSError:
+        if current != folder:
+            os.close(current)
+        raise
+    return current
+
+
+def _read_transcript(conversation: int) -> bytes | None:
+    """A conversation's transcript, cut at a line end within the cap; None when unreadable."""
+    logs = -1
+    try:
+        logs = _open_below(conversation, TRANSCRIPT_PATH[:-1])
+        # Non-blocking, so a FIFO the worker left in its place cannot hold the root helper.
+        descriptor = os.open(
+            TRANSCRIPT_PATH[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+            dir_fd=logs,
+        )
+    except OSError:
+        return None
+    finally:
+        if logs >= 0:
+            os.close(logs)
+    with os.fdopen(descriptor, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+            return None
+        raw = source.read(TRANSCRIPT_MAX_BYTES + 1)
+    if len(raw) > TRANSCRIPT_MAX_BYTES:
+        raw = raw[: raw.rfind(b"\n", 0, TRANSCRIPT_MAX_BYTES) + 1]
+    return raw or None
+
+
+def collect_transcripts() -> int:
+    """Copy each Antigravity conversation's transcript to the controller's rollout tree.
+
+    Safe while the worker still runs: every directory is opened without following links,
+    only regular unlinked files are read, and each copy lands under a fixed name through a
+    rename, so a capture never sees half a file. A conversation keeps its file name across
+    calls, so a later copy replaces the earlier one. Returns how many were copied."""
+    import re
+
+    controller = pwd.getpwnam(CONTROLLER)
+    sessions = TRANSCRIPTS_TO.parent
+    for path in (sessions.parent, sessions, TRANSCRIPTS_TO):
+        if path.is_symlink():
+            raise RuntimeError("rollout directory is not a directory")
+        if not path.exists():
+            path.mkdir(mode=0o755)
+            os.chown(path, controller.pw_uid, controller.pw_gid)
+    target = os.open(TRANSCRIPTS_TO, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    named = {}
+    for name in os.listdir(target):
+        match = re.fullmatch(r"rollout-[0-9T-]{19}-([0-9a-f-]{36})\.jsonl", name)
+        if match:
+            named[match.group(1)] = name
+    copied = 0
+    home = -1
+    try:
+        home = os.open(TRANSCRIPTS_FROM, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for app in TRANSCRIPT_APPS:
+            try:
+                brain = _open_below(home, (app, "brain"))
+            except OSError:
+                continue
+            try:
+                for name in sorted(os.listdir(brain)):
+                    if copied == TRANSCRIPTS_MAX_FILES:
+                        break
+                    try:
+                        conversation_id = str(uuid.UUID(name))
+                    except ValueError:
+                        continue
+                    if conversation_id != name:
+                        continue
+                    try:
+                        conversation = _open_below(brain, (name,))
+                    except OSError:
+                        continue
+                    try:
+                        raw = _read_transcript(conversation)
+                    finally:
+                        os.close(conversation)
+                    if raw is None:
+                        continue
+                    stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime())
+                    final = named.setdefault(name, f"rollout-{stamp}-{name}.jsonl")
+                    partial = f".partial-{name}"
+                    descriptor = os.open(
+                        partial,
+                        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                        0o644,
+                        dir_fd=target,
+                    )
+                    with os.fdopen(descriptor, "wb") as handle:
+                        handle.write(raw)
+                        os.fchown(handle.fileno(), controller.pw_uid, controller.pw_gid)
+                    os.replace(partial, final, src_dir_fd=target, dst_dir_fd=target)
+                    copied += 1
+            finally:
+                os.close(brain)
+    except OSError:
+        pass
+    finally:
+        if home >= 0:
+            os.close(home)
+        os.close(target)
+    return copied
+
+
 def freeze() -> None:
     # Stop first so descendants cannot keep forking while we remove the author UID.
     # Include detached processes, not merely the exec-server process group.
@@ -739,6 +892,8 @@ def main() -> None:
         freeze()
     elif action == "collect-screenshots" and not args:
         collect_screenshots()
+    elif action == "collect-transcripts" and not args:
+        print(collect_transcripts())
     elif action == "diagram-check" and len(args) == 2:
         candidate, output = map(Path, args)
         if (
