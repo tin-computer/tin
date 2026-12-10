@@ -1624,12 +1624,13 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
             "them, keep each person in People with whether you're already connected, rate "
-            "them 1 to 4 against strategy/ICP.md, and list them best fit first in "
+            "the new ones 1 to 4 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. People who fit and aren't connected get a connection "
-            "request from you, a few each weekday. Reads with your saved LinkedIn session."
+            "request from you, a few each weekday. Rating can be off, or take in everyone in "
+            "People not rated yet. Reads with your saved LinkedIn session."
         ),
         executor=linkedin_engagers.KEY,
-        version_label="1.5.0",
+        version_label="1.6.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1660,8 +1661,8 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "score",
                     "step",
-                    "Rate against your ICP, 1 to 4",
-                    "from what Tin knows, your notes and a web search",
+                    "Rate newcomers against your ICP",
+                    "1 to 4, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "accepted",
@@ -1710,13 +1711,14 @@ BUILTIN_WORKFLOWS = (
         title="People who viewed your LinkedIn profile",
         description=(
             "Read who viewed your LinkedIn profile, newest first, keep each person in People "
-            "with whether you're already connected, rate them 1 to 4 against strategy/ICP.md, "
-            "and list them best fit first in people/linkedin-profile-viewers.csv. People who fit "
-            "and aren't connected get a connection request from you, a few each weekday, unless "
-            "requests are off. Reads with your saved LinkedIn session, or a teammate's."
+            "with whether you're already connected, rate the new ones 1 to 4 against "
+            "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
+            "People who fit and aren't connected get a connection request from you, a few each "
+            "weekday, unless requests are off. Rating can be off, or take in everyone in People "
+            "not rated yet. Reads with your saved LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.4.0",
+        version_label="1.5.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1741,8 +1743,8 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "score",
                     "step",
-                    "Rate against your ICP, 1 to 4",
-                    "from what Tin knows, your notes and a web search",
+                    "Rate newcomers against your ICP",
+                    "1 to 4, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "ids",

@@ -30,6 +30,7 @@ from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION
 from tin_lite.linkedin_profile_viewers_activities import LinkedInProfileViewersActivities
 from tin_lite.linkedin_requests_service import ConnectionRequests
 from tin_lite.linkedin_viewers import PAGER, PAGINATION
+from tin_lite.people_records import Value
 from tin_lite.workflows import LinkedInProfileViewersWorkflow
 
 
@@ -302,6 +303,93 @@ async def test_a_run_keeps_who_viewed_scores_them_finds_their_ids_and_asks_them(
         )
         == 4
     )
+
+
+async def older_lead(f) -> UUID:
+    """Someone already in People, from a website visit, who was never rated."""
+
+    async with f.db.pool.acquire() as conn:
+        await records.ensure_fields(conn, f.project.id)
+        record_id = await records.upsert_person(
+            conn, f.project.id, {"linkedin_slug": "old-lead"}, source="test"
+        )
+        await records.set_values(
+            conn,
+            f.project.id,
+            record_id,
+            [Value("name", "Old Lead"), Value("headline", "Founder at Elsewhere")],
+            set_by_kind="run",
+            set_by="test",
+        )
+        await records.add_event(
+            conn, f.project.id, record_id, kind="visited", event_key="visited:old-lead"
+        )
+    return record_id
+
+
+def rated(router) -> set[str]:
+    return {json.loads(r.messages[0].content)["person"]["fields"]["name"] for r in router.requests}
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [
+        # A workflow saved before the input: as before, the backlog too.
+        ({}, {"Ada Lovelace", "Person One", "Bob Builder", "Carol Shannon", "Old Lead"}),
+        ({"rating": "newcomers"}, {"Ada Lovelace", "Person One", "Bob Builder", "Carol Shannon"}),
+        (
+            {"rating": "backlog"},
+            {"Ada Lovelace", "Person One", "Bob Builder", "Carol Shannon", "Old Lead"},
+        ),
+        ({"rating": "none"}, set()),
+    ],
+)
+async def test_a_run_rates_only_whom_its_rating_input_names(collection_db, rating, expected):
+    f = await fixture(collection_db)
+    await older_lead(f)
+    router = Router()
+    run_id = await viewers_run(f, connection_requests=False, **rating)
+    notes = await run_through(work(f, sample(), router), run_id)
+    # Counting goes on whatever is rated: the weekly analytics read LinkedIn's count.
+    assert notes["new"] == 4 and notes["total_views"] == 455
+    assert rated(router) == expected
+    rows, _summary = listed(f.storage)
+    assert {r["Name"] for r in rows} == {
+        "Ada Lovelace",
+        "Person One",
+        "Bob Builder",
+        "Carol Shannon",
+    }
+
+
+async def test_a_later_newcomers_run_leaves_the_backlog_and_rates_only_whom_it_read(
+    collection_db,
+):
+    f = await fixture(collection_db)
+    router = Router()
+    await run_through(work(f, sample(), router), await viewers_run(f, rating="none"))
+    old = await older_lead(f)
+    # The next day someone new views the profile.
+    cloud = Cloud([[viewer("Dana New", slug="dana", age="1h")]])
+    await run_through(work(f, cloud, router), await viewers_run(f, rating="newcomers"))
+    assert rated(router) == {"Dana New"}
+    fit = await f.db.pool.fetchval(
+        "SELECT count(*) FROM record_values WHERE record_id=$1 AND field='icp_fit'", old
+    )
+    assert fit == 0
+
+
+def test_new_saves_rate_newcomers_and_older_saved_workflows_keep_the_backlog():
+    from tin_lite import people_rating
+    from tin_lite.workflow_inputs import normalize_workflow_inputs
+
+    # A workflow saved now gets the default.
+    saved = normalize_workflow_inputs(schema=viewers.INPUT_SCHEMA, project_id=uuid4(), inputs={})
+    assert saved["rating"] == "newcomers" and saved["connection_requests"] is True
+    assert people_rating.rating_of(SimpleNamespace(input=saved)) == "newcomers"
+    # One saved before the input runs with none: it rates as it always did.
+    assert people_rating.rating_of(SimpleNamespace(input={})) == "backlog"
+    assert people_rating.rating_of(SimpleNamespace(input={"rating": "none"})) == "none"
 
 
 async def test_a_view_on_a_later_day_counts_again(collection_db):

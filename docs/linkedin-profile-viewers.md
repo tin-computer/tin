@@ -2,7 +2,8 @@
 
 `social.linkedin_profile_viewers` reads who viewed the member's LinkedIn profile, newest first,
 with their saved session. It keeps each named viewer as a [People record](people-records.md)
-and rates them against the project's ICP file with the shared [ICP rating](linkedin-engagers.md).
+and rates the new ones against the project's ICP file with the shared
+[ICP rating](linkedin-engagers.md), as its `rating` input says.
 Viewers who fit and aren't connected get a
 [connection request](linkedin-requests.md) from the member, sent a few each weekday, unless the
 run's `connection_requests` input is off: then it only counts views and lists the viewers. The
@@ -22,7 +23,8 @@ The same as engagers:
   views, relationships, profile views count and requests are that member's. Each member saves
   one copy per account; its daily schedule runs as them, and only they can change it
   ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
-- **Counting only:** with `connection_requests: false` a run reads and rates the viewers and
+- **Counting only:** with `connection_requests: false` a run reads the viewers (and rates them
+  as `rating` says) and
   records LinkedIn's count of views for the member's [weekly analytics](linkedin-posting.md#week-over-week),
   but looks up no profile IDs, reads no acceptances and queues no requests. A run on another
   member's `account` always counts only, whatever the input says: requests, and turning their
@@ -82,9 +84,18 @@ The same as engagers:
    A read LinkedIn objects to (a challenge, a limit, a signed-out session, a changed account, a
    refusal) stops reading and keeps what was read. On the first read, it fails the run with what
    to do.
-4. **Rate:** the shared ICP rating (route `people.icp`), under the same ICP definition.
-   Anyone with a reaction, a comment, a view or a website visit is rated once, whichever
-   workflow found them, and again when they do something new.
+4. **Rate:** the shared ICP rating (route `people.icp`), under the same ICP definition, for
+   whom the `rating` input names:
+   - `newcomers` (the default): the people this run read who have no current rating.
+   - `none`: nobody. The list keeps earlier ratings, and no model is called, so the run takes
+     about a minute. With requests on, only people already rated as a fit are asked.
+   - `backlog`: also everyone else in People who has no current rating, whichever workflow
+     found them, until the 14-minute guard. The `people.rate` workflow is the usual way
+     to work through a backlog.
+
+   A workflow saved before 1.5.0 has no `rating` input; its runs rate the backlog, as they
+   always did, until it is saved again with one. A person is rated once, and again when they
+   do something new.
 5. **Look up profile IDs** (`linkedin_profile_ids`): sending a request needs a profile ID.
    With `connection_requests` off, steps 5 and 6 and the queueing in step 7 are skipped.
    - Who: viewers who fit (3 or more), aren't connected, aren't customers and are known only

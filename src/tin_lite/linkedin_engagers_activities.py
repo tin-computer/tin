@@ -466,6 +466,16 @@ class LinkedInEngagersActivities:
             # Without the rating model people stay unrated; the next run with it rates them.
             logger.warning("ICP rating skipped for run %s: its model isn't configured", run.id)
             return
+        # The `rating` input: this run's newcomers by default, nobody, or the backlog too.
+        rating = people_rating.rating_of(run)
+        if rating == "none":
+            return
+        among = None
+        if rating == "newcomers":
+            async with self.db.pool.acquire() as conn:
+                among = await people_rating.read_by(conn, run.id)
+            if not among:
+                return
         await self._route_pinned(run)
         project = await self.db.get_project(run.project_id)
         await self._progress(run.id, "score", *self.score_step, "Rating people against your ICP")
@@ -478,6 +488,7 @@ class LinkedInEngagersActivities:
             definition=people_rating.definition_for(icp),
             operation=self.key,
             step=f"linkedin_{self.prefix}",
+            among=among,
             heartbeat=_heartbeat,
         )
 

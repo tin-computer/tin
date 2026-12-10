@@ -43,8 +43,12 @@ each weekday.
      account, a refusal) stops all reading. The run keeps what it read and leads its summary
      with what to do.
    - Any other unreadable page skips that post and is counted.
-4. **Rate.** The shared ICP rating (`people_rating`, prompt in `people_icp`):
-   - Everyone without a current rating goes to the model one person at a time, six at once:
+4. **Rate.** The shared ICP rating (`people_rating`, prompt in `people_icp`), for whom the
+   run's `rating` input names: `newcomers` (the default) rates the people this run read who
+   have no current rating; `none` rates nobody and calls no model; `backlog` also rates
+   everyone else in People without a current rating, whichever workflow found them. A workflow
+   saved before 1.6.0 has no `rating` input and keeps rating the backlog, as it always did.
+   - Each person goes to the model one at a time, four at once:
      Gemini 4 Neon (route `people.icp`) with Google Search grounding, and the ICP file. The
      model reads the person's fields, what they did (reactions, profile views, website visits)
      and the five newest notes members wrote, as data, and searches the web as far as the
@@ -56,7 +60,7 @@ each weekday.
      or than something new they did, is made again.
    - An answer outside the contract is kept as unrated under the ICP definition, so it isn't
      bought again; a call that didn't answer is left for a later run.
-   - At most 600 people per run, and no new ones after 15 minutes. Without `GEMINI_API_KEY`
+   - At most 600 people per run, and no new ones after 14 minutes. Without `GEMINI_API_KEY`
      the step rates nobody and the run still finishes.
 5. **Who accepted.** About once a day, one read of where the member stands with up to 20
    people whose [connection requests](linkedin-requests.md#who-accepted) wait for an answer.
