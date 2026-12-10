@@ -60,11 +60,25 @@ Google's harness rather than its own loop.
   server started in the foreground used to leave the run silent until the idle stop failed it.
   The brief says to start servers and watchers with `run_command`'s `IsDaemon` or in the
   background. When a `run_command` is still running after 10 minutes anyway, the controller
-  asks the root helper (`isolated-procedure stop-command`) to stop only the processes that
-  command started: the harness's descendants that started after it, never the harness, its
-  shells or the servers it started before. The helper first writes a note into the command's
+  asks the root helper (`isolated-procedure stop-command`) to stop only that command: the one
+  process tree under the harness that started closest to the step's start (within five
+  seconds), never the harness, its shells, the servers it started before, or commands that
+  started later, such as a subagent's. The helper first writes a note into the command's
   own output saying why and how to run it instead, so the tool call returns with that note
-  and the agent carries on.
+  and the agent carries on. The controller sees only the lead agent's steps, so a subagent's
+  command is never stopped; the brief and the workflow's prompt bound subagents instead.
+- **The sandbox's hour.** E2B ends a sandbox an hour after it starts and Tin can't extend it.
+  The runtime passes E2B's own end time (`TIN_SANDBOX_ENDS_AT`) and the brief tells the agent
+  when that is, so it can finish and hand back before it, and give subagents a time to report
+  by.
+- **Rollouts.** The controller writes the harness's event stream (the lead agent's steps, with
+  tool output as the harness reports it) to a rollout file. Tin reads it every five minutes
+  while the procedure runs and once more at the end, and a longer copy replaces the stored
+  one, so a sandbox that ends early still leaves the transcript up to the last snapshot.
+  Subagents' own transcripts aren't in it.
+- **A failed run's error.** The ignored-file clean-up (`git clean -fdX`) runs whether or not
+  the run succeeded, and when the freeze then fails after a failed run, its error is printed
+  beside the run's own instead of replacing it.
 - **Finishing.** The harness returns `summary` and `message` (and `title` and `body`
   for a pull request) through a JSON schema. When the deliverable is missing or over its
   size, the controller sends the agent back with what to fix, up to three times, instead

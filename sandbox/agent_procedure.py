@@ -102,6 +102,15 @@ def _schema(context: dict[str, Any], output_kind: str) -> dict[str, Any]:
     return pas.OUTPUT_SCHEMA
 
 
+def sandbox_end() -> datetime | None:
+    """When E2B ends this sandbox, as Tin passed it; None when it didn't or it has passed."""
+    try:
+        ends = datetime.fromtimestamp(int(os.environ.get("TIN_SANDBOX_ENDS_AT", "")), UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return ends if ends > _now() else None
+
+
 def brief(context: dict[str, Any], output_kind: str, output_path: object) -> str:
     """What the agent is asked: the goal and everything it can use, not a method."""
     output = context["output"]
@@ -164,6 +173,14 @@ def brief(context: dict[str, Any], output_kind: str, output_path: object) -> str
         f"answers, and stop it when you have finished. Tin stops a command still running after "
         f"{COMMAND_SECONDS // 60} minutes.",
     ]
+    if (ends := sandbox_end()) is not None:
+        left = max(1, int((ends - _now()).total_seconds() // 60))
+        tools.append(
+            f"- This sandbox ends at {ends.strftime('%H:%M')} UTC, about {left} minutes from "
+            "now, and nothing can extend it. Whatever isn't finished and handed back by then "
+            "is lost, so plan the work to end well before it, and give subagents a time to "
+            "report back by. `date -u` shows the time."
+        )
     if os.environ.get("TIN_RUN_TOOLS_URL") and os.environ.get("TIN_RUN_TOOLS_GRANT"):
         tools.append(
             "- The `tin-run` MCP server holds this run's connected integrations (analytics, "
@@ -402,22 +419,23 @@ def _stop_stalled(proc: subprocess.Popen[str], watch: CommandWatch) -> None:
     key, since = found
     watch.stopped.add(key)
     # The helper exec'd into the harness, so the harness has the helper's pid.
-    subprocess.run(  # noqa: S603 — fixed root helper; it stops only the worker's command
+    stopped = subprocess.run(  # noqa: S603 — fixed root helper; it stops only that command
         [
             *ISOLATION_HELPER,
             "stop-command",
             str(proc.pid),
-            f"{since - 1:.3f}",
+            f"{since:.3f}",
             str(int(watch.limit // 60)),
         ],
         check=False,
         timeout=30,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
     )
-    pas._progress(
-        f"Stopped a command that was still running after {int(watch.limit // 60)} minutes"
-    )
+    if stopped.stdout.strip() not in {"", "0"}:
+        pas._progress(
+            f"Stopped a command that was still running after {int(watch.limit // 60)} minutes"
+        )
 
 
 def _reader(stream: Any, output: queue.Queue[str | None]) -> None:
@@ -619,29 +637,49 @@ def execute() -> int:
     return 0
 
 
+def _pull_request_output() -> bool:
+    try:
+        return pas._decode_context().get("output", {}).get("kind") == "github.pull_request"
+    except Exception:  # noqa: BLE001 — an unreadable context is execute()'s error to report
+        return False
+
+
 def main() -> int:
     if not pas.ISOLATED or not os.environ.get("TIN_CODEX_API_URL"):
         raise RuntimeError("agent procedures require the isolated API controller")
     subprocess.run([*ISOLATION_HELPER, "prepare"], check=True)  # noqa: S603
+    finished = False
     try:
         result = execute()
         context = pas._decode_context()
-        if context.get("output", {}).get("kind") == "github.pull_request":
-            # The agent may have installed the site's dependencies or built it to look at its
-            # work. Files the repository ignores (node_modules, build output) are never part of
-            # the pull request, and their links and sheer number would stop the freeze, so
-            # they go now, as the worker. A failure here is not the run's: the freeze decides.
-            subprocess.run(  # noqa: S603 — helper runs it after dropping to the worker UID
-                [*ISOLATION_HELPER, "verify", CLEAN_IGNORED], check=False, timeout=310
-            )
         for command in context.get("verification", {}).get("commands", []):
             subprocess.run(  # noqa: S603 — helper executes verification after dropping UID
                 [*ISOLATION_HELPER, "verify", command], check=True, timeout=310
             )
+        finished = True
     finally:
+        if _pull_request_output():
+            # The agent may have installed the site's dependencies or built it to look at its
+            # work. Files the repository ignores (node_modules, build output) are never part of
+            # the pull request, and their links and sheer number would stop the freeze, so
+            # they go now, as the worker, whether or not the run got this far. A failure here
+            # is not the run's: the freeze decides.
+            subprocess.run(  # noqa: S603 — helper runs it after dropping to the worker UID
+                [*ISOLATION_HELPER, "verify", CLEAN_IGNORED], check=False, timeout=310
+            )
         # No privileged Git command or output read until every worker process is gone.
         time.sleep(0.2)
-        subprocess.run([*ISOLATION_HELPER, "freeze"], check=True, timeout=20)  # noqa: S603
+        try:
+            subprocess.run([*ISOLATION_HELPER, "freeze"], check=True, timeout=20)  # noqa: S603
+        except Exception as exc:
+            if finished:
+                raise
+            # The run already failed; that failure is the one to report. Tin freezes the
+            # workspace again itself before it salvages anything.
+            print(
+                f"agent procedure freeze also failed: {type(exc).__name__}: {str(exc)[:240]}",
+                file=sys.stderr,
+            )
     # Screenshots the agent saved for the run's note; their absence is never a failure.
     subprocess.run(  # noqa: S603
         [*ISOLATION_HELPER, "collect-screenshots"], check=False, timeout=60

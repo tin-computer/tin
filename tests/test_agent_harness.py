@@ -1040,6 +1040,66 @@ def test_the_brief_says_how_to_run_servers_without_blocking():
     assert "IsDaemon" in text and "10 minutes" in text
 
 
+def test_the_brief_says_when_the_sandbox_ends(monkeypatch):
+    import time
+
+    module = controller()
+    monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", str(int(time.time()) + 50 * 60 + 30))
+    text = module.brief(context(), "project.artifact", "reports/R.md")
+    assert "This sandbox ends at" in text and "about 50 minutes from now" in text
+    assert "give subagents a time to report back by" in text
+    # No end, an unreadable one or one already past: the brief says nothing about it.
+    for value in (None, "soon", str(int(time.time()) - 60)):
+        if value is None:
+            monkeypatch.delenv("TIN_SANDBOX_ENDS_AT")
+        else:
+            monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", value)
+        assert "This sandbox ends" not in module.brief(context(), "project.artifact", "R.md")
+
+
+def _main_with(monkeypatch, module, *, execute, freeze_fails):
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command[-1] if command[-1] != "freeze" else "freeze")
+        if command[-1] == "freeze" and freeze_fails:
+            raise module.subprocess.CalledProcessError(1, command)
+        return module.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(module.pas, "ISOLATED", True)
+    monkeypatch.setenv("TIN_CODEX_API_URL", "https://tin.test/relay")
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(module, "execute", execute)
+    monkeypatch.setattr(module, "_pull_request_output", lambda: True)
+    monkeypatch.setattr(module.pas, "_decode_context", lambda: {"verification": {}})
+    return calls
+
+
+def test_a_failed_run_still_cleans_ignored_files_and_keeps_its_own_error(monkeypatch, capsys):
+    module = controller()
+
+    def execute():
+        raise RuntimeError("the agent stopped")
+
+    calls = _main_with(monkeypatch, module, execute=execute, freeze_fails=True)
+    with pytest.raises(RuntimeError, match="the agent stopped"):
+        module.main()
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
+    assert "freeze also failed" in capsys.readouterr().err
+
+
+def test_a_finished_run_still_fails_on_a_freeze_it_cannot_do(monkeypatch):
+    module = controller()
+    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=True)
+    with pytest.raises(module.subprocess.CalledProcessError):
+        module.main()
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
+    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=False)
+    assert module.main() == 0
+    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze", "collect-screenshots"]
+
+
 def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
     module = controller()
     clock = {"now": 1000.0}
@@ -1071,14 +1131,31 @@ def test_only_the_stalled_commands_processes_are_chosen():
         100: (1, worker, 10),  # the harness
         101: (100, worker, 20),  # its long-lived shell
         102: (101, worker, 30),  # a server started in the background earlier
-        103: (101, worker, 60),  # npx next dev, the command it waits on
-        104: (103, worker, 61),  # next's own child
-        105: (100, other, 70),  # not the worker's
-        106: (100, worker, 70),  # a command started in its own shell
-        107: (106, worker, 71),
+        103: (101, worker, 600),  # npx next dev, the command it waits on
+        104: (103, worker, 601),  # next's own child
+        105: (100, other, 610),  # not the worker's
+        106: (100, worker, 650),  # another command, started in its own shell half a second on
+        107: (106, worker, 651),
+        108: (102, worker, 6000),  # a worker the background server forked a minute later
+        109: (100, worker, 9000),  # a subagent's command, started a while later
     }
-    assert helper.stalled_command_roots(processes, 100, 50, worker) == [103, 106]
+    # The step began at tick 598; only the process that started closest to it is stopped.
+    assert helper.stalled_command_roots(processes, 100, 598, worker, 500) == [103]
     assert sorted(helper._subtree(processes, 103)) == [103, 104]
+
+
+def test_a_late_event_still_finds_its_command_and_nothing_else():
+    helper = load_sandbox_module("isolated_procedure")
+    worker = 1001
+    processes = {
+        100: (1, worker, 10),
+        103: (100, worker, 600),  # the command
+        109: (100, worker, 4000),  # a subagent's command 34 seconds later
+    }
+    # The controller read the step's event 2 seconds after the command started.
+    assert helper.stalled_command_roots(processes, 100, 800, worker, 500) == [103]
+    # Nothing started near the step: nothing is stopped, not the next command along.
+    assert helper.stalled_command_roots(processes, 100, 2000, worker, 500) == []
 
 
 def test_stopping_a_command_returns_the_call_with_tins_note(monkeypatch):

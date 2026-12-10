@@ -339,6 +339,11 @@ def agent_command(value: dict[str, str], conversation: str | None = None) -> lis
     return worker_command(*environment, *command, fenced_hosts=AGENT_FENCED_HOSTS)
 
 
+# How far a process's start may sit from the step's start and still be that step's command:
+# the controller timestamps the step when its event arrives, a little after or before the
+# harness spawned the process.
+STOP_SLACK_SECONDS = 5
+
 STALLED_COMMAND_NOTE = (
     "\n[Tin] This command was still running after {minutes} minutes, so Tin stopped it. A "
     "command that keeps running (a dev server, a watcher, `tail -f`) blocks you until it "
@@ -366,28 +371,41 @@ def _processes() -> dict[int, tuple[int, int, int]]:
 
 
 def stalled_command_roots(
-    processes: dict[int, tuple[int, int, int]], agent: int, since_ticks: int, worker_uid: int
+    processes: dict[int, tuple[int, int, int]],
+    agent: int,
+    since_ticks: int,
+    worker_uid: int,
+    slack_ticks: int = 0,
 ) -> list[int]:
-    """The worker processes under the harness that started at or after `since_ticks` and whose
-    parent did not: the stalled command's process trees, not the harness, nor the servers
-    and shells it started before that command."""
+    """The stalled command's process tree root: of the worker processes under the harness
+    whose parent started before them, the one that started closest to the command's start
+    (`since_ticks`, give or take `slack_ticks` for the time the event took to arrive).
+
+    Only that one: the harness runs every shell command as its own child, subagents' commands
+    included, so a process that merely started later belongs to someone else's work. Neither
+    the harness nor the servers and shells it started before the command are candidates."""
+    lower = since_ticks - slack_ticks
+    upper = since_ticks + slack_ticks
     children: dict[int, list[int]] = {}
     for pid, (parent, _uid, _start) in processes.items():
         children.setdefault(parent, []).append(pid)
-    roots = []
+    candidates = []
     pending = list(children.get(agent, []))
     while pending:
         pid = pending.pop()
         parent, uid, start = processes[pid]
         if (
             uid == worker_uid
-            and start >= since_ticks
-            and (parent == agent or processes.get(parent, (0, 0, 0))[2] < since_ticks)
+            and start >= lower
+            and (parent == agent or processes.get(parent, (0, 0, 0))[2] < lower)
         ):
-            roots.append(pid)
+            if start <= upper:
+                candidates.append(pid)
             continue
         pending.extend(children.get(pid, []))
-    return sorted(roots)
+    if not candidates:
+        return []
+    return [min(candidates, key=lambda pid: (abs(processes[pid][2] - since_ticks), pid))]
 
 
 def _subtree(processes: dict[int, tuple[int, int, int]], root: int) -> list[int]:
@@ -435,7 +453,8 @@ def _write_note_as_worker(pid: int, note: bytes) -> None:
 
 
 def stop_command(agent: int, since: float, minutes: int) -> int:
-    """Stop the command the harness has waited on since `since` (epoch seconds), so its tool
+    """Stop the command the harness has waited on since `since` (epoch seconds, when its step
+    began), and only that command, so its tool
     call returns and the agent carries on. Writes a note to the command's own output first,
     which the harness reads back to the agent. Returns how many processes were stopped."""
     worker_uid = pwd.getpwnam(WORKER).pw_uid
@@ -445,9 +464,12 @@ def stop_command(agent: int, since: float, minutes: int) -> int:
     # Process start times count clock ticks since boot; /proc/stat's btime is whole seconds,
     # so measure back from the boot clock instead.
     ago = time.time() - since
-    since_ticks = int((time.clock_gettime(time.CLOCK_BOOTTIME) - ago) * os.sysconf("SC_CLK_TCK"))
+    ticks = os.sysconf("SC_CLK_TCK")
+    since_ticks = int((time.clock_gettime(time.CLOCK_BOOTTIME) - ago) * ticks)
     processes = _processes()
-    roots = stalled_command_roots(processes, agent, since_ticks, worker_uid)
+    roots = stalled_command_roots(
+        processes, agent, since_ticks, worker_uid, int(STOP_SLACK_SECONDS * ticks)
+    )
     note = STALLED_COMMAND_NOTE.format(minutes=minutes).encode()
     for root in roots:
         _write_note_as_worker(root, note)
