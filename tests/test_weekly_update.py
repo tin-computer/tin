@@ -49,7 +49,7 @@ def good_update() -> dict:
             }
         ],
         "work_done": [
-            {"text": f"Rebuilt page {n} by hand with the comparison buyers asked about."}
+            {"text": f"Rebuilt page {n} with the comparison buyers asked about."}
             for n in range(1, 6)
         ],
         "notes_for_reviewer": "Counted signed_up as the conversion.",
@@ -92,6 +92,10 @@ def test_config_keeps_valid_choices_and_names_what_it_ignored():
     assert found["chart"] == wu.DEFAULT_CONFIG["chart"] and "one or two" in note
     found, note = wu.config(b"not json")
     assert found == wu.DEFAULT_CONFIG and "not JSON" in note
+    found, note = wu.config(json.dumps({"not_leads": [" Acme Inc ", "@Rival.com"]}).encode())
+    assert found["not_leads"] == ["acme inc", "rival.com"] and note is None
+    found, note = wu.config(json.dumps({"not_leads": "acme"}).encode())
+    assert found["not_leads"] == [] and "not_leads" in note
 
 
 # The chart's numbers.
@@ -328,7 +332,7 @@ def test_the_check_reports_what_a_founder_must_not_read(tmp_path):
         "header",
         "lowlights: two lowlights",
         "bold outside the highlights",
-        "bold on a change from 18",
+        "a number in bold in a line with a change from 18",
         "'queued'",
         "mentions a call or meeting",
         "Tin's workings 'workflow'",
@@ -338,6 +342,37 @@ def test_the_check_reports_what_a_founder_must_not_read(tmp_path):
         "bold is not in the text",
     ):
         assert expected in out, expected
+
+
+def test_the_check_flags_how_work_was_done_and_ranks_from_an_average(tmp_path):
+    update = good_update()
+    update["highlights"][0] = {
+        "text": "Demo bookings rose to 3 from 1, with 14 new visitors from Google.",
+        "bold": "14 new visitors",
+        "source": "x",
+    }
+    update["highlights"][1] = {
+        "text": "The pricing page reached the top 10 on Google with organic visits.",
+        "bold": "top 10",
+        "source": "x",
+    }
+    update["highlights"][2] = {
+        "text": "The first signup came from ChatGPT.",
+        "bold": "first signup",
+        "source": "x",
+    }
+    update["work_done"][0] = {"text": "Picked 40 sources by hand for the news page."}
+    out = run_check(tmp_path, update)
+    for expected in (
+        "a number in bold in a line with a change from 1",
+        "says how it was done 'by hand'",
+        "a rank 'top 10'",
+        "'organic'",
+        "highlights 3: 'first'",
+    ):
+        assert expected in out, expected
+    update["highlights"][2]["text"] = "The first signup since October came from ChatGPT."
+    assert "highlights 3: 'first'" not in run_check(tmp_path, update)
 
 
 # Registration.
@@ -422,6 +457,49 @@ async def test_a_slack_thread_reply_needs_a_real_ts():
     slack = SlackConnection(SimpleNamespace(_database=None))
     with pytest.raises(IntegrationInputError, match="thread"):
         await slack.post(uuid4(), channel_id="C1", text="t", blocks=[], thread_ts="nope")
+
+
+async def test_only_a_channel_shared_with_another_workspace_counts_as_shared(monkeypatch):
+    from tin_lite import slack_connection
+    from tin_lite.integrations import IntegrationInputError
+    from tin_lite.slack_connection import SlackConnection
+
+    slack = SlackConnection(SimpleNamespace(_database=None))
+    answers = {
+        "C0SHARED": {"ok": True, "channel": {"is_ext_shared": True}},
+        "C0OURS": {"ok": True, "channel": {"is_ext_shared": False}},
+        "C0GONE": {"ok": False, "error": "channel_not_found"},
+    }
+    asked = []
+
+    async def connection(project_id):
+        return SimpleNamespace()
+
+    async def call(method, api_method, *, token=None, params=None, **kwargs):
+        asked.append((api_method, params))
+        return answers[params["channel"]]
+
+    monkeypatch.setattr(slack, "connection", connection)
+    monkeypatch.setattr(slack, "_call", call)
+    monkeypatch.setattr(slack_connection, "_token", lambda integrations, connection: "xoxb-t")
+    assert await slack.shared_externally(uuid4(), channel_id="C0SHARED") is True
+    assert await slack.shared_externally(uuid4(), channel_id="C0OURS") is False
+    with pytest.raises(IntegrationInputError, match="not in that Slack channel"):
+        await slack.shared_externally(uuid4(), channel_id="C0GONE")
+    with pytest.raises(IntegrationInputError, match="invalid"):
+        await slack.shared_externally(uuid4(), channel_id="#general")
+    assert {a for a, _p in asked} == {"conversations.info"}
+
+
+def test_call_and_slack_text_leave_out_fees_and_mask_credentials():
+    from tin_lite.weekly_update_pack import _clean
+
+    text = _clean(
+        "Sent the reporter token 9f8e7d6c5b4a39281706f5e4d3c2b1a0 and xoxb-1234567890-abcdef\n"
+        "Our fee is $5,000 a month.\nThe pricing page went live."
+    )
+    assert "9f8e7d6c" not in text and "xoxb-1234" not in text and "[redacted]" in text
+    assert "5,000" not in text and "The pricing page went live." in text
 
 
 def test_the_events_query_stays_within_posthogs_row_limit():

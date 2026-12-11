@@ -13,8 +13,14 @@ checkout and the team can see what the update was written from.
 - conversions.json: PostHog's events, week by week;
 - shipped.json: pages Google was asked to index and the site repository's commits this week;
 - work.json: the Work board, the log and Tin's runs this week;
-- meetings.md: the client's last two calls before the week ended, their summaries and action
-  items, with any line about Tin's fees left out.
+- meetings.md: the client's calls in the week, whole with their transcripts, and the last call
+  before it, its summary only; any line about Tin's fees left out;
+- slack.md: the week's messages in the client's channels in the team's Slack, each marked as
+  the team's, the client's or a bot's.
+
+The meetings folder, the client's Slack channels and who is on the team come from the team
+project's own files (meetings/routing.json and reports/weekly-update/slack.json), which only
+the team can change, never from the client's project.
 """
 
 from __future__ import annotations
@@ -60,8 +66,28 @@ MAX_EVENTS = 25
 MAX_LEADS = 60
 MAX_QUERIES = 150
 MAX_RUNS = 80
-MAX_MEETINGS = 2
+# Calls: every call in the week whole, transcript and all, within these bounds, and the
+# summary of the last call before it.
+MAX_WEEK_CALLS = 6
+WEEK_CALL_CHARS = 40_000
+WEEK_CALLS_CHARS = 120_000
 MEETING_CHARS = 6000
+DATED = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# Slack: the client's channels in the team's workspace, read from the week's Monday to when the
+# run started. Runaway guards, well above a busy week.
+SLACK_CONFIG_PATH = "reports/weekly-update/slack.json"
+ROUTING_PATH = "meetings/routing.json"
+MAX_CHANNELS = 6
+SLACK_PAGES = 15
+SLACK_MESSAGE_CHARS = 1500
+SLACK_CHARS = 150_000
+# Anything shaped like a credential: Slack tokens, key prefixes, and long strings of letters
+# and digits (a pasted API key or reporter token). The pack is in the client's own files.
+SECRETISH = re.compile(
+    r"\bxox[a-z]-[A-Za-z0-9-]{8,}"
+    r"|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}\b"
+)
+MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
 WARM_FIT = 3
 MAX_COMMITS = 100
@@ -100,6 +126,16 @@ def _failed(exc: BaseException) -> str:
     if isinstance(exc, IntegrationAuthorizationError):
         return f"not connected: {str(exc)[:160]}"
     return f"failed: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _clean(text: str) -> str:
+    """Text from a call or Slack, as it may sit in the client's files: lines about Tin's fees
+    left out, and anything shaped like a credential masked."""
+    from tin_lite.redaction import REDACTED, redact_token_shapes, scrub_secrets
+
+    kept = "\n".join(line for line in (text or "").splitlines() if not FEES.search(line))
+    kept, _ = redact_token_shapes(kept)
+    return SECRETISH.sub(REDACTED, scrub_secrets(kept))
 
 
 def _dump(value: Any) -> str:
@@ -145,7 +181,7 @@ class PackReader:
         for name, reader in (
             ("site", self.site),
             ("search", self.search),
-            ("people", self.people),
+            ("people", lambda: self.people(config.get("not_leads") or [])),
             ("conversions", lambda: self.conversions(config["conversion_events"])),
             ("work", self.work),
         ):
@@ -162,6 +198,13 @@ class PackReader:
         except Exception as exc:  # noqa: BLE001
             self.status["meetings"] = _failed(exc)
             meetings = ""
+        try:
+            slack = await self.slack()
+            self.status.setdefault("slack", "ok")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("weekly update source slack failed: %s", type(exc).__name__)
+            self.status["slack"] = _failed(exc)
+            slack = ""
         try:
             files["shipped"] = await self.shipped()
             self.status.setdefault("shipped", "ok")
@@ -189,7 +232,10 @@ class PackReader:
                 "profile, who connected with a team member (a request they accepted or a new "
                 "connection), and website visitors rated a good or strong fit (3 or 4). People "
                 "rated a poor fit (1 or 2) are left out; a visit only a company was identified "
-                "for counts once per company. Reactions and comments are not counted.",
+                "for counts once per company. Reactions and comments are not counted. Never "
+                "counted: customers, people who already use the product, the team, the "
+                "client's own team, other clients of the team and config.json's not_leads; "
+                "people.json's not_counted_this_week says how many were left out and why.",
                 "google": GSC_LAG_NOTE,
                 "ai_feature": "Google's AI Overviews and AI Mode, from Search Console's "
                 f"generative AI report; it has data from {AI_SCOPE_SINCE.isoformat()} only.",
@@ -198,6 +244,7 @@ class PackReader:
         out = {
             "metrics.json": _dump(metrics),
             "meetings.md": meetings or "No calls with the client before this week ended.\n",
+            "slack.md": slack or "No messages in the client's channels this week.\n",
         }
         for name in ("site", "search", "people", "conversions", "shipped", "work"):
             out[f"{name}.json"] = _dump(
@@ -220,6 +267,114 @@ class PackReader:
             "",
         ]
         return "\n".join(lines)
+
+    # The team project's own files: where its calls are filed, its Slack and who is on it.
+
+    async def _team(self) -> tuple[Any, str] | None:
+        """The team project and its head, read once; None without a team project."""
+        if hasattr(self, "_team_head"):
+            return self._team_head
+        self._team_head = None
+        team = getattr(self.settings, "work_team_project_id", None)
+        if team is not None:
+            project = await self.db.get_project(team)
+            if project is not None:
+                repo = await self.storage.get_repo(project.state_repo_id)
+                head = await self.storage.head_sha(repo, project.canonical_branch)
+                if head:
+                    self._team_head = (project, head)
+        return self._team_head
+
+    async def _team_file(self, path: str) -> str | None:
+        found = await self._team()
+        if found is None:
+            return None
+        project, head = found
+        body = await self.storage.read_canonical_artifact_if_exists(
+            repo_id=project.state_repo_id, commit_sha=head, path=path
+        )
+        return body.decode("utf-8", "replace") if body else None
+
+    async def _folder(self) -> str | None:
+        """The client's folder under the team project's meetings/: its Work board slug, or
+        `tin` for the team's own project."""
+        team = getattr(self.settings, "work_team_project_id", None)
+        if team is not None and self.project.id == team:
+            return "tin"
+        return await self.db.pool.fetchval(
+            "SELECT slug FROM work_clients WHERE project_id = $1", self.project.id
+        )
+
+    async def _not_leads(self, persons: set[UUID], listed: list[str]) -> dict[UUID, str]:
+        """Who is never a warm lead, with why: customers, people who already use the product,
+        the team, the client's own team, other clients (on the team's own project), and the
+        client's not_leads (domains, addresses or company names)."""
+        from tin_lite import circleback
+
+        if not persons:
+            return {}
+        routing = circleback.routing(await self._team_file(ROUTING_PATH))
+        folder = await self._folder()
+        team = getattr(self.settings, "work_team_project_id", None)
+        own = self.project.id == team
+        # The client's own people, or on the team's project every client's people.
+        clients = tuple(
+            entry for name, entries in routing.clients if own or name == folder for entry in entries
+        )
+        names = {
+            str(name).strip().lower()
+            for name in await self.db.pool.fetchval(
+                """SELECT COALESCE(array_agg(name), '{}') FROM work_clients
+                   WHERE ($2 AND project_id <> $1) OR (NOT $2 AND project_id = $1)""",
+                self.project.id,
+                own,
+            )
+            if name
+        }
+        if own:
+            names |= {name for name, _entries in routing.clients}
+        listed_entries = tuple(e for e in listed if "@" in e or "." in e)
+        listed_names = {e for e in listed if "@" not in e and "." not in e}
+        values = await self.db.pool.fetch(
+            """SELECT record_id, field, lower(btrim(value_text)) AS value FROM record_values
+               WHERE project_id = $1 AND record_id = ANY($2::uuid[])
+                 AND field IN ('customer', 'web_tier', 'company')""",
+            self.project.id,
+            list(persons),
+        )
+        emails = await self.db.pool.fetch(
+            """SELECT record_id, lower(value) AS value FROM record_identifiers
+               WHERE project_id = $1 AND kind = 'email' AND record_id = ANY($2::uuid[])""",
+            self.project.id,
+            list(persons),
+        )
+        found: dict[UUID, str] = {}
+        for row in values:
+            value = row["value"] or ""
+            if row["field"] == "customer" and value == "yes":
+                found[row["record_id"]] = "a customer"
+            elif row["field"] == "web_tier" and value == "user":
+                found.setdefault(row["record_id"], "already uses the product")
+            elif row["field"] == "company" and value:
+                if value in listed_names:
+                    found.setdefault(row["record_id"], "on config.json's not_leads")
+                elif value in names:
+                    found.setdefault(
+                        row["record_id"], "another client" if own else "the client's own team"
+                    )
+        for row in emails:
+            email = row["value"] or ""
+            if "@" not in email:
+                continue
+            if routing.team and circleback._matches(email, routing.team):
+                found.setdefault(row["record_id"], "the team")
+            elif clients and circleback._matches(email, clients):
+                found.setdefault(
+                    row["record_id"], "another client" if own else "the client's own team"
+                )
+            elif listed_entries and circleback._matches(email, listed_entries):
+                found.setdefault(row["record_id"], "on config.json's not_leads")
+        return found
 
     # Tin Analytics.
 
@@ -403,7 +558,7 @@ class PackReader:
 
     # People.
 
-    async def people(self) -> dict[str, Any]:
+    async def people(self, not_leads: list[str]) -> dict[str, Any]:
         from tin_lite.people_records import COMPANY_VISIT
 
         known = await self.db.pool.fetchval(
@@ -442,9 +597,15 @@ class PackReader:
         units: dict[date, set[str]] = defaultdict(set)
         parts: dict[str, dict[date, set[str]]] = defaultdict(lambda: defaultdict(set))
         this_week: dict[UUID, dict[str, Any]] = {}
+        left_out = await self._not_leads({row["person"] for row in rows}, not_leads)
+        not_counted: dict[str, set[UUID]] = defaultdict(set)
         for row in rows:
             day = row["at"].astimezone(self.tz).date()
             week = day - timedelta(days=day.weekday())
+            if row["person"] in left_out:
+                if week == self.start:
+                    not_counted[left_out[row["person"]]].add(row["person"])
+                continue
             company_visit = row["kind"] == "visited" and row["source"] == COMPANY_VISIT
             unit = (
                 f"company:{row['company']}"
@@ -517,6 +678,7 @@ class PackReader:
             "engaged_on_linkedin_this_week": engaged,
             "people_added_this_week": new,
             "marked_customer_this_week": customers,
+            "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
             "leads": [
                 {
                     "lead": index + 1,
@@ -745,45 +907,170 @@ class PackReader:
     # Calls.
 
     async def meetings(self) -> str:
-        team = getattr(self.settings, "work_team_project_id", None)
-        slug = await self.db.pool.fetchval(
-            "SELECT slug FROM work_clients WHERE project_id = $1", self.project.id
-        )
-        # The team's own project files its calls under meetings/tin/.
-        folder = "tin" if team is not None and self.project.id == team else slug
-        if team is None or folder is None:
+        """The client's calls in the week, whole, and the summary of the last call before it,
+        from the team project's meetings/<client>/ folder: every call filed there, whether
+        Circleback, another recorder or a teammate filed it, by the date its name starts with."""
+        folder = await self._folder()
+        found = await self._team()
+        if found is None or folder is None:
             self.status["meetings"] = "no meetings folder for this client"
             return ""
-        _since, until = self._bounds(self.start, self.end)
-        rows = await self.db.pool.fetch(
-            """SELECT name, started_at, path FROM circleback_meetings
-               WHERE project_id = $1 AND folder = $2 AND path IS NOT NULL
-                 AND duplicate_of IS NULL AND started_at < $3
-               ORDER BY started_at DESC LIMIT $4""",
-            team,
-            folder,
-            until,
-            MAX_MEETINGS,
-        )
-        if not rows:
+        project, head = found
+        prefix = f"meetings/{folder}/"
+        dated: list[tuple[date, str]] = []
+        for path in await self.storage.list_canonical_files_at(
+            repo_id=project.state_repo_id, revision=head
+        ):
+            if (
+                not path.startswith(prefix)
+                or not path.endswith(".md")
+                or "/" in path[len(prefix) :]
+            ):
+                continue
+            match = DATED.match(path[len(prefix) :])
+            if not match:
+                continue
+            try:
+                dated.append((date.fromisoformat(match.group(1)), path))
+            except ValueError:
+                continue
+        dated.sort()
+        in_week = [path for day, path in dated if self.start <= day <= self.end][:MAX_WEEK_CALLS]
+        before = [path for day, path in dated if day < self.start][-1:]
+        if not in_week and not before:
+            self.status["meetings"] = "no calls filed for this client"
             return ""
-        project = await self.db.get_project(team)
-        repo = await self.storage.get_repo(project.state_repo_id)
-        head = await self.storage.head_sha(repo, project.canonical_branch)
+
+        async def read(path: str) -> str:
+            body = await self.storage.read_canonical_artifact_if_exists(
+                repo_id=project.state_repo_id, commit_sha=head, path=path
+            )
+            return _clean((body or b"").decode("utf-8", "replace")).strip()
+
         parts = [
-            "# The client's last two calls",
+            "# The client's calls",
             "",
-            "Context only: what the client cares about and what the team promised. Never a "
-            "source for a number or a claim in the update, and never mentioned.",
+            "The calls in the week are whole, with their transcripts: what the team showed, "
+            "delivered and agreed there is the team's work, and what the client said shows what "
+            "they care about and what they liked. A number said on a call is never a source for "
+            "the update; it comes from the data or not at all. Never mention a call in the update.",
             "",
         ]
-        for row in rows:
-            body = await self.storage.read_canonical_artifact_if_exists(
-                repo_id=project.state_repo_id, commit_sha=head, path=row["path"]
-            )
-            if not body:
-                continue
-            text = body.decode("utf-8", "replace").split("\n## Transcript", 1)[0]
-            text = "\n".join(line for line in text.splitlines() if not FEES.search(line))
-            parts += [text.strip()[:MEETING_CHARS], "", "---", ""]
+        left = WEEK_CALLS_CHARS
+        if in_week:
+            parts += ["## Calls in the week", ""]
+            for path in in_week:
+                text = (await read(path))[: min(WEEK_CALL_CHARS, max(left, 0))]
+                left -= len(text)
+                if text:
+                    parts += [text, "", "---", ""]
+        if before:
+            text = (await read(before[0])).split("\n## Transcript", 1)[0][:MEETING_CHARS]
+            if text:
+                parts += ["## The last call before the week, its summary", "", text, ""]
+        self.status["meetings"] = f"ok: {len(in_week)} in the week"
         return "\n".join(parts).rstrip("-\n ") + "\n"
+
+    # Slack.
+
+    async def slack(self) -> str:
+        """The week's messages in the client's channels in the team's Slack, from the week's
+        Monday to when the run started, oldest first. The channels and who is on the team come
+        from the team project's reports/weekly-update/slack.json:
+        {"team": {"U0...": "Ege Demir"}, "clients": {"cruvo": ["C0..."]}}."""
+        folder = await self._folder()
+        found = await self._team()
+        if found is None or folder is None:
+            self.status["slack"] = "no team project"
+            return ""
+        team_project, _head = found
+        raw = await self._team_file(SLACK_CONFIG_PATH)
+        try:
+            listed = json.loads(raw) if raw else {}
+        except ValueError:
+            self.status["slack"] = f"{SLACK_CONFIG_PATH} in the team project is not JSON"
+            return ""
+        listed = listed if isinstance(listed, dict) else {}
+        clients = listed.get("clients") if isinstance(listed.get("clients"), dict) else {}
+        channels = [
+            c
+            for c in (clients.get(folder) or [])
+            if isinstance(c, str) and re.fullmatch(r"[CG][A-Z0-9]{2,40}", c)
+        ][:MAX_CHANNELS]
+        if not channels:
+            self.status["slack"] = "no channels listed for this client"
+            return ""
+        people = listed.get("team") if isinstance(listed.get("team"), dict) else {}
+        people = {str(k): str(v)[:60] for k, v in people.items()}
+
+        def who(user: str) -> str:
+            if user in people:
+                return f"team ({people[user]})"
+            if user.startswith("B"):
+                return "a bot"
+            return "client"
+
+        def plain(text: str) -> str:
+            text = MENTION.sub(lambda m: "@" + people.get(m.group(1), "someone"), text or "")
+            return " ".join(_clean(text).split())[:SLACK_MESSAGE_CHARS]
+
+        since, until = self._bounds(self.start, self.end)
+        oldest = since.timestamp()
+        parts = [
+            "# Slack this week",
+            "",
+            "The week's messages in the client's channels with the team, oldest first, with "
+            "their thread replies. `team (name)` is someone on the team, `client` someone on the "
+            "client's side, `a bot` a tool's post (Tin's own reports among them). What the team "
+            "sent or delivered here is the team's work; what the client said shows what they "
+            "care about. Messages after Sunday are marked: context only, never this week's work. "
+            "Never contradict what the team told the client here; use the same counts. Lines about "
+            "fees are left out and anything shaped like a credential is masked.",
+            "",
+        ]
+        read, problems, total = 0, [], 0
+        for channel in channels:
+            messages: list[dict] = []
+            cursor = ""
+            try:
+                # The pack sits in the client's own files: only a channel the client's
+                # workspace shares, where they already see every message, is read.
+                if not await self.integrations.slack.shared_externally(
+                    team_project.id, channel_id=channel
+                ):
+                    problems.append(f"{channel}: not shared with the client, left out")
+                    continue
+                for _page in range(SLACK_PAGES):
+                    page = await self.integrations.slack.history(
+                        team_project.id, channel_id=channel, oldest=oldest, cursor=cursor
+                    )
+                    messages += page["messages"]
+                    cursor = page["next_cursor"]
+                    if not cursor:
+                        break
+            except Exception as exc:  # noqa: BLE001 — one channel missing is a recorded gap
+                problems.append(f"{channel}: {_failed(exc)}")
+                continue
+            read += 1
+            lines = [f"## Channel {channel}", ""]
+            for message in sorted(messages, key=lambda m: float(m["ts"])):
+                at = datetime.fromtimestamp(float(message["ts"]), UTC)
+                local = at.astimezone(self.tz)
+                late = " (after the week)" if at >= until else ""
+                text = plain(message["text"])
+                if not text:
+                    continue
+                lines.append(f"- {local:%a %b %d %H:%M}{late} · {who(message['user'])}: {text}")
+                for reply in message.get("replies") or []:
+                    if said := plain(reply["text"]):
+                        lines.append(f"  - reply · {who(reply['user'])}: {said}")
+            block = "\n".join(lines) + "\n"
+            if total + len(block) > SLACK_CHARS:
+                block = block[: max(SLACK_CHARS - total, 0)] + "\n(cut here)\n"
+            total += len(block)
+            parts.append(block)
+        status = f"ok: {read} of {len(channels)} channels"
+        if problems:
+            status += "; " + "; ".join(problems)
+        self.status["slack"] = status[:400]
+        return "\n".join(parts) if read else ""

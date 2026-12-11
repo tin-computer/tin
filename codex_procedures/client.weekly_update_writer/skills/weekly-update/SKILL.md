@@ -40,19 +40,31 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   assistants, top and landing pages, and `previous` (the week before).
 - `people.json`: this week's warm leads, without names: headline, company, what they did,
   how their last visit arrived (`web_source`) and why they were rated as they were;
-  `parts_this_week`, and `engaged_on_linkedin_this_week` (reactions and comments, not leads).
+  `parts_this_week`, `engaged_on_linkedin_this_week` (reactions and comments, not leads) and
+  `not_counted_this_week`: how many people were left out and why (customers, people who
+  already use the product, the team, the client's own team, other clients, `not_leads`).
+  A warm lead is a person who showed interest; never call one a prospect in the pipeline or
+  a buyer unless the data says so.
 - `conversions.json`: PostHog events, people per week. When `configured_conversion_events`
   is empty, decide which events are conversions (a signup, a booked call, a form) and say in
   your notes which you counted.
 - `shipped.json`: pages Google was asked to index this week (`indexing_requested`) and the
   site repository's commits on its default branch (`site_commits`): what went live, and
   whether a [bot] login (the team's pull requests) or someone on the client's team made it.
+  A commit merged on Wednesday went live on Wednesday, whatever day its branch was opened.
 - `work.json`: the Work board's items that changed this week or are in progress, stream steps
   marked this week, the log's lines for the week, and Tin's runs for the client with their
   outputs' paths. Only items with `finished_this_week: true` are done; `side: client` items
   are the client's own to-dos.
-- `meetings.md`: the summaries and action items of the client's last two calls. What the
-  client cares about and what the team promised; never a source of a claim, never mentioned.
+- `meetings.md`: the client's calls in the week, whole with their transcripts, and the
+  summary of the last call before it. What the client cares about, what the team presented,
+  delivered or agreed (that is work done) and what the client liked. Never a source of a
+  number, never mentioned.
+- `slack.md`: the week's messages in the client's Slack channels with the team, oldest first,
+  each marked `team (name)`, `client` or `a bot`. What the team sent or delivered there is the
+  team's work; what the client said shows what they care about. Messages after Sunday are
+  context only. Use the same counts the team gave the client; never contradict them. Never
+  mentioned, never quoted.
 
 ## The client's files
 
