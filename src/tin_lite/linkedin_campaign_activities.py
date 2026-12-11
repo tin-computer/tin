@@ -18,6 +18,7 @@ from temporalio import activity
 from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite import run_summaries
 from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
 from tin_lite.organic_audit_publication import publish_artifacts
@@ -93,6 +94,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
                     saved = (receipt.result or {}) if receipt else {}
                     documents = saved.get("documents")
                     headline = saved.get("headline")
+                    brief = saved.get("run_summary")
                     intent = saved.get("publication")
                     if not isinstance(documents, dict):
                         if receipt is None:
@@ -106,10 +108,17 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
                         headline = campaign.headline(
                             campaign.counts(found["requests"]), found["tagged"]
                         )
+                        brief = run_summaries.parse(
+                            campaign.summary(tag, found, notes=notes, zone=zone)
+                        )
                         await self.db.save_effect_progress(
                             conn,
                             execution_key=key,
-                            result={"documents": documents, "headline": headline},
+                            result={
+                                "documents": documents,
+                                "headline": headline,
+                                "run_summary": brief,
+                            },
                         )
                         intent = None
 
@@ -137,6 +146,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
                     "canonical_commit_sha": revision,
                     "artifact_path": path,
                     "headline": headline,
+                    "run_summary": brief,
                 }
                 await self.db.complete_effect(conn, execution_key=key, result=publication)
         projection = f"{run.id}:campaign:projection"
@@ -155,6 +165,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
                 artifact_ref=f"code.storage://{project.state_repo_id}@{sha}/{artifact}",
                 summary=summary.strip(),
                 workflow_key=self.key,
+                run_summary=publication.get("run_summary"),
             )
 
     @activity.defn(name="linkedin_campaign_failure")

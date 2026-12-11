@@ -21,6 +21,7 @@ from test_linkedin_requests_flow import STARTED, InviteCloud, recorded_start
 from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite import run_summaries
 from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
 from tin_lite.linkedin_requests_service import ConnectionRequests
 
@@ -323,6 +324,18 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert campaign.sentence(TAG, {"queued": 2, "headline": "So far."}) == (
         "Queued 2 requests to universe: In-house TA/Frac-TA. So far."
     )
+    # The run's summary, for the saved workflow's Slack channels: the line, then the days.
+    summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone)
+    assert run_summaries.parse(summary) == summary
+    assert summary["headline"] == (
+        "Queued 2 requests to universe: In-house TA/Frac-TA. So far 3 requests sent, "
+        "1 accepted (33%). 1 wait to go out, 1 wait for an answer, 1 of the 5 people with "
+        "this tag aren't asked yet."
+    )
+    assert summary["table"] == {
+        "columns": ["Day", "Sent", "Accepted", "Rate"],
+        "rows": [["2026-12-15", "1", "0", "0%"], ["2026-12-14", "2", "1", "50%"]],
+    }
 
 
 async def test_a_campaign_s_report_has_its_own_path_per_tag_and_campaign():
@@ -460,6 +473,48 @@ async def test_runs_started_by_hand_on_one_tag_are_one_campaign(collection_db, n
             SimpleNamespace(project_id=f.project.id, project_workflow_id=saved), USER, TAG
         )
         == saved
+    )
+
+
+async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+    run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    # Where the summary goes is pinned on the run from its saved workflow.
+    await f.db.pool.execute(
+        "UPDATE workflow_runs SET summary_destinations = $2::jsonb WHERE id = $1",
+        UUID(run_id),
+        json.dumps(
+            [{"provider_key": "messaging.slack", "channel_id": "C0CRUVO", "channel_name": "cruvo"}]
+        ),
+    )
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InviteCloud(f.db),
+        router=None,
+    )
+    await run_through(acts, run_id)
+
+    saved = await f.db.pool.fetchval(
+        "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
+    )
+    summary = json.loads(saved) if isinstance(saved, str) else saved
+    assert summary["headline"].startswith(f"Queued 1 request to {TAG}. So far 0 requests sent")
+    posts = await f.db.pool.fetch(
+        "SELECT channel_id, status FROM run_summary_posts WHERE run_id = $1", UUID(run_id)
+    )
+    assert [dict(p) for p in posts] == [{"channel_id": "C0CRUVO", "status": "pending"}]
+    # The campaign says it writes a summary, so its channels can be picked.
+    assert run_summaries.supported({"executor": campaign.KEY})
+    from tin_lite.db import SUMMARY_SUPPORTED_SQL
+
+    assert await f.db.pool.fetchval(
+        f"SELECT {SUMMARY_SUPPORTED_SQL} FROM (SELECT $1::jsonb AS definition) AS workflows",  # noqa: S608 - a constant
+        json.dumps({"executor": campaign.KEY}),
     )
 
 

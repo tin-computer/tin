@@ -223,6 +223,26 @@ def render(
     return "\n".join(lines) + "\n"
 
 
+def summary(
+    tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo
+) -> dict[str, Any]:
+    """The run's summary for the saved workflow's Slack channels: the run's line, and the
+    campaign's days (`run_summaries`)."""
+
+    requests = found["requests"]
+    line = headline(counts(requests), found["tagged"])
+    days = [
+        [day, str(sent), str(accepted), rate(accepted, sent)]
+        for day, sent, accepted in by_day(requests, zone)
+    ]
+    return {
+        "version": 1,
+        "headline": sentence(tag, {**notes, "headline": line}),
+        "table": {"columns": ["Day", "Sent", "Accepted", "Rate"], "rows": days} if days else None,
+        "sections": [],
+    }
+
+
 def sentence(tag: str, notes: dict[str, Any]) -> str:
     """The run's line: what it queued today, then the campaign so far."""
 
