@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     intel_world_slack_channel: str | None = Field(
         default=None, alias="TIN_LITE_INTEL_WORLD_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
     )
+    # Alerts for failures only an operator can fix (ops_watch.py, docs/ops-alerts.md): the
+    # channel in Tin's Slack they post to, through the intel host project's Slack connection.
+    # Unset, nothing is posted and the failures stay in the journal and on their runs.
+    ops_slack_channel: str | None = Field(
+        default=None, alias="TIN_LITE_OPS_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
+    )
     # Delegate (dlgt.io): the people-search services an RB2B company-only visit hires to find
     # someone to contact there. Unset, those visits are judged but nobody is looked up.
     delegate_api_key: SecretStr | None = Field(default=None, alias="DELEGATE_API_KEY")

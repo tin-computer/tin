@@ -178,7 +178,8 @@ Settings:
   `search_x` refuses. They are a session, not an API key: signing that account out everywhere,
   or changing its password, ends it, and X is skipped with `x_session` until new cookies are
   set. `tin-lite x-web-check` says whether the session works, reads every pinned List's
-  ownership and newest page, and runs one search.
+  ownership and newest page, and runs one search. When `TIN_LITE_OPS_SLACK_CHANNEL` is set, a dead
+  session is posted to Tin's Slack within the hour ([alerts in Slack](ops-alerts.md)).
 - `TIN_LITE_X_WEB_QUERY_IDS` (optional): a JSON object of x.com GraphQL query IDs by operation
   (`ListLatestTweetsTimeline`, `ListByRestId`, `SearchTimeline`), tried before the ones Tin
   ships. X rotates them; Tin finds `SearchTimeline`'s new ID in x.com's scripts by itself, but

@@ -1,0 +1,37 @@
+# Alerts in Slack for failures only an operator can fix
+
+Founders see their own failures in the product: a run that needs them says so in Activity and
+in My system. Some failures are Tin's alone. Until this check existed, they showed only in the
+journal. The X reader's session ended on 2026-12-09, and every client's daily brief read no X
+for two days before anyone noticed.
+
+`ops_watch.py` runs in the main process with the other background loops. Every five minutes it
+looks for these problems and posts each new one to one channel in Tin's Slack:
+
+| Check | What it sees | What to do |
+|---|---|---|
+| `x_reader` | The X reader's session fails (`session`) or answers in a shape Tin doesn't know (`changed`). Probed at most once an hour. Also cookies that are unset while client Lists are pinned. | New cookies, a deploy run by hand, `tin-lite x-web-check`; see [daily intelligence](daily-intelligence.md#operating-it). |
+| `run_internal` | Runs that failed for a reason of Tin's own (`error_kind` internal) in the last 24 hours, grouped by workflow. | Read the run's `error_detail` and the journal. |
+| `slack_refused` | Tin's own Slack posts that Slack refused in the last 24 hours (client briefs, the world summary), by channel. | Add Tin's app to the channel, or set the right one with `tin-lite intel-channel`. |
+| `x_seed` | X List seedings that stopped or ended `unknown` in the last 48 hours. | `tin-lite intel-x-seed`, or pin the List by hand. |
+
+Failures that pass on their own aren't posted: X rate limits, timeouts and 5xx answers. Neither
+are founder-fixable failures, such as a LinkedIn session to reconnect.
+
+## How a post is kept to once a day
+
+Each problem has a key, `ops:<check>:<subject>:<UTC day>`, recorded in `intel_slack_posts`
+before Slack is called, through `intel_slack.send`. A problem that lasts several days is
+posted once a day. A restart or a second app slot never posts it twice. A post Slack refused is
+tried again for a few hours. A check that breaks is logged and never hides the others, and
+nothing here touches a run.
+
+## Settings
+
+- `TIN_LITE_OPS_SLACK_CHANNEL`: the channel ID in Tin's Slack. Unset, nothing is posted.
+- `TIN_LITE_INTEL_HOST_PROJECT_ID`: the project whose Slack connection is Tin's own app; the
+  alerts post through it. Add the app to the channel if it is private.
+
+To add a check, write an async function `(db, settings) -> list[Problem]` and add it to
+`CHECKS`. Keep each problem's `subject` stable within a day, and say in `fix` what the operator
+does.
