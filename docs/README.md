@@ -19,6 +19,8 @@ remain authoritative; older contract versions are retained for compatibility.
 
 - [Engineering reference](engineering.md): configuration, local commands and service APIs.
 - [Staging](staging.md): deploying a change end to end before production, and what it shares.
+- [Alerts in Slack](ops-alerts.md): failures only an operator can fix, posted to Tin's Slack once
+  a day.
 - [Optional billing](self-hosted-billing.md), [billing coverage](workflow-billing-coverage.md),
   [invoiced workspaces](invoiced-billing.md) and [model accounting](model-service-accounting.md).
 - [Authentication and integrations](auth-and-integrations.md),
@@ -104,6 +106,9 @@ your own accounts before use; ordinary contributor tests need no production cred
   each run, and posting it to the Slack channels a saved workflow names.
 - [Request indexing](search-indexing.md): asking Google to index a project's pages through an
   operator's Search Console worker, with Tin's queue and receipts.
+- [Bing Webmaster and Business Hub](console-worker.md): reading a project's Bing Webmaster Tools
+  site and ChatGPT Business Hub listing, and submitting pages to Bing, through an operator's
+  signed-in console worker.
 - [Analytics (Agent Traffic)](agent-traffic-connection.md): the pilot connection to Agent
   Traffic's edge service, its card, the Analytics page, durable removals, workflow reads and
   MCP's report.

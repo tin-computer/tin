@@ -422,3 +422,11 @@ async def test_a_slack_thread_reply_needs_a_real_ts():
     slack = SlackConnection(SimpleNamespace(_database=None))
     with pytest.raises(IntegrationInputError, match="thread"):
         await slack.post(uuid4(), channel_id="C1", text="t", blocks=[], thread_ts="nope")
+
+
+def test_the_events_query_stays_within_posthogs_row_limit():
+    from tin_lite.posthog_connection import HOGQL_MAX_LIMIT
+    from tin_lite.weekly_update_pack import EVENTS_QUERY
+
+    limit = int(EVENTS_QUERY.rsplit("LIMIT", 1)[1])
+    assert 1 <= limit <= HOGQL_MAX_LIMIT

@@ -181,6 +181,9 @@ TOOL_TITLES = {
     "get_analytics_install": "Install Tin Analytics",
     "request_indexing": "Request Google indexing",
     "get_indexing_requests": "Read indexing requests",
+    "read_console": "Read Bing or Business Hub",
+    "console_action": "Act in Bing Webmaster",
+    "get_console_job": "Read console jobs",
 }
 
 

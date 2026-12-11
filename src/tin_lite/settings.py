@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     intel_world_slack_channel: str | None = Field(
         default=None, alias="TIN_LITE_INTEL_WORLD_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
     )
+    # Alerts for failures only an operator can fix (ops_watch.py, docs/ops-alerts.md): the
+    # channel in Tin's Slack they post to, through the intel host project's Slack connection.
+    # Unset, nothing is posted and the failures stay in the journal and on their runs.
+    ops_slack_channel: str | None = Field(
+        default=None, alias="TIN_LITE_OPS_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
+    )
     # Delegate (dlgt.io): the people-search services an RB2B company-only visit hires to find
     # someone to contact there. Unset, those visits are judged but nobody is looked up.
     delegate_api_key: SecretStr | None = Field(default=None, alias="DELEGATE_API_KEY")
@@ -259,6 +265,11 @@ class Settings(BaseSettings):
     # (search_indexing.py); unset turns its endpoints off.
     search_indexing_worker_token: SecretStr | None = Field(
         default=None, alias="TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN"
+    )
+    # Bearer secret of the operator-run console worker that reads Bing Webmaster Tools and
+    # ChatGPT Business Hub (console_jobs.py); unset turns its endpoints off.
+    console_worker_token: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_CONSOLE_WORKER_TOKEN"
     )
     # Tin-owned, receive-only phone number test identities give to products that ask for one.
     # Twilio posts each inbound SMS to the switchboard; Tin never sends from the number.
@@ -680,6 +691,9 @@ class Settings(BaseSettings):
         worker_token = self.search_indexing_worker_token
         if worker_token is not None and len(worker_token.get_secret_value()) < 32:
             raise ValueError("TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN must be at least 32 characters")
+        console_token = self.console_worker_token
+        if console_token is not None and len(console_token.get_secret_value()) < 32:
+            raise ValueError("TIN_LITE_CONSOLE_WORKER_TOKEN must be at least 32 characters")
         if self.gak_token is not None and len(self.gak_token.get_secret_value()) < 32:
             raise ValueError("TIN_LITE_GAK_TOKEN must be at least 32 characters")
         if (
