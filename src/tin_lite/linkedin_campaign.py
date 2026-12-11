@@ -30,6 +30,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from tin_lite import linkedin_requests
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 from tin_lite.linkedin_invitations import NOTE_LIMIT
@@ -105,8 +106,11 @@ def report_path(tag: str, campaign_id: UUID) -> str:
     return f"{FOLDER}/{words}-{str(campaign_id)[:6]}.md"
 
 
-async def results(conn, project_id: UUID, campaign_id: UUID, tag: str) -> dict[str, Any]:
-    """The campaign's requests, newest first, and how many people carry its tag now."""
+async def results(
+    conn, project_id: UUID, campaign_id: UUID, tag: str, member: str
+) -> dict[str, Any]:
+    """The campaign's requests, newest first, how many people carry its tag now, and how many
+    of them the member's campaign can still ask (`left`)."""
 
     rows = await conn.fetch(
         """SELECT q.record_id, q.status, q.queued_at, q.sent_at, q.settled_at,
@@ -127,7 +131,8 @@ async def results(conn, project_id: UUID, campaign_id: UUID, tag: str) -> dict[s
         project_id,
         tag,
     )
-    return {"requests": [dict(row) for row in rows], "tagged": tagged or 0}
+    left = await linkedin_requests.campaign_left(conn, project_id, member, tag)
+    return {"requests": [dict(row) for row in rows], "tagged": tagged or 0, "left": left}
 
 
 def rate(accepted: int, sent: int) -> str:
@@ -167,15 +172,19 @@ def _day(value: datetime | None, zone: ZoneInfo) -> str:
     return value.astimezone(zone).strftime("%Y-%m-%d") if value else "–"
 
 
-def headline(numbers: dict[str, int], tagged: int) -> str:
-    """The campaign so far in one line: what went out, who accepted, what waits."""
+def headline(numbers: dict[str, int], tagged: int, left: int) -> str:
+    """The campaign so far in one line: what went out, who accepted, what waits, and how many
+    of the tag are left to ask. The rest of the tag, asked before (by another campaign or
+    request), connected already or taken out of the line, is never asked, so it isn't left."""
 
-    left = max(tagged - numbers["asked"], 0)
+    other = max(tagged - numbers["asked"] - left, 0)
+    rest = f" ({other:,} can't be: asked before, already connected or taken out)" if other else ""
     return (
-        f"So far {numbers['sent']:,} requests sent, {numbers['accepted']:,} accepted "
+        f"So far {numbers['sent']:,} request{'' if numbers['sent'] == 1 else 's'} sent, "
+        f"{numbers['accepted']:,} accepted "
         f"({rate(numbers['accepted'], numbers['sent'])}). {numbers['waiting']:,} wait to go out, "
         f"{numbers['answer']:,} wait for an answer, {left:,} of the {tagged:,} people with this "
-        "tag aren't asked yet."
+        f"tag are left to ask{rest}."
     )
 
 
@@ -190,7 +199,7 @@ def render(
         f"Updated {now.astimezone(zone):%-d %b %Y, %H:%M} ({zone.key}). Connection requests to "
         "everyone in People with this tag, best fit first, a few each weekday.",
         "",
-        headline(numbers, tagged),
+        headline(numbers, tagged, found["left"]),
     ]
     if notes.get("refused"):
         lines += ["", f"Today nobody new was queued: {notes['refused']}"]
@@ -230,7 +239,7 @@ def summary(
     campaign's days (`run_summaries`)."""
 
     requests = found["requests"]
-    line = headline(counts(requests), found["tagged"])
+    line = headline(counts(requests), found["tagged"], found["left"])
     days = [
         [day, str(sent), str(accepted), rate(accepted, sent)]
         for day, sent, accepted in by_day(requests, zone)

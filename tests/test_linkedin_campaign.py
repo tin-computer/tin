@@ -303,7 +303,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     )
 
     async with f.db.pool.acquire() as conn:
-        found = await campaign.results(conn, f.project.id, campaign_id, TAG)
+        found = await campaign.results(conn, f.project.id, campaign_id, TAG, USER)
     assert found["tagged"] == 5
     numbers = campaign.counts(found["requests"])
     assert numbers == {"asked": 4, "sent": 3, "accepted": 1, "answer": 1, "waiting": 1}
@@ -316,7 +316,8 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert "# LinkedIn campaign: universe: In-house TA/Frac-TA" in text
     assert (
         "So far 3 requests sent, 1 accepted (33%). 1 wait to go out, 1 wait for an answer, "
-        "1 of the 5 people with this tag aren't asked yet."
+        "0 of the 5 people with this tag are left to ask (1 can't be: asked before, already "
+        "connected or taken out)."
     ) in text
     assert "| 2026-12-14 | 2 | 1 | 50% |" in text
     # A name can't break the table.
@@ -329,13 +330,42 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert run_summaries.parse(summary) == summary
     assert summary["headline"] == (
         "Queued 2 requests to universe: In-house TA/Frac-TA. So far 3 requests sent, "
-        "1 accepted (33%). 1 wait to go out, 1 wait for an answer, 1 of the 5 people with "
-        "this tag aren't asked yet."
+        "1 accepted (33%). 1 wait to go out, 1 wait for an answer, 0 of the 5 people with "
+        "this tag are left to ask (1 can't be: asked before, already connected or taken out)."
     )
     assert summary["table"] == {
         "columns": ["Day", "Sent", "Accepted", "Rate"],
         "rows": [["2026-12-15", "1", "0", "0%"], ["2026-12-14", "2", "1", "50%"]],
     }
+
+
+async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
+    """Someone asked by another campaign or connected already is never queued, so the report
+    doesn't count them as left: the run that queues nobody doesn't say people wait."""
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+    assert (await top_up(f, uuid4()))["queued"] == 1
+    connected = await tagged(f, 2, fit=3)
+    await tagged(f, 3, fit=2)
+    async with f.db.pool.acquire() as conn:
+        await records.set_relationship(
+            conn, f.project.id, connected, USER, "connected", set_by="test"
+        )
+        found = await campaign.results(conn, f.project.id, uuid4(), TAG, USER)
+    assert (found["tagged"], found["left"]) == (3, 1)
+    line = campaign.headline(campaign.counts(found["requests"]), found["tagged"], found["left"])
+    assert line.endswith(
+        "1 of the 3 people with this tag are left to ask (2 can't be: asked before, already "
+        "connected or taken out)."
+    )
+    one = {"asked": 1, "sent": 1, "accepted": 0, "answer": 1, "waiting": 0}
+    assert campaign.headline(one, 1, 0).startswith("So far 1 request sent, 0 accepted (0%).")
+    # The one left is the one a top-up queues; then nobody is.
+    assert (await top_up(f, uuid4()))["queued"] == 1
+    async with f.db.pool.acquire() as conn:
+        assert (await campaign.results(conn, f.project.id, uuid4(), TAG, USER))["left"] == 0
 
 
 async def test_a_campaign_s_report_has_its_own_path_per_tag_and_campaign():

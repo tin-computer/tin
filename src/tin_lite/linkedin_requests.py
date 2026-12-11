@@ -484,6 +484,42 @@ async def ask(
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
 
 
+async def _campaign_people(
+    conn, project_id: UUID, member: str, tag: str
+) -> tuple[list[UUID], dict[UUID, dict[str, str | None]]]:
+    """The people with this tag the member hasn't taken out of their line, best ICP fit
+    first, and those of them the member can ask now (`pickable`)."""
+
+    rows = await conn.fetch(
+        """SELECT r.id FROM records r
+           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
+             AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
+                         WHERE t.project_id = $1 AND t.tag = $3
+                           AND COALESCE(m.merged_into, m.id) = r.id)
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+                 WHERE q.project_id = $1 AND q.member = $2
+                   AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
+           ORDER BY fit.value_number DESC NULLS LAST, r.created_at, r.id""",
+        project_id,
+        member,
+        tag,
+    )
+    candidates = [row["id"] for row in rows]
+    if not candidates:
+        return [], {}
+    return candidates, await pickable(conn, project_id, member, only=candidates)
+
+
+async def campaign_left(conn, project_id: UUID, member: str, tag: str) -> int:
+    """How many people with this tag a campaign on the member's LinkedIn can still ask: the
+    ones a top-up would pick from, whatever the day's room."""
+
+    candidates, targets = await _campaign_people(conn, project_id, member, tag)
+    return sum(1 for person in candidates if person in targets)
+
+
 async def campaign_batch(
     conn,
     project_id: UUID,
@@ -521,26 +557,7 @@ async def campaign_batch(
         room = min(daily - waiting_now, MAX_PICKED)
         if room <= 0:
             return None
-        rows = await conn.fetch(
-            """SELECT r.id FROM records r
-               LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
-               WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
-                 AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
-                             WHERE t.project_id = $1 AND t.tag = $3
-                               AND COALESCE(m.merged_into, m.id) = r.id)
-                 AND NOT EXISTS (
-                     SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
-                     WHERE q.project_id = $1 AND q.member = $2
-                       AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
-               ORDER BY fit.value_number DESC NULLS LAST, r.created_at, r.id""",
-            project_id,
-            member,
-            tag,
-        )
-        candidates = [row["id"] for row in rows]
-        if not candidates:
-            return None
-        targets = await pickable(conn, project_id, member, only=candidates)
+        candidates, targets = await _campaign_people(conn, project_id, member, tag)
         chosen = [person for person in candidates if person in targets][:room]
         if not chosen:
             return None

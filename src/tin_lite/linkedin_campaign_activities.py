@@ -100,13 +100,15 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=self.key)
                         zone = ZoneInfo(await requests.founder_timezone(conn, run.project_id))
-                        found = await campaign.results(conn, run.project_id, campaign_id, tag)
+                        found = await campaign.results(
+                            conn, run.project_id, campaign_id, tag, account_of(run)
+                        )
                         text = campaign.render(
                             tag, found, notes=notes, now=datetime.now(UTC), zone=zone
                         )
                         documents = {path: text}
                         headline = campaign.headline(
-                            campaign.counts(found["requests"]), found["tagged"]
+                            campaign.counts(found["requests"]), found["tagged"], found["left"]
                         )
                         brief = run_summaries.parse(
                             campaign.summary(tag, found, notes=notes, zone=zone)
