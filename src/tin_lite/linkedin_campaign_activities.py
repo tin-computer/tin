@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from temporalio import activity
@@ -33,6 +33,9 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
 
     def _tag(self, run) -> str:
         return records.clean_tag((run.input or {}).get("tag"))
+
+    def _campaign(self, run) -> UUID:
+        return campaign.campaign_of(run, account_of(run), self._tag(run))
 
     @activity.defn(name="linkedin_campaign_prepare")
     async def campaign_prepare(self, run_id: str) -> None:
@@ -59,7 +62,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
         answer = await ConnectionRequests(runtime, self.settings).campaign(
             run.project_id,
             account_of(run),
-            campaign_id=campaign.campaign_of(run),
+            campaign_id=self._campaign(run),
             tag=self._tag(run),
             note=(run.input or {}).get("note") or None,
             request_id=uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.id}"),
@@ -77,7 +80,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
         run = await self._active(control["run_id"])
         notes = dict(control["notes"])
         tag = self._tag(run)
-        campaign_id = campaign.campaign_of(run)
+        campaign_id = self._campaign(run)
         path = campaign.report_path(tag, campaign_id)
         await self._progress(run.id, "publish", 2, STEPS, "Writing the campaign's numbers")
         project = await self.db.get_project(run.project_id)

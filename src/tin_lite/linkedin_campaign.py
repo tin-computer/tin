@@ -16,9 +16,10 @@ Unlike profile viewers, a teammate's run on another member's account queues requ
 for Cruvo, so the account owner doesn't have to start it). The owner keeps the last word: with
 their sending turned off on their LinkedIn card, nothing is queued.
 
-A campaign is its saved workflow, or the run itself when it isn't saved. Its batches keep the
-tag as it was when they were queued, so a CRM sync's retagging doesn't move its numbers. Only
-counts pass through Temporal; names stay in Postgres and the report.
+A campaign is its saved workflow; runs started by hand share one per project, account and
+tag. Its batches keep the tag as it was when they were queued, so a CRM sync's retagging
+doesn't move its numbers. Only counts pass through Temporal; names stay in Postgres and the
+report.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from tin_lite.connection_collection import ACCOUNT_FIELD
@@ -86,10 +87,14 @@ SAYS = {
 }
 
 
-def campaign_of(run) -> UUID:
-    """The campaign a run belongs to: its saved workflow, else the run itself."""
+def campaign_of(run, member: str, tag: str) -> UUID:
+    """The campaign a run belongs to: its saved workflow, else its project, the member whose
+    LinkedIn it uses and its tag, so runs started by hand on one tag count as one campaign."""
 
-    return getattr(run, "project_workflow_id", None) or run.id
+    saved = getattr(run, "project_workflow_id", None)
+    if saved:
+        return saved
+    return uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.project_id}:{member}:{tag}")
 
 
 def report_path(tag: str, campaign_id: UUID) -> str:

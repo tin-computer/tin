@@ -405,10 +405,11 @@ async def test_a_teammate_runs_the_campaign_on_the_account_owner_s_linkedin(
         "JOIN linkedin_request_batches b ON b.id = q.batch_id WHERE q.record_id = $1",
         best,
     )
-    assert dict(row) == {"member": USER, "note": NOTE, "campaign_id": UUID(run_id), "tag": TAG}
+    unsaved = campaign.campaign_of(SimpleNamespace(project_id=f.project.id), USER, TAG)
+    assert dict(row) == {"member": USER, "note": NOTE, "campaign_id": unsaved, "tag": TAG}
     assert [s[2] for s in STARTED] == [USER]
     # The report is in Files, and the run says what it did.
-    path = campaign.report_path(TAG, UUID(run_id))
+    path = campaign.report_path(TAG, unsaved)
     tree = f.storage.repo.trees[f.storage.repo.head]
     report = tree[path][1].decode()
     assert "So far 0 requests sent, 0 accepted (–). 1 wait to go out" in report
@@ -421,6 +422,45 @@ async def test_a_teammate_runs_the_campaign_on_the_account_owner_s_linkedin(
 
     # A retried top-up repeats the same batch: nobody is asked twice.
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 1
+
+
+async def test_runs_started_by_hand_on_one_tag_are_one_campaign(collection_db, no_temporal):
+    """An unsaved run is the campaign of its project, account and tag, so a second run started
+    by hand counts the requests the first one queued instead of reporting none."""
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InviteCloud(f.db),
+        router=None,
+    )
+    first = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    assert (await run_through(acts, first))["queued"] == 1
+
+    second = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    assert (await run_through(acts, second))["queued"] == 0
+
+    unsaved = campaign.campaign_of(SimpleNamespace(project_id=f.project.id), USER, TAG)
+    tree = f.storage.repo.trees[f.storage.repo.head]
+    report = tree[campaign.report_path(TAG, unsaved)][1].decode()
+    assert "1 wait to go out, 0 wait for an answer, 0 of the 1 people" in report
+    # Another tag, or another member's LinkedIn, is another campaign.
+    project = SimpleNamespace(project_id=f.project.id)
+    assert campaign.campaign_of(project, USER, TAG) != campaign.campaign_of(project, USER, "x")
+    assert campaign.campaign_of(project, USER, TAG) != campaign.campaign_of(project, TEAMMATE, TAG)
+    # A saved workflow is its own campaign, whatever its tag.
+    saved = uuid4()
+    assert (
+        campaign.campaign_of(
+            SimpleNamespace(project_id=f.project.id, project_workflow_id=saved), USER, TAG
+        )
+        == saved
+    )
 
 
 async def test_the_account_owner_s_switch_still_decides(collection_db, no_temporal):
