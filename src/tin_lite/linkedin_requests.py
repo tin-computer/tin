@@ -484,6 +484,79 @@ async def ask(
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
 
 
+async def campaign_batch(
+    conn,
+    project_id: UUID,
+    member: str,
+    *,
+    campaign_id: UUID,
+    tag: str,
+    note: str | None,
+    request_id: UUID,
+    now: datetime,
+) -> dict | None:
+    """Top up a LinkedIn campaign (outreach.linkedin_campaign): queue requests from the member
+    to the people with this tag, best ICP fit first, in a batch of their own behind what the
+    member already queued, with the campaign's note. Only a day of sending at a time: the
+    member's daily cap less the requests already waiting in their line, so one campaign never
+    holds the line for weeks ahead of their reads and People picks. As for a visitor alert's
+    (`ask`), anyone the member can't ask now, or took out of their line before, is left out
+    rather than refused; None when nobody is left or the line is full. The same request ID
+    repeats the same batch. The caller checks the member's sending is on."""
+
+    async with conn.transaction():
+        await _asks_lock(conn, project_id)
+        repeated = await _repeated(conn, project_id, member, request_id)
+        if repeated is not None:
+            return repeated
+        settings = await sending(conn, project_id, member)
+        _attempts, first = await member_attempts(conn, member, now)
+        daily, _weekly = _caps(settings, first, now)
+        waiting_now = await conn.fetchval(
+            "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
+            "AND status IN ('queued', 'sending')",
+            project_id,
+            member,
+        )
+        room = min(daily - waiting_now, MAX_PICKED)
+        if room <= 0:
+            return None
+        rows = await conn.fetch(
+            """SELECT r.id FROM records r
+               LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+               WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
+                 AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
+                             WHERE t.project_id = $1 AND t.tag = $3
+                               AND COALESCE(m.merged_into, m.id) = r.id)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+                     WHERE q.project_id = $1 AND q.member = $2
+                       AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
+               ORDER BY fit.value_number DESC NULLS LAST, r.created_at, r.id""",
+            project_id,
+            member,
+            tag,
+        )
+        candidates = [row["id"] for row in rows]
+        if not candidates:
+            return None
+        targets = await pickable(conn, project_id, member, only=candidates)
+        chosen = [person for person in candidates if person in targets][:room]
+        if not chosen:
+            return None
+        return await _new_batch(
+            conn,
+            project_id,
+            member,
+            chosen,
+            targets,
+            request_id=request_id,
+            campaign_id=campaign_id,
+            tag=tag,
+            note=note,
+        )
+
+
 async def latest(conn, project_id: UUID, member: str, person_id: UUID) -> dict | None:
     """The member's newest request to this person that is waiting, went out or may have gone
     out: its ID and status, or None."""
@@ -530,19 +603,26 @@ async def _new_batch(
     *,
     request_id: UUID,
     run_id: UUID | None = None,
+    campaign_id: UUID | None = None,
+    tag: str | None = None,
+    note: str | None = None,
 ) -> dict:
-    """A batch of the member's, approved at once, with a queued request to each person."""
+    """A batch of the member's, approved at once, with a queued request to each person. A
+    campaign's batch records the campaign and the tag it asked, and its requests carry the
+    campaign's note."""
 
     batch_id = uuid4()
     decided_at = await conn.fetchval(
         """INSERT INTO linkedin_request_batches (id, project_id, member, status, decided_at,
-               decision_request_id, source_run_id)
-           VALUES ($1, $2, $3, 'approved', now(), $4, $5) RETURNING decided_at""",
+               decision_request_id, source_run_id, campaign_id, tag)
+           VALUES ($1, $2, $3, 'approved', now(), $4, $5, $6, $7) RETURNING decided_at""",
         batch_id,
         project_id,
         member,
         request_id,
         run_id,
+        campaign_id,
+        tag,
     )
     # Requests go in the order they were queued: here, the order chosen.
     for offset, record_id in enumerate(chosen):
@@ -550,7 +630,7 @@ async def _new_batch(
         # Someone proposed in an older batch, from when members approved in Decisions, moves over.
         moved = await conn.fetchval(
             """UPDATE linkedin_requests q SET batch_id = $3, record_id = $4,
-                   status = 'queued', queued_at = $5
+                   status = 'queued', queued_at = $5, note = $6
                FROM records m
                WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
                  AND q.status = 'proposed' AND COALESCE(m.merged_into, m.id) = $4
@@ -560,12 +640,13 @@ async def _new_batch(
             batch_id,
             record_id,
             queued_at,
+            note,
         )
         if not moved:
             await conn.execute(
                 """INSERT INTO linkedin_requests (id, project_id, batch_id, record_id,
-                       member, target, slug, status, queued_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8)""",
+                       member, target, slug, status, queued_at, note)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9)""",
                 uuid4(),
                 project_id,
                 batch_id,
@@ -574,6 +655,7 @@ async def _new_batch(
                 targets[record_id]["target"],
                 targets[record_id]["slug"],
                 queued_at,
+                note,
             )
     return {"status": "approved", "batch_id": batch_id, "queued": len(chosen), "repeated": False}
 
