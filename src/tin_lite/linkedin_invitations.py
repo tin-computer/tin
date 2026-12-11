@@ -2,8 +2,8 @@
 
 Two calls on www.linkedin.com, each after the same /me check the readers make:
 - a relationship read for a few people at a time: connected, invited (pending), or neither;
-- one connection request, sent only after a fresh relationship read says neither, without a
-  note.
+- one connection request, sent only after a fresh relationship read says neither, with the
+  request's note when it has one.
 
 The relationship read is a GET of the person's top card. The request is the single POST this
 module makes, to one fixed path. An answer that might mean the request went out is reported
@@ -33,6 +33,8 @@ INVITE = (
     "/voyager/api/voyagerRelationshipsDashMemberRelationships?action=verifyQuotaAndCreateV2"
     "&decorationId=com.linkedin.voyager.dash.deco.relationships.InvitationCreationResultWithInvitee-2"
 )
+# The longest note LinkedIn takes on a connection request.
+NOTE_LIMIT = 300
 # People one relationship read looks at, with a person's pause between them.
 RELATIONSHIPS_PER_READ = 20
 GAP_SECONDS = (4.0, 11.0)
@@ -174,14 +176,17 @@ def invitation_id(headers, body) -> str | None:
     return None
 
 
-async def _post_invite(client, session, member: str) -> dict:
-    """The one POST: a connection request to this member, without a note.
+async def _post_invite(client, session, member: str, note: str | None = None) -> dict:
+    """The one POST: a connection request to this member, with LinkedIn's custom message
+    when there is a note.
 
     Signed out, a checkpoint and a block stop sending, as for reads. A refusal LinkedIn gives
     with a 4xx means nothing went out. Anything else, including no answer, is uncertain.
     """
 
-    body = {"invitee": {"inviteeUnion": {"memberProfile": f"urn:li:fsd_profile:{member}"}}}
+    body: dict = {"invitee": {"inviteeUnion": {"memberProfile": f"urn:li:fsd_profile:{member}"}}}
+    if note is not None:
+        body["customMessage"] = note
     try:
         async with client.stream(
             "POST",
@@ -231,11 +236,20 @@ async def _post_invite(client, session, member: str) -> dict:
 
 
 async def send_invitation(
-    session, actor, *, client, member: str, gap=GAP_SECONDS, sleep=asyncio.sleep
+    session,
+    actor,
+    *,
+    client,
+    member: str,
+    note: str | None = None,
+    gap=GAP_SECONDS,
+    sleep=asyncio.sleep,
 ) -> dict:
     """Send one connection request, only to someone neither connected nor already invited."""
 
     if not MEMBER_ID.fullmatch(member):
+        raise CollectionError("unsupported_contract")
+    if note is not None and not (isinstance(note, str) and 0 < len(note) <= NOTE_LIMIT):
         raise CollectionError("unsupported_contract")
     own = await _me(client, session, actor)
     if member == own:
@@ -249,4 +263,4 @@ async def send_invitation(
     if state != "none":
         return {"member": member, "outcome": "unknown_person"}
     await _sleep(gap, sleep)
-    return await _post_invite(client, session, member)
+    return await _post_invite(client, session, member, note)

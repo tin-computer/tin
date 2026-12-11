@@ -117,8 +117,9 @@ waits and outcomes. A request may go when, for the member across all their proje
 
 `linkedin_requests_send` reserves the turn under a per-member lock, then sends in the LinkedIn
 sandbox under an effect receipt (`linkedin_request_v1`). The sandbox's `linkedin_invite` kind
-checks `/me`, reads the person's top card, and posts the request (no note) only when the card
-shows neither a connection nor an invitation. Outcomes:
+checks `/me`, reads the person's top card, and posts the request only when the card shows
+neither a connection nor an invitation. A request whose row has a `note` (up to 300 characters,
+migration 111) sends it as LinkedIn's `customMessage`; one without sends no note. Outcomes:
 
 | Outcome | Request | Sending |
 |---|---|---|

@@ -1,5 +1,6 @@
 """Trusted, fixed program. No agent or user-authored code runs in this image. It reads, and
-sends one connection request a member approved, to one fixed LinkedIn path."""
+sends one connection request a member approved, with its note when it has one, to one fixed
+LinkedIn path."""
 
 import asyncio
 import json
@@ -118,7 +119,11 @@ async def engagement(packet):
             )
         if packet["kind"] == "linkedin_invite":
             return await send_invitation(
-                packet["session"], packet["actor"], client=client, member=packet["member"]
+                packet["session"],
+                packet["actor"],
+                client=client,
+                member=packet["member"],
+                note=packet.get("note"),
             )
         if packet["kind"] == "linkedin_posts":
             return await read_posts(
