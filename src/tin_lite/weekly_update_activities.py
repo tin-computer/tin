@@ -696,6 +696,17 @@ class WeeklyUpdateActivities:
         approved = await self._once(f"weekly:{run.id}:approved", snapshot)
         return {"chart": bool(approved["chart_url"]), "edited": approved["edited"]}
 
+    async def _team_poster(self, run) -> UUID | None:
+        """The Tin team's project, when the person who approved this run is a member of it; a
+        client's own member never reaches the team's Slack."""
+        team = getattr(self.settings, "work_team_project_id", None)
+        approver = run.reviewed_by_clerk_user_id
+        if team is None or not approver:
+            return None
+        if not await self.db.has_project_access(project_id=team, clerk_user_id=approver):
+            return None
+        return team
+
     @activity.defn(name="weekly_update_post")
     async def post(self, run_id: str) -> dict:
         """The approved update in each channel the saved workflow names, then the work done in
@@ -703,8 +714,8 @@ class WeeklyUpdateActivities:
         run = await self._active(run_id)
         pinned = await self._receipt(run, "prepare")
         approved = await self._receipt(run, "approved")
-        team = getattr(self.settings, "work_team_project_id", None)
-        # A team channel posts through the Tin team's Slack; without a team project it can't.
+        team = await self._team_poster(run)
+        # A team channel posts through the Tin team's Slack: only when a Tin team member approved.
         channels = [
             d
             for d in pinned.get("destinations") or []

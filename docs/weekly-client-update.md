@@ -112,7 +112,8 @@ On the client's project, as a team member:
    except on Tin's own project. Until the client's channel is ready, or when the project has no
    Slack, set the `team_channel` input to a channel ID in the Tin team's own Slack instead: the
    approved update posts there through the team project's Slack
-   (`TIN_LITE_WORK_TEAM_PROJECT_ID`). Like the destinations, it pins when a run starts.
+   (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and only when the person who approved it is a member of
+   that project. Like the destinations, it pins when a run starts.
 3. Optionally commit `reports/weekly-update/config.json`:
 
    ```json

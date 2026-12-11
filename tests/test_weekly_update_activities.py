@@ -546,25 +546,42 @@ async def test_no_channel_and_unfinished_weeks(db):
         await current.acts.prepare(str(current.run_id))
 
 
+async def approved_by(db, env, clerk_user_id):
+    await db.pool.execute(
+        "UPDATE workflow_runs SET reviewed_by_clerk_user_id = $2 WHERE id = $1",
+        env.run_id,
+        clerk_user_id,
+    )
+    await env.acts.record_approval(str(env.run_id))
+
+
 async def test_a_team_channel_posts_through_the_tin_teams_slack(db):
-    team = uuid4()
+    team = (await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")).id
+    await db.grant_project_membership(project_id=team, clerk_user_id="user_team")
     env = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"}, team=team)
     await write_and_publish(db, env, update_document())
     pinned = (await db.get_effect(f"weekly:{env.run_id}:prepare")).result
     assert pinned["destinations"] == [
         {"channel_id": "C0TEAM", "channel_name": "the Tin team's Slack", "via_team": True}
     ]
-    await env.acts.record_approval(str(env.run_id))
+    await approved_by(db, env, "user_team")
     assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
     assert [(p["channel"], p["poster"]) for p in env.slack.posts] == [("C0TEAM", team)] * 2
     await env.acts.finish(str(env.run_id))
     finished = await db.get_run(env.run_id)
     assert "posted to the Tin team's Slack" in finished.result_summary
 
+    # The client's own member can't post in the team's Slack, even by naming its channel.
+    client = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"}, team=team)
+    await write_and_publish(db, client, update_document())
+    await approved_by(db, client, "user_client")
+    assert await client.acts.post(str(client.run_id)) == {"outcome": "no_destination"}
+    assert client.slack.posts == []
+
     # Without a team project there is nowhere to post it.
     alone = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"})
     await write_and_publish(db, alone, update_document())
-    await alone.acts.record_approval(str(alone.run_id))
+    await approved_by(db, alone, "user_team")
     assert await alone.acts.post(str(alone.run_id)) == {"outcome": "no_destination"}
 
 
