@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Opens the Search Console worker's Chrome for a person to sign in to Google, over noVNC on
-# 127.0.0.1:6081. Run as root on the worker's machine:
+# Opens the console worker's Chrome on Bing Webmaster Tools and ChatGPT Business Hub for a person
+# to sign in to both, over noVNC on 127.0.0.1:6082. Run as root on the worker's machine:
 #
 #   sudo console-worker-signin            # sign in again on the current profile
 #   sudo console-worker-signin --fresh    # start a new profile (other accounts)

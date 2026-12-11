@@ -53,7 +53,9 @@ def test_kinds_and_sites():
     sites = ["https://acme.com/", "https://acme.com/blog/"]
     assert site_for_url("https://acme.com/blog/post", sites) == "https://acme.com/blog/"
     assert site_for_url("https://acme.com/pricing", sites) == "https://acme.com/"
-    assert site_for_url("https://www.acme.com/", sites) is None
+    assert site_for_url("https://www.acme.com/", sites) == "https://acme.com/"
+    assert site_for_url("https://www.acme.com/blog/post", sites) == "https://acme.com/"
+    assert site_for_url("https://notacme.com/", sites) is None
     assert next_utc_midnight(datetime(2026, 12, 11, 13, 0, tzinfo=UTC)) == datetime(
         2026, 12, 12, 0, 5, tzinfo=UTC
     )

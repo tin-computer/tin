@@ -177,9 +177,17 @@ def _url(value: str) -> str:
 
 
 def site_for_url(url: str, sites: list[str]) -> str | None:
-    """The longest Bing site the URL falls inside."""
-    for site in sorted(sites, key=len, reverse=True):
+    """The longest Bing site the URL falls inside. A site opened at a host's root also takes
+    the host's subdomains: Bing verifies most sites as domains (https://acme.com/ covers
+    www.acme.com), and refuses a URL itself when the site turns out to be a prefix only."""
+    ordered = sorted(sites, key=len, reverse=True)
+    for site in ordered:
         if url.startswith(site) or f"{url}/" == site:
+            return site
+    parts = urlsplit(url)
+    for site in ordered:
+        root = urlsplit(site)
+        if root.path == "/" and parts.hostname and parts.hostname.endswith(f".{root.hostname}"):
             return site
     return None
 

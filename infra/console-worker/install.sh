@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Installs Tin's console worker (Bing Webmaster Tools, ChatGPT Business Hub) on this machine as its own user. Run as root; safe to
-# run again (it refreshes worker.py and the units, and keeps the profile, token and secrets).
+# Installs Tin's console worker (Bing Webmaster Tools, ChatGPT Business Hub) on this machine as
+# its own user. Run as root; safe to run again (it refreshes worker.py and the units, and keeps
+# the profile, token and secrets).
 #
 #   sudo bash infra/console-worker/install.sh https://app.tin.computer
 #
 # What it isolates: the console sessions live in /home/console-worker (mode 700); Chrome runs on
-# its own display (:98) that needs the user's X cookie; the display's VNC port is loopback-only
+# its own display (:97) that needs the user's X cookie; the display's VNC port is loopback-only
 # behind a password; the worker drives Chrome over a pipe, so no debugging port is open. Other
 # non-root users and processes on the machine can't read, watch or drive the session. Root and
 # sudoers still can: this is separation, not a sandbox.
@@ -71,7 +72,6 @@ Environment=XAUTHORITY=$HOME_DIR/.Xauthority
 Environment=TIN_URL=$TIN_URL
 Environment=TIN_WORKER_TOKEN_FILE=$HOME_DIR/token
 Environment=CHROME_PROFILE=$HOME_DIR/chrome-profile
-Environment=SHOTS_DIR=$HOME_DIR/shots
 ExecStart=/usr/local/bin/uv run -q $HOME_DIR/worker.py run
 Restart=always
 RestartSec=30
