@@ -185,11 +185,9 @@ Rebuild the `tin-linkedin-*` sandbox image for the new kind, staging first.
 
 - In Cruvo, Kaan's LinkedIn is connected under Kaan's Tin account only (Alp's connection was
   removed on 11 Dec), so the campaign's `account` is Kaan.
-
-## Open question
-
-- Native workflows don't post run summaries to Slack today (`run_summaries.supported()`). Extend
-  it to this workflow?
+- Native workflows don't post run summaries today (`run_summaries.supported()` covers procedure
+  and code workflows). This workflow gets that support, so step 5's summary goes to the
+  project's Slack destination (#cruvo-tin-notifications for Cruvo).
 
 ## Left to the builder
 
