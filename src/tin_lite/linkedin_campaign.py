@@ -115,7 +115,10 @@ async def results(
     rows = await conn.fetch(
         """SELECT q.record_id, q.status, q.queued_at, q.sent_at, q.settled_at,
                (SELECT value_text FROM record_values v
-                WHERE v.record_id = COALESCE(m.merged_into, m.id) AND v.field = 'name') AS name
+                WHERE v.record_id = COALESCE(m.merged_into, m.id) AND v.field = 'name') AS name,
+               (SELECT min(i.value) FROM record_identifiers i
+                WHERE i.record_id = COALESCE(m.merged_into, m.id)
+                  AND i.kind = 'linkedin_slug') AS slug
            FROM linkedin_requests q
            JOIN linkedin_request_batches b ON b.id = q.batch_id
            JOIN records m ON m.id = q.record_id
@@ -232,23 +235,58 @@ def render(
     return "\n".join(lines) + "\n"
 
 
+def _waits(count: int, what: str) -> str:
+    return f"{count:,} wait{'s' if count == 1 else ''} {what}"
+
+
 def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo
 ) -> dict[str, Any]:
-    """The run's summary for the saved workflow's Slack channels: the run's line, and the
-    campaign's days (`run_summaries`)."""
+    """The run's summary for the saved workflow's Slack channels (`run_summaries`): the
+    results first (sent, accepted, rate), then what waits, then what today's run queued; the
+    campaign's days; and who accepted, newest first, linked to their LinkedIn profile."""
 
     requests = found["requests"]
-    line = headline(counts(requests), found["tagged"], found["left"])
+    numbers = counts(requests)
+    sent, accepted = numbers["sent"], numbers["accepted"]
+    results = f"{sent:,} sent, {accepted:,} accepted"
+    if sent:
+        results += f" ({rate(accepted, sent)})"
+    waits = [
+        _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
+    ]
+    if numbers["answer"]:
+        waits.append(_waits(numbers["answer"], "for an answer"))
+    waits.append(f"{found['left']:,} left to ask" if found["left"] else "none left to ask")
+    queued = notes.get("queued", 0)
+    today = f"Queued {queued:,} today." if queued else "Queued none today."
+    if notes.get("refused"):
+        today += f" {notes['refused']}"
     days = [
-        [day, str(sent), str(accepted), rate(accepted, sent)]
-        for day, sent, accepted in by_day(requests, zone)
+        [day, str(day_sent), str(day_accepted), rate(day_accepted, day_sent)]
+        for day, day_sent, day_accepted in by_day(requests, zone)
+    ]
+    accepted_people = sorted(
+        (r for r in requests if r["status"] == "accepted"),
+        key=lambda r: r["settled_at"] or r["sent_at"] or r["queued_at"],
+        reverse=True,
+    )
+    items = [
+        {
+            "text": r["name"] or "Someone without a name in People",
+            **(
+                {"url": f"https://www.linkedin.com/in/{r['slug']}", "label": "Profile"}
+                if r.get("slug") and re.fullmatch(r"[A-Za-z0-9%_-]{1,200}", r["slug"])
+                else {}
+            ),
+        }
+        for r in accepted_people
     ]
     return {
         "version": 1,
-        "headline": sentence(tag, {**notes, "headline": line}),
+        "headline": f"{results} so far. {', '.join(waits)}. {today}",
         "table": {"columns": ["Day", "Sent", "Accepted", "Rate"], "rows": days} if days else None,
-        "sections": [],
+        "sections": [{"heading": "Accepted", "items": items}] if items else [],
     }
 
 

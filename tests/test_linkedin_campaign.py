@@ -328,15 +328,32 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     # The run's summary, for the saved workflow's Slack channels: the line, then the days.
     summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone)
     assert run_summaries.parse(summary) == summary
+    # It leads with the results, then what waits, then what today's run did.
     assert summary["headline"] == (
-        "Queued 2 requests to universe: In-house TA/Frac-TA. So far 3 requests sent, "
-        "1 accepted (33%). 1 wait to go out, 1 wait for an answer, 0 of the 5 people with "
-        "this tag are left to ask (1 can't be: asked before, already connected or taken out)."
+        "3 sent, 1 accepted (33%) so far. 1 waits to go out, 1 waits for an answer, "
+        "none left to ask. Queued 2 today."
     )
     assert summary["table"] == {
         "columns": ["Day", "Sent", "Accepted", "Rate"],
         "rows": [["2026-12-15", "1", "0", "0%"], ["2026-12-14", "2", "1", "50%"]],
     }
+    # Who accepted, newest first, each linked to their LinkedIn profile.
+    assert summary["sections"] == [
+        {
+            "heading": "Accepted",
+            "items": [
+                {
+                    "text": "Ada | Lovelace",
+                    "url": "https://www.linkedin.com/in/person-1",
+                    "label": "Profile",
+                }
+            ],
+        }
+    ]
+    nobody = {"requests": [], "tagged": 2, "left": 2}
+    assert campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone)["headline"] == (
+        "0 sent, 0 accepted so far. Nothing waits to go out, 2 left to ask. Queued none today."
+    )
 
 
 async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
@@ -533,7 +550,9 @@ async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collecti
         "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
     )
     summary = json.loads(saved) if isinstance(saved, str) else saved
-    assert summary["headline"].startswith(f"Queued 1 request to {TAG}. So far 0 requests sent")
+    assert summary["headline"] == (
+        "0 sent, 0 accepted so far. 1 waits to go out, none left to ask. Queued 1 today."
+    )
     posts = await f.db.pool.fetch(
         "SELECT channel_id, status FROM run_summary_posts WHERE run_id = $1", UUID(run_id)
     )
