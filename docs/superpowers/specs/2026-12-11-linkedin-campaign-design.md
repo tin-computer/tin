@@ -183,8 +183,8 @@ Rebuild the `tin-linkedin-*` sandbox image for the new kind, staging first.
 
 ## Notes
 
-- In Cruvo, Kaan's LinkedIn is connected under two Tin members, Alp's account and Kaan's, and
-  limits are kept per member. The campaign's `account` names one of them; send from that one only.
+- In Cruvo, Kaan's LinkedIn is connected under Kaan's Tin account only (Alp's connection was
+  removed on 11 Dec), so the campaign's `account` is Kaan.
 
 ## Open question
 
