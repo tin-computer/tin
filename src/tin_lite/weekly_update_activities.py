@@ -53,6 +53,7 @@ KEY = wu.KEY
 STEPS = 7
 FALLBACK = "Tin couldn't finish this week's update. Next Monday's run tries again."
 INACTIVE = "This weekly update's run is no longer active."
+TEAM_SLACK = "the Tin team's Slack"
 NOT_PREPARED = "The week was never prepared; start the update again."
 RETRY_NOTE = "The writer's last attempt failed on a temporary error; trying again"
 _IDS = ("run_id", "executor", "temporal_workflow_id", "attempt")
@@ -215,7 +216,12 @@ class WeeklyUpdateActivities:
                     {"channel_id": d.get("channel_id"), "channel_name": d.get("channel_name")}
                     for d in run.summary_destinations or ()
                     if d.get("provider_key") == "messaging.slack"
-                ],
+                ]
+                + (
+                    [{"channel_id": team, "channel_name": TEAM_SLACK, "via_team": True}]
+                    if (team := inputs.get("team_channel"))
+                    else []
+                ),
             }
 
         pinned = await self._once(f"weekly:{run.id}:prepare", compute)
@@ -690,6 +696,17 @@ class WeeklyUpdateActivities:
         approved = await self._once(f"weekly:{run.id}:approved", snapshot)
         return {"chart": bool(approved["chart_url"]), "edited": approved["edited"]}
 
+    async def _team_poster(self, run) -> UUID | None:
+        """The Tin team's project, when the person who approved this run is a member of it; a
+        client's own member never reaches the team's Slack."""
+        team = getattr(self.settings, "work_team_project_id", None)
+        approver = run.reviewed_by_clerk_user_id
+        if team is None or not approver:
+            return None
+        if not await self.db.has_project_access(project_id=team, clerk_user_id=approver):
+            return None
+        return team
+
     @activity.defn(name="weekly_update_post")
     async def post(self, run_id: str) -> dict:
         """The approved update in each channel the saved workflow names, then the work done in
@@ -697,7 +714,13 @@ class WeeklyUpdateActivities:
         run = await self._active(run_id)
         pinned = await self._receipt(run, "prepare")
         approved = await self._receipt(run, "approved")
-        channels = [d for d in pinned.get("destinations") or [] if d.get("channel_id")]
+        team = await self._team_poster(run)
+        # A team channel posts through the Tin team's Slack: only when a Tin team member approved.
+        channels = [
+            d
+            for d in pinned.get("destinations") or []
+            if d.get("channel_id") and (team is not None or not d.get("via_team"))
+        ]
         if not channels:
             await self._progress(run, "post", 7, "No Slack channel is set for the update")
             return {"outcome": "no_destination"}
@@ -709,10 +732,11 @@ class WeeklyUpdateActivities:
         outcomes = []
         for channel in channels:
             channel_id = channel["channel_id"]
+            poster = team if channel.get("via_team") else run.project_id
             outcome = await intel_slack.send(
                 self.db,
                 self.integrations.slack,
-                poster_project_id=run.project_id,
+                poster_project_id=poster,
                 project_id=run.project_id,
                 key=f"weekly:{run.id}:top",
                 channel_id=channel_id,
@@ -726,7 +750,7 @@ class WeeklyUpdateActivities:
                     outcome = await intel_slack.send(
                         self.db,
                         self.integrations.slack,
-                        poster_project_id=run.project_id,
+                        poster_project_id=poster,
                         project_id=run.project_id,
                         key=f"weekly:{run.id}:thread",
                         channel_id=channel_id,

@@ -27,7 +27,7 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 | Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). |
 | Check | Reads the writer's document (`reports/weekly-update/<child run>.md`) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
 | Publish | Commits the files below to `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a second commit. |
-| Review | Waits in Decisions ("Approve & post"). Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
+| Review | Waits in Decisions ("Approve & post"), showing chart.png under the title as Slack will. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
 | Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval: what Tin posts. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
 | Post | Posts the top message to each channel, then the Work done section as a reply in its thread, through the project's own Slack connection. Each post is recorded before Slack is called (`intel_slack_posts`), so a retry never posts twice. Slack never fails the run. |
 
@@ -109,7 +109,11 @@ On the client's project, as a team member:
    first: the week runs Monday 00:00 to Sunday 23:59 there.
 2. Point it at the client's main shared channel with Tin with `set_summary_destinations`:
    channels the project's own Slack connection can post to. Never a notifications channel,
-   except on Tin's own project.
+   except on Tin's own project. Until the client's channel is ready, or when the project has no
+   Slack, set the `team_channel` input to a channel ID in the Tin team's own Slack instead: the
+   approved update posts there through the team project's Slack
+   (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and only when the person who approved it is a member of
+   that project. Like the destinations, it pins when a run starts.
 3. Optionally commit `reports/weekly-update/config.json`:
 
    ```json

@@ -183,6 +183,77 @@ async def test_run_markdown_adapter_keeps_raw_source_and_serves_generic_document
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("drawn", [True, False])
+async def test_a_weekly_update_review_shows_its_chart_under_the_title(drawn: bool) -> None:
+    project = Project(uuid4(), "Claw", "projects/claw", "main")
+    folder = "reports/weekly-update/2026-11-30"
+    run = WorkflowRun(
+        id=uuid4(),
+        project_id=project.id,
+        workflow_id=uuid4(),
+        executor="client.weekly_update",
+        definition_commit_sha="d" * 40,
+        temporal_workflow_id=f"client.weekly_update:{uuid4()}",
+        thread_id="thread",
+        generation=1,
+        fencing_token=1,
+        status=RunStatus.NEEDS_INPUT,
+        review_required=True,
+        canonical_commit_sha="c" * 40,
+        artifact_path=f"{folder}/update.md",
+    )
+    markdown = b"# Claw, week of Nov 30\n\n## Highlights\n\n- One.\n"
+
+    class Database:
+        async def get_run(self, run_id):
+            return run if run_id == run.id else None
+
+        async def get_project(self, project_id):
+            return project if project_id == project.id else None
+
+        async def has_project_access(self, *, project_id, clerk_user_id):
+            return project_id == project.id and clerk_user_id == "user_test"
+
+    class Storage:
+        async def read_canonical_artifact(self, *, repo_id, commit_sha, path):
+            return markdown
+
+        async def list_canonical_files_at(self, *, repo_id, revision):
+            assert (repo_id, revision) == (project.state_repo_id, "c" * 40)
+            return [f"{folder}/update.md", f"{folder}/notes.md"] + (
+                [f"{folder}/chart.png"] if drawn else []
+            )
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_user] = lambda: AuthContext(
+        clerk_user_id="user_test",
+        token_type="session_token",  # noqa: S106
+        session_id="sess_test",
+    )
+    app.state.settings = SimpleNamespace(
+        clerk_publishable_key="pk_test_test",
+        clerk_frontend_api_url="https://clerk.test",
+        switchboard_public_url="http://test",
+    )
+    app.state.runtime = SimpleNamespace(database=Database(), storage=Storage())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        payload = (await client.get(f"/api/workflows/runs/{run.id}/artifact/document")).json()
+
+    # The message stays as it is; the reader loads the chart beside it with the member's session.
+    assert payload["markdown"] == markdown.decode()
+    figure = f'<img class="md-asset" data-asset="{folder}/chart.png"'
+    if drawn:
+        assert payload["assets"] == [{"path": f"{folder}/chart.png", "media_type": "image/png"}]
+        title, rest = payload["html"].split("</h1>", 1)
+        assert figure in rest and rest.index(figure) < rest.index("Highlights")
+    else:
+        assert payload["assets"] == [] and figure not in payload["html"]
+
+
+@pytest.mark.asyncio
 async def test_failed_task_keeps_its_exact_isolated_markdown_readable() -> None:
     project = Project(uuid4(), "Tin POC", "projects/tin-poc", "main")
     requested_at = datetime.now(UTC)

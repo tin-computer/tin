@@ -1339,6 +1339,31 @@ async def _run_document_assets(database, run, path, source):
     return assets, notes, page_assets.folder(path) if assets or notes else None
 
 
+async def _weekly_update_chart(runtime, run, path, revision, html):
+    """A weekly update's review shows the chart Tin drew beside update.md under the title, as
+    Slack will; update.md itself carries no image. Returns the assets and the html."""
+    from tin_lite import weekly_update
+
+    chart = f"{PurePosixPath(path).parent}/{weekly_update.CHART_NAME}"
+    project = await runtime.database.get_project(run.project_id)
+    try:
+        present = await runtime.storage.list_canonical_files_at(
+            repo_id=project.state_repo_id, revision=revision
+        )
+    except LookupError:
+        return [], html
+    if chart not in present:
+        return [], html
+    figure = f'<p><img class="md-asset" data-asset="{escape(chart)}" alt="The chart"></p>\n'
+    title_end = html.find("</h1>")
+    if title_end < 0:
+        html = figure + html
+    else:
+        cut = html.find("\n", title_end) + 1 or title_end + len("</h1>")
+        html = html[:cut] + figure + html[cut:]
+    return [MarkdownAssetView(path=chart, media_type="image/png")], html
+
+
 async def _file_document_assets(storage, project, path, revision, markdown):
     """The figures and embeds a Markdown file in the project refers to that exist there."""
     from tin_lite import page_assets
@@ -5736,12 +5761,18 @@ async def get_artifact_document(
         request.app.state.runtime.database, run, output.path, source
     )
     document = render_markdown(markdown, asset_folder=folder)
+    html = document.html
+    if run.executor == "client.weekly_update" and source == "canonical":
+        chart, html = await _weekly_update_chart(
+            request.app.state.runtime, run, output.path, output.revision, html
+        )
+        assets = [*assets, *chart]
     response.headers["X-Tin-Artifact-Source"] = "code.storage"
     response.headers["X-Tin-Output-Kind"] = source
     response.headers["X-Tin-Output-Revision"] = output.revision
     return MarkdownDocumentView(
         markdown=document.markdown,
-        html=document.html,
+        html=html,
         filename=PurePosixPath(output.path).name,
         # The reader shows the project path with each folder linked, as Files does.
         path=output.path,
