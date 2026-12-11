@@ -109,7 +109,11 @@ On the client's project, as a team member:
    first: the week runs Monday 00:00 to Sunday 23:59 there.
 2. Point it at the client's main shared channel with Tin with `set_summary_destinations`:
    channels the project's own Slack connection can post to. Never a notifications channel,
-   except on Tin's own project.
+   except on Tin's own project. Until the client's channel is ready, or when the project has no
+   Slack, set the `team_channel` input to a channel ID in the Tin team's own Slack instead: the
+   approved update posts there through the team project's Slack
+   (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and only when the person who approved it is a member of
+   that project. Like the destinations, it pins when a run starts.
 3. Optionally commit `reports/weekly-update/config.json`:
 
    ```json

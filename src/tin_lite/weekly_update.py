@@ -73,6 +73,14 @@ INPUT_SCHEMA: dict[str, Any] = {
             "description": "Any day of the Monday to Sunday week to report. Empty: the last "
             "full week.",
         },
+        "team_channel": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}$",
+            "title": "Tin team channel",
+            "description": "A channel ID in the Tin team's own Slack. The approved update also "
+            "posts there, through the team's Slack, for a client whose own Slack isn't the "
+            "place yet.",
+        },
     },
     "required": ["project_id"],
 }
