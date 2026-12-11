@@ -3719,7 +3719,7 @@ BUILTIN_WORKFLOWS = (
     BuiltinWorkflow(
         id=EMAIL_SHORTLIST_WORKFLOW_ID,
         key=EMAIL_SHORTLIST_WORKFLOW_NAME,
-        public_mcp=PublicMCPExposure("start_email_shortlist", destructive=True, open_world=True),
+        # Email outreach stays off the public plugin (/mcp/plugins).
         title="Build an email outreach shortlist",
         description=(
             "Review the connected Gmail and Calendar history to create a bounded, "
@@ -3828,7 +3828,7 @@ BUILTIN_WORKFLOWS = (
     BuiltinWorkflow(
         id=EMAIL_CAMPAIGN_WORKFLOW_ID,
         key=EMAIL_CAMPAIGN_WORKFLOW_NAME,
-        public_mcp=PublicMCPExposure("start_email_campaign", destructive=True, open_world=True),
+        # Email outreach stays off the public plugin (/mcp/plugins).
         title="Run an email outreach campaign",
         description=(
             "Snapshot selected shortlist recipients and exact email copy for approval, then "

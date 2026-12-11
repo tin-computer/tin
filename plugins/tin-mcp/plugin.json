@@ -14,7 +14,7 @@
       "interface": {
         "displayName": "Tin",
         "shortDescription": "Run your marketing workflows",
-        "longDescription": "Use your existing Tin account and projects to start supported marketing workflows, run saved configurations, read project files and results, check progress and spending, stop supported runs, and review or revise workflow output. Uses your existing project connections and Tin balance at normal rates. Some workflows contact external services, create repository changes, send reviewed outreach, or manage advertising; existing workflow approval and spending rules still apply. Account creation, onboarding, connection setup, private workflows, arbitrary tasks, and credit purchases are unavailable in this plugin.",
+        "longDescription": "Use your existing Tin account and projects to start supported marketing workflows, run saved configurations, read project files and results, check progress and spending, stop supported runs, and review or revise workflow output. Uses your existing project connections and Tin balance at normal rates. Some workflows contact external services, create repository changes, send reviewed payment-recovery emails to your own customers, or manage advertising; existing workflow approval and spending rules still apply. Account creation, onboarding, connection setup, private workflows, arbitrary tasks, and credit purchases are unavailable in this plugin.",
         "developerName": "Emotion Machine Inc",
         "category": "Productivity",
         "websiteURL": "https://tin.computer",
