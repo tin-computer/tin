@@ -90,8 +90,10 @@ async def publish_artifacts(
     `replaceable` names stable pointer paths the bundle overwrites, such as the organic
     audit's LATEST.json; every other path must not exist yet. With `supersedes`, a pointer is
     written only when it supersedes the file at the destination head, or there is none; the
-    rest of the bundle publishes either way. A retry repeats its saved intent's choice until
-    reconciliation shows that attempt never landed.
+    rest of the bundle publishes either way. A replaceable path already holding exactly the
+    same bytes is left out, and a bundle with nothing left to write returns the head as it is:
+    code.storage refuses an empty commit, and a rerun over unchanged data is not a failure. A
+    retry repeats its saved intent's choice until reconciliation shows that attempt never landed.
     """
     if set(documents) != set(paths.values()):
         raise ValueError("Publication must contain exactly its declared run-scoped artifacts.")
@@ -129,6 +131,8 @@ async def publish_artifacts(
         planned = {}
         for path, content in documents.items():
             if path in replaceable:
+                if await _unchanged(storage, repo, head=head, path=path, content=content):
+                    continue
                 if supersedes is None or await _supersedes(
                     storage, repo, head=head, path=path, content=content, supersedes=supersedes
                 ):
@@ -140,6 +144,9 @@ async def publish_artifacts(
                 )
             planned[path] = content
         documents, manifest = planned, _manifest(planned)
+        if not documents:
+            await validate_active()
+            return head
         await validate_active()
         await save_intent({"version": 1, "manifest": manifest, "parent": head})
         await validate_active()
@@ -163,6 +170,14 @@ async def publish_artifacts(
 
 def _manifest(documents: dict[str, bytes]) -> dict[str, str]:
     return {path: hashlib.sha256(content).hexdigest() for path, content in documents.items()}
+
+
+async def _unchanged(storage, repo, *, head, path, content) -> bool:
+    try:
+        existing = await storage._publication_file(repo, ref=head, path=path)
+    except OutputConflictError:
+        return False
+    return existing is not None and existing[1] == content
 
 
 async def _supersedes(storage, repo, *, head, path, content, supersedes) -> bool:

@@ -753,3 +753,25 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     assert "- meetings: ok: 1 in the week" in readme
     assert "- slack: ok: 1 of 3 channels; C0GONE: not connected" in readme
     assert "C0OURS: not shared with the client, left out" in readme
+
+
+async def test_a_second_run_over_the_same_unchanged_week_publishes_nothing_new(db):
+    # code.storage refuses an empty commit: a rerun whose pack matches what is in Files
+    # must not try to write it again, and goes on with the head as it is.
+    env = await setup(db)
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    first = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
+    again = await run(db, env.project.id, wu.KEY, status="pending", inputs={})
+    await db.pool.execute(
+        "UPDATE workflow_runs SET created_at = $2, review_required = true WHERE id = $1",
+        again,
+        CREATED,
+    )
+    env.traffic.days.clear()
+    writes = env.storage.repo.writes
+    await env.acts.prepare(str(again))
+    await env.acts.gather(str(again))
+    second = (await db.get_effect(f"weekly:{again}:pack")).result
+    assert env.storage.repo.writes == writes
+    assert second["canonical_commit_sha"] == first["canonical_commit_sha"]
