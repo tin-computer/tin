@@ -11,14 +11,17 @@ checkout and the team can see what the update was written from.
 - site.json: this week's Tin Analytics report;
 - people.json: this week's warm leads, described without their names;
 - conversions.json: PostHog's events, week by week;
+- shipped.json: pages Google was asked to index and the site repository's commits this week;
 - work.json: the Work board, the log and Tin's runs this week;
-- meetings.md: the client's calls in the last two weeks, their summaries and action items.
+- meetings.md: the client's last two calls before the week ended, their summaries and action
+  items, with any line about Tin's fees left out.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -57,10 +60,26 @@ MAX_EVENTS = 25
 MAX_LEADS = 60
 MAX_QUERIES = 150
 MAX_RUNS = 80
-MAX_MEETINGS = 6
+MAX_MEETINGS = 2
 MEETING_CHARS = 6000
 FILE_LIMIT = 400_000
 WARM_FIT = 3
+MAX_COMMITS = 100
+MAX_INDEXED = 100
+# Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors
+# rated a good or strong fit. Reactions and comments are engagement, not a warm lead.
+LEAD_PARTS = {
+    "viewed": "profile_viewers",
+    "accepted": "new_connections",
+    "new_connection": "new_connections",
+    "visited": "good_fit_visitors",
+}
+# A line of call notes about what the client pays Tin never reaches the writer.
+FEES = re.compile(
+    r"[$€£]\s?\d|\b\d[\d,.]*\s?(?:k\s?)?(?:usd|eur|gbp|dollars|euros)\b|\bretainer\b|"
+    r"\b(?:our|tin'?s|monthly|agency|management) fees?\b|\binvoic",
+    re.I,
+)
 GSC_LAG_NOTE = (
     "Search Console data lags two to three days: the week's last days may be partial, so "
     "compare it with care."
@@ -109,6 +128,7 @@ class PackReader:
         self.tz = zone(project.timezone)
         self.status: dict[str, str] = {}
         self.series: dict[str, list[float | None]] = {}
+        self.lead_parts: dict[str, list[int | None]] = {}
 
     def _bounds(self, first: date, last: date) -> tuple[datetime, datetime]:
         """[first 00:00, the day after last 00:00) in the project's timezone, as UTC."""
@@ -142,18 +162,34 @@ class PackReader:
         except Exception as exc:  # noqa: BLE001
             self.status["meetings"] = _failed(exc)
             meetings = ""
+        try:
+            files["shipped"] = await self.shipped()
+            self.status.setdefault("shipped", "ok")
+        except Exception as exc:  # noqa: BLE001
+            self.status["shipped"] = _failed(exc)
+            files["shipped"] = None
         metrics = {
             "weeks": [s.isoformat() for s, _e in self.weeks],
             "week_start": self.start.isoformat(),
             "week_end": self.end.isoformat(),
             "timezone": str(self.tz),
             "series": self.series,
+            "comparisons": wu.comparisons(self.series),
+            "floors": {
+                "rule": "A percentage only when the earlier value is at least the floor: 100 for "
+                "visits, page views and impressions, 20 for clicks, people, leads and posts. "
+                "Below it, plain counts, and never in bold.",
+                "by_number": {k: wu.floor(k) for k in self.series},
+            },
+            "warm_lead_parts": self.lead_parts,
             "sources": dict(self.status),
             "labels": {k: wu.METRICS.get(k, k) for k in self.series},
             "notes": {
-                "warm_leads": "People rated fit 3 or 4 who did something Tin saw that week: a "
-                "visit, a LinkedIn reaction, comment, profile view or new connection, a "
-                "GitHub star. Rated by today's rating.",
+                "warm_leads": "Each person once a week: who viewed a team member's LinkedIn "
+                "profile, who connected with a team member (a request they accepted or a new "
+                "connection), and website visitors rated a good or strong fit (3 or 4). People "
+                "rated a poor fit (1 or 2) are left out; a visit only a company was identified "
+                "for counts once per company. Reactions and comments are not counted.",
                 "google": GSC_LAG_NOTE,
                 "ai_feature": "Google's AI Overviews and AI Mode, from Search Console's "
                 f"generative AI report; it has data from {AI_SCOPE_SINCE.isoformat()} only.",
@@ -161,9 +197,9 @@ class PackReader:
         }
         out = {
             "metrics.json": _dump(metrics),
-            "meetings.md": meetings or "No calls with the client in the last two weeks.\n",
+            "meetings.md": meetings or "No calls with the client before this week ended.\n",
         }
-        for name in ("site", "search", "people", "conversions", "work"):
+        for name in ("site", "search", "people", "conversions", "shipped", "work"):
             out[f"{name}.json"] = _dump(
                 files[name] if files[name] is not None else {"status": self.status[name]}
             )
@@ -179,7 +215,8 @@ class PackReader:
             *(f"- {name}: {status}" for name, status in self.status.items()),
             "",
             "metrics.json has 13 weeks of every weekly number, oldest first; null is a week "
-            "with no data, not a zero.",
+            "with no data, not a zero. Its comparisons give this week against the week before "
+            "and the 12-week average, with a percentage only above each number's floor.",
             "",
         ]
         return "\n".join(lines)
@@ -367,71 +404,79 @@ class PackReader:
     # People.
 
     async def people(self) -> dict[str, Any]:
-        from tin_lite.people_records import ACTIVE
+        from tin_lite.people_records import COMPANY_VISIT
 
-        since, until = self._bounds(self.first, self.end)
-        rows = await self.db.pool.fetch(
-            """WITH ev AS (
-                   SELECT COALESCE(r.merged_into, r.id) AS person,
-                          COALESCE(e.occurred_at, e.recorded_at) AS at
-                   FROM record_events e JOIN records r ON r.id = e.record_id
-                   WHERE e.project_id = $1 AND e.kind = ANY($2::text[])
-                     AND COALESCE(e.occurred_at, e.recorded_at) >= $3
-                     AND COALESCE(e.occurred_at, e.recorded_at) < $4)
-               SELECT (date_trunc('week', ev.at AT TIME ZONE $5))::date AS week,
-                      count(DISTINCT ev.person) AS people
-               FROM ev JOIN record_values v ON v.record_id = ev.person AND v.field = 'icp_fit'
-               WHERE v.value_number >= $6
-               GROUP BY 1""",
-            self.project.id,
-            list(ACTIVE),
-            since,
-            until,
-            str(self.tz),
-            WARM_FIT,
-        )
-        counts = {row["week"]: row["people"] for row in rows}
         known = await self.db.pool.fetchval(
             "SELECT min(created_at) FROM records WHERE project_id = $1", self.project.id
         )
         if known is None:
             self.status["people"] = "no people yet"
             return {"status": "no people yet"}
-        known_week = known.astimezone(self.tz).date()
-        self.series["warm_leads"] = [
-            counts.get(s, 0) if e >= known_week else None for s, e in self.weeks
-        ]
-        week_since, week_until = self._bounds(self.start, self.end)
-        leads = await self.db.pool.fetch(
+        since, until = self._bounds(self.first, self.end)
+        rows = await self.db.pool.fetch(
             """WITH ev AS (
                    SELECT COALESCE(r.merged_into, r.id) AS person, e.kind,
-                          COALESCE(e.occurred_at, e.recorded_at) AS at, e.detail
+                          COALESCE(e.occurred_at, e.recorded_at) AS at,
+                          e.detail->>'source' AS source
                    FROM record_events e JOIN records r ON r.id = e.record_id
                    WHERE e.project_id = $1 AND e.kind = ANY($2::text[])
                      AND COALESCE(e.occurred_at, e.recorded_at) >= $3
-                     AND COALESCE(e.occurred_at, e.recorded_at) < $4)
-               SELECT ev.person,
-                      max(v.value_number) AS fit,
-                      array_agg(ev.kind ORDER BY ev.at) AS kinds,
-                      min(ev.at) AS first_at,
-                      (array_agg(left(ev.detail::text, 300) ORDER BY ev.at DESC))[1:3] AS details,
-                      (SELECT min(created_at) FROM records WHERE id = ev.person) AS known_since
-               FROM ev JOIN record_values v ON v.record_id = ev.person AND v.field = 'icp_fit'
-               WHERE v.value_number >= $5
-               GROUP BY ev.person ORDER BY max(v.value_number) DESC, min(ev.at) LIMIT $6""",
+                     AND COALESCE(e.occurred_at, e.recorded_at) < $4),
+               fit AS (
+                   SELECT record_id, max(value_number) AS fit FROM record_values
+                   WHERE project_id = $1 AND field = 'icp_fit' GROUP BY record_id),
+               company AS (
+                   SELECT record_id, min(lower(btrim(value_text))) AS company FROM record_values
+                   WHERE project_id = $1 AND field = 'company' GROUP BY record_id)
+               SELECT ev.person, ev.kind, ev.at, ev.source, fit.fit, company.company
+               FROM ev LEFT JOIN fit ON fit.record_id = ev.person
+                       LEFT JOIN company ON company.record_id = ev.person
+               WHERE (ev.kind <> 'visited' AND (fit.fit IS NULL OR fit.fit >= $5))
+                  OR (ev.kind = 'visited' AND fit.fit >= $5)""",
             self.project.id,
-            list(ACTIVE),
-            week_since,
-            week_until,
+            list(LEAD_PARTS),
+            since,
+            until,
             WARM_FIT,
-            MAX_LEADS,
         )
+        units: dict[date, set[str]] = defaultdict(set)
+        parts: dict[str, dict[date, set[str]]] = defaultdict(lambda: defaultdict(set))
+        this_week: dict[UUID, dict[str, Any]] = {}
+        for row in rows:
+            day = row["at"].astimezone(self.tz).date()
+            week = day - timedelta(days=day.weekday())
+            company_visit = row["kind"] == "visited" and row["source"] == COMPANY_VISIT
+            unit = (
+                f"company:{row['company']}"
+                if company_visit and row["company"]
+                else f"person:{row['person']}"
+            )
+            units[week].add(unit)
+            parts[LEAD_PARTS[row["kind"]]][week].add(unit)
+            if week == self.start:
+                lead = this_week.setdefault(
+                    row["person"], {"fit": row["fit"], "did": defaultdict(int), "first": row["at"]}
+                )
+                lead["did"][row["kind"] + (" (company only)" if company_visit else "")] += 1
+                lead["first"] = min(lead["first"], row["at"])
+        known_week = known.astimezone(self.tz).date()
+        self.series["warm_leads"] = [
+            len(units.get(s, ())) if e >= known_week else None for s, e in self.weeks
+        ]
+        self.lead_parts = {
+            part: [len(parts[part].get(s, ())) if e >= known_week else None for s, e in self.weeks]
+            for part in dict.fromkeys(LEAD_PARTS.values())
+        }
+        chosen = sorted(
+            this_week, key=lambda p: (-(this_week[p]["fit"] or 0), this_week[p]["first"])
+        )
+        chosen = chosen[:MAX_LEADS]
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
                  AND field IN ('headline', 'company', 'position', 'location', 'intent',
                                'web_source', 'web_tier', 'web_summary', 'customer', 'icp_fit')""",
-            [row["person"] for row in leads],
+            chosen,
         )
         fields: dict[UUID, dict[str, Any]] = defaultdict(dict)
         for value in values:
@@ -441,6 +486,7 @@ class PackReader:
             if value["field"] in {"web_source", "icp_fit"} and value["reason"]:
                 shown = {"value": shown, "why": value["reason"][:300]}
             fields[value["record_id"]][value["field"]] = shown
+        week_since, week_until = self._bounds(self.start, self.end)
         new = await self.db.pool.fetchval(
             """SELECT count(*) FROM records WHERE project_id = $1 AND merged_into IS NULL
                AND created_at >= $2 AND created_at < $3""",
@@ -455,26 +501,37 @@ class PackReader:
             week_since,
             week_until,
         )
+        engaged = await self.db.pool.fetchval(
+            """SELECT count(DISTINCT COALESCE(r.merged_into, r.id))
+               FROM record_events e JOIN records r ON r.id = e.record_id
+               WHERE e.project_id = $1 AND e.kind IN ('reacted', 'commented')
+                 AND COALESCE(e.occurred_at, e.recorded_at) >= $2
+                 AND COALESCE(e.occurred_at, e.recorded_at) < $3""",
+            self.project.id,
+            week_since,
+            week_until,
+        )
         return {
-            "warm_leads_this_week": len(leads),
+            "warm_leads_this_week": self.series["warm_leads"][-1],
+            "parts_this_week": {part: v[-1] for part, v in self.lead_parts.items()},
+            "engaged_on_linkedin_this_week": engaged,
             "people_added_this_week": new,
             "marked_customer_this_week": customers,
             "leads": [
                 {
                     "lead": index + 1,
-                    **fields.get(row["person"], {}),
-                    "did": dict(
-                        sorted({k: row["kinds"].count(k) for k in set(row["kinds"])}.items())
-                    ),
-                    "first_this_week": row["first_at"].astimezone(self.tz).date().isoformat(),
-                    "known_since": row["known_since"].astimezone(self.tz).date().isoformat()
-                    if row["known_since"]
-                    else None,
-                    "recent_detail": list(row["details"] or []),
+                    **fields.get(person, {}),
+                    "did": dict(sorted(this_week[person]["did"].items())),
+                    "first_this_week": this_week[person]["first"]
+                    .astimezone(self.tz)
+                    .date()
+                    .isoformat(),
                 }
-                for index, row in enumerate(leads)
+                for index, person in enumerate(chosen)
             ],
-            "note": "Leads are described without their names; never name a person in the update.",
+            "note": "Warm leads are described without their names; never name a person in the "
+            "update. engaged_on_linkedin_this_week (reactions and comments) is not part of the "
+            "warm-lead count.",
         }
 
     # PostHog.
@@ -597,6 +654,10 @@ class PackReader:
                     "result_url": row["result_url"],
                     "opened": local(row["created_at"]),
                     "state_since": local(row["state_changed_at"]),
+                    # Done inside the week; anything else was not finished in it.
+                    "finished_this_week": row["state"] == "done"
+                    and row["state_changed_at"] is not None
+                    and since <= row["state_changed_at"] < until,
                     "from_call_on": row["meeting_on"].isoformat() if row["meeting_on"] else None,
                 }
                 for row in items
@@ -626,8 +687,60 @@ class PackReader:
                 }
                 for row in runs
             ],
-            "note": "side 'client' items are the client's own to-dos, not work the team did.",
+            "note": "Only items with finished_this_week true are finished work; the rest were "
+            "open, waiting or finished after the week and never count as done. side 'client' "
+            "items are the client's own to-dos, not work the team did. Log lines are dated "
+            "inside the week.",
         }
+
+    # What shipped: indexing requests and the site's commits.
+
+    async def shipped(self) -> dict[str, Any]:
+        from tin_lite.integrations import GITHUB_PROVIDER
+
+        since, until = self._bounds(self.start, self.end)
+        indexed = await self.db.pool.fetch(
+            """SELECT url, finished_at FROM search_indexing_requests
+               WHERE project_id = $1 AND outcome = 'requested'
+                 AND finished_at >= $2 AND finished_at < $3
+               ORDER BY finished_at LIMIT $4""",
+            self.project.id,
+            since,
+            until,
+            MAX_INDEXED,
+        )
+        found: dict[str, Any] = {
+            "indexing_requested": [
+                {"url": row["url"], "on": row["finished_at"].astimezone(self.tz).date().isoformat()}
+                for row in indexed
+            ],
+        }
+        connection = await self.db.get_integration_connection(
+            project_id=self.project.id, provider_key=GITHUB_PROVIDER
+        )
+        if connection is None or connection.status != "connected":
+            found["site_commits"] = "not connected"
+            return found
+        try:
+            commits = await self.integrations.github_recent_commits(
+                project_id=self.project.id, since=since, until=until, limit=MAX_COMMITS
+            )
+        except Exception as exc:  # noqa: BLE001 — the commits are one part of this source
+            found["site_commits"] = _failed(exc)
+            return found
+        for commit in commits["commits"]:
+            try:
+                at = datetime.fromisoformat(str(commit.pop("at")).replace("Z", "+00:00"))
+                commit["on"] = at.astimezone(self.tz).date().isoformat()
+            except ValueError:
+                commit["on"] = None
+        found["site_commits"] = commits
+        found["note"] = (
+            "Commits on the site's default branch this week, so live. A commit by a [bot] "
+            "login merged from Tin's pull request is the team's work; one by a person on the "
+            "client's team is theirs unless the log or the board says the team did it."
+        )
+        return found
 
     # Calls.
 
@@ -641,15 +754,14 @@ class PackReader:
         if team is None or folder is None:
             self.status["meetings"] = "no meetings folder for this client"
             return ""
-        since, until = self._bounds(self.end - timedelta(days=13), self.end)
+        _since, until = self._bounds(self.start, self.end)
         rows = await self.db.pool.fetch(
             """SELECT name, started_at, path FROM circleback_meetings
                WHERE project_id = $1 AND folder = $2 AND path IS NOT NULL
-                 AND duplicate_of IS NULL AND started_at >= $3 AND started_at < $4
-               ORDER BY started_at DESC LIMIT $5""",
+                 AND duplicate_of IS NULL AND started_at < $3
+               ORDER BY started_at DESC LIMIT $4""",
             team,
             folder,
-            since,
             until,
             MAX_MEETINGS,
         )
@@ -658,7 +770,13 @@ class PackReader:
         project = await self.db.get_project(team)
         repo = await self.storage.get_repo(project.state_repo_id)
         head = await self.storage.head_sha(repo, project.canonical_branch)
-        parts = ["# The client's calls in the last two weeks", ""]
+        parts = [
+            "# The client's last two calls",
+            "",
+            "Context only: what the client cares about and what the team promised. Never a "
+            "source for a number or a claim in the update, and never mentioned.",
+            "",
+        ]
         for row in rows:
             body = await self.storage.read_canonical_artifact_if_exists(
                 repo_id=project.state_repo_id, commit_sha=head, path=row["path"]
@@ -666,5 +784,6 @@ class PackReader:
             if not body:
                 continue
             text = body.decode("utf-8", "replace").split("\n## Transcript", 1)[0]
+            text = "\n".join(line for line in text.splitlines() if not FEES.search(line))
             parts += [text.strip()[:MEETING_CHARS], "", "---", ""]
         return "\n".join(parts).rstrip("-\n ") + "\n"

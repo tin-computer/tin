@@ -20,7 +20,9 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from slop import slop  # noqa: E402  (beside this file)
 
-COUNTS = {"highlights": (5, 7), "lowlights": (1, 2), "work_done": (5, 10)}
+# (fewest, most): fewer highlights than five is a check (write fewer rather than pad); the
+# rest are rules.
+COUNTS = {"highlights": (5, 8), "lowlights": (0, 2), "work_done": (5, 10)}
 WORDS = {"highlights": 40, "lowlights": 45, "work_done": 30}
 BOLD_WORDS = 8
 JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
@@ -41,7 +43,18 @@ INTERNALS = re.compile(
 )
 JARGON = re.compile(r"\b(?:SERPs?|ICP|CTR|impression share|MoM|WoW|QoQ)\b")
 EXCLAIM = re.compile(r"!")
-SMALL_PERCENT = re.compile(r"\b\d{3,}%")
+QUEUED = re.compile(r"\bqueued?\b", re.I)
+UNFINISHED = re.compile(
+    r"\b(?:scheduled|drafted|draft|planned|in review|will go live|coming soon|next week)\b", re.I
+)
+SIGNOFF = re.compile(r"\b(?:let us know|reach out|stay tuned|happy to|any questions)\b", re.I)
+PERCENT = re.compile(r"\b(\d[\d,]*)\s?%")
+# "up from 18", "from 18 to 40", "18 to 40": the earlier value of a change.
+EARLIER = re.compile(
+    r"\b(?:up|down|rose|fell|grew|dropped|climbed)?\s*from\s+(\d[\d,]*)\b|\b(\d[\d,]*)\s+to\s+\d",
+    re.I,
+)
+BIG_FLOOR_WORDS = re.compile(r"\b(?:impressions?|visits?|page ?views?|page loads?)\b", re.I)
 
 
 def problem(level: str, where: str, what: str, fix: str = "", text: str = "") -> dict:
@@ -67,7 +80,12 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     if words(text) > WORDS[field]:
         out.append(problem("fix", where, f"{words(text)} words", f"at most {WORDS[field]}", text))
     bold = item.get("bold")
-    if field != "work_done" or bold:
+    if field != "highlights":
+        if bold:
+            out.append(
+                problem("fix", where, "bold outside the highlights", "remove `bold`", str(bold))
+            )
+    else:
         if not isinstance(bold, str) or not bold.strip():
             out.append(problem("fix", where, "no bold", "the key fact, copied from the text"))
         elif bold not in text:
@@ -78,7 +96,48 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
             out.append(problem("fix", where, f"bold of {words(bold)} words", "a few words", bold))
     if field == "highlights" and not item.get("source"):
         out.append(problem("fix", where, "no source", "the file and field, or the call"))
+    floor = 100 if BIG_FLOOR_WORDS.search(text) else 20
+    for match in EARLIER.finditer(text):
+        earlier = int((match.group(1) or match.group(2)).replace(",", ""))
+        if earlier >= floor:
+            continue
+        if PERCENT.search(text):
+            out.append(
+                problem(
+                    "fix",
+                    where,
+                    f"a percentage on an earlier value of {earlier}",
+                    f"below {floor}, plain counts only",
+                    text,
+                )
+            )
+        if (
+            isinstance(bold, str)
+            and bold
+            and match.group(0).strip()
+            and (match.group(0).strip() in bold or bold in text[match.start() - 40 : match.end()])
+        ):
+            out.append(
+                problem(
+                    "fix",
+                    where,
+                    f"bold on a change from {earlier}",
+                    f"below {floor}: bold another fact, or none",
+                    bold,
+                )
+            )
+    if PERCENT.search(text) and not any(EARLIER.finditer(text)):
+        out.append(
+            problem(
+                "check",
+                where,
+                "a percentage",
+                "only from metrics.json comparisons, or on an earlier value at its floor",
+                text,
+            )
+        )
     for rx, what, fix in (
+        (QUEUED, "'queued'", "finished outcomes only: leave it out"),
         (DASH, "a dash", "a comma, a full stop or 'to'"),
         (MARKUP, "Markdown, a link or markup", "plain text; Tin bolds the bold words"),
         (CALLS, "mentions a call or meeting", "say the fact without where it came up"),
@@ -89,15 +148,12 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
             out.append(problem("fix", where, f"{what} '{match.group(0)}'", fix, text))
     for match in JARGON.finditer(text):
         out.append(problem("check", where, f"jargon '{match.group(0)}'", "the founder's words"))
-    for match in SMALL_PERCENT.finditer(text):
+    for match in UNFINISHED.finditer(text):
         out.append(
-            problem(
-                "check",
-                where,
-                f"large percentage {match.group(0)}",
-                "on a small base say 'up from 3 to 9'",
-            )
+            problem("check", where, f"unfinished '{match.group(0)}'", "finished outcomes only")
         )
+    for match in SIGNOFF.finditer(text):
+        out.append(problem("check", where, f"a sign-off '{match.group(0)}'", "leave it out"))
     for hit in slop(where, text, show_context=False):
         out.append(hit)
     return out
@@ -122,10 +178,21 @@ def check(document: str, client: str, week: str) -> list[dict]:
         if not isinstance(items, list):
             out.append(problem("fix", field, "missing or not a list"))
             continue
-        if not low <= len(items) <= high:
+        if field == "highlights" and len(items) < low:
+            out.append(
+                problem(
+                    "check", field, f"{len(items)} items", "five or more when the week holds them"
+                )
+            )
+        elif not low <= len(items) <= high:
             out.append(problem("fix", field, f"{len(items)} items", f"{low} to {high}"))
         for n, item in enumerate(items, 1):
             out += check_item(f"{field} {n}", item, field)
+    lows, highs = update.get("lowlights"), update.get("highlights")
+    if isinstance(lows, list) and isinstance(highs, list) and len(lows) == 2 and len(highs) < 6:
+        out.append(
+            problem("fix", "lowlights", "two lowlights", "one, unless there are six highlights")
+        )
     extra = set(update) - {"header", *COUNTS, "notes_for_reviewer"}
     if extra:
         out.append(problem("check", "json", f"unknown fields {sorted(extra)}", "Tin ignores them"))

@@ -1,25 +1,25 @@
-"""The weekly update's image: two 13-week bar charts side by side (weekly_update.Panel).
+"""The weekly update's image: one tile per number, side by side (weekly_update.Panel).
 
-Each panel shows its title, this week's number, the change against the earlier weeks' average
-and thirteen bars, this week's in green. A week with no data is a gap, never a zero. Drawn with
-Pillow in Tin's paper colors and the bundled Geist fonts (static/fonts, OFL), twice the size it
-is shown at so it stays sharp on a retina screen.
+Each tile shows its title, this week's number, the change against the earlier weeks' average
+and thirteen bars, this week's in green. A week with no data is a gap, never a zero. No caption,
+legend or axis labels. Drawn with Pillow in Tin's paper colors and the bundled Geist fonts
+(static/fonts, OFL), twice the size it is shown at so it stays sharp on a retina screen.
 """
 
 from __future__ import annotations
 
 import io
-from datetime import date, timedelta
+from datetime import date
 from functools import cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from tin_lite.weekly_update import Panel, number, short_day
+from tin_lite.weekly_update import Panel, number
 
 FONTS = Path(__file__).resolve().parent / "static" / "fonts"
 SCALE = 2
-WIDTH, HEIGHT = 1200, 444
+TILE, HEIGHT = 600, 420
 PAD = 44
 PAPER = "#f7f5ef"
 INK = "#26231c"
@@ -39,7 +39,7 @@ def _s(value: float) -> int:
     return round(value * SCALE)
 
 
-def _draw_panel(draw: ImageDraw.ImageDraw, panel: Panel, left: int, width: int, start: date):
+def _draw_panel(draw: ImageDraw.ImageDraw, panel: Panel, left: int, width: int):
     x0, x1 = left + PAD, left + width - PAD
     draw.text((_s(x0), _s(PAD)), panel.title, font=_font("sans-regular", 22), fill=MUTED)
     draw.text(
@@ -53,7 +53,7 @@ def _draw_panel(draw: ImageDraw.ImageDraw, panel: Panel, left: int, width: int, 
     )
     draw.text((_s(x0), _s(PAD + 112)), panel.line, font=_font("mono-regular", 19), fill=line_color)
 
-    top, base = 210, HEIGHT - PAD - 26
+    top, base = 210, HEIGHT - PAD
     known = [v for v in panel.bars if v is not None]
     peak = max(known) if known and max(known) > 0 else 1
     count = len(panel.bars)
@@ -70,24 +70,18 @@ def _draw_panel(draw: ImageDraw.ImageDraw, panel: Panel, left: int, width: int, 
                 fill=MOSS if index == count - 1 else SAND,
             )
     draw.line((_s(x0), _s(base), _s(x1), _s(base)), fill=RULE, width=_s(1.5))
-    small = _font("mono-regular", 14)
-    first = start - timedelta(days=7 * (count - 1))
-    draw.text((_s(x0), _s(base + 8)), short_day(first), font=small, fill=MUTED)
-    label = short_day(start)
-    draw.text(
-        (_s(x1) - draw.textlength(label, font=small), _s(base + 8)), label, font=small, fill=MUTED
-    )
 
 
-def render(panels: list[Panel], start: date) -> bytes:
-    """The chart as PNG bytes: one panel per entry (one or two), `start` this week's Monday."""
+def render(panels: list[Panel], start: date | None = None) -> bytes:
+    """The chart as PNG bytes: one tile per entry, one or two. `start` is unused: the tiles
+    carry no dates."""
     if not 1 <= len(panels) <= 2:
         raise ValueError("the chart holds one or two panels")
-    image = Image.new("RGB", (_s(WIDTH), _s(HEIGHT)), PAPER)
+    image = Image.new("RGB", (_s(TILE * len(panels)), _s(HEIGHT)), PAPER)
     draw = ImageDraw.Draw(image)
-    width = WIDTH // len(panels)
+    width = TILE
     for index, panel in enumerate(panels):
-        _draw_panel(draw, panel, index * width, width, start)
+        _draw_panel(draw, panel, index * width, width)
         if index:
             x = index * width
             draw.line((_s(x), _s(PAD), _s(x), _s(HEIGHT - PAD)), fill=RULE, width=_s(1))

@@ -1,10 +1,10 @@
 """A client's weekly update in Slack (`client.weekly_update`), docs/weekly-client-update.md.
 
-Every Monday, for the Monday to Sunday that just ended, Tin posts one message to the client's
-channel: a header, one image with two 13-week charts (website visits and warm leads unless the
-client's config says otherwise), the week's highlights and one or two lowlights; and in its
-thread, the work the team did that week. It replaces the weekly visitor journeys and traffic
-reports the team used to send.
+Every Monday, for the Monday to Sunday that just ended, Tin writes one message for the client's
+main Slack channel: a header, one image with two 13-week charts (website visits and warm leads
+unless the client's config says otherwise), the week's highlights and at most two lowlights; and
+in its thread, the work the team did that week. It replaces the weekly visitor journeys and
+traffic reports the team used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
 features; Tin Analytics; PostHog's key events; People's warm leads; the Work board, the log
@@ -12,11 +12,15 @@ and Tin's runs; the client's last calls. It writes that pack beside the week's u
 project's files. A writer agent (`client.weekly_update_writer`, Antigravity on Gemini 4 Neon)
 reads the pack and the project's files, reads more through the run's Search Console, PostHog
 and Tin Analytics connections when it needs to, and writes the update. Code checks what it
-wrote, draws the chart from the pack's own numbers and posts to the channels the saved
-workflow names. Nobody reviews it first: it posts as soon as it is written.
+wrote, draws the chart from the pack's own numbers and saves the message (update.md), the
+chart's numbers (chart.json) and the chart (chart.png) in Files. The run then waits in
+Decisions. A teammate may change any of the three in Files, by hand or with their coding agent,
+and approves; Tin posts the files as they are at approval to the channels the saved workflow
+names. Unanswered for REVIEW_DAYS, the Decision closes and nothing is posted.
 
 This module is the definition and the pure parts: the week, the chart's numbers, reading and
-checking the writer's update, and the Slack and Markdown it becomes.
+checking the writer's update, the message it becomes in Files and the Slack it becomes from
+there.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
 
+from tin_lite.domain import WEEKLY_UPDATE_REVIEW_DAYS
 from tin_lite.workflow_diagrams import DiagramEdge, DiagramNode, WorkflowDiagram
 
 KEY = "client.weekly_update"
@@ -46,23 +51,21 @@ CONFIG_PATH = "reports/weekly-update/config.json"
 # The writer's own document: the update as Markdown with its JSON in one fenced block.
 WRITER_OUTPUT_TEMPLATE = "reports/weekly-update/{run_id}.md"
 WRITER_MAX_BYTES = 120_000
-UPDATE_NAMES = ("update.md", "update.json")
-LIMITS = {"update.md": 60_000, "update.json": 60_000}
-# The chart image is served from Tin for Slack (blog_announce.keep); Files keep its numbers.
-CHART_MAX_BYTES = 2_000_000
+# update.md is the message Tin posts once approved; chart.json the chart's numbers, which Tin
+# draws again at approval when someone changed them; notes.md the writer's and Tin's notes and
+# the week's sources; update.json the writer's update as Tin checked it.
+UPDATE_NAMES = ("update.md", "chart.json", "notes.md", "update.json")
+LIMITS = {"update.md": 20_000, "chart.json": 20_000, "notes.md": 80_000, "update.json": 60_000}
+CHART_NAME = "chart.png"
+CHART_MAX_BYTES = 5_000_000
+# An unanswered Decision closes after this long, before the next Monday's run.
+REVIEW_DAYS = WEEKLY_UPDATE_REVIEW_DAYS
 
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
         "project_id": {"type": "string", "format": "uuid"},
-        "post": {
-            "type": "boolean",
-            "default": True,
-            "title": "Post to Slack",
-            "description": "Post the update to the Slack channels this saved workflow names. "
-            "Off, it is written to Files only.",
-        },
         "week_of": {
             "type": "string",
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
@@ -97,10 +100,26 @@ METRICS: dict[str, str] = {
     "assistant_visits": "Visits from AI assistants",
     "linkedin_impressions": "LinkedIn impressions",
 }
+# Below its floor an earlier value is too small for a percentage: the change is said in plain
+# counts, in the chart and in the text. 100 for visits, page views and impressions; 20 for
+# clicks, people, leads and posts.
+FLOORS: dict[str, int] = {
+    "visits": 100,
+    "page_views": 100,
+    "assistant_visits": 100,
+    "google_impressions": 100,
+    "ai_feature_impressions": 100,
+    "linkedin_impressions": 100,
+}
+PEOPLE_FLOOR = 20
+
+
+def floor(metric: str) -> int:
+    return FLOORS.get(metric, PEOPLE_FLOOR)
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "chart": ["visits", "warm_leads"],
-    # Below this 12-week average a change is said in numbers, never as a percentage.
-    "small_base": 20,
     # PostHog events that are a booked call, a form, a signup; empty: Tin looks for them.
     "conversion_events": [],
     # The day Tin started working with the client, for "since we started"; empty: the
@@ -110,17 +129,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 TITLE = "Post the weekly client update"
 DESCRIPTION = (
-    "Every Monday, post the client's week in their Slack: one image with two 13-week charts "
-    "(website visits and warm leads unless reports/weekly-update/config.json picks others), "
-    "the week's highlights, one or two lowlights, and the work the team did in a thread. "
-    "Tin reads the week first: Search Console, overall and in Google's AI Overviews and AI "
-    "Mode, Tin Analytics, PostHog's key events, People's warm leads, the Work board, the log, "
-    "Tin's runs and the client's last calls. A writer agent finds the wins and writes the "
-    "update, reading more from the same connections when it needs to. Tin checks it, draws "
-    "the chart from its own numbers and posts it to the channels this saved workflow names, "
-    "with no review. The update, the chart's numbers and the week's data stay in "
-    "reports/weekly-update/<Monday>/."
+    "Every Monday, write the client's week for their main Slack channel: one image with two "
+    "13-week charts (website visits and warm leads unless reports/weekly-update/config.json "
+    "picks others), the week's highlights, at most two lowlights, and the work the team did "
+    "in a thread. Tin reads the week first: Search Console, overall and in Google's AI "
+    "Overviews and AI Mode, Tin Analytics, PostHog's key events, People's warm leads, Google "
+    "indexing requests, the site repository's commits, the Work board, the log, Tin's runs and "
+    "the client's last two calls. A writer agent finds the wins and writes the update, reading "
+    "more from the same connections when it needs to. Tin checks it and draws the chart, then "
+    "waits in Decisions: change update.md, chart.json or chart.png in "
+    "reports/weekly-update/<Monday>/ if you like, and approve to post them as they are to the "
+    "channels this saved workflow names. Unanswered for six days, nothing is posted."
 )
+REVIEW_REASON = "Posts in the client's Slack channel."
+REVIEW_SUMMARY = (
+    "This week's client update is ready: the message in update.md and the chart in chart.png. "
+    "Change either in Files if you like; Tin posts them as they are when you approve."
+)
+REVIEW_QUEUE_CLAUSE = "Weekly client update ready to post"
 WRITER_TITLE = "Write the weekly client update"
 WRITER_DESCRIPTION = (
     "The writer inside Post the weekly client update: reads the week's data and the project's "
@@ -132,23 +158,22 @@ PRESENTATION = WorkflowDiagram(
     direction="TD",
     nodes=(
         DiagramNode("week", "store", "Every Monday", "the Monday to Sunday that just ended"),
-        DiagramNode("read", "step", "Read the week", "Search Console, site, PostHog, People"),
-        DiagramNode("work", "store", "The team's week", "Work board, log, runs and calls"),
+        DiagramNode("read", "step", "Read the week", "analytics, People, Work board, calls"),
         DiagramNode("pack", "store", "The week's data", "13 weeks of numbers, in Files"),
         DiagramNode("writer", "step", "The writer finds the wins", "and reads more when needed"),
-        DiagramNode("check", "step", "Tin checks the update", "and draws the chart"),
-        DiagramNode("files", "receipt", "The update in Files", "reports/weekly-update"),
+        DiagramNode("files", "step", "Tin checks and saves it", "message, chart and notes"),
+        DiagramNode("review", "gate", "Approve in Decisions", "after any edits in Files"),
         DiagramNode("slack", "surface", "Posted in Slack", "work done in its thread"),
+        DiagramNode("closed", "receipt", "Not posted", "unanswered for six days"),
     ),
     edges=(
         DiagramEdge("week", "read"),
-        DiagramEdge("week", "work"),
         DiagramEdge("read", "pack", label="a missing source is noted"),
-        DiagramEdge("work", "pack"),
         DiagramEdge("pack", "writer"),
-        DiagramEdge("writer", "check"),
-        DiagramEdge("check", "files"),
-        DiagramEdge("files", "slack", label="the saved workflow's channels"),
+        DiagramEdge("writer", "files"),
+        DiagramEdge("files", "review"),
+        DiagramEdge("review", "slack", kind="signal", label="the files as they are then"),
+        DiagramEdge("review", "closed", kind="signal"),
     ),
 )
 
@@ -227,18 +252,12 @@ def config(raw: bytes | None) -> tuple[dict[str, Any], str | None]:
     if chart is not None:
         if (
             isinstance(chart, list)
-            and len(chart) == 2
+            and 1 <= len(chart) <= 2
             and all(isinstance(m, str) and m in METRICS for m in chart)
         ):
-            found["chart"] = list(chart)
+            found["chart"] = list(dict.fromkeys(chart))
         else:
-            problems.append("chart must name two of " + ", ".join(METRICS))
-    base = value.get("small_base")
-    if base is not None:
-        if type(base) is int and 1 <= base <= 100_000:
-            found["small_base"] = base
-        else:
-            problems.append("small_base must be a whole number")
+            problems.append("chart must name one or two of " + ", ".join(METRICS))
     events = value.get("conversion_events")
     if events is not None:
         if isinstance(events, list) and all(
@@ -281,17 +300,23 @@ class Panel:
     bars: tuple[float | None, ...]
 
 
-def compare_line(current: float | None, earlier: list[float | None], small_base: int) -> str:
+def _average_label(known: list[float]) -> tuple[float, str]:
+    average = sum(known) / len(known)
+    shown = number(round(average) if average >= 1 else round(average, 1))
+    return average, f"{len(known)}-wk avg {shown}"
+
+
+def compare_line(current: float | None, earlier: list[float | None], base: int) -> str:
     """The line under the big number: the change against the average of the earlier weeks
-    that have data, as a percentage only when that average is at least `small_base`."""
+    that have data, as a percentage only when that average is at least `base` (the metric's
+    floor)."""
     known = [v for v in earlier if v is not None]
     if current is None:
         return "no data this week"
     if not known:
         return "first week of data"
-    average = sum(known) / len(known)
-    label = f"{len(known)}-wk avg {number(round(average) if average >= 1 else round(average, 1))}"
-    if average < small_base or average == 0:
+    average, label = _average_label(known)
+    if average < base or average == 0:
         return label
     change = round((current - average) / average * 100)
     if change == 0:
@@ -300,31 +325,135 @@ def compare_line(current: float | None, earlier: list[float | None], small_base:
     return f"{arrow} {abs(change)}% vs {label}"
 
 
-def panel(metric: str, series: list[float | None], small_base: int) -> Panel:
+def panel(metric: str, series: list[float | None]) -> Panel:
     values = list(series)[-WEEKS:]
     values = [None] * (WEEKS - len(values)) + values
     return Panel(
         metric=metric,
         title=METRICS.get(metric, metric),
         value=values[-1],
-        line=compare_line(values[-1], values[:-1], small_base),
+        line=compare_line(values[-1], values[:-1], floor(metric)),
         bars=tuple(values),
     )
 
 
-def chart_panels(metrics: dict[str, Any], chosen: list[str], small_base: int) -> list[Panel]:
-    """The chart's two panels from the pack's series; a metric with no data at all is left
-    out, and the next one with data takes its place."""
+def chart_panels(metrics: dict[str, Any], chosen: list[str]) -> list[Panel]:
+    """The chart's tiles: the chosen numbers only, each when it has any data. One number gives
+    one tile and none gives no image; another number never stands in."""
     series = metrics.get("series") or {}
-    order = list(dict.fromkeys([*chosen, *DEFAULT_CONFIG["chart"], *METRICS]))
     panels = []
-    for metric in order:
+    for metric in chosen[:2]:
         values = series.get(metric)
-        if not isinstance(values, list) or all(v is None for v in values):
+        if isinstance(values, list) and any(v is not None for v in values):
+            panels.append(panel(metric, values))
+    return panels
+
+
+def _change(now: float, was: float | None, base: int) -> dict[str, Any]:
+    if was is None:
+        return {"earlier": None}
+    value: dict[str, Any] = {"earlier": round(was, 1) if not float(was).is_integer() else was}
+    if was >= base and was > 0:
+        value["change_percent"] = round((now - was) / was * 100)
+    else:
+        value["change_percent"] = None
+        value["below_floor"] = True
+    return value
+
+
+def comparisons(series: dict[str, list[float | None]]) -> dict[str, Any]:
+    """This week against the week before and the 12-week average, per number, with a
+    percentage only where the earlier value reaches the number's floor. The writer quotes
+    these and never computes a percentage of its own."""
+    out: dict[str, Any] = {}
+    for metric, values in series.items():
+        if not isinstance(values, list) or not values or values[-1] is None:
             continue
-        panels.append(panel(metric, values, small_base))
-        if len(panels) == 2:
-            break
+        now = values[-1]
+        known = [v for v in values[:-1] if v is not None]
+        base = floor(metric)
+        entry: dict[str, Any] = {"this_week": now, "floor": base}
+        entry["vs_last_week"] = _change(now, values[-2] if len(values) > 1 else None, base)
+        if known:
+            average = sum(known) / len(known)
+            entry["vs_average"] = {
+                **_change(now, round(average, 1), base),
+                "weeks_averaged": len(known),
+            }
+        out[metric] = entry
+    return out
+
+
+# What the chart shows, in Files: chart.json, which Tin draws again at approval when it changed.
+
+
+class ChartUnusable(ValueError):
+    """chart.json holds nothing Tin can draw; the message says what to fix."""
+
+
+def chart_document(panels: list[Panel], start: date) -> str:
+    return (
+        json.dumps(
+            {
+                "week_start": start.isoformat(),
+                "about": "The chart's tiles, one or two. Change a title, value, line or the 13 "
+                "bars (oldest first, null for a week with no data) and Tin draws chart.png "
+                "again when the update is approved; an empty list posts no image.",
+                "panels": [
+                    {
+                        "metric": p.metric,
+                        "title": p.title,
+                        "value": p.value,
+                        "line": p.line,
+                        "bars": list(p.bars),
+                    }
+                    for p in panels
+                ],
+            },
+            ensure_ascii=False,
+            indent=1,
+        )
+        + "\n"
+    )
+
+
+def _figure(value: Any, where: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        raise ChartUnusable(f"{where} must be a number of 0 or more, or null")
+    return value
+
+
+def chart_from_document(raw: bytes) -> list[Panel]:
+    """The tiles in an edited chart.json; raises ChartUnusable with what to fix."""
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        raise ChartUnusable("chart.json is not JSON") from None
+    tiles = value.get("panels") if isinstance(value, dict) else None
+    if not isinstance(tiles, list) or len(tiles) > 2:
+        raise ChartUnusable("chart.json needs a panels list of at most two tiles")
+    panels = []
+    for n, tile in enumerate(tiles, 1):
+        where = f"chart.json tile {n}"
+        if not isinstance(tile, dict):
+            raise ChartUnusable(f"{where} is not an object")
+        title = tile.get("title")
+        if not isinstance(title, str) or not 0 < len(title.strip()) <= 60:
+            raise ChartUnusable(f"{where} needs a title of at most 60 characters")
+        bars = tile.get("bars")
+        if not isinstance(bars, list) or not 1 <= len(bars) <= 26:
+            raise ChartUnusable(f"{where} needs 1 to 26 bars")
+        bars = [_figure(b, f"{where}'s bars") for b in bars]
+        current = _figure(tile.get("value", bars[-1]), f"{where}'s value")
+        metric = tile.get("metric") if isinstance(tile.get("metric"), str) else ""
+        line = tile.get("line")
+        if line is None:
+            line = compare_line(current, bars[:-1], floor(metric))
+        if not isinstance(line, str) or len(line) > 80:
+            raise ChartUnusable(f"{where}'s line must be text of at most 80 characters")
+        panels.append(Panel(metric, title.strip(), current, line.strip(), tuple(bars)))
     return panels
 
 
@@ -349,17 +478,18 @@ def _clean(text: Any) -> str:
     return value[:TEXT_LIMIT].strip()
 
 
-def _item(raw: Any) -> dict[str, str] | None:
+def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
     if isinstance(raw, str):
         raw = {"text": raw}
     if not isinstance(raw, dict):
         return None
-    text = _clean(raw.get("text"))
+    text = _clean(raw.get("text").replace("**", "") if isinstance(raw.get("text"), str) else "")
     if not text:
         return None
     bold = _clean(raw.get("bold"))
     item = {"text": text}
-    if bold and bold in text:
+    # Only highlights carry a bold fact; lowlights and work done never do.
+    if bold_allowed and bold and bold in text:
         item["bold"] = bold
     source = _clean(raw.get("source"))
     if source:
@@ -394,7 +524,18 @@ def read_update(document: str, *, client: str, start: date) -> tuple[dict[str, A
         ("work_done", MAX_WORK),
     ):
         given = raw.get(field) if isinstance(raw.get(field), list) else []
-        kept = [item for item in (_item(entry) for entry in given) if item]
+        kept = [
+            item
+            for item in (_item(entry, bold_allowed=field == "highlights") for entry in given)
+            if item
+        ]
+        dropped = sum(
+            1
+            for entry in given
+            if field != "highlights" and isinstance(entry, dict) and entry.get("bold")
+        )
+        if dropped:
+            notes.append(f"bold dropped from {dropped} {field} entries")
         if len(kept) < len(given):
             notes.append(f"{len(given) - len(kept)} empty {field} entries dropped")
         if len(kept) > limit:
@@ -403,6 +544,8 @@ def read_update(document: str, *, client: str, start: date) -> tuple[dict[str, A
         lists[field] = kept
     if not lists["highlights"]:
         raise UpdateUnusable("the writer's update has no highlights")
+    if len(lists["lowlights"]) > 1 and len(lists["highlights"]) < 6:
+        notes.append("two lowlights with fewer than six highlights: keep one before approving")
     if not lists["work_done"]:
         notes.append("no work done listed: the thread reply is left out")
     reviewer = _clean(raw.get("notes_for_reviewer"))
@@ -413,78 +556,170 @@ def read_update(document: str, *, client: str, start: date) -> tuple[dict[str, A
     }, notes
 
 
-# What it becomes.
+# What it becomes: update.md, the message in Files, and the Slack it is posted as.
+
+THREAD_SECTIONS = frozenset({"work done"})
+BULLET = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
+DOUBLE_BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 
-def _bolded(item: dict[str, str], escape) -> str:
-    text = item["text"]
-    bold = item.get("bold")
-    if not bold:
-        return escape(text)
-    before, _, after = text.partition(bold)
-    return f"{escape(before)}*{escape(bold)}*{escape(after)}"
+class MessageUnusable(ValueError):
+    """update.md holds nothing Tin can post; the message says what to fix."""
 
 
-def slack_messages(
-    update: dict[str, Any], *, chart_url: str | None, chart_alt: str
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The top message and the thread reply (None when no work is listed), as Block Kit."""
-    from tin_lite.intel_slack import cut, plain, section
-
-    blocks: list[dict[str, Any]] = [section(f"*{plain(update['header'])}*")]
-    if chart_url:
-        blocks.append({"type": "image", "image_url": chart_url, "alt_text": cut(chart_alt, 1900)})
-    lines = ["*Highlights*", *(f"• {_bolded(i, plain)}" for i in update["highlights"])]
-    blocks.append(section("\n".join(lines)))
-    if update["lowlights"]:
-        lines = ["*Lowlights*", *(f"• {_bolded(i, plain)}" for i in update["lowlights"])]
-        blocks.append(section("\n".join(lines)))
-    top = {"text": cut(update["header"], 300), "blocks": blocks}
-    if not update["work_done"]:
-        return top, None
-    lines = ["*Work done*", *(f"• {_bolded(i, plain)}" for i in update["work_done"])]
-    # A section holds 3,000 characters; a long list continues in the next one.
-    sections, current = [], ""
-    for line in lines:
-        if current and len(current) + len(line) + 1 > 2900:
-            sections.append(section(current))
-            current = ""
-        current = f"{current}\n{line}" if current else line
-    sections.append(section(current))
-    return top, {"text": "Work done", "blocks": sections}
+def empty_update(client: str, start: date) -> dict[str, Any]:
+    return {
+        "header": header(client, start),
+        "highlights": [],
+        "lowlights": [],
+        "work_done": [],
+        "notes_for_reviewer": "",
+    }
 
 
-def markdown(
-    update: dict[str, Any], *, chart: str | None, notes: list[str], sources: dict[str, Any]
-) -> str:
-    """The update as it was posted, with the reviewer's notes and the week's sources, for
-    Files."""
+def message(update: dict[str, Any]) -> str:
+    """update.md: the message as Tin will post it, in plain Markdown a person or a coding agent
+    can edit. `# ` is the header line, each `## ` a section, `- ` a bullet and `**…**` bold;
+    the Work done section goes in the thread."""
 
     def line(item: dict[str, str]) -> str:
         text = item["text"]
         if item.get("bold"):
             text = text.replace(item["bold"], f"**{item['bold']}**", 1)
-        return f"- {text}" + (f" _(from {item['source']})_" if item.get("source") else "")
+        return f"- {text}"
 
-    out = [f"# {update['header']}", ""]
-    if chart:
-        out += [f"![The week in two charts]({chart})", ""]
-    out += ["## Highlights", "", *(line(i) for i in update["highlights"]), ""]
+    out = [f"# {update['header']}", "", "## Highlights", ""]
+    out += [line(i) for i in update["highlights"]] or ["- "]
+    out.append("")
     if update["lowlights"]:
         out += ["## Lowlights", "", *(line(i) for i in update["lowlights"]), ""]
     if update["work_done"]:
         out += ["## Work done", "", *(line(i) for i in update["work_done"]), ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def notes_document(
+    update: dict[str, Any],
+    *,
+    notes: list[str],
+    sources: dict[str, Any],
+    unusable: str | None = None,
+    document: str | None = None,
+) -> str:
+    """notes.md: what the reviewer should know, never posted."""
+    out = [
+        f"# Notes on {update['header']}",
+        "",
+        "Never posted. update.md is the message and chart.png the image; change either in this "
+        "folder before approving and Tin posts them as they are then. Changing chart.json "
+        "makes Tin draw chart.png again from it at approval.",
+        "",
+    ]
+    if unusable:
+        out += [
+            "## The writer's update could not be read",
+            "",
+            f"{unusable}. update.md has the header only: write the update there before "
+            "approving, or discard it. The writer's document is below.",
+            "",
+        ]
     if update.get("notes_for_reviewer") or notes:
-        out += ["## Notes for the team", ""]
+        out += ["## For the team", ""]
         if update.get("notes_for_reviewer"):
             out += [update["notes_for_reviewer"], ""]
         out += [f"- Tin: {note}" for note in notes]
+        out.append("")
+    sourced = [i for i in update["highlights"] + update["lowlights"] if i.get("source")]
+    if sourced:
+        out += ["## Where each claim came from", ""]
+        out += [f"- {i['text']} _({i['source']})_" for i in sourced]
         out.append("")
     if sources:
         out += ["## Sources this week", ""]
         out += [f"- {name}: {status}" for name, status in sources.items()]
         out.append("")
+    if unusable and document:
+        out += ["## What the writer wrote", "", document.strip(), ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def _slack_line(line: str) -> str:
+    from tin_lite.intel_slack import plain
+
+    bullet = BULLET.match(line)
+    body = line[bullet.end() :] if bullet else line
+    text = DOUBLE_BOLD.sub(lambda m: f"*{m.group(1).strip()}*", plain(body.strip()))
+    return f"• {text}" if bullet else text
+
+
+def _sections(blocks: list[tuple[str, list[str]]]) -> list[dict[str, Any]]:
+    from tin_lite.intel_slack import plain, section
+
+    lines: list[str] = []
+    for title, body in blocks:
+        if title:
+            lines.append(f"*{plain(title)}*")
+        lines += [_slack_line(line) for line in body]
+    # A section holds 3,000 characters; a long message continues in the next one.
+    out, current = [], ""
+    for line in lines:
+        if current and len(current) + len(line) + 1 > 2900:
+            out.append(section(current))
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        out.append(section(current))
+    return out
+
+
+def read_message(text: str) -> tuple[str, list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:
+    """update.md as (header, the top message's sections, the thread's sections). Raises
+    MessageUnusable with what to fix."""
+    head = None
+    top: list[tuple[str, list[str]]] = []
+    thread: list[tuple[str, list[str]]] = []
+    current: list[str] | None = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("<!--", "![")) or line in {"-", "*", "•"}:
+            continue
+        if head is None and line.startswith("# "):
+            head = line[2:].strip()
+            continue
+        if line.startswith("#"):
+            title = line.lstrip("#").strip()
+            current = []
+            (thread if title.casefold() in THREAD_SECTIONS else top).append((title, current))
+            continue
+        if current is None:
+            current = []
+            top.append(("", current))
+        current.append(line)
+    if not head:
+        raise MessageUnusable("update.md has no header line starting with '# '")
+    top = [(title, body) for title, body in top if body]
+    thread = [(title, body) for title, body in thread if body]
+    if not top:
+        raise MessageUnusable("update.md has nothing to post under its header")
+    return head, top, thread
+
+
+def slack_messages(
+    text: str, *, chart_url: str | None, chart_alt: str
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The top message and the thread reply (None without a Work done section), as Block Kit,
+    from update.md as it is at approval."""
+    from tin_lite.intel_slack import cut, plain, section
+
+    head, top, thread = read_message(text)
+    blocks: list[dict[str, Any]] = [section(f"*{plain(head)}*")]
+    if chart_url:
+        blocks.append({"type": "image", "image_url": chart_url, "alt_text": cut(chart_alt, 1900)})
+    blocks += _sections(top)
+    first = {"text": cut(head, 300), "blocks": blocks[:50]}
+    if not thread:
+        return first, None
+    return first, {"text": "Work done", "blocks": _sections(thread)[:50]}
 
 
 def chart_alt(panels: list[Panel]) -> str:

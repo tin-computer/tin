@@ -52,6 +52,7 @@ from tin_lite.domain import (
     SITE_HEALTH_WORKFLOW_NAME,
     VISIBILITY_AUDIT_WORKFLOW_NAME,
     WEEKLY_BRIEF_WORKFLOW_NAME,
+    WEEKLY_UPDATE_REVIEW_DAYS,
     WORKFLOW_NAME,
 )
 from tin_lite.failures import classify_workflow_cause, failure_payload
@@ -2741,10 +2742,23 @@ class IntelDailyWorkflow:
 @workflow.defn(name="client.weekly_update")
 class WeeklyUpdateWorkflow:
     """A client's weekly update (client.weekly_update): pin the week, read it into the pack,
-    the writer as a child procedure, then the checked update in Files and Slack. History holds
-    the run ID, the week's Monday and the writer's ids; the pack, the update and every message
-    stay in Postgres and Files. A source missing or the Slack post failing never fails the run;
-    a failed writer does."""
+    the writer as a child procedure, the checked update in Files, one approval in Decisions,
+    then Slack. History holds the run ID, the week's Monday and the writer's ids; the pack, the
+    update and every message stay in Postgres and Files. A source missing or the Slack post
+    failing never fails the run; a failed writer does. Discarding the Decision cancels the
+    run, which then records nothing more; unanswered, it closes after REVIEW_DAYS."""
+
+    def __init__(self) -> None:
+        self._approved = False
+        self._stopped = False
+
+    @workflow.signal(name="approve")
+    async def approve(self) -> None:
+        self._approved = True
+
+    @workflow.signal(name="stop")
+    async def stop(self) -> None:
+        self._stopped = True
 
     @workflow.run
     async def run(self, run_id: str) -> None:
@@ -2796,6 +2810,22 @@ class WeeklyUpdateWorkflow:
                 await writer(again)
             await call("weekly_update_collect")
             await call("weekly_update_publish", minutes=10)
+            await call("weekly_update_request_review")
+            try:
+                await workflow.wait_condition(
+                    lambda: self._approved or self._stopped,
+                    timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
+                )
+            except TimeoutError:
+                # Unanswered, the Decision closes unposted. An approval already on its way
+                # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
+                if not (self._approved or self._stopped):
+                    if await call("weekly_update_expire", minutes=2):
+                        return
+                    await workflow.wait_condition(lambda: self._approved or self._stopped)
+            if self._stopped:
+                return
+            await call("weekly_update_record_approval", minutes=5)
             try:
                 await call("weekly_update_post")
             except ActivityError as exc:
@@ -2804,7 +2834,9 @@ class WeeklyUpdateWorkflow:
                     raise
             await call("weekly_update_finish")
         except BaseException as exc:
-            await call("weekly_update_failure", failure_input(run_id, exc), minutes=1)
+            # A discarded Decision cancels the run; it is already recorded as declined.
+            if not self._stopped and not is_cancelled_exception(exc):
+                await call("weekly_update_failure", failure_input(run_id, exc), minutes=1)
             raise
 
 

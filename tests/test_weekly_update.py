@@ -44,8 +44,8 @@ def good_update() -> dict:
         ],
         "lowlights": [
             {
-                "text": "Visits from LinkedIn fell to 40 as the founder posted once this week.",
-                "bold": "fell to 40",
+                "text": "Searches for message templates brought 900 impressions and no clicks.",
+                "source": "search.json query",
             }
         ],
         "work_done": [
@@ -84,14 +84,12 @@ def test_config_keeps_valid_choices_and_names_what_it_ignored():
     found, note = wu.config(None)
     assert found == wu.DEFAULT_CONFIG and note is None
     found, note = wu.config(
-        json.dumps(
-            {"chart": ["google_clicks", "warm_leads"], "small_base": 0, "conversion_events": ["x"]}
-        ).encode()
+        json.dumps({"chart": ["google_clicks"], "conversion_events": ["x"]}).encode()
     )
-    assert found["chart"] == ["google_clicks", "warm_leads"]
-    assert found["small_base"] == wu.DEFAULT_CONFIG["small_base"]
+    assert found["chart"] == ["google_clicks"] and note is None
     assert found["conversion_events"] == ["x"]
-    assert "small_base" in note
+    found, note = wu.config(json.dumps({"chart": ["visits", "nope"]}).encode())
+    assert found["chart"] == wu.DEFAULT_CONFIG["chart"] and "one or two" in note
     found, note = wu.config(b"not json")
     assert found == wu.DEFAULT_CONFIG and "not JSON" in note
 
@@ -99,16 +97,19 @@ def test_config_keeps_valid_choices_and_names_what_it_ignored():
 # The chart's numbers.
 
 
-def test_the_change_is_a_percentage_only_above_the_small_base():
-    assert wu.compare_line(557, [569] * 12, 20) == "↓ 2% vs 12-wk avg 569"
+def test_the_change_is_a_percentage_only_above_the_floor():
+    assert wu.compare_line(557, [569] * 12, 100) == "↓ 2% vs 12-wk avg 569"
     assert wu.compare_line(12, [4] * 12, 20) == "12-wk avg 4"
-    assert wu.compare_line(600, [500] * 3 + [None] * 9, 20) == "↑ 20% vs 3-wk avg 500"
-    assert wu.compare_line(500, [500] * 12, 20) == "level with 12-wk avg 500"
-    assert wu.compare_line(None, [500] * 12, 20) == "no data this week"
+    assert wu.compare_line(600, [500] * 3 + [None] * 9, 100) == "↑ 20% vs 3-wk avg 500"
+    assert wu.compare_line(500, [500] * 12, 100) == "level with 12-wk avg 500"
+    assert wu.compare_line(None, [500] * 12, 100) == "no data this week"
     assert wu.compare_line(5, [None] * 12, 20) == "first week of data"
+    # Visits need an average of 100, warm leads 20.
+    assert wu.panel("visits", [60] * 12 + [90]).line == "12-wk avg 60"
+    assert wu.panel("warm_leads", [26] * 12 + [34]).line == "↑ 31% vs 12-wk avg 26"
 
 
-def test_panels_skip_a_metric_with_no_data():
+def test_the_chart_shows_only_the_chosen_numbers():
     metrics = {
         "series": {
             "visits": [None] * 13,
@@ -116,21 +117,57 @@ def test_panels_skip_a_metric_with_no_data():
             "google_clicks": list(range(13)),
         }
     }
-    panels = wu.chart_panels(metrics, ["visits", "warm_leads"], 20)
-    assert [p.metric for p in panels] == ["warm_leads", "google_clicks"]
-    assert panels[1].value == 12 and len(panels[1].bars) == 13
+    panels = wu.chart_panels(metrics, ["visits", "warm_leads"])
+    assert [p.metric for p in panels] == ["warm_leads"]  # one tile, nothing stands in
+    assert wu.chart_panels({"series": {}}, ["visits", "warm_leads"]) == []
 
 
-def test_the_chart_renders_a_png():
+def test_comparisons_give_a_percentage_only_at_the_floor():
+    found = wu.comparisons(
+        {
+            "google_impressions": [10] * 12 + [40],
+            "google_clicks": [18] * 11 + [25, 40],
+            "visits": [None] * 13,
+        }
+    )
+    impressions = found["google_impressions"]
+    assert impressions["vs_last_week"]["change_percent"] is None
+    assert impressions["vs_last_week"]["below_floor"] is True
+    assert found["google_clicks"]["vs_last_week"]["change_percent"] == 60
+    assert found["google_clicks"]["vs_average"]["change_percent"] is None  # average 18.6
+    assert "visits" not in found
+
+
+def test_the_chart_renders_one_or_two_tiles():
     panels = wu.chart_panels(
         {"series": {"visits": [400 + n for n in range(13)], "warm_leads": [None] * 6 + [2] * 7}},
         ["visits", "warm_leads"],
-        20,
     )
     png = render(panels, MONDAY)
     assert png.startswith(b"\x89PNG") and len(png) < wu.CHART_MAX_BYTES
+    one = render(panels[:1], MONDAY)
+    assert one.startswith(b"\x89PNG") and len(one) < len(png)
     with pytest.raises(ValueError):
         render([], MONDAY)
+
+
+def test_chart_json_round_trips_and_names_what_to_fix():
+    panels = wu.chart_panels({"series": {"visits": [400] * 13}}, ["visits"])
+    text = wu.chart_document(panels, MONDAY)
+    assert wu.chart_from_document(text.encode()) == panels
+    edited = json.loads(text)
+    edited["panels"][0]["title"] = "People on the site"
+    del edited["panels"][0]["line"]
+    again = wu.chart_from_document(json.dumps(edited).encode())
+    assert again[0].title == "People on the site" and again[0].line == "level with 12-wk avg 400"
+    assert wu.chart_from_document(b'{"panels": []}') == []
+    for bad, reason in (
+        (b"nope", "not JSON"),
+        (b'{"panels": [{}, {}, {}]}', "at most two"),
+        (b'{"panels": [{"title": "x", "bars": ["a"]}]}', "number"),
+    ):
+        with pytest.raises(wu.ChartUnusable, match=reason):
+            wu.chart_from_document(bad)
 
 
 # The writer's update.
@@ -145,6 +182,10 @@ def test_a_good_update_reads_unchanged():
 def test_read_update_repairs_what_it_can():
     raw = good_update()
     raw["header"] = "Claw, week of Dec 8"
+    raw["lowlights"] = [
+        {"text": "Buyers ignored the pricing page.", "bold": "ignored"},
+        {"text": "LinkedIn brought no visits."},
+    ]
     raw["highlights"][0] = {"text": "Clicks rose — to 90.", "bold": "rose to 90"}
     raw["highlights"].append({"text": ""})
     raw["work_done"] = []
@@ -156,6 +197,9 @@ def test_read_update_repairs_what_it_can():
     assert any("header" in n for n in notes)
     assert any("empty highlights" in n for n in notes)
     assert any("thread reply is left out" in n for n in notes)
+    assert "bold" not in update["lowlights"][0]
+    assert any("bold dropped from 1 lowlights" in n for n in notes)
+    assert any("keep one before approving" in n for n in notes)
 
 
 @pytest.mark.parametrize(
@@ -176,34 +220,62 @@ def test_an_update_with_nothing_postable_is_refused_with_its_reason(document, re
 # What it becomes.
 
 
-def test_slack_messages_bold_the_fact_and_thread_the_work():
+def test_update_md_is_the_message_and_slack_is_made_from_it():
     update, _ = wu.read_update(doc(good_update()), client="Claw Messenger", start=MONDAY)
-    update["highlights"][1]["text"] = "Tin <script> got 14 more clicks from example.com."
-    update["highlights"][1]["bold"] = "14 more clicks"
-    top, thread = wu.slack_messages(update, chart_url="https://tin.test/c.png", chart_alt="alt")
-    kinds = [b["type"] for b in top["blocks"]]
-    assert kinds == ["section", "image", "section", "section"]
-    assert top["blocks"][1]["image_url"] == "https://tin.test/c.png"
-    highlights = top["blocks"][2]["text"]["text"]
-    assert highlights.startswith("*Highlights*\n• Google sent *12 more clicks*")
-    assert "&lt;script&gt;" in highlights and "*14 more clicks*" in highlights
-    assert "example.com" not in highlights  # Slack would link it
-    assert thread["blocks"][0]["text"]["text"].startswith("*Work done*\n• Rebuilt page 1")
-    update["work_done"] = []
-    update["lowlights"] = []
-    top, thread = wu.slack_messages(update, chart_url=None, chart_alt="alt")
-    assert thread is None and [b["type"] for b in top["blocks"]] == ["section", "section"]
-
-
-def test_markdown_keeps_the_notes_and_sources_for_the_team():
-    update, _ = wu.read_update(doc(good_update()), client="Claw Messenger", start=MONDAY)
-    text = wu.markdown(
-        update, chart="https://tin.test/c.png", notes=["header set"], sources={"site": "ok"}
-    )
-    assert text.startswith("# Claw Messenger, week of Dec 7\n")
+    text = wu.message(update)
+    assert text.startswith("# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- Google sent")
     assert "- Google sent **12 more clicks** to the pricing page" in text
-    assert "## Notes for the team" in text and "- Tin: header set" in text
-    assert "- site: ok" in text
+    assert "## Lowlights" in text and "## Work done" in text
+    top, thread = wu.slack_messages(text, chart_url="https://tin.test/c.png", chart_alt="alt")
+    assert [b["type"] for b in top["blocks"]] == ["section", "image", "section"]
+    assert top["blocks"][0]["text"]["text"] == "*Claw Messenger, week of Dec 7*"
+    body = top["blocks"][2]["text"]["text"]
+    assert body.startswith("*Highlights*\n• Google sent *12 more clicks*")
+    assert "*Lowlights*\n• Searches for message templates" in body
+    assert thread["blocks"][0]["text"]["text"].startswith("*Work done*\n• Rebuilt page 1")
+
+
+def test_an_edited_update_md_posts_as_edited():
+    edited = (
+        "# Claw Messenger, week of Dec 7\n\n"
+        "## Highlights\n\n"
+        "* Tin <script> got **14 more clicks** from example.com.\n"
+        "- \n"
+        "1. A numbered line\n\n"
+        "A plain closing line.\n"
+    )
+    top, thread = wu.slack_messages(edited, chart_url=None, chart_alt="alt")
+    assert thread is None and [b["type"] for b in top["blocks"]] == ["section", "section"]
+    body = top["blocks"][1]["text"]["text"]
+    assert "&lt;script&gt;" in body and "*14 more clicks*" in body
+    assert "example.com" not in body  # Slack would link it
+    assert "• A numbered line" in body and body.endswith("A plain closing line.")
+
+
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ("## Highlights\n\n- one\n", "no header"),
+        ("# Claw, week of Dec 7\n\n## Highlights\n\n- \n", "nothing to post"),
+        ("# Claw, week of Dec 7\n\n## Work done\n\n- only the thread\n", "nothing to post"),
+    ],
+)
+def test_an_update_md_with_nothing_to_post_is_refused(text, reason):
+    with pytest.raises(wu.MessageUnusable, match=reason):
+        wu.slack_messages(text, chart_url=None, chart_alt="alt")
+
+
+def test_notes_keep_sources_and_the_unreadable_writer_document():
+    update, _ = wu.read_update(doc(good_update()), client="Claw Messenger", start=MONDAY)
+    text = wu.notes_document(update, notes=["header set"], sources={"site": "ok"})
+    assert "## For the team" in text and "- Tin: header set" in text
+    assert "_(search.json page)_" in text and "- site: ok" in text
+    empty = wu.empty_update("Claw Messenger", MONDAY)
+    text = wu.notes_document(
+        empty, notes=[], sources={}, unusable="no highlights", document="draft"
+    )
+    assert "could not be read" in text and text.rstrip().endswith("draft")
+    assert wu.message(empty) == "# Claw Messenger, week of Dec 7\n\n## Highlights\n\n-\n"
 
 
 # The writer's check script.
@@ -242,11 +314,22 @@ def test_the_check_reports_what_a_founder_must_not_read(tmp_path):
         "source": "x",
     }
     bad["highlights"][1]["bold"] = "not in the sentence"
-    bad["lowlights"] = []
+    bad["highlights"][2] = {
+        "text": "Google clicks rose to 40, up from 18 last week.",
+        "bold": "40, up from 18",
+        "source": "x",
+    }
+    bad["lowlights"] = [
+        {"text": "Buyers ignored the pricing page.", "bold": "ignored"},
+        {"text": "Five posts were queued."},
+    ]
     out = run_check(tmp_path, bad)
     for expected in (
         "header",
-        "lowlights: 0 items",
+        "lowlights: two lowlights",
+        "bold outside the highlights",
+        "bold on a change from 18",
+        "'queued'",
         "mentions a call or meeting",
         "Tin's workings 'workflow'",
         "a dash",
@@ -269,6 +352,8 @@ def test_the_workflow_and_its_writer_are_registered():
     parent = found[wu.KEY].definition
     writer = found[wu.WRITER_KEY].definition
     assert parent["executor"] == wu.KEY and supported(parent)
+    assert parent["human_review"]["eligible"] is True
+    assert parent["human_review"]["review_label"] == "Approve & post"
     assert writer["public_discovery"] is False
     spec = validate_codex_procedure_definition(writer)
     assert (spec.agent.harness, spec.agent.model) == ("antigravity", "gemini-4-neon")

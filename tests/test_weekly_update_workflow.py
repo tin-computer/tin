@@ -1,5 +1,6 @@
-"""client.weekly_update in Temporal: identifier-only history, Slack never fails the run, a
-failed writer does. Activities are stubs by name; the writer is a stub child workflow."""
+"""client.weekly_update in Temporal: identifier-only history, one approval before Slack, an
+unanswered review closing unposted, Slack never failing the run, a failed writer failing it.
+Activities are stubs by name; the writer is a stub child workflow."""
 
 from __future__ import annotations
 
@@ -73,6 +74,20 @@ def stubs(calls: list, *, writer_fails=False, slack_breaks=False, retry=False):
         note("publish", run_id)
         return {"chart": True, "revision": "a" * 40}
 
+    @activity.defn(name="weekly_update_request_review")
+    async def request_review(run_id):
+        note("request_review", run_id)
+
+    @activity.defn(name="weekly_update_expire")
+    async def expire(run_id):
+        note("expire", run_id)
+        return True
+
+    @activity.defn(name="weekly_update_record_approval")
+    async def record_approval(run_id):
+        note("record_approval", run_id)
+        return {"chart": True, "edited": False}
+
     @activity.defn(name="weekly_update_post")
     async def post(run_id):
         note("post", run_id)
@@ -88,10 +103,23 @@ def stubs(calls: list, *, writer_fails=False, slack_breaks=False, retry=False):
     async def failure(argument):
         note("failure", argument)
 
-    return [prepare, gather, writer_start, writer_retry, collect, publish, post, finish, failure]
+    return [
+        prepare,
+        gather,
+        writer_start,
+        writer_retry,
+        collect,
+        publish,
+        request_review,
+        expire,
+        record_approval,
+        post,
+        finish,
+        failure,
+    ]
 
 
-async def execute(run_id: str, activities, *, fails=False):
+async def execute(run_id: str, activities, *, fails=False, decide="approve"):
     async with await WorkflowEnvironment.start_time_skipping() as env:
         queue = f"weekly-update-{uuid4()}"
         async with Worker(
@@ -106,6 +134,10 @@ async def execute(run_id: str, activities, *, fails=False):
                 id=f"client.weekly_update:{run_id}",
                 task_queue=queue,
             )
+            if decide == "approve":
+                await handle.signal("approve")
+            elif decide == "discard":
+                await handle.cancel()
             if fails:
                 with pytest.raises(WorkflowFailureError):
                     await handle.result()
@@ -126,6 +158,8 @@ async def test_a_week_runs_its_steps_with_identifiers_only_in_history():
         "writer_retry",
         "collect",
         "publish",
+        "request_review",
+        "record_approval",
         "post",
         "finish",
     ]
@@ -156,3 +190,18 @@ async def test_a_failed_writer_fails_the_run():
     await execute(str(uuid4()), stubs(calls, writer_fails=True), fails=True)
     names = [name for name, _ in calls]
     assert names[-1] == "failure" and "publish" not in names
+
+
+async def test_an_unanswered_review_closes_without_posting():
+    calls = []
+    await execute(str(uuid4()), stubs(calls), decide=None)
+    names = [name for name, _ in calls]
+    assert names[-2:] == ["request_review", "expire"]
+    assert "post" not in names and "failure" not in names
+
+
+async def test_a_discarded_review_records_no_failure():
+    calls = []
+    await execute(str(uuid4()), stubs(calls), decide="discard", fails=True)
+    names = [name for name, _ in calls]
+    assert "post" not in names and "failure" not in names

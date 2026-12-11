@@ -399,6 +399,13 @@ AWESOME_SUBMIT_REVIEW_POLICY = HumanReviewPolicy(
     ),
     queue_clause="Awesome list submissions ready to send",
 )
+WEEKLY_UPDATE_REVIEW_POLICY = HumanReviewPolicy(
+    reason=weekly_update.REVIEW_REASON,
+    review_label="Approve & post",
+    defer_label="Not now",
+    summary=weekly_update.REVIEW_SUMMARY,
+    queue_clause=weekly_update.REVIEW_QUEUE_CLAUSE,
+)
 PAYMENT_RECOVERY_REVIEW_POLICY = HumanReviewPolicy(
     reason="Sends email to your customers from your mailbox.",
     review_label="Approve & send",
@@ -2241,6 +2248,7 @@ BUILTIN_WORKFLOWS = (
         default_schedule=dict(weekly_update.DEFAULT_SCHEDULE),
         agent_only=True,
         input_schema=weekly_update.INPUT_SCHEMA,
+        review_policy=WEEKLY_UPDATE_REVIEW_POLICY,
         # Code reads each connection the project has; none is needed, and the update says
         # what it couldn't read. Slack is the project's own connection, through the saved
         # workflow's summary channels.

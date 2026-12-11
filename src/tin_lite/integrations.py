@@ -2197,6 +2197,50 @@ class IntegrationService:
             raise IntegrationAuthorizationError("Read only the selected GitHub repository")
         return await self._github_installation_token(_installation_id(connection))
 
+    async def github_recent_commits(
+        self, *, project_id: UUID, since: datetime, until: datetime, limit: int = 100
+    ) -> dict[str, Any]:
+        """The website repository's default-branch commits in [since, until): when, who and the
+        first line of each message, at most `limit`. Diffs and auth never leave this method."""
+        connection = await self._connection(project_id, GITHUB_PROVIDER)
+        repository = connection.configuration.get("selected_repository")
+        if not isinstance(repository, str) or repository.count("/") != 1:
+            raise IntegrationAuthorizationError("Choose the website's GitHub repository first")
+        token = await self._selected_repository_token(project_id, repository)
+        payload = _provider_list(
+            await self._client.get(
+                f"https://api.github.com/repos/{quote(repository, safe='/')}/commits",
+                headers=self._github_headers(token),
+                params={
+                    "since": since.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "until": until.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "per_page": max(1, min(limit, 100)),
+                },
+            ),
+            provider="GitHub",
+        )
+        commits = []
+        for item in payload:
+            if not isinstance(item, dict) or not isinstance(item.get("commit"), dict):
+                continue
+            commit = item["commit"]
+            author = commit.get("author") if isinstance(commit.get("author"), dict) else {}
+            login = (
+                (item.get("author") or {}).get("login")
+                if isinstance(item.get("author"), dict)
+                else None
+            )
+            message = commit.get("message") if isinstance(commit.get("message"), str) else ""
+            commits.append(
+                {
+                    "sha": str(item.get("sha") or "")[:12],
+                    "at": author.get("date"),
+                    "author": login or author.get("name"),
+                    "message": message.split("\n", 1)[0][:200],
+                }
+            )
+        return {"repository": repository, "commits": commits, "complete": len(payload) < limit}
+
     async def github_pull_request_state(
         self, *, project_id: UUID, repository: str, number: int
     ) -> dict[str, Any]:
