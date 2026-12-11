@@ -89,6 +89,12 @@ Inputs:
 
 `check_account` refuses at start if the member has no session.
 
+A teammate may start the campaign on another member's account and it still queues requests
+(decided with Ege, 11 Dec, so Kaan doesn't have to start it or turn anything on). This differs
+from profile viewers, whose `asks()` only counts on a teammate's account, and applies to this
+workflow only. The account owner keeps the last word: if they turned sending off on their
+LinkedIn card, the campaign queues nothing, as `ConnectionRequests.ask` does today.
+
 Each run does five steps, one activity each, with receipts as profile viewers uses them:
 1. **Top up.** Queue requests for the tag's people who are `pickable` and not yet queued by this
    campaign, through a new `linkedin_requests.campaign_batch`. It works like `pick`, but leaves
