@@ -172,12 +172,12 @@ because their execution is hosted. Changes to a workflow's capabilities require 
 review of its metadata before the public endpoint is deployed again.
 
 Starts can have consequential effects beyond producing a report: the organic system
-can create a weekly drafting schedule; site repair can open a PR; outreach can send
-approved email; Ads workflows can enable a reviewed campaign and make bounded changes
+can create a weekly drafting schedule; site repair can open a PR; payment recovery can
+send approved emails to the business's own customers; Ads workflows can enable a reviewed campaign and make bounded changes
 in an existing advertiser account. Normal backend approval requirements still apply.
 A generic annotation is not a substitute for explaining the selected workflow's effects
-and obtaining the user's authorization. Paid-ads proposal management and other controls
-not on the public allowlist remain in Tin.
+and obtaining the user's authorization. Paid-ads proposal management, email outreach (shortlists and campaigns) and other
+controls not on the public allowlist remain in Tin.
 
 Article and document revisions use the existing exact `review_token` and request-ID
 contracts. Approval with repository delivery may start a separately metered adaptation.

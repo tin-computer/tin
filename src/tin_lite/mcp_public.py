@@ -68,7 +68,6 @@ SHARED_TOOLS = {
     "stop_paid_ads_assessment": (False, True, False),
     "stop_paid_ads_launch": (False, True, False),
     "stop_paid_ads_monitor": (False, True, False),
-    "stop_email_campaign": (False, True, False),
 }
 
 PUBLIC_DESCRIPTIONS = {
@@ -80,7 +79,7 @@ PUBLIC_DESCRIPTIONS = {
         "the default branch), or none (keep in Tin); omitted delivery uses existing settings. "
         "remember changes that program's delivery default. Repository adaptation may consume "
         "additional existing credits; inspect get_run.delivery_preview first. Other workflow "
-        "approvals can send the reviewed email campaign, enable the reviewed Google Ads "
+        "approvals can send the reviewed payment-recovery emails, enable the reviewed Google Ads "
         "campaign with provider costs, or submit the reviewed GitHub contributions. "
         "Approval authorizes those effects, not automatic website deployment."
     ),

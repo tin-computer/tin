@@ -151,6 +151,10 @@ async def test_registered_surface_and_all_annotations(fixture):
         "start_error_surface_research",
         "start_mention_backlinks",
         "start_answer_page",
+        # Email outreach is not offered through the public plugin.
+        "start_email_shortlist",
+        "start_email_campaign",
+        "stop_email_campaign",
     ],
 )
 async def test_hidden_tools_cannot_be_called_by_name(fixture, name):
@@ -624,7 +628,7 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
     from tin_lite.public_workflows import PUBLIC_WORKFLOWS
 
     entries = published_workflows()
-    assert len(entries) == 44
+    assert len(entries) == 42
     assert {w.key for w in PUBLIC_WORKFLOWS if w.id not in entries} == {
         "social.x_compose",
         # Started through start_workflow by the founder's agent, which supplies the seed.
@@ -684,6 +688,9 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "intel.sources_seed",
         # Started from the dashboard or a schedule; no dedicated public tool yet.
         "content.blog_post",
+        # Email outreach is not offered through the public plugin.
+        "outreach.email_shortlist",
+        "outreach.email_campaign",
     }
     assert {w.key for w in PUBLIC_WORKFLOWS if w.id in entries} | {
         "style.capture",
