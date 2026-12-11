@@ -77,7 +77,13 @@ class Slack:
 
     async def post(self, project_id, *, channel_id, text, blocks, thread_ts=None):
         self.posts.append(
-            {"channel": channel_id, "text": text, "blocks": blocks, "thread_ts": thread_ts}
+            {
+                "channel": channel_id,
+                "poster": project_id,
+                "text": text,
+                "blocks": blocks,
+                "thread_ts": thread_ts,
+            }
         )
         return f"1765700000.00010{len(self.posts)}"
 
@@ -152,7 +158,7 @@ async def gsc(
     return {"rows": [{"keys": [key], "clicks": 5, "impressions": 50, "position": position}]}
 
 
-async def setup(db, *, destinations=True, inputs=None):
+async def setup(db, *, destinations=True, inputs=None, team=None):
     storage = WeeklyStorage()
     storage.repo.id = f"projects/{uuid4().hex}"
     project = await db.create_project(name="Claw", state_repo_id=storage.repo.id)
@@ -192,7 +198,7 @@ async def setup(db, *, destinations=True, inputs=None):
         settings=SimpleNamespace(
             app_url="https://app.example",
             switchboard_public_url="https://app.example",
-            work_team_project_id=None,
+            work_team_project_id=team,
         ),
         integrations=SimpleNamespace(
             slack=slack,
@@ -538,6 +544,28 @@ async def test_no_channel_and_unfinished_weeks(db):
     current = await setup(db, inputs={"week_of": "2026-12-14"})
     with pytest.raises(WorkflowInputError, match="hasn't ended"):
         await current.acts.prepare(str(current.run_id))
+
+
+async def test_a_team_channel_posts_through_the_tin_teams_slack(db):
+    team = uuid4()
+    env = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"}, team=team)
+    await write_and_publish(db, env, update_document())
+    pinned = (await db.get_effect(f"weekly:{env.run_id}:prepare")).result
+    assert pinned["destinations"] == [
+        {"channel_id": "C0TEAM", "channel_name": "the Tin team's Slack", "via_team": True}
+    ]
+    await env.acts.record_approval(str(env.run_id))
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
+    assert [(p["channel"], p["poster"]) for p in env.slack.posts] == [("C0TEAM", team)] * 2
+    await env.acts.finish(str(env.run_id))
+    finished = await db.get_run(env.run_id)
+    assert "posted to the Tin team's Slack" in finished.result_summary
+
+    # Without a team project there is nowhere to post it.
+    alone = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"})
+    await write_and_publish(db, alone, update_document())
+    await alone.acts.record_approval(str(alone.run_id))
+    assert await alone.acts.post(str(alone.run_id)) == {"outcome": "no_destination"}
 
 
 async def test_the_writer_runs_only_inside_its_weekly_update(db):
