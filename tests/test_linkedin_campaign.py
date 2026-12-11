@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_connection_collection import USER
@@ -15,6 +16,7 @@ from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import fixture, member
 from test_linkedin_requests_flow import STARTED, recorded_start
 
+from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.linkedin_requests_service import ConnectionRequests
@@ -206,7 +208,7 @@ def service(f) -> ConnectionRequests:
     return ConnectionRequests(SimpleNamespace(database=f.db, storage=f.storage), f.store.settings)
 
 
-async def campaign(f, campaign_id: UUID, request_id: UUID | None = None) -> dict:
+async def run_campaign(f, campaign_id: UUID, request_id: UUID | None = None) -> dict:
     return await service(f).campaign(
         f.project.id,
         USER,
@@ -221,7 +223,7 @@ async def test_a_top_up_hands_its_batch_to_the_member_s_sending_run(collection_d
     f = await fixture(collection_db)
     await sending_on(f)
     await tagged(f, 1, fit=4)
-    answer = await campaign(f, uuid4())
+    answer = await run_campaign(f, uuid4())
     assert answer == {"queued": 1}
     batch = await f.db.pool.fetchrow("SELECT id, send_run_id FROM linkedin_request_batches")
     # The member's own sending run sends it, as for every other request.
@@ -234,7 +236,7 @@ async def test_nothing_is_queued_while_the_member_turned_sending_off(collection_
     async with f.db.pool.acquire() as conn:
         await requests.set_sending(conn, f.project.id, USER, enabled=False)
     await tagged(f, 1, fit=4)
-    assert await campaign(f, uuid4()) == {"queued": 0}
+    assert await run_campaign(f, uuid4()) == {"queued": 0}
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
     assert STARTED == []
 
@@ -248,7 +250,81 @@ async def test_a_sending_run_that_cannot_start_leaves_nobody_queued(collection_d
         raise RuntimeError("temporal down")
 
     monkeypatch.setattr(ConnectionRequests, "_start", broken)
-    answer = await campaign(f, uuid4())
+    answer = await run_campaign(f, uuid4())
     assert answer["queued"] == 0 and answer["refused"]
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+
+
+# The report: sent, accepted and the rate, in total and by day.
+
+
+async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=25)
+    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 5)]
+    await tagged(f, 5, fit=1)
+    async with f.db.pool.acquire() as conn:
+        await records.set_values(
+            conn,
+            f.project.id,
+            people[0],
+            [records.Value("name", "Ada | Lovelace")],
+            set_by_kind="run",
+            set_by="test",
+        )
+    campaign_id = uuid4()
+    batch = await top_up(f, campaign_id)
+    assert batch["queued"] == 5
+    monday, tuesday = MONDAY, MONDAY + timedelta(days=1)
+    for record_id, status, sent_at in (
+        (people[0], "accepted", monday),
+        (people[1], "not_pending", monday),
+        (people[2], "sent", tuesday),
+        (people[3], "queued", None),
+    ):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET status = $2, sent_at = $3::timestamptz, "
+            "attempted_at = $3, settled_at = CASE WHEN $2 IN ('accepted', 'not_pending') "
+            "THEN $3::timestamptz + interval '1 day' END WHERE record_id = $1",
+            record_id,
+            status,
+            sent_at,
+        )
+    # Someone the member took out of the line isn't part of the campaign's numbers.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'declined' WHERE record_id NOT IN "
+        "(SELECT unnest($1::uuid[]))",
+        people,
+    )
+
+    async with f.db.pool.acquire() as conn:
+        found = await campaign.results(conn, f.project.id, campaign_id, TAG)
+    assert found["tagged"] == 5
+    numbers = campaign.counts(found["requests"])
+    assert numbers == {"asked": 4, "sent": 3, "accepted": 1, "answer": 1, "waiting": 1}
+    zone = ZoneInfo("Europe/Istanbul")
+    assert campaign.by_day(found["requests"], zone) == [
+        ("2026-12-15", 1, 0),
+        ("2026-12-14", 2, 1),
+    ]
+    text = campaign.render(TAG, found, notes={}, now=tuesday, zone=zone)
+    assert "# LinkedIn campaign: universe: In-house TA/Frac-TA" in text
+    assert (
+        "So far 3 requests sent, 1 accepted (33%). 1 wait to go out, 1 wait for an answer, "
+        "1 of the 5 people with this tag aren't asked yet."
+    ) in text
+    assert "| 2026-12-14 | 2 | 1 | 50% |" in text
+    # A name can't break the table.
+    assert "| Ada / Lovelace | accepted | 2026-12-14 | 2026-12-15 |" in text
+    assert campaign.sentence(TAG, {"queued": 2, "headline": "So far."}) == (
+        "Queued 2 requests to universe: In-house TA/Frac-TA. So far."
+    )
+
+
+async def test_a_campaign_s_report_has_its_own_path_per_tag_and_campaign():
+    first = UUID("a13c94f6-7399-489b-ae43-69e5ad126df8")
+    assert campaign.report_path(TAG, first) == (
+        "people/linkedin-campaigns/universe-in-house-ta-frac-ta-a13c94.md"
+    )
+    assert campaign.report_path("!!!", first) == "people/linkedin-campaigns/tag-a13c94.md"
