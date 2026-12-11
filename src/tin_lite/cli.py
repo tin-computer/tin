@@ -329,6 +329,60 @@ async def _search_indexing(args) -> None:
         await database.close()
 
 
+async def _console(args) -> None:
+    """Operator-only: open a Bing site or Business Hub listing to a project, queue a read or
+    an action, or read the jobs and the workers (console_jobs.py)."""
+    from tin_lite.console_jobs import SOURCES, ConsoleError, ConsoleJobs
+
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    service = ConsoleJobs(database.pool)
+    try:
+        if args.action == "site":
+            if not args.values:
+                print(json.dumps(await service.sites(args.project_id, args.source), indent=2))
+                return
+            for value in args.values:
+                site = await service.set_site(
+                    args.project_id, args.source, value, remove=args.remove
+                )
+                print(
+                    f"{'removed' if args.remove else 'opened'} {args.source} {site} for "
+                    f"{args.project_id}"
+                )
+        elif args.action == "ask":
+            if not args.values:
+                raise SystemExit("ask needs the report or action name, then page addresses")
+            name, *rest = args.values
+            ask_args: dict = {}
+            if args.days:
+                ask_args["days"] = args.days
+            if name == "submit_sitemap":
+                ask_args["sitemap"] = rest[0] if rest else ""
+            elif rest:
+                ask_args["urls"] = rest
+            job = await service.ask(
+                args.project_id,
+                args.source,
+                name,
+                requested_by="operator-cli",
+                asked_by="cli",
+                site=args.site,
+                args=ask_args,
+                fresh=args.fresh,
+            )
+            print(json.dumps(job, indent=2))
+        else:
+            workers = {source: await service.worker_status(source) for source in SOURCES}
+            jobs = await service.recent(args.project_id, source=args.source)
+            print(json.dumps({"workers": workers, "jobs": jobs}, indent=2))
+    except ConsoleError as exc:
+        raise SystemExit(str(exc)) from None
+    finally:
+        await database.close()
+
+
 async def _rb2b_alerts(
     project_id: UUID,
     *,
@@ -915,6 +969,23 @@ def main() -> None:
     search_indexing.add_argument(
         "--recrawl", action="store_true", help="request: ask even if the page is on Google"
     )
+    console = commands.add_parser(
+        "console",
+        help="read Bing Webmaster Tools and ChatGPT Business Hub through the console worker",
+    )
+    console.add_argument("action", choices=["site", "ask", "status"])
+    console.add_argument("source", choices=["bing", "chatgpt"])
+    console.add_argument("project_id", type=UUID)
+    console.add_argument(
+        "values",
+        nargs="*",
+        help="site: https://www.example.com/ (Bing) or example.com (Business Hub), none lists "
+        "them; ask: a report or action name, then page addresses or the sitemap",
+    )
+    console.add_argument("--remove", action="store_true", help="site: close it")
+    console.add_argument("--site", help="ask: which opened site, when there are several")
+    console.add_argument("--days", type=int, help="ask: the report's period")
+    console.add_argument("--fresh", action="store_true", help="ask: don't reuse a recent read")
     intel_world_cmd = commands.add_parser(
         "intel-world", help="daily intelligence's world feed on the host project"
     )
@@ -1011,6 +1082,8 @@ def main() -> None:
         )
     elif args.command == "search-indexing":
         asyncio.run(_search_indexing(args))
+    elif args.command == "console":
+        asyncio.run(_console(args))
     elif args.command == "intel-world":
         asyncio.run(_intel_world_enable(args.created_by, paused=args.paused))
     elif args.command == "intel-channel":

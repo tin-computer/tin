@@ -260,6 +260,11 @@ class Settings(BaseSettings):
     search_indexing_worker_token: SecretStr | None = Field(
         default=None, alias="TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN"
     )
+    # Bearer secret of the operator-run console worker that reads Bing Webmaster Tools and
+    # ChatGPT Business Hub (console_jobs.py); unset turns its endpoints off.
+    console_worker_token: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_CONSOLE_WORKER_TOKEN"
+    )
     # Tin-owned, receive-only phone number test identities give to products that ask for one.
     # Twilio posts each inbound SMS to the switchboard; Tin never sends from the number.
     twilio_auth_token: SecretStr | None = Field(default=None, alias="TWILIO_AUTH_TOKEN")
@@ -680,6 +685,9 @@ class Settings(BaseSettings):
         worker_token = self.search_indexing_worker_token
         if worker_token is not None and len(worker_token.get_secret_value()) < 32:
             raise ValueError("TIN_LITE_SEARCH_INDEXING_WORKER_TOKEN must be at least 32 characters")
+        console_token = self.console_worker_token
+        if console_token is not None and len(console_token.get_secret_value()) < 32:
+            raise ValueError("TIN_LITE_CONSOLE_WORKER_TOKEN must be at least 32 characters")
         if self.gak_token is not None and len(self.gak_token.get_secret_value()) < 32:
             raise ValueError("TIN_LITE_GAK_TOKEN must be at least 32 characters")
         if (

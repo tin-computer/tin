@@ -99,6 +99,9 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "set_protected_paths": CHANGE_SAME,
     "request_indexing": ADD_WORLD,
     "get_indexing_requests": READ,
+    "read_console": ADD_WORLD_SAME,
+    "console_action": ADD_WORLD_SAME,
+    "get_console_job": READ,
     "get_site_analytics": READ,
     "get_analytics_install": READ,
     # Business facts and intelligence

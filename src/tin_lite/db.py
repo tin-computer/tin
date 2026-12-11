@@ -7146,6 +7146,9 @@ class Database:
             # Request indexing: the pages asked for and the properties an operator opened.
             "DELETE FROM search_indexing_requests WHERE project_id = $1",
             "DELETE FROM search_indexing_properties WHERE project_id = $1",
+            # Bing Webmaster and Business Hub reads (their rows) and the sites opened to it.
+            "DELETE FROM console_jobs WHERE project_id = $1",
+            "DELETE FROM console_sites WHERE project_id = $1",
             # Daily intelligence: the client's fetched items, stories, briefs and posts. World
             # rows (project_id NULL) are Tin's and stay.
             "DELETE FROM intel_slack_posts WHERE project_id = $1",
