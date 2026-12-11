@@ -106,6 +106,9 @@ your own accounts before use; ordinary contributor tests need no production cred
   each run, and posting it to the Slack channels a saved workflow names.
 - [Request indexing](search-indexing.md): asking Google to index a project's pages through an
   operator's Search Console worker, with Tin's queue and receipts.
+- [Bing Webmaster and Business Hub](console-worker.md): reading a project's Bing Webmaster Tools
+  site and ChatGPT Business Hub listing, and submitting pages to Bing, through an operator's
+  signed-in console worker.
 - [Analytics (Agent Traffic)](agent-traffic-connection.md): the pilot connection to Agent
   Traffic's edge service, its card, the Analytics page, durable removals, workflow reads and
   MCP's report.

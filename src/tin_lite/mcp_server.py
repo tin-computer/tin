@@ -6583,6 +6583,189 @@ def create_mcp_app(
             "worker": (await service.worker_status())["state"],
         }
 
+    def _console_rows(view: dict[str, Any], offset: int) -> dict[str, Any]:
+        """A job's rows from `offset`, as many as fit the answer budget, with `next`."""
+        rows = view.pop("rows", None)
+        if rows is None:
+            return view
+        offset = max(0, offset)
+        shown: list[Any] = []
+        used = len(json.dumps(view, default=str))
+        for row in rows[offset:]:
+            size = len(json.dumps(row, default=str)) + 2
+            if shown and used + size > ANSWER_BUDGET - 500:
+                break
+            shown.append(row)
+            used += size
+        view["rows"] = shown
+        view["offset"] = offset
+        if offset + len(shown) < len(rows):
+            view["next"] = offset + len(shown)
+        return view
+
+    async def _console_ask(
+        project_id: str,
+        source: str,
+        name: str,
+        *,
+        tool_name: str,
+        site: str | None,
+        args: dict[str, Any],
+        fresh: bool = False,
+    ) -> dict[str, Any]:
+        from tin_lite.console_jobs import SOURCE_NAMES, ConsoleError, ConsoleJobs
+
+        token = await caller()
+        parsed_project_id = _mcp_uuid(project_id, field="project_id")
+        await require_project(parsed_project_id, token, tool_name=tool_name)
+        service = ConsoleJobs(runtime().database.pool)
+        try:
+            job = await service.ask(
+                parsed_project_id,
+                source,
+                name,
+                requested_by=token.subject,
+                asked_by="mcp",
+                site=site,
+                args=args,
+                fresh=fresh,
+            )
+        except ConsoleError as exc:
+            raise ToolError(str(exc)) from None
+        worker = await service.worker_status(source)
+        relay = []
+        if job["state"] in ("waiting", "working", "waiting_for_quota"):
+            relay.append(
+                f"Tin's worker reads {SOURCE_NAMES[source]} in the next minute or so; read "
+                "the answer with get_console_job."
+            )
+        if worker["state"] != "ready":
+            relay.append(
+                f"Tin's {SOURCE_NAMES[source]} worker isn't signed in right now; the job is "
+                "kept and runs once it is back."
+            )
+        return {
+            "project_id": str(parsed_project_id),
+            "job": job,
+            "worker": worker["state"],
+            "relay": relay,
+        }
+
+    @server.tool()
+    async def read_console(
+        project_id: str,
+        source: str,
+        report: str,
+        site: str | None = None,
+        days: int | None = None,
+        urls: list[str] | None = None,
+        fresh: bool = False,
+    ) -> dict[str, Any]:
+        """Read the project's site in Bing Webmaster Tools (source "bing") or its listing in
+        ChatGPT Business Hub (source "chatgpt"), through Tin's signed-in console worker.
+
+        Bing reports: site_summary (clicks, impressions, indexed pages, crawl errors),
+        search_performance (queries and pages), ai_performance (Copilot and Bing AI answers
+        citing the site, with grounding queries), url_inspection (up to 20 `urls`: indexed or
+        not, last crawl), crawl_issues, indexnow (URLs received through IndexNow), sitemaps.
+        `days` is 7, 30, 90 or 180 where a report has a period (ai_performance up to 90,
+        indexnow 7 or 30); default 30. ChatGPT report: business_hub (claim and verification
+        state, mentions, website clicks and discovery topics per day; `days` 7 or 28).
+
+        Works only for a site a Tin operator opened to the project; `site` picks one when the
+        project has several. Tin queues the read and returns its receipt; the worker answers
+        within a minute or two, so read the rows with get_console_job. The same read answered
+        in the last six hours comes back at once (`repeat`) unless `fresh` is true.
+        """
+        args: dict[str, Any] = {}
+        if days is not None:
+            args["days"] = days
+        if urls:
+            args["urls"] = list(urls)
+        from tin_lite.console_jobs import KINDS
+
+        kind = KINDS.get((source, report))
+        if kind is not None and kind.action:
+            raise ToolError(f"{report} changes something; use console_action")
+        answer = await _console_ask(
+            project_id,
+            source,
+            report,
+            tool_name="read_console",
+            site=site,
+            args=args,
+            fresh=fresh,
+        )
+        return answer
+
+    @server.tool()
+    async def console_action(
+        project_id: str,
+        action: str,
+        urls: list[str] | None = None,
+        sitemap: str | None = None,
+        site: str | None = None,
+    ) -> dict[str, Any]:
+        """Act in Bing Webmaster Tools for the project's site, through Tin's signed-in console
+        worker. `action` is submit_urls (ask Bing to crawl up to 100 `urls` now, the URL
+        Submission tool; Bing allows a daily number per site, and past it the job waits for
+        Bing's reset at midnight UTC) or submit_sitemap (submit or resubmit `sitemap`).
+
+        Use submit_urls for pages that are new or changed and should be on Bing (and so in
+        ChatGPT search and Copilot) soon. Asking puts pages in Bing's crawl queue; it doesn't
+        promise indexing. The same action still waiting or done in the last day returns its
+        earlier receipt. Read the outcome with get_console_job.
+        """
+        from tin_lite.console_jobs import KINDS
+
+        kind = KINDS.get(("bing", action))
+        if kind is None or not kind.action:
+            raise ToolError("action is submit_urls or submit_sitemap")
+        args: dict[str, Any] = {}
+        if urls:
+            args["urls"] = list(urls)
+        if sitemap:
+            args["sitemap"] = sitemap
+        return await _console_ask(
+            project_id, "bing", action, tool_name="console_action", site=site, args=args
+        )
+
+    @server.tool()
+    async def get_console_job(
+        project_id: str,
+        job_id: str | None = None,
+        source: str | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Read what came of read_console and console_action. With `job_id`: that job, its
+        `summary` (the console's headline numbers) and its `rows` from `offset`, as many as
+        fit (follow `next`). Without: the project's latest jobs (optionally one `source`), the
+        sites opened to it and whether each worker is signed in.
+
+        `state` is waiting or working (queued), done (rows are in), waiting_for_quota (Bing's
+        daily submission quota; `next_try_at` says when), no_access (the signed-in account
+        can't open the site) or failed (`detail` says why).
+        """
+        from tin_lite.console_jobs import SOURCES, ConsoleJobs
+
+        token = await caller()
+        parsed_project_id = _mcp_uuid(project_id, field="project_id")
+        await require_project(parsed_project_id, token, tool_name="get_console_job")
+        service = ConsoleJobs(runtime().database.pool)
+        if job_id:
+            view = await service.job(parsed_project_id, _mcp_uuid(job_id, field="job_id"))
+            if view is None:
+                raise ToolError("not_found: no such job in this project")
+            return {"project_id": str(parsed_project_id), "job": _console_rows(view, offset)}
+        if source is not None and source not in SOURCES:
+            raise ToolError("source is bing or chatgpt")
+        return {
+            "project_id": str(parsed_project_id),
+            "sites": await service.sites(parsed_project_id),
+            "workers": {s: (await service.worker_status(s))["state"] for s in SOURCES},
+            "jobs": await service.recent(parsed_project_id, source=source),
+        }
+
     @server.tool()
     async def get_analytics_install(project_id: str) -> dict[str, Any]:
         """What putting Tin Analytics on the founder's site takes, for a coding agent that makes
