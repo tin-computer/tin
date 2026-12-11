@@ -123,7 +123,7 @@ does that, as today.
   - `conversation_id text` (the `2-…` thread), `message_urn text`
   - `queued_at`, `sent_at`, `replied_at`
   - unique (`request_id`), so a person gets at most one message per request
-- `linkedin_sending` gains `message_daily_cap integer NOT NULL DEFAULT 15`, range 1–25.
+- `linkedin_sending` gains `message_daily_cap integer NOT NULL DEFAULT 25`, range 1–25.
 
 ### Sending a message
 
@@ -181,17 +181,15 @@ Rebuild the `tin-linkedin-*` sandbox image for the new kind, staging first.
 5. **Run on staging, then a first real Cruvo campaign.** Start with In-house TA/Frac-TA and a
    small `message_after_days` batch, read the output with Alp before widening.
 
-## Open questions
+## Notes
 
-- **Two members, one LinkedIn.** In Cruvo, Alp's and Kaan's Tin accounts both carry Kaan's
-  LinkedIn, and limits are kept per member. Should Tin refuse a second member's sending when
-  the LinkedIn actor already sends for another member (key on `actor.key`)? Or is it enough
-  that the campaign names one `account`?
-- **Slack summaries.** Do native workflows get run summaries? `run_summaries.supported()`
-  covers procedure and code workflows only today, so step 5's Slack post needs that support
-  extended to this workflow.
-- **Message cap.** Is a daily message cap of 15 by default right? LinkedIn's messaging limits
-  for 1st-degree connections are looser than invitations, but nothing here has measured them.
+- In Cruvo, Kaan's LinkedIn is connected under two Tin members, Alp's account and Kaan's, and
+  limits are kept per member. The campaign's `account` names one of them; send from that one only.
+
+## Open question
+
+- Native workflows don't post run summaries to Slack today (`run_summaries.supported()`). Extend
+  it to this workflow?
 
 ## Left to the builder
 
