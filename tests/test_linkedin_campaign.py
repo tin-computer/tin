@@ -5,6 +5,7 @@ Real migrations and SQL in a disposable database; no LinkedIn.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -14,11 +15,13 @@ import pytest
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import fixture, member
-from test_linkedin_requests_flow import STARTED, recorded_start
+from test_linkedin_per_member import TEAMMATE
+from test_linkedin_requests_flow import STARTED, InviteCloud, recorded_start
 
 from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
 from tin_lite.linkedin_requests_service import ConnectionRequests
 
 pytestmark = pytest.mark.asyncio
@@ -328,3 +331,177 @@ async def test_a_campaign_s_report_has_its_own_path_per_tag_and_campaign():
         "people/linkedin-campaigns/universe-in-house-ta-frac-ta-a13c94.md"
     )
     assert campaign.report_path("!!!", first) == "people/linkedin-campaigns/tag-a13c94.md"
+
+
+# The daily run, activity by activity, as the Temporal workflow calls them.
+
+
+async def campaign_run(f, *, by: str, **inputs) -> str:
+    workflow_id = (
+        await f.db.pool.fetchval("SELECT id FROM workflows WHERE key=$1", campaign.KEY) or uuid4()
+    )
+    await f.db.pool.execute(
+        """INSERT INTO workflows (id,key,title,executor,definition_repo_id,
+                definition_path,current_commit_sha,version_label,definition)
+           VALUES ($1,$2,$2,$2,'registry/workflows','c.json',$3,'1','{}')
+           ON CONFLICT (id) DO NOTHING""",
+        workflow_id,
+        campaign.KEY,
+        "d" * 40,
+    )
+    run_id = uuid4()
+    await f.db.pool.execute(
+        """INSERT INTO workflow_runs
+           (id,project_id,workflow_id,executor,definition_commit_sha,temporal_workflow_id,
+            thread_id,generation,fencing_token,status,lease_active,started_by_clerk_user_id,input)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,1,1,'pending',false,$8,$9::jsonb)""",
+        run_id,
+        f.project.id,
+        workflow_id,
+        campaign.KEY,
+        "d" * 40,
+        f"{campaign.KEY}:{run_id}",
+        str(run_id),
+        by,
+        json.dumps({"project_id": str(f.project.id), **inputs}),
+    )
+    return str(run_id)
+
+
+async def run_through(acts, run_id: str) -> dict:
+    """What LinkedInCampaignWorkflow does, called directly."""
+
+    await acts.campaign_prepare(run_id)
+    queued = await acts.campaign_top_up(run_id)
+    accepted = await acts.campaign_accepted(run_id)
+    notes = {**queued, "accepted": accepted.get("accepted", 0)}
+    await acts.campaign_publish({"run_id": run_id, "notes": notes})
+    return notes
+
+
+async def test_a_teammate_runs_the_campaign_on_the_account_owner_s_linkedin(
+    collection_db, no_temporal
+):
+    f = await fixture(collection_db)
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=TEAMMATE)
+    await sending_on(f)
+    best = await tagged(f, 1, fit=4)
+    run_id = await campaign_run(f, by=TEAMMATE, tag=TAG, note=NOTE, account=USER)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InviteCloud(f.db),
+        router=None,
+    )
+
+    notes = await run_through(acts, run_id)
+
+    assert notes["queued"] == 1 and not notes["refused"]
+    # The request waits in the account owner's line, sent by their own sending run.
+    row = await f.db.pool.fetchrow(
+        "SELECT q.member, q.note, b.campaign_id, b.tag FROM linkedin_requests q "
+        "JOIN linkedin_request_batches b ON b.id = q.batch_id WHERE q.record_id = $1",
+        best,
+    )
+    assert dict(row) == {"member": USER, "note": NOTE, "campaign_id": UUID(run_id), "tag": TAG}
+    assert [s[2] for s in STARTED] == [USER]
+    # The report is in Files, and the run says what it did.
+    path = campaign.report_path(TAG, UUID(run_id))
+    tree = f.storage.repo.trees[f.storage.repo.head]
+    report = tree[path][1].decode()
+    assert "So far 0 requests sent, 0 accepted (–). 1 wait to go out" in report
+    state = await f.db.pool.fetchrow(
+        "SELECT status, artifact_path, result_summary FROM workflow_runs WHERE id=$1",
+        UUID(run_id),
+    )
+    assert state["status"] == "succeeded" and state["artifact_path"] == path
+    assert state["result_summary"].startswith(f"Queued 1 request to {TAG}. So far 0 requests")
+
+    # A retried top-up repeats the same batch: nobody is asked twice.
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 1
+
+
+async def test_the_account_owner_s_switch_still_decides(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=TEAMMATE)
+    async with f.db.pool.acquire() as conn:
+        await requests.set_sending(conn, f.project.id, USER, enabled=False)
+    await tagged(f, 1, fit=4)
+    run_id = await campaign_run(f, by=TEAMMATE, tag=TAG, account=USER)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InviteCloud(f.db),
+        router=None,
+    )
+    notes = await run_through(acts, run_id)
+    assert notes["queued"] == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    summary = await f.db.pool.fetchval(
+        "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
+    )
+    assert summary.startswith(f"Queued nobody new to {TAG} today.")
+
+
+async def test_the_workflow_runs_each_step_once_and_keeps_only_counts_in_history():
+    from temporalio import activity
+    from temporalio.testing import WorkflowEnvironment
+    from temporalio.worker import Replayer, Worker
+
+    from tin_lite.workflows import LinkedInCampaignWorkflow
+
+    calls = []
+
+    @activity.defn(name="linkedin_campaign_prepare")
+    async def prepare(run_id):
+        calls.append("prepare")
+
+    @activity.defn(name="linkedin_campaign_top_up")
+    async def top_up_(run_id):
+        calls.append("top_up")
+        return {"queued": 3, "refused": None}
+
+    @activity.defn(name="linkedin_campaign_accepted")
+    async def accepted(run_id):
+        calls.append("accepted")
+        return {"outcome": "read", "accepted": 2}
+
+    @activity.defn(name="linkedin_campaign_publish")
+    async def publish(control):
+        calls.append(("publish", control["notes"]))
+
+    @activity.defn(name="linkedin_campaign_failure")
+    async def failure(argument):
+        raise AssertionError("The run must not fail")
+
+    run_id = str(uuid4())
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        queue = f"campaign-{uuid4()}"
+        async with Worker(
+            env.client,
+            task_queue=queue,
+            workflows=[LinkedInCampaignWorkflow],
+            activities=[prepare, top_up_, accepted, publish, failure],
+        ):
+            handle = await env.client.start_workflow(
+                LinkedInCampaignWorkflow.run,
+                run_id,
+                id=f"{campaign.KEY}:{run_id}",
+                task_queue=queue,
+            )
+            await handle.result()
+            history = await handle.fetch_history()
+    await Replayer(workflows=[LinkedInCampaignWorkflow]).replay_workflow(history)
+    assert calls == [
+        "prepare",
+        "top_up",
+        "accepted",
+        ("publish", {"queued": 3, "refused": None, "accepted": 2}),
+    ]
+    # Neither the tag nor the note reaches Temporal.
+    text = history.to_json()
+    assert TAG not in text and NOTE not in text

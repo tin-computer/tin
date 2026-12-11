@@ -22,6 +22,7 @@ from tin_lite import (
     intel_judge,
     intel_sources_seed,
     intel_world,
+    linkedin_campaign,
     linkedin_connections_export,
     linkedin_engagers,
     linkedin_feed_store,
@@ -2363,7 +2364,7 @@ BUILTIN_WORKFLOWS = (
             "LinkedIn read queues people, or when you choose them."
         ),
         executor=linkedin_requests.KEY,
-        version_label="1.2.0",
+        version_label="1.3.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2382,7 +2383,9 @@ BUILTIN_WORKFLOWS = (
                     "Check before sending",
                     "skip anyone connected or already invited",
                 ),
-                DiagramNode("send", "surface", "Send one request", "from your session, no note"),
+                DiagramNode(
+                    "send", "surface", "Send one request", "from your session, with its note"
+                ),
                 DiagramNode("people", "store", "People records", "invited, then accepted"),
                 DiagramNode(
                     "files",
@@ -2404,6 +2407,70 @@ BUILTIN_WORKFLOWS = (
         system=LINKEDIN_SYSTEM,
         agent_only=True,
         input_schema=linkedin_requests.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=connection_collection.PROVIDER,
+                capabilities=(connection_collection.CAPABILITY,),
+            ),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=linkedin_campaign.WORKFLOW_ID,
+        key=linkedin_campaign.KEY,
+        title="Run a LinkedIn campaign for a People tag",
+        description=(
+            "Send a connection request to everyone in People with one tag, best fit first, a "
+            "few each weekday, with an optional note, and count the campaign each day: requests "
+            "sent, accepted and the acceptance rate in total and by day, what waits and how much "
+            "of the tag is left, in people/linkedin-campaigns/ in Files. Each run queues one "
+            "day of your sending; your connection requests run sends them under its usual caps "
+            "and hours. Runs on your LinkedIn, or on a teammate's you pick as the account."
+        ),
+        executor=linkedin_campaign.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode(
+                    "tag", "store", "People with the tag", "best fit first, not asked before"
+                ),
+                DiagramNode(
+                    "queue",
+                    "step",
+                    "Queue a day of requests",
+                    "the account's daily cap, less what already waits",
+                ),
+                DiagramNode(
+                    "send",
+                    "surface",
+                    "Your connection requests run",
+                    "sends them, with the note, in your hours",
+                ),
+                DiagramNode(
+                    "accepted",
+                    "surface",
+                    "Read who accepted",
+                    "about once a day, with your other LinkedIn reads",
+                ),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "The campaign's numbers in Files",
+                    "sent, accepted and the rate, by day",
+                ),
+            ),
+            edges=(
+                DiagramEdge("tag", "queue"),
+                DiagramEdge("queue", "send"),
+                DiagramEdge("queue", "accepted"),
+                DiagramEdge("accepted", "files"),
+                DiagramEdge("send", "tag", label="next run, the next day's people"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "08:00"},
+        system=LINKEDIN_SYSTEM,
+        input_schema=linkedin_campaign.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,

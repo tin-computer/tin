@@ -25,6 +25,7 @@ from tin_lite.domain import (
     CREATIVE_CHARACTER_WORKFLOW_NAME,
     CRM_SYNC_WORKFLOW_NAME,
     EMAIL_CAMPAIGN_WORKFLOW_NAME,
+    LINKEDIN_CAMPAIGN_WORKFLOW_NAME,
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
     LINKEDIN_FEED_WORKFLOW_NAME,
@@ -1961,6 +1962,47 @@ class LinkedInProfileViewersWorkflow:
             raise
 
 
+@workflow.defn(name=LINKEDIN_CAMPAIGN_WORKFLOW_NAME)
+class LinkedInCampaignWorkflow:
+    """A LinkedIn campaign's daily run: queue a day of connection requests to its tag's people
+    on the account's LinkedIn (the member's own sending run sends them), read who accepted, and
+    write the campaign's numbers. History holds counts and Tin's own sentences; the tag, note and
+    names stay in Postgres and Files."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        async def call(name, argument=run_id, *, minutes=5):
+            return await workflow.execute_activity(
+                name,
+                argument,
+                start_to_close_timeout=timedelta(minutes=minutes),
+                heartbeat_timeout=timedelta(minutes=2) if minutes > 5 else None,
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=30),
+                    maximum_attempts=3,
+                    non_retryable_error_types=[
+                        "IntegrationAuthorizationError",
+                        "WorkflowInputError",
+                        "BillingError",
+                    ],
+                ),
+            )
+
+        try:
+            await call("linkedin_campaign_prepare")
+            queued = await call("linkedin_campaign_top_up")
+            accepted = await call("linkedin_campaign_accepted", minutes=8)
+            notes = {
+                "queued": queued["queued"],
+                "refused": queued.get("refused"),
+                "accepted": accepted.get("accepted", 0),
+            }
+            await call("linkedin_campaign_publish", {"run_id": run_id, "notes": notes})
+        except BaseException as exc:
+            await call("linkedin_campaign_failure", failure_input(run_id, exc))
+            raise
+
+
 @workflow.defn(name=LINKEDIN_CONNECTIONS_WORKFLOW_NAME)
 class LinkedInConnectionsWorkflow:
     """Read the founder's own LinkedIn connections, newest first, ten pages at a time to the
@@ -2769,6 +2811,7 @@ def registered_workflows() -> list[type]:
         LinkedInFeedWorkflow,
         LinkedInInboxWorkflow,
         LinkedInRequestsWorkflow,
+        LinkedInCampaignWorkflow,
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
         IntelDailyWorkflow,
@@ -2823,6 +2866,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         LINKEDIN_FEED_WORKFLOW_NAME: LinkedInFeedWorkflow,
         LINKEDIN_INBOX_WORKFLOW_NAME: LinkedInInboxWorkflow,
         LINKEDIN_REQUESTS_WORKFLOW_NAME: LinkedInRequestsWorkflow,
+        LINKEDIN_CAMPAIGN_WORKFLOW_NAME: LinkedInCampaignWorkflow,
         RB2B_VISITOR_WORKFLOW_NAME: RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,
         "intel.daily": IntelDailyWorkflow,

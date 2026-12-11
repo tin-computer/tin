@@ -7160,7 +7160,8 @@ class Database:
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
             "'social.linkedin_feed', 'social.linkedin_inbox', "
-            "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', 'meetings.tasks', "
+            "'social.linkedin_requests', 'outreach.linkedin_campaign', 'people.rb2b_visitor', "
+            "'people.rate', 'meetings.tasks', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
             "WHERE project_id = $1)",
@@ -7557,6 +7558,10 @@ class Database:
             "social.linkedin_requests": (
                 "linkedin_requests_ready",
                 "Tin finished sending your connection requests.",
+            ),
+            "outreach.linkedin_campaign": (
+                "linkedin_campaign_ready",
+                "Your LinkedIn campaign's numbers are in Files.",
             ),
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),

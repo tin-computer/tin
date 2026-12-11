@@ -1,0 +1,159 @@
+"""Activities for `outreach.linkedin_campaign`.
+
+The top-up queues requests in Postgres and hands them to the member's sending run; it calls no
+sandbox. Who accepted is the read the member's LinkedIn reads share, in the LinkedIn sandbox
+under its receipt. The report is written to project Files under its own receipt. Temporal sees
+counts and Tin's own sentences only.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
+
+from temporalio import activity
+
+from tin_lite import linkedin_campaign as campaign
+from tin_lite import linkedin_requests as requests
+from tin_lite import people_records as records
+from tin_lite.connection_collection import account_of
+from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
+from tin_lite.organic_audit_publication import publish_artifacts
+
+STEPS = 3
+FALLBACK = "Tin couldn't finish today's LinkedIn campaign run. Try again later."
+
+
+class LinkedInCampaignActivities(LinkedInEngagersActivities):
+    key = campaign.KEY
+    prefix = "campaign"
+    fallback = FALLBACK
+
+    def _tag(self, run) -> str:
+        return records.clean_tag((run.input or {}).get("tag"))
+
+    @activity.defn(name="linkedin_campaign_prepare")
+    async def campaign_prepare(self, run_id: str) -> None:
+        run = await self._active(run_id)
+        # The account's saved session: a run that can't reach it stops here, before queueing.
+        await self._session(run)
+        await self.db.mark_run_running(run.id)
+        await self._progress(run.id, "top_up", 0, STEPS, "Queueing today's connection requests")
+
+    @activity.defn(name="linkedin_campaign_top_up")
+    async def campaign_top_up(self, run_id: str) -> dict:
+        """Queue a day of requests to the tag's people on the account's LinkedIn. A retry
+        repeats the same batch."""
+
+        from tin_lite.linkedin_requests_service import ConnectionRequests
+
+        run = await self._active(run_id)
+        runtime = SimpleNamespace(
+            database=self.db,
+            storage=self.storage,
+            integrations=self.integrations,
+            temporal=self.temporal,
+        )
+        answer = await ConnectionRequests(runtime, self.settings).campaign(
+            run.project_id,
+            account_of(run),
+            campaign_id=campaign.campaign_of(run),
+            tag=self._tag(run),
+            note=(run.input or {}).get("note") or None,
+            request_id=uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.id}"),
+        )
+        return {"queued": answer["queued"], "refused": answer.get("refused")}
+
+    @activity.defn(name="linkedin_campaign_accepted")
+    async def campaign_accepted(self, run_id: str) -> dict:
+        run = await self._active(run_id)
+        await self._progress(run.id, "accepted", 1, STEPS, "Reading who accepted")
+        return await self._accepted(run_id)
+
+    @activity.defn(name="linkedin_campaign_publish")
+    async def campaign_publish(self, control: dict) -> None:
+        run = await self._active(control["run_id"])
+        notes = dict(control["notes"])
+        tag = self._tag(run)
+        campaign_id = campaign.campaign_of(run)
+        path = campaign.report_path(tag, campaign_id)
+        await self._progress(run.id, "publish", 2, STEPS, "Writing the campaign's numbers")
+        project = await self.db.get_project(run.project_id)
+        key = f"{run.id}:campaign:files"
+        async with self.db.effect_lock(key, self.key) as (conn, receipt):
+            if receipt and receipt.status == "completed":
+                publication = receipt.result
+            else:
+                async with self.db.project_state_lock(conn, project.id):
+                    saved = (receipt.result or {}) if receipt else {}
+                    documents = saved.get("documents")
+                    headline = saved.get("headline")
+                    intent = saved.get("publication")
+                    if not isinstance(documents, dict):
+                        if receipt is None:
+                            await self.db.start_effect(conn, execution_key=key, operation=self.key)
+                        zone = ZoneInfo(await requests.founder_timezone(conn, run.project_id))
+                        found = await campaign.results(conn, run.project_id, campaign_id, tag)
+                        text = campaign.render(
+                            tag, found, notes=notes, now=datetime.now(UTC), zone=zone
+                        )
+                        documents = {path: text}
+                        headline = campaign.headline(
+                            campaign.counts(found["requests"]), found["tagged"]
+                        )
+                        await self.db.save_effect_progress(
+                            conn,
+                            execution_key=key,
+                            result={"documents": documents, "headline": headline},
+                        )
+                        intent = None
+
+                    async def save_intent(value):
+                        await self.db.save_publication_intent(conn, execution_key=key, intent=value)
+
+                    async def validate_active():
+                        await self._active(run.id, conn=conn)
+
+                    revision = await publish_artifacts(
+                        storage=self.storage,
+                        repo_id=project.state_repo_id,
+                        branch=project.canonical_branch,
+                        documents={name: text.encode() for name, text in documents.items()},
+                        paths={"report": path},
+                        limits={"report": campaign.REPORT_LIMIT},
+                        message=f"{self.key} {run.id} [{key}]",
+                        intent=intent,
+                        save_intent=save_intent,
+                        validate_active=validate_active,
+                        # The campaign's report: each run replaces the last one.
+                        replaceable=frozenset({path}),
+                    )
+                publication = {
+                    "canonical_commit_sha": revision,
+                    "artifact_path": path,
+                    "headline": headline,
+                }
+                await self.db.complete_effect(conn, execution_key=key, result=publication)
+        projection = f"{run.id}:campaign:projection"
+        async with self.db.effect_lock(projection, self.key) as (conn, saved):
+            if saved and saved.status == "completed":
+                return
+            await self.db.start_effect(conn, execution_key=projection, operation=self.key)
+            sha, artifact = publication["canonical_commit_sha"], publication["artifact_path"]
+            summary = campaign.sentence(tag, {**notes, "headline": publication.get("headline")})
+            await self.db._complete_readonly_report_projection(
+                conn,
+                execution_key=projection,
+                run_id=run.id,
+                canonical_commit_sha=sha,
+                artifact_path=artifact,
+                artifact_ref=f"code.storage://{project.state_repo_id}@{sha}/{artifact}",
+                summary=summary.strip(),
+                workflow_key=self.key,
+            )
+
+    @activity.defn(name="linkedin_campaign_failure")
+    async def campaign_failure(self, argument: str | dict) -> None:
+        await self._failure(argument)
