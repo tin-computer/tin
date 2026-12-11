@@ -184,6 +184,7 @@ def test_concrete_procedure_packages_are_pinned_and_ui_renderable() -> None:
         "content.plan_research",
         "intel.world_judge",
         "intel.client_judge",
+        "client.weekly_update_writer",
         "content.blog_post",
         "intel.sources_seed",
         RESEARCH_DEEP_DIVE_WORKFLOW_NAME,
