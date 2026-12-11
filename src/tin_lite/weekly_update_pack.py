@@ -81,6 +81,12 @@ MAX_CHANNELS = 6
 SLACK_PAGES = 15
 SLACK_MESSAGE_CHARS = 1500
 SLACK_CHARS = 150_000
+# Anything shaped like a credential: Slack tokens, key prefixes, and long strings of letters
+# and digits (a pasted API key or reporter token). The pack is in the client's own files.
+SECRETISH = re.compile(
+    r"\bxox[a-z]-[A-Za-z0-9-]{8,}"
+    r"|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}\b"
+)
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
 WARM_FIT = 3
@@ -120,6 +126,16 @@ def _failed(exc: BaseException) -> str:
     if isinstance(exc, IntegrationAuthorizationError):
         return f"not connected: {str(exc)[:160]}"
     return f"failed: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _clean(text: str) -> str:
+    """Text from a call or Slack, as it may sit in the client's files: lines about Tin's fees
+    left out, and anything shaped like a credential masked."""
+    from tin_lite.redaction import REDACTED, redact_token_shapes, scrub_secrets
+
+    kept = "\n".join(line for line in (text or "").splitlines() if not FEES.search(line))
+    kept, _ = redact_token_shapes(kept)
+    return SECRETISH.sub(REDACTED, scrub_secrets(kept))
 
 
 def _dump(value: Any) -> str:
@@ -929,8 +945,7 @@ class PackReader:
             body = await self.storage.read_canonical_artifact_if_exists(
                 repo_id=project.state_repo_id, commit_sha=head, path=path
             )
-            text = (body or b"").decode("utf-8", "replace")
-            return "\n".join(line for line in text.splitlines() if not FEES.search(line)).strip()
+            return _clean((body or b"").decode("utf-8", "replace")).strip()
 
         parts = [
             "# The client's calls",
@@ -997,7 +1012,7 @@ class PackReader:
 
         def plain(text: str) -> str:
             text = MENTION.sub(lambda m: "@" + people.get(m.group(1), "someone"), text or "")
-            return text[:SLACK_MESSAGE_CHARS]
+            return " ".join(_clean(text).split())[:SLACK_MESSAGE_CHARS]
 
         since, until = self._bounds(self.start, self.end)
         oldest = since.timestamp()
@@ -1009,7 +1024,8 @@ class PackReader:
             "client's side, `a bot` a tool's post (Tin's own reports among them). What the team "
             "sent or delivered here is the team's work; what the client said shows what they "
             "care about. Messages after Sunday are marked: context only, never this week's work. "
-            "Never contradict what the team told the client here; use the same counts.",
+            "Never contradict what the team told the client here; use the same counts. Lines about "
+            "fees are left out and anything shaped like a credential is masked.",
             "",
         ]
         read, problems, total = 0, [], 0
@@ -1017,6 +1033,13 @@ class PackReader:
             messages: list[dict] = []
             cursor = ""
             try:
+                # The pack sits in the client's own files: only a channel the client's
+                # workspace shares, where they already see every message, is read.
+                if not await self.integrations.slack.shared_externally(
+                    team_project.id, channel_id=channel
+                ):
+                    problems.append(f"{channel}: not shared with the client, left out")
+                    continue
                 for _page in range(SLACK_PAGES):
                     page = await self.integrations.slack.history(
                         team_project.id, channel_id=channel, oldest=oldest, cursor=cursor
@@ -1034,12 +1057,13 @@ class PackReader:
                 at = datetime.fromtimestamp(float(message["ts"]), UTC)
                 local = at.astimezone(self.tz)
                 late = " (after the week)" if at >= until else ""
-                lines.append(
-                    f"- {local:%a %b %d %H:%M}{late} · {who(message['user'])}: "
-                    f"{plain(message['text'])}"
-                )
+                text = plain(message["text"])
+                if not text:
+                    continue
+                lines.append(f"- {local:%a %b %d %H:%M}{late} · {who(message['user'])}: {text}")
                 for reply in message.get("replies") or []:
-                    lines.append(f"  - reply · {who(reply['user'])}: {plain(reply['text'])}")
+                    if said := plain(reply["text"]):
+                        lines.append(f"  - reply · {who(reply['user'])}: {said}")
             block = "\n".join(lines) + "\n"
             if total + len(block) > SLACK_CHARS:
                 block = block[: max(SLACK_CHARS - total, 0)] + "\n(cut here)\n"

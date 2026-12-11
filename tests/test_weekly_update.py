@@ -459,6 +459,49 @@ async def test_a_slack_thread_reply_needs_a_real_ts():
         await slack.post(uuid4(), channel_id="C1", text="t", blocks=[], thread_ts="nope")
 
 
+async def test_only_a_channel_shared_with_another_workspace_counts_as_shared(monkeypatch):
+    from tin_lite import slack_connection
+    from tin_lite.integrations import IntegrationInputError
+    from tin_lite.slack_connection import SlackConnection
+
+    slack = SlackConnection(SimpleNamespace(_database=None))
+    answers = {
+        "C0SHARED": {"ok": True, "channel": {"is_ext_shared": True}},
+        "C0OURS": {"ok": True, "channel": {"is_ext_shared": False}},
+        "C0GONE": {"ok": False, "error": "channel_not_found"},
+    }
+    asked = []
+
+    async def connection(project_id):
+        return SimpleNamespace()
+
+    async def call(method, api_method, *, token=None, params=None, **kwargs):
+        asked.append((api_method, params))
+        return answers[params["channel"]]
+
+    monkeypatch.setattr(slack, "connection", connection)
+    monkeypatch.setattr(slack, "_call", call)
+    monkeypatch.setattr(slack_connection, "_token", lambda integrations, connection: "xoxb-t")
+    assert await slack.shared_externally(uuid4(), channel_id="C0SHARED") is True
+    assert await slack.shared_externally(uuid4(), channel_id="C0OURS") is False
+    with pytest.raises(IntegrationInputError, match="not in that Slack channel"):
+        await slack.shared_externally(uuid4(), channel_id="C0GONE")
+    with pytest.raises(IntegrationInputError, match="invalid"):
+        await slack.shared_externally(uuid4(), channel_id="#general")
+    assert {a for a, _p in asked} == {"conversations.info"}
+
+
+def test_call_and_slack_text_leave_out_fees_and_mask_credentials():
+    from tin_lite.weekly_update_pack import _clean
+
+    text = _clean(
+        "Sent the reporter token 9f8e7d6c5b4a39281706f5e4d3c2b1a0 and xoxb-1234567890-abcdef\n"
+        "Our fee is $5,000 a month.\nThe pricing page went live."
+    )
+    assert "9f8e7d6c" not in text and "xoxb-1234" not in text and "[redacted]" in text
+    assert "5,000" not in text and "The pricing page went live." in text
+
+
 def test_the_events_query_stays_within_posthogs_row_limit():
     from tin_lite.posthog_connection import HOGQL_MAX_LIMIT
     from tin_lite.weekly_update_pack import EVENTS_QUERY

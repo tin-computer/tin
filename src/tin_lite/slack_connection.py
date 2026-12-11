@@ -484,6 +484,21 @@ class SlackConnection:
             "next_cursor": next_cursor if isinstance(next_cursor, str) else "",
         }
 
+    async def shared_externally(self, project_id: UUID, *, channel_id: str) -> bool:
+        """Whether a channel is shared with another workspace (Slack Connect): everyone in it
+        on the other side already sees what is said there."""
+        if not CHANNEL.fullmatch(channel_id or ""):
+            raise IntegrationInputError("Slack channel is invalid")
+        connection = await self.connection(project_id)
+        token = _token(self.integrations, connection)
+        payload = await self._call(
+            "GET", "conversations.info", token=token, params={"channel": channel_id}
+        )
+        if not payload["ok"]:
+            raise await self._read_refusal(connection, str(payload.get("error") or "")[:64])
+        channel = payload.get("channel")
+        return isinstance(channel, dict) and channel.get("is_ext_shared") is True
+
     async def _read_refusal(self, connection: Any, error: str) -> Exception:
         if error == "missing_scope":
             return IntegrationInputError(

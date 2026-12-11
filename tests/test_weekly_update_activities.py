@@ -76,6 +76,10 @@ class Slack:
         self.refuse_thread = refuse_thread
         self.messages = history or {}
         self.read = []
+        self.ours = set()
+
+    async def shared_externally(self, project_id, *, channel_id):
+        return channel_id not in self.ours
 
     async def history(self, project_id, *, channel_id, oldest, cursor=""):
         self.read.append((project_id, channel_id, oldest, cursor))
@@ -671,7 +675,7 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
                 {"team": ["tin.example"], "clients": {slug: ["claw.example"]}}
             ).encode(),
             "reports/weekly-update/slack.json": json.dumps(
-                {"team": {"U0EGE": "Ege"}, "clients": {slug: ["C0CLAW", "C0GONE"]}}
+                {"team": {"U0EGE": "Ege"}, "clients": {slug: ["C0CLAW", "C0GONE", "C0OURS"]}}
             ).encode(),
             f"meetings/{slug}/2026-12-09-weekly-sync.md": week_call.encode(),
             f"meetings/{slug}/2026-12-02-kickoff.md": (
@@ -696,13 +700,19 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
                     "ts": ts(datetime(2026, 12, 9, 9, tzinfo=UTC)),
                     "user": "U0EGE",
                     "text": "Sent the 86 sources to <@U0MAX>",
-                    "replies": [{"user": "U0MAX", "text": "Thanks <@U0EGE>"}],
+                    "replies": [
+                        {"user": "U0MAX", "text": "Thanks <@U0EGE>"},
+                        {"user": "U0EGE", "text": "Invoice for this month is attached"},
+                        {"user": "U0EGE", "text": "token xoxb-1234567890-abcdefghij"},
+                    ],
                 },
             ],
             [{"ts": ts(datetime(2026, 12, 8, 9, tzinfo=UTC)), "user": "B0BOT", "text": "Alert"}],
         ],
         "C0GONE": IntegrationAuthorizationError("not_in_channel"),
+        "C0OURS": [[{"ts": ts(datetime(2026, 12, 9, tzinfo=UTC)), "user": "U0EGE", "text": "x"}]],
     }
+    env.slack.ours = {"C0OURS"}
 
     await env.acts.prepare(str(env.run_id))
     await env.acts.gather(str(env.run_id))
@@ -733,9 +743,13 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     assert alert < sent and "team (Ege)" in lines[sent]
     assert "  - reply · client: Thanks @Ege" in slack
     assert "(after the week) · client: Monday news" in slack
+    assert "Invoice" not in slack and "xoxb-1234" not in slack and "[redacted]" in slack
+    # A channel only the team is in is never read: the pack sits in the client's files.
+    assert "C0OURS" not in {r[1] for r in env.slack.read}
     # Read through the team's Slack, from the week's Monday in the client's time zone.
     assert {r[0] for r in env.slack.read} == {team_project.id}
     assert env.slack.read[0][2] == datetime(2026, 12, 6, 21, tzinfo=UTC).timestamp()
     readme = tree[wu.pack_path(MONDAY, "README.md")][1].decode()
     assert "- meetings: ok: 1 in the week" in readme
-    assert "- slack: ok: 1 of 2 channels; C0GONE: not connected" in readme
+    assert "- slack: ok: 1 of 3 channels; C0GONE: not connected" in readme
+    assert "C0OURS: not shared with the client, left out" in readme

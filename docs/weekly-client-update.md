@@ -60,7 +60,7 @@ So a teammate's coding agent edits a week like this: `read_project_file` on `upd
 | `shipped.json` | Google indexing, GitHub | pages Google was asked to index this week (`requested` only) and the website repository's default-branch commits, with who made each |
 | `work.json` | Work, the log, runs | items changed this week or in progress, each marked `finished_this_week` or not, stream steps marked, the log's lines, and the project's runs with their outputs |
 | `meetings.md` | The team project's files | the client's calls in the week, whole with their transcripts (at most six, 40k characters each, 120k in all), and the summary of the last call before it, from every file in the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself) whose name starts with its date, whoever filed it; any line about Tin's fees left out |
-| `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json` |
+| `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json`. Only a channel shared with another workspace (Slack Connect) is read, since the pack sits in the client's own files: a team-only channel is named in the README and left out. In calls and Slack alike, lines about fees are dropped and anything shaped like a credential is masked |
 
 Definitions:
 
@@ -140,7 +140,8 @@ On the client's project, as a team member:
    is left out, never replaced by another. A field Tin can't read is named in the pack's README
    and its default used.
 4. For `slack.md`, list the client's channels in the team project's
-   `reports/weekly-update/slack.json` under the client's slug, and invite Tin's app to them:
+   `reports/weekly-update/slack.json` under the client's slug, and invite Tin's app to them.
+   Only Slack Connect channels the client is in; Tin skips any other:
 
    ```json
    {"team": {"U0...": "Ege Demir"}, "clients": {"cruvo": ["C0..."]}}
