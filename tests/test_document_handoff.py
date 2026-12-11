@@ -98,6 +98,21 @@ def test_a_waiting_draft_without_a_revision_route_says_so():
     assert "No revision route exists while this review is open" in route["reason"]
 
 
+def test_a_waiting_weekly_update_is_edited_in_files_and_keeps_its_review():
+    update = run(
+        executor="client.weekly_update",
+        status=RunStatus.NEEDS_INPUT,
+        review_required=True,
+        artifact_path="reports/weekly-update/2026-11-30/update.md",
+    )
+    route = document_handoff(SETTINGS, update)["revise"]
+
+    assert route["direct_edit"] is True and route["keeps_review"] is True
+    assert route["tool"] == "commit_project_changes"
+    assert route["arguments"]["changes"][0]["path"] == "reports/weekly-update/2026-11-30/update.md"
+    assert "as they are then" in route["note"]
+
+
 def test_an_approved_draft_can_be_edited_but_the_decided_copy_stays():
     approved = run(
         workflow_id=next(iter(SUPPORTED_IDS)),
