@@ -6,15 +6,18 @@ Real migrations and SQL in a disposable database; no LinkedIn.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import fixture, member
+from test_linkedin_requests_flow import STARTED, recorded_start
 
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite.linkedin_requests_service import ConnectionRequests
 
 pytestmark = pytest.mark.asyncio
 
@@ -188,3 +191,64 @@ async def test_nobody_tagged_queues_nothing(collection_db):
     await tagged(f, 1, fit=4, tag="universe: Agency")
     assert await top_up(f, uuid4()) is None
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
+
+
+# The service: a top-up joins the member's line, under the same rules as a visitor alert's.
+
+
+@pytest.fixture
+def no_temporal(monkeypatch):
+    STARTED.clear()
+    monkeypatch.setattr(ConnectionRequests, "_start", recorded_start)
+
+
+def service(f) -> ConnectionRequests:
+    return ConnectionRequests(SimpleNamespace(database=f.db, storage=f.storage), f.store.settings)
+
+
+async def campaign(f, campaign_id: UUID, request_id: UUID | None = None) -> dict:
+    return await service(f).campaign(
+        f.project.id,
+        USER,
+        campaign_id=campaign_id,
+        tag=TAG,
+        note=NOTE,
+        request_id=request_id or uuid4(),
+    )
+
+
+async def test_a_top_up_hands_its_batch_to_the_member_s_sending_run(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+    answer = await campaign(f, uuid4())
+    assert answer == {"queued": 1}
+    batch = await f.db.pool.fetchrow("SELECT id, send_run_id FROM linkedin_request_batches")
+    # The member's own sending run sends it, as for every other request.
+    assert batch["send_run_id"] is not None
+    assert [(s[1], s[2]) for s in STARTED] == [(batch["id"], USER)]
+
+
+async def test_nothing_is_queued_while_the_member_turned_sending_off(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    async with f.db.pool.acquire() as conn:
+        await requests.set_sending(conn, f.project.id, USER, enabled=False)
+    await tagged(f, 1, fit=4)
+    assert await campaign(f, uuid4()) == {"queued": 0}
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
+    assert STARTED == []
+
+
+async def test_a_sending_run_that_cannot_start_leaves_nobody_queued(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+
+    async def broken(*_args):
+        raise RuntimeError("temporal down")
+
+    monkeypatch.setattr(ConnectionRequests, "_start", broken)
+    answer = await campaign(f, uuid4())
+    assert answer["queued"] == 0 and answer["refused"]
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0

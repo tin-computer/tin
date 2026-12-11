@@ -219,18 +219,62 @@ class ConnectionRequests:
         nothing is queued while their sending is off, and if the run can't start nobody stays
         queued. The same request ID repeats the same batch."""
 
-        async with self.db.pool.acquire() as conn:
-            sending = await requests.sending(conn, project_id, member)
-        if not sending["on"] and (
-            sending["set"] or await self._reading(project_id, member) != "cloud"
-        ):
+        if not await self._may_queue(project_id, member):
             return {"queued": 0}
         async with self.db.pool.acquire() as conn:
             asked = await requests.ask(conn, project_id, member, people, request_id=request_id)
-        if asked is None:
+        return await self._hand_over(project_id, member, asked)
+
+    async def campaign(
+        self,
+        project_id: UUID,
+        member: str,
+        *,
+        campaign_id: UUID,
+        tag: str,
+        note: str | None,
+        request_id: UUID,
+    ) -> dict[str, Any]:
+        """Top up a LinkedIn campaign (outreach.linkedin_campaign) on the member's LinkedIn and
+        hand the batch to their sending run, under the same rules as a visitor alert's: nothing
+        is queued while the member turned their sending off, and if the run can't start nobody
+        stays queued. A teammate may run the campaign on the member's account; the member's own
+        switch still decides. The same request ID repeats the same batch."""
+
+        if not await self._may_queue(project_id, member):
+            return {"queued": 0}
+        async with self.db.pool.acquire() as conn:
+            batch = await requests.campaign_batch(
+                conn,
+                project_id,
+                member,
+                campaign_id=campaign_id,
+                tag=tag,
+                note=note,
+                request_id=request_id,
+                now=datetime.now(UTC),
+            )
+        return await self._hand_over(project_id, member, batch)
+
+    async def _may_queue(self, project_id: UUID, member: str) -> bool:
+        """Whether Tin may queue requests on the member's LinkedIn without their own choice in
+        People: their sending is on, or they never set it and their reading runs in the cloud
+        (it turns on with the first requests)."""
+
+        async with self.db.pool.acquire() as conn:
+            sending = await requests.sending(conn, project_id, member)
+        return sending["on"] or (
+            not sending["set"] and await self._reading(project_id, member) == "cloud"
+        )
+
+    async def _hand_over(self, project_id: UUID, member: str, queued: dict | None) -> dict:
+        """Give a queued batch to the member's sending run; if the run can't start, the batch
+        goes and nobody stays queued."""
+
+        if queued is None:
             return {"queued": 0}
         await self._on_by_default(project_id, member)
-        batch_id = asked["batch_id"]
+        batch_id = queued["batch_id"]
         try:
             await self._sending(project_id, batch_id, member, "manual", None)
         except RequestsRefused as refused:
@@ -240,7 +284,7 @@ class ConnectionRequests:
             logger.exception("connection requests: the sending run did not start")
             await self._unpick(project_id, batch_id)
             return {"queued": 0, "refused": "Tin couldn't start sending."}
-        return {"queued": asked["queued"]}
+        return {"queued": queued["queued"]}
 
     async def send(
         self,
