@@ -2847,6 +2847,13 @@ class TinActivities:
 
         run_id = UUID(run_id_text)
         _definition, procedure = await self._pinned_codex_procedure(run_id)
+        if _definition.key == "client.weekly_update_writer":
+            # The writer runs only as its active weekly update's child, on the parent's week.
+            from tin_lite.weekly_update_activities import check_parent as weekly_parent
+
+            await weekly_parent(self._db, await self._require_run(run_id))
+        if procedure.services:
+            await self._pin_procedure_connections(run_id, _definition, procedure)
         if procedure.optional_repository:
             from tin_lite.procedure_repository import select_repository
 
@@ -6194,6 +6201,22 @@ class TinActivities:
             raise LookupError(
                 "The private workflow's initiating member no longer has project access"
             )
+
+    async def _pin_procedure_connections(self, run_id: UUID, workflow, procedure) -> None:
+        """Pin each optional service binding's state (connected or not) before the agent
+        starts, so its calls get one answer for the whole run (code_services)."""
+        from tin_lite.code_services import CodeServices, optional_services
+
+        if not optional_services(workflow, procedure):
+            return
+        run = await self._require_run(run_id)
+        async with self._db.pool.acquire() as conn:
+            await CodeServices(
+                database=self._db,
+                integrations=self._integrations,
+                authorize=None,
+                settings=self._settings,
+            ).connections(conn=conn, run=run, workflow=workflow, spec=procedure)
 
     async def _pinned_codex_procedure(self, run_id: UUID) -> tuple[Workflow, PinnedCodexProcedure]:
         run = await self._require_run(run_id)

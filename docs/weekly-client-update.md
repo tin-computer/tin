@@ -1,0 +1,137 @@
+# Weekly client update
+
+Every Monday, `client.weekly_update` writes a client's week for their main Slack channel with
+Tin, waits for one teammate's approval in Decisions, and posts it:
+
+- the header, `<Client>, week of <Mon D>`;
+- one image with one tile per number, website visits and warm leads unless the client's config
+  picks others: this week's number, its change against the 12-week average and 13 bars. A
+  client with only one of the numbers gets one tile; with neither, no image;
+- at least five highlights when the week holds them, each a finished result with one key fact
+  in bold, and lowlights at about one to three highlights (one, or two with six or more
+  highlights, or none), each a lesson about the market;
+- in the message's thread, five to ten lines about the work the team did: hand work first,
+  then experiments, then systems.
+
+It replaces the weekly `product.visitor_journeys` reports and ZeroTB's weekly
+`organic.traffic_snapshot`. The content rules come from Emre's 9 December handoff.
+
+## How a week runs
+
+A native parent with one agent child, like [daily intelligence](daily-intelligence.md):
+
+| Step | What it does |
+|---|---|
+| Prepare | Pins the week (the last full Monday to Sunday in the project's time zone, or the week holding the `week_of` input), the client's name (from `work_clients`, else the project's), the config and the Slack channels. A week that hasn't ended is refused before any spend. |
+| Gather | Code reads every source into the pack (below) and commits it to `reports/weekly-update/<Monday>/pack/` in one commit. A source that isn't connected or fails is a line in the pack's README; it never stops the week. |
+| Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). |
+| Check | Reads the writer's document (`reports/weekly-update/<child run>.md`) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
+| Publish | Commits the files below to `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a second commit. |
+| Review | Waits in Decisions ("Approve & post"). Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
+| Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval: what Tin posts. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
+| Post | Posts the top message to each channel, then the Work done section as a reply in its thread, through the project's own Slack connection. Each post is recorded before Slack is called (`intel_slack_posts`), so a retry never posts twice. Slack never fails the run. |
+
+Temporal history holds the run ID, the week's Monday and the writer's identifiers. The pack,
+the update and every message stay in Postgres and Files.
+
+## The files to review
+
+| File | What it is |
+|---|---|
+| `update.md` | The message, in plain Markdown: `# ` the header line, `## ` a section, `- ` a bullet, `**…**` bold. `## Work done` goes in the thread; every other section in the top message. Posted as it is at approval. |
+| `chart.png` | The image posted under the header. Replace it with an upload (`prepare_file_upload`) or delete it to post none. |
+| `chart.json` | The chart's tiles: title, value, line and 13 bars each, at most two. Change it and Tin draws `chart.png` again at approval; an empty `panels` list posts no image. |
+| `notes.md` | Never posted: the writer's notes, where each claim came from, Tin's changes and each source's status. |
+| `update.json` | The writer's update as Tin checked it. |
+
+So a teammate's coding agent edits a week like this: `read_project_file` on `update.md`,
+`commit_project_changes` with an `edit`, optionally `chart.json` the same way or a new
+`chart.png` through `prepare_file_upload`, then `approve_workflow_run` with the run's ID.
+
+## The pack
+
+| File | From | Holds |
+|---|---|---|
+| `metrics.json` | all below | 13 weeks of each weekly number, oldest first (`null` for a week with no data, which is not a zero); `comparisons` against last week and the 12-week average, with a percentage only at or above each number's floor; warm leads by part |
+| `search.json` | Search Console | this week's queries and pages against the week before, queries new to the top 10, and pages (and queries, when Google gives them) in AI Overviews and AI Mode |
+| `site.json` | Tin Analytics | this week's report without its request records |
+| `people.json` | People | this week's warm leads without their names, by part; reactions and comments counted apart; people added; people marked customers |
+| `conversions.json` | PostHog | people per week for each event, the configured ones first |
+| `shipped.json` | Google indexing, GitHub | pages Google was asked to index this week (`requested` only) and the website repository's default-branch commits, with who made each |
+| `work.json` | Work, the log, runs | items changed this week or in progress, each marked `finished_this_week` or not, stream steps marked, the log's lines, and the project's runs with their outputs |
+| `meetings.md` | Circleback | summaries and action items of the client's last two calls before the week ended, from the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself), with any line about Tin's fees left out |
+
+Definitions:
+
+- **Website visits**: Tin Analytics' weekly visits. The week the site was connected in, and
+  every week before it, has no data.
+- **Warm leads**: each person once a week who viewed a team member's LinkedIn profile, who
+  connected with a team member (an accepted request or a new connection), or who visited the
+  site and is rated a good or strong fit (3 or 4). People rated a poor fit (1 or 2) are left
+  out; a visit only a company was identified for counts once per company. Reactions and
+  comments are engagement, counted apart.
+- **Floors**: a percentage change only when the earlier value is at least 100 for visits,
+  page views and impressions, or 20 for clicks, people, leads and posts. Below it the chart
+  shows the average alone and the text gives plain counts, never in bold.
+- **Google AI features**: Search Console's generative AI report (`scope: generativeAi`),
+  clicks and impressions in AI Overviews and AI Mode. Google keeps it from 2026-05-18 and
+  gives no position.
+- Search Console data lags two to three days; the writer is told to check a fall by day.
+
+The writer can read more through `call_service`: Search Console (14 calls), PostHog (12) and
+Tin Analytics (6), each optional, so a client with only some connected still runs.
+
+## The writer
+
+`codex_procedures/client.weekly_update_writer/`:
+
+- `PROMPT.md`: who reads it (the client's team, who were on the last two calls), the outcome
+  the client expects and the trend lead when it hasn't arrived, a benchmark table it never
+  shows, what counts as a highlight, lowlights as market lessons without a fix or a promise,
+  work done ranked labor, experiments, systems, finished outcomes only, the floors, and how
+  it reads. Call notes pick and order; they are never a source of a claim. `company.md`
+  section 7 binds every line.
+- `skills/weekly-update`: where the pack and files are, `call_service` examples and the JSON
+  format.
+- `skills/ste-writing`: the same plain-writing skill as `content.blog_post`.
+- `skills/update-check`: `check_update.py` checks the header, counts and the lowlight ratio,
+  lengths, bold only in highlights, bold or percentages on a change below its floor,
+  "queued" and unfinished words, dashes, markup, mentions of calls and Tin's internals,
+  sign-offs, and the slop list `content.blog_post` uses. The writer runs it, fixes what it
+  reports and runs it again.
+
+## Setting it up for a client
+
+On the client's project, as a team member:
+
+1. Create the saved workflow (`create_project_workflow`, key `client.weekly_update`) with the
+   default schedule, Mondays 08:00 in the project's time zone. Check the project's time zone
+   first: the week runs Monday 00:00 to Sunday 23:59 there.
+2. Point it at the client's main shared channel with Tin with `set_summary_destinations`:
+   channels the project's own Slack connection can post to. Never a notifications channel,
+   except on Tin's own project.
+3. Optionally commit `reports/weekly-update/config.json`:
+
+   ```json
+   {
+     "chart": ["visits", "warm_leads"],
+     "conversion_events": ["signed_up", "demo_booked"],
+     "started_on": "2026-09-01"
+   }
+   ```
+
+   `chart` names one or two of `visits`, `warm_leads`, `posthog_visitors`, `google_clicks`,
+   `google_impressions`, `ai_feature_impressions`, `assistant_visits`. A number with no data
+   is left out, never replaced by another. A field Tin can't read is named in the pack's README
+   and its default used.
+4. Once the first update has posted, archive the client's weekly visitor journeys or traffic
+   snapshot workflow.
+
+To run one week again, start it with `week_of` set to any day of that week. The new run
+replaces that week's files; Files keep the history.
+
+## Costs
+
+The parent buys nothing itself; its ceiling is $15 for its writers. The writer is
+session-funded with a $10 ceiling (`codex_api_pricing.PROCEDURE_KEY_MAXIMUMS`), a runaway guard.
+Projects need API-billed Codex execution enabled, as for daily intelligence.

@@ -29,6 +29,8 @@ AWESOME_SUBMIT_WORKFLOW_NAME = "outreach.awesome_submit"
 PAYMENT_RECOVERY_WORKFLOW_NAME = "revenue.payment_recovery"
 # Shorter than a week, so an unanswered weekly run closes before the next one is due.
 PAYMENT_RECOVERY_DECISION_DAYS = 6
+# The weekly client update's Decision closes before the next Monday's run.
+WEEKLY_UPDATE_REVIEW_DAYS = 6
 LINKEDIN_LISTEN_WORKFLOW_NAME = "social.linkedin_listen"
 LINKEDIN_RESULTS_WORKFLOW_NAME = "social.linkedin_results"
 LINKEDIN_ENGAGERS_WORKFLOW_NAME = "social.linkedin_engagers"

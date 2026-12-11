@@ -19,6 +19,7 @@ dependencies = [
   "mcp>=2,<3",
   "mistune>=3.1,<4",
   "openai>=2,<3",
+  "pillow>=11,<13",
   "pierre-storage>=0.3.0,<1",
   "posthog>=7.54.0",
   "pydantic>=2.11.0,<3",

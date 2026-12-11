@@ -673,7 +673,13 @@ class BillingService:
                 native["codex_api_children"] = codex_api_enabled(self.settings, project_id)
                 if not native["codex_api_children"] and (
                     definition["executor"]
-                    in {"growth.onboarding", "content.plan", "intel.world", "intel.daily"}
+                    in {
+                        "growth.onboarding",
+                        "content.plan",
+                        "intel.world",
+                        "intel.daily",
+                        "client.weekly_update",
+                    }
                     or (inputs or {}).get("technical_fix")
                     or definition.get("organic_system_policy", {}).get("version")
                     in {
@@ -1256,6 +1262,21 @@ class BillingService:
             return bool(
                 PARENTS.get(definition.get("key")) == parent["executor"]
                 and key in start_keys(parent_id)
+                and revision is not None
+                and str(run["definition_commit_sha"]) == str(revision)
+            )
+        if parent["executor"] == "client.weekly_update":
+            # The weekly update's one child is its writer, at the parent's own registry
+            # revision, under a start key the parent derives from its run (an attempt's).
+            from tin_lite.weekly_update import WRITER_KEY
+            from tin_lite.weekly_update_activities import start_keys as writer_keys
+
+            revision = await conn.fetchval(
+                "SELECT definition_commit_sha FROM workflow_runs WHERE id=$1", parent_id
+            )
+            return bool(
+                definition.get("key") == WRITER_KEY
+                and key in writer_keys(parent_id)
                 and revision is not None
                 and str(run["definition_commit_sha"]) == str(revision)
             )

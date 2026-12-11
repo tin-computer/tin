@@ -686,6 +686,9 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         # A client's daily brief, saved by an operator, and its analyst; agent only.
         "intel.daily",
         "intel.client_judge",
+        # A client's weekly Slack update, saved by an operator, and its writer; agent only.
+        "client.weekly_update",
+        "client.weekly_update_writer",
         # Choosing a managed client's sources; started by an operator, agent only.
         "intel.sources_seed",
         # Started from the dashboard or a schedule; no dedicated public tool yet.

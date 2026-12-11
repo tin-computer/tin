@@ -1107,6 +1107,8 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
     hidden.add("content.seed_post")
     # The daily news post needs company.md and a newsfeed, which managed clients have.
     hidden.add("content.blog_post")
+    # The weekly client update is the team's report to a managed client.
+    hidden.update({"client.weekly_update", "client.weekly_update_writer"})
     assert titles == {
         key: title
         for key, title in (

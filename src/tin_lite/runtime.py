@@ -503,6 +503,13 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     intel_daily_activities = IntelDailyActivities(
         database=database, storage=storage, settings=settings, integrations=integrations
     )
+    # A client's weekly update: code reads the week, the writer child writes, Tin posts.
+    from tin_lite.weekly_update_activities import WeeklyUpdateActivities
+    from tin_lite.weekly_update_activities import activities_of as weekly_update_activities_of
+
+    weekly_update_activities = WeeklyUpdateActivities(
+        database=database, storage=storage, settings=settings, integrations=integrations
+    )
     # A client's X List, seeded through Tin's own X session after intel.sources_seed.
     from tin_lite.intel_x_seed import IntelXSeedActivities
     from tin_lite.intel_x_seed import activities_of as intel_x_seed_activities_of
@@ -512,6 +519,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     activities = [
         *intel_activities_of(intel_world_activities),
         *intel_daily_activities_of(intel_daily_activities),
+        *weekly_update_activities_of(weekly_update_activities),
         *intel_x_seed_activities_of(intel_x_seed_activities),
         collection.prepare,
         collection.poll,

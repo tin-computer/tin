@@ -1,0 +1,560 @@
+"""client.weekly_update's steps against Postgres and an in-memory code.storage history.
+
+Synthetic client and data; every provider is a fake. The writer child is stood in for by a
+succeeded run whose document is in the project's files.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from disposable_db import migrated_database
+from intel_fixtures import run
+from temporalio.exceptions import ApplicationError
+from test_linkedin_engagers import Storage
+
+from tin_lite import people_records
+from tin_lite import weekly_update as wu
+from tin_lite.code_storage import ProjectStateChangedError
+from tin_lite.integrations import IntegrationAuthorizationError
+from tin_lite.weekly_update_activities import WeeklyUpdateActivities, check_parent
+
+CREATED = datetime(2026, 12, 14, 5, 0, tzinfo=UTC)  # Monday 08:00 in Istanbul
+MONDAY = date(2026, 12, 7)
+COMPANY = b"# Claw Messenger\n\n## 7. Hard rules\n\nNever name a customer.\n"
+
+
+class WeeklyStorage(Storage):
+    """Project commits on the history repo, with the head check code.storage makes; `race`
+    lands another commit first, once."""
+
+    race = False
+
+    async def commit_project_changes(
+        self, *, repo_id, branch, expected_head_sha, request_id, message, changes
+    ):
+        if self.race:
+            self.race = False
+            self.repo.edit({"other.md": b"someone else"})
+        if self.repo.head != expected_head_sha:
+            raise ProjectStateChangedError("changed")
+        sha = self.repo.edit(
+            {c.path: (c.content if c.operation == "upsert" else None) for c in changes},
+            message,
+        )
+        return sha, tuple(c.path for c in changes)
+
+
+async def commits(*, project_id, since, until, limit):
+    return {
+        "repository": "claw/site",
+        "commits": [
+            {
+                "sha": "abc",
+                "at": "2026-12-09T10:00:00Z",
+                "author": "tin-lite[bot]",
+                "message": "Add the pricing comparison",
+            },
+        ],
+        "complete": True,
+    }
+
+
+@pytest.fixture
+async def db():
+    async with migrated_database(max_size=8) as database:
+        yield database
+
+
+class Slack:
+    def __init__(self, refuse_thread=False):
+        self.posts = []
+        self.refuse_thread = refuse_thread
+
+    async def post(self, project_id, *, channel_id, text, blocks, thread_ts=None):
+        self.posts.append(
+            {"channel": channel_id, "text": text, "blocks": blocks, "thread_ts": thread_ts}
+        )
+        return f"1765700000.00010{len(self.posts)}"
+
+
+class Traffic:
+    """Tin Analytics: a stored week report for every Sunday asked for."""
+
+    def __init__(self):
+        self.days = []
+
+    async def report(self, project_id, *, period, day):
+        assert period == "week"
+        self.days.append(day)
+        visits = 400 + 10 * len(self.days)
+        return {
+            "report": {
+                "period": "week",
+                "date": day.isoformat(),
+                "complete": True,
+                "totals": {"visits": visits, "page_views": 2 * visits, "assistant_visits": 3},
+                "came_from": [{"source": "chatgpt.com", "visits": 3}],
+                "requests": ["never copied into the pack"],
+            }
+        }
+
+
+class PostHog:
+    def __init__(self):
+        self.queries = []
+
+    async def call(self, operation, arguments, **kwargs):
+        assert operation == "query.hogql"
+        self.queries.append(arguments["query"])
+        return {
+            "rows": [
+                ["$pageview", "2026-12-07", 900, 300],
+                ["$pageview", "2026-11-30", 800, 280],
+                ["signed_up", "2026-12-07", 4, 4],
+            ]
+        }
+
+
+async def gsc(
+    *,
+    project_id,
+    start_date,
+    end_date,
+    dimensions,
+    row_limit,
+    execution_key,
+    run_id,
+    scope="overall",
+):
+    if dimensions == ("date",):
+        first = date.fromisoformat(start_date)
+        days = (date.fromisoformat(end_date) - first).days + 1
+        return {
+            "rows": [
+                {
+                    "keys": [(first + timedelta(days=n)).isoformat()],
+                    "clicks": 10 if scope == "overall" else 1,
+                    "impressions": 100,
+                    **({"position": 8.0} if scope == "overall" else {}),
+                }
+                for n in range(days)
+            ]
+        }
+    if scope == "generativeAi" and dimensions == ("query",):
+        raise IntegrationAuthorizationError("not offered")
+    key = "pricing" if dimensions == ("query",) else "https://claw.example/pricing"
+    position = 6.0 if start_date == MONDAY.isoformat() else 14.0
+    return {"rows": [{"keys": [key], "clicks": 5, "impressions": 50, "position": position}]}
+
+
+async def setup(db, *, destinations=True, inputs=None):
+    storage = WeeklyStorage()
+    storage.repo.id = f"projects/{uuid4().hex}"
+    project = await db.create_project(name="Claw", state_repo_id=storage.repo.id)
+    await db.pool.execute(
+        "UPDATE projects SET timezone = 'Europe/Istanbul' WHERE id = $1", project.id
+    )
+    storage.repo.edit({"company.md": COMPANY}, message="client files")
+    await db.pool.execute(
+        "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, $2, 'Claw Messenger')",
+        project.id,
+        f"claw-{uuid4().hex[:8]}",
+    )
+    run_id = await run(db, project.id, wu.KEY, status="pending", inputs=inputs or {})
+    await db.pool.execute(
+        "UPDATE workflow_runs SET created_at = $2, summary_destinations = $3::jsonb, "
+        "review_required = true WHERE id = $1",
+        run_id,
+        CREATED,
+        json.dumps(
+            [{"provider_key": "messaging.slack", "channel_id": "C0GROWTH", "channel_name": "g"}]
+            if destinations
+            else []
+        ),
+    )
+    slack, traffic, posthog = Slack(), Traffic(), PostHog()
+    connected = SimpleNamespace(
+        created_at=datetime(2026, 11, 1, tzinfo=UTC), status="connected", configuration={}
+    )
+
+    async def connection(*, project_id, provider_key):
+        return connected
+
+    db.get_integration_connection = connection
+    acts = WeeklyUpdateActivities(
+        database=db,
+        storage=storage,
+        settings=SimpleNamespace(
+            app_url="https://app.example",
+            switchboard_public_url="https://app.example",
+            work_team_project_id=None,
+        ),
+        integrations=SimpleNamespace(
+            slack=slack,
+            agent_traffic=traffic,
+            posthog=posthog,
+            search_console_analytics=gsc,
+            github_recent_commits=commits,
+        ),
+    )
+    return SimpleNamespace(
+        acts=acts, storage=storage, project=project, run_id=run_id, slack=slack, traffic=traffic
+    )
+
+
+async def person(conn, project_id, *, fit, headline, company="", kind="visited", source=None):
+    record = uuid4()
+    await conn.execute(
+        "INSERT INTO records (id, project_id, type, source, created_at) "
+        "VALUES ($1, $2, 'person', 'test', $3)",
+        record,
+        project_id,
+        datetime(2026, 10, 1, tzinfo=UTC),
+    )
+    for field, text, number in (
+        ("icp_fit", None, fit),
+        ("headline", headline, None),
+        ("company", company or None, None),
+        ("name", "Never Shown", None),
+    ):
+        if text is None and number is None:
+            continue
+        await conn.execute(
+            "INSERT INTO record_values (project_id, record_id, field, value_text, "
+            "value_number, set_by_kind, set_by) VALUES ($1, $2, $3, $4, $5, 'run', 'x')",
+            project_id,
+            record,
+            field,
+            text,
+            number,
+        )
+    await conn.execute(
+        "INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at, "
+        "detail) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+        uuid4(),
+        project_id,
+        record,
+        kind,
+        f"{kind}:{record}",
+        datetime(2026, 12, 9, 12, tzinfo=UTC),
+        json.dumps({"source": source} if source else {}),
+    )
+
+
+async def people(db, project_id):
+    """Who counts as a warm lead in the reported week, and who doesn't."""
+    async with db.pool.acquire() as conn:
+        await people_records.ensure_fields(conn, project_id)
+        # Counted: good-fit visitors, an unrated profile viewer, a new connection, and two
+        # people looked up for one company's visit, once.
+        await person(conn, project_id, fit=4, headline="Head of Support at Lorry")
+        await person(conn, project_id, fit=3, headline="CTO at Fleet")
+        await person(conn, project_id, fit=None, headline="Ops lead", kind="viewed")
+        await person(conn, project_id, fit=3, headline="VP Sales", kind="new_connection")
+        for headline in ("Analyst at Acme", "Engineer at Acme"):
+            await person(
+                conn,
+                project_id,
+                fit=3,
+                headline=headline,
+                company="Acme",
+                source=people_records.COMPANY_VISIT,
+            )
+        # Not counted: a poor-fit visitor and viewer, a good-fit reaction.
+        await person(conn, project_id, fit=1, headline="Student")
+        await person(conn, project_id, fit=2, headline="Recruiter", kind="viewed")
+        await person(conn, project_id, fit=4, headline="Fan", kind="reacted")
+
+
+async def work(db, project_id):
+    await db.pool.execute(
+        """INSERT INTO work_items (id, project_id, number, title, state, result, state_changed_at,
+               created_at, created_by_clerk_user_id, created_via)
+           VALUES ($1, $2, 1, 'Rebuild the pricing page', 'done', 'Live', $3, $5, 'user_x', 'mcp'),
+                  ($4, $2, 2, 'Old task', 'done', 'Done long ago', $5, $5, 'user_x', 'mcp')""",
+        uuid4(),
+        project_id,
+        datetime(2026, 12, 9, tzinfo=UTC),
+        uuid4(),
+        datetime(2026, 10, 1, tzinfo=UTC),
+    )
+    await db.pool.execute("INSERT INTO work_logs (project_id) VALUES ($1)", project_id)
+    await db.pool.execute(
+        "INSERT INTO work_log_entries (project_id, day, author, text, via) "
+        "VALUES ($1, '2026-12-10', 'Ege', 'Sent 20 outreach emails', 'mcp')",
+        project_id,
+    )
+
+
+def update_document() -> str:
+    update = {
+        "header": "Claw Messenger, week of Dec 7",
+        "highlights": [
+            {"text": f"Highlight {n} with 9 warm leads.", "bold": "9 warm leads", "source": "m"}
+            for n in range(5)
+        ],
+        "lowlights": [{"text": "Clicks fell to 70.", "bold": "fell to 70"}],
+        "work_done": [{"text": f"Work {n}."} for n in range(5)],
+    }
+    return f"## Notes\n\nAll from the pack.\n\n```json\n{json.dumps(update)}\n```\n"
+
+
+async def writer_succeeded(db, env, document: str | None):
+    """Stand in for the writer: a succeeded child run whose document is in Files."""
+    child = await run(db, env.project.id, wu.WRITER_KEY + "_judge", status="succeeded")
+    path = f"reports/weekly-update/{child}.md"
+    if document is not None:
+        sha = env.storage.repo.edit({path: document.encode()}, message="writer")
+        await db.pool.execute(
+            "UPDATE workflow_runs SET artifact_path = $2, canonical_commit_sha = $3 WHERE id = $1",
+            child,
+            path,
+            sha,
+        )
+    key = f"weekly:{env.run_id}:writer_child:1"
+    async with db.effect_lock(key, wu.KEY) as (conn, _saved):
+        await db.start_effect(conn, execution_key=key, operation=wu.KEY)
+        await db.complete_effect(
+            conn,
+            execution_key=key,
+            result={"run_id": str(child), "executor": "codex.procedure", "attempt": 1},
+        )
+    return child
+
+
+def files_at(storage, sha):
+    return storage.repo.trees[sha]
+
+
+async def write_and_publish(db, env, document):
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    await writer_succeeded(db, env, document)
+    await env.acts.collect(str(env.run_id))
+    await env.acts.publish(str(env.run_id))
+    await env.acts.request_review(str(env.run_id))
+    return (await db.get_effect(f"weekly:{env.run_id}:review_files")).result
+
+
+async def test_the_week_is_read_written_reviewed_and_posted(db):
+    env = await setup(db)
+    await people(db, env.project.id)
+    await work(db, env.project.id)
+    await db.pool.execute(
+        "INSERT INTO search_indexing_requests (id, project_id, url, property, requested_by, "
+        "source, status, outcome, finished_at) VALUES ($1, $2, 'https://claw.example/pricing', "
+        "'sc-domain:claw.example', 'u', 'mcp', 'done', 'requested', $3)",
+        uuid4(),
+        env.project.id,
+        datetime(2026, 12, 10, tzinfo=UTC),
+    )
+    acts = env.acts
+
+    assert await acts.prepare(str(env.run_id)) == {"week_start": "2026-12-07"}
+    pinned = (await db.get_effect(f"weekly:{env.run_id}:prepare")).result
+    assert pinned["client_name"] == "Claw Messenger"
+    assert pinned["destinations"] == [{"channel_id": "C0GROWTH", "channel_name": "g"}]
+
+    await acts.gather(str(env.run_id))
+    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
+    tree = files_at(env.storage, pack["canonical_commit_sha"])
+    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    assert len(metrics["series"]["visits"]) == 13
+    # Weeks that ended before Tin Analytics was connected (Nov 1) have no data, not zeros.
+    assert metrics["series"]["visits"][:7] == [None] * 7 and metrics["series"]["visits"][-1]
+    assert metrics["series"]["warm_leads"][-1] == 5
+    assert metrics["warm_lead_parts"]["good_fit_visitors"][-1] == 3
+    assert metrics["warm_lead_parts"]["profile_viewers"][-1] == 1
+    assert metrics["warm_lead_parts"]["new_connections"][-1] == 1
+    assert metrics["series"]["google_clicks"][-1] == 70
+    assert metrics["comparisons"]["google_clicks"]["vs_last_week"]["change_percent"] == 0
+    assert metrics["comparisons"]["warm_leads"]["vs_last_week"]["below_floor"] is True
+    assert metrics["series"]["ai_feature_impressions"][-1] == 700
+    assert metrics["series"]["posthog_visitors"][-1] == 300
+    assert metrics["sources"]["site"] == "ok"
+    search = json.loads(tree[wu.pack_path(MONDAY, "search.json")][1])
+    assert search["new_top_10_queries"][0]["key"] == "pricing"
+    assert search["ai_feature_queries_this_week"].startswith("not connected")
+    people_pack = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    shown = json.dumps(people_pack)
+    assert "Head of Support at Lorry" in shown and "Never Shown" not in shown
+    assert "Student" not in shown and "Recruiter" not in shown and "Fan" not in shown
+    assert people_pack["engaged_on_linkedin_this_week"] == 1
+    shipped = json.loads(tree[wu.pack_path(MONDAY, "shipped.json")][1])
+    assert shipped["indexing_requested"][0]["url"] == "https://claw.example/pricing"
+    assert shipped["site_commits"]["commits"][0]["on"] == "2026-12-09"
+    work_pack = json.loads(tree[wu.pack_path(MONDAY, "work.json")][1])
+    assert [item["number"] for item in work_pack["work_items"]] == [1]
+    assert work_pack["work_items"][0]["finished_this_week"] is True
+    assert work_pack["log"][0]["text"] == "Sent 20 outreach emails"
+    site = json.loads(tree[wu.pack_path(MONDAY, "site.json")][1])
+    assert "requests" not in site
+    readme = tree[wu.pack_path(MONDAY, "README.md")][1].decode()
+    assert "- meetings: no meetings folder for this client" in readme
+
+    # A retry reads nothing again.
+    asked = len(env.traffic.days)
+    await acts.gather(str(env.run_id))
+    assert len(env.traffic.days) == asked
+
+    await writer_succeeded(db, env, update_document())
+    assert await acts.collect(str(env.run_id)) == {"highlights": 5, "unusable": False}
+    env.storage.race = True  # someone commits while the chart is saved: it tries again
+    await acts.publish(str(env.run_id))
+    files = (await db.get_effect(f"weekly:{env.run_id}:review_files")).result
+    tree = files_at(env.storage, files["revision"])
+    folder = "reports/weekly-update/2026-12-07"
+    text = tree[f"{folder}/update.md"][1].decode()
+    assert text.startswith("# Claw Messenger, week of Dec 7\n\n## Highlights")
+    assert "procedure-screenshots" not in text
+    assert tree[f"{folder}/chart.png"][1].startswith(b"\x89PNG")
+    chart = json.loads(tree[f"{folder}/chart.json"][1])
+    assert [p["metric"] for p in chart["panels"]] == ["visits", "warm_leads"]
+    assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
+    # Lowlights carry no bold.
+    assert "**fell to 70**" not in text
+
+    await acts.request_review(str(env.run_id))
+    waiting = await db.get_run(env.run_id)
+    assert waiting.status.value == "needs_input"
+    assert waiting.artifact_path == f"{folder}/update.md"
+    decision = await db.pool.fetchrow(
+        "SELECT kind, explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
+        env.run_id,
+    )
+    assert decision["kind"] == "review" and "chart.png" in decision["explanation"]
+
+    # The reviewer edits the message and the chart's numbers in Files, then approves.
+    edited = text.replace("Highlight 0 with", "Edited highlight with")
+    chart["panels"] = chart["panels"][:1]
+    chart["panels"][0]["title"] = "People on the site"
+    env.storage.repo.edit(
+        {
+            f"{folder}/update.md": edited.encode(),
+            f"{folder}/chart.json": json.dumps(chart).encode(),
+        }
+    )
+    assert await acts.record_approval(str(env.run_id)) == {"chart": True, "edited": True}
+    approved = (await db.get_effect(f"weekly:{env.run_id}:approved")).result
+    assert approved["chart_source"] == "redrawn from chart.json"
+    assert approved["alt"].startswith("People on the site:")
+    assert await acts.post(str(env.run_id)) == {"outcome": "sent"}
+    top, thread = env.slack.posts
+    assert top["thread_ts"] is None and top["blocks"][1]["type"] == "image"
+    assert "procedure-screenshots" in top["blocks"][1]["image_url"]
+    assert "• Edited highlight with *9 warm leads*" in top["blocks"][2]["text"]["text"]
+    assert thread["thread_ts"] == "1765700000.000101"
+    assert thread["blocks"][0]["text"]["text"].startswith("*Work done*")
+    # Posted once: a retry finds both posts recorded.
+    assert await acts.post(str(env.run_id)) == {"outcome": "already"}
+    assert len(env.slack.posts) == 2
+
+    await acts.finish(str(env.run_id))
+    finished = await db.get_run(env.run_id)
+    assert finished.status.value == "succeeded"
+    assert finished.artifact_path == f"{folder}/update.md"
+    assert "approved with edits and posted to g" in finished.result_summary
+
+
+async def test_an_untouched_update_posts_tins_chart_and_an_upload_replaces_it(db):
+    env = await setup(db)
+    files = await write_and_publish(db, env, update_document())
+    assert await env.acts.record_approval(str(env.run_id)) == {"chart": True, "edited": False}
+    first = (await db.get_effect(f"weekly:{env.run_id}:approved")).result
+    assert first["chart_source"] == "chart.png"
+
+    other = await setup(db)
+    files = await write_and_publish(db, other, update_document())
+    png = files_at(other.storage, files["revision"])[files["paths"]["chart.png"]][1]
+    from tin_lite.weekly_update_chart import render
+
+    uploaded = render([wu.panel("visits", [1] * 13)])
+    assert uploaded != png
+    other.storage.repo.edit({files["paths"]["chart.png"]: uploaded})
+    assert await other.acts.record_approval(str(other.run_id)) == {"chart": True, "edited": True}
+    stored = await db.pool.fetchval(
+        "SELECT png FROM procedure_screenshots WHERE run_id = $1", other.run_id
+    )
+    assert stored == uploaded
+
+
+async def test_an_unreadable_update_waits_with_the_header_and_is_never_posted_empty(db):
+    env = await setup(db)
+    # A plausible but unusable writer result: the JSON is there, its highlights are empty.
+    files = await write_and_publish(db, env, '```json\n{"header": "x", "highlights": []}\n```\n')
+    tree = files_at(env.storage, files["revision"])
+    assert (
+        tree[files["paths"]["update.md"]][1].decode().startswith("# Claw Messenger, week of Dec 7")
+    )
+    assert b"could not be read" in tree[files["paths"]["notes.md"]][1]
+    explanation = await db.pool.fetchval(
+        "SELECT explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
+        env.run_id,
+    )
+    assert "couldn't be read" in explanation
+    with pytest.raises(ApplicationError, match="nothing to post"):
+        await env.acts.record_approval(str(env.run_id))
+    assert env.slack.posts == []
+
+
+async def test_an_unanswered_review_closes_unposted(db):
+    env = await setup(db)
+    await write_and_publish(db, env, update_document())
+    assert await env.acts.expire(str(env.run_id)) is True
+    closed = await db.get_run(env.run_id)
+    assert closed.status.value == "stopped"
+    assert "not approved within 6 days" in closed.result_summary
+    assert await db.get_pending_decision_for_run(run_id=env.run_id) is None
+    assert await env.acts.expire(str(env.run_id)) is False
+
+
+async def test_a_failed_writer_fails_the_run_with_its_reason(db):
+    env = await setup(db)
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    child = await writer_succeeded(db, env, None)
+    await db.pool.execute(
+        "UPDATE workflow_runs SET status = 'failed', error_message = 'The model stopped.' "
+        "WHERE id = $1",
+        child,
+    )
+    with pytest.raises(ApplicationError, match="The model stopped."):
+        await env.acts.collect(str(env.run_id))
+
+
+async def test_no_channel_and_unfinished_weeks(db):
+    env = await setup(db, destinations=False)
+    await write_and_publish(db, env, update_document())
+    await env.acts.record_approval(str(env.run_id))
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "no_destination"}
+
+    from tin_lite.workflow_inputs import WorkflowInputError
+
+    current = await setup(db, inputs={"week_of": "2026-12-14"})
+    with pytest.raises(WorkflowInputError, match="hasn't ended"):
+        await current.acts.prepare(str(current.run_id))
+
+
+async def test_the_writer_runs_only_inside_its_weekly_update(db):
+    from tin_lite.workflow_inputs import WorkflowInputError
+
+    env = await setup(db)
+    await env.acts.prepare(str(env.run_id))
+    good = SimpleNamespace(
+        project_id=env.project.id,
+        input={"parent_run_id": str(env.run_id), "week_start": "2026-12-07"},
+    )
+    await db.pool.execute("UPDATE workflow_runs SET status = 'running' WHERE id = $1", env.run_id)
+    await check_parent(db, good)
+    for bad in (
+        {**good.input, "week_start": "2026-11-30"},
+        {**good.input, "parent_run_id": str(uuid4())},
+        {"week_start": "2026-12-07"},
+    ):
+        with pytest.raises(WorkflowInputError):
+            await check_parent(db, SimpleNamespace(project_id=env.project.id, input=bad))

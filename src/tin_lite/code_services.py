@@ -52,7 +52,15 @@ OPERATIONS = {
     ("analytics.gsc", "search_analytics.read"): (
         "search_analytics.read",
         frozenset(
-            {"start_date", "end_date", "dimensions", "row_limit", "start_row", "dimension_filters"}
+            {
+                "start_date",
+                "end_date",
+                "dimensions",
+                "row_limit",
+                "start_row",
+                "dimension_filters",
+                "scope",
+            }
         ),
     ),
     ("infra.github", "repositories.list"): ("repositories.list", frozenset()),
