@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session_cleanup_loop,
                 session_keepalive_loop,
             )
+            from tin_lite.ops_watch import ops_watch_loop
             from tin_lite.rb2b_api import waiting_visits_loop
             from tin_lite.rb2b_slack import digest_loop
             from tin_lite.summary_posts import summary_posts_loop
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "rb2b-digests": digest_loop(runtime, resolved_settings),
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
                 "circleback-waiting-meetings": waiting_meetings_loop(runtime, resolved_settings),
+                "ops-watch": ops_watch_loop(runtime, resolved_settings),
             }
             if runtime.database.billing is not None:
                 loops["billing-reconciliation"] = billing_reconciliation_loop(
