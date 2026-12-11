@@ -54,7 +54,7 @@ EVENTS_QUERY = (
     "SELECT event, toStartOfWeek(timestamp, 1) AS week, count() AS events, "
     "count(DISTINCT person_id) AS people FROM events "
     "WHERE timestamp >= toDateTime('{since}', 'UTC') AND timestamp < toDateTime('{until}', 'UTC') "
-    "AND event NOT IN ({noise}) GROUP BY event, week ORDER BY event, week LIMIT 5000"
+    "AND event NOT IN ({noise}) GROUP BY event, week ORDER BY people DESC LIMIT 1000"
 )
 MAX_EVENTS = 25
 MAX_LEADS = 60

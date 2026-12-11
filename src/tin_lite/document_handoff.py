@@ -21,6 +21,7 @@ TEXT_SUFFIXES = frozenset(
 )
 MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
 ONBOARDING_EXECUTORS = frozenset({"growth.onboarding", "growth.onboarding_plan"})
+WEEKLY_UPDATE = "client.weekly_update"
 CURRENT = "<revision from list_project_files>"
 NEW_REQUEST = "<new UUID; reuse it only to retry this same call>"
 
@@ -199,6 +200,16 @@ def revise(settings: Any, run: Any, proposal: Any = None) -> dict[str, Any]:
                 "clears. Approve it there."
             ),
         }
+    if pending and executor == WEEKLY_UPDATE:
+        # The weekly update posts its files as they stand at approval, so edits reach Slack.
+        route = _edit_file(settings, run)
+        route["keeps_review"] = True
+        route["note"] = (
+            "Approval posts update.md and chart.png from this folder as they are then. To "
+            "change a chart number, edit chart.json and Tin draws chart.png again at approval; "
+            "or replace chart.png with prepare_file_upload. notes.md is never posted."
+        )
+        return route
     if pending:
         return {
             "direct_edit": False,
