@@ -43,6 +43,7 @@ from tin_lite import (
     style_capture,
     technical_fix,
     website_change,
+    weekly_update,
     x_draft,
     x_feedback,
     x_posts,
@@ -81,12 +82,14 @@ from tin_lite.domain import (
 )
 from tin_lite.integrations import (
     ADS_PROVIDER,
+    AGENT_TRAFFIC_PROVIDER,
     ATTIO_PROVIDER,
     GITHUB_PROVIDER,
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
     GSC_PROVIDER,
     LINKEDIN_POSTING_PROVIDER,
+    POSTHOG_PROVIDER,
     STRIPE_PROVIDER,
     IntegrationRequirement,
     parse_integration_requirements,
@@ -607,6 +610,9 @@ class BuiltinWorkflow:
         if self.key in intel_judge.SCOPES:
             # Only its intelligence parent starts it.
             definition["public_discovery"] = False
+        if self.key == weekly_update.WRITER_KEY:
+            # Only client.weekly_update starts it, as its writer.
+            definition["public_discovery"] = False
         if self.key == content_plan_agent.RESEARCH_KEY:
             # Only content.plan starts it, as its planning step.
             definition["public_discovery"] = False
@@ -624,7 +630,9 @@ class BuiltinWorkflow:
             definition["keyword_instructions"] = dict(KEYWORD_INSTRUCTIONS)
             definition["keyword_schemas"] = dict(KEYWORD_SCHEMAS)
         if self.procedure is not None:
-            procedure, resources = self.procedure.materialize(self.key)
+            procedure, resources = self.procedure.materialize(
+                self.key, definition.get("integration_requirements")
+            )
             definition["procedure"] = procedure
             identity = procedure.get("identity", {})
             if (identity.get("create") or identity.get("reuse", "none") != "none") and not any(
@@ -2219,6 +2227,71 @@ BUILTIN_WORKFLOWS = (
             sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
             agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
             intel_scope="client",
+        ),
+    ),
+    BuiltinWorkflow(
+        id=weekly_update.WORKFLOW_ID,
+        key=weekly_update.KEY,
+        title=weekly_update.TITLE,
+        description=weekly_update.DESCRIPTION,
+        executor=weekly_update.KEY,
+        version_label=weekly_update.VERSION_LABEL,
+        presentation=weekly_update.PRESENTATION,
+        schedule_modes=("on_demand", "weekly"),
+        default_schedule=dict(weekly_update.DEFAULT_SCHEDULE),
+        agent_only=True,
+        input_schema=weekly_update.INPUT_SCHEMA,
+        # Code reads each connection the project has; none is needed, and the update says
+        # what it couldn't read. Slack is the project's own connection, through the saved
+        # workflow's summary channels.
+    ),
+    BuiltinWorkflow(
+        id=weekly_update.WRITER_WORKFLOW_ID,
+        key=weekly_update.WRITER_KEY,
+        title=weekly_update.WRITER_TITLE,
+        description=weekly_update.WRITER_DESCRIPTION,
+        executor=CODEX_PROCEDURE_EXECUTOR,
+        version_label=weekly_update.WRITER_VERSION_LABEL,
+        presentation=weekly_update.WRITER_PRESENTATION,
+        schedule_modes=("on_demand",),
+        agent_only=True,
+        input_schema=weekly_update.WRITER_INPUT_SCHEMA,
+        # Optional: the writer reads more through what the project connected, nothing else.
+        integration_requirements=(
+            IntegrationRequirement(GSC_PROVIDER, ("search_analytics.read",), required=False),
+            IntegrationRequirement(
+                POSTHOG_PROVIDER, ("query.read", "definitions.read"), required=False
+            ),
+            IntegrationRequirement(AGENT_TRAFFIC_PROVIDER, ("reports.read",), required=False),
+        ),
+        procedure=CodexProcedureSource(
+            root=Path(__file__).resolve().parents[2]
+            / "codex_procedures"
+            / "client.weekly_update_writer",
+            entry_skill="weekly-update",
+            output_path_template=weekly_update.WRITER_OUTPUT_TEMPLATE,
+            output_max_bytes=weekly_update.WRITER_MAX_BYTES,
+            # E2B refuses a sandbox over one hour.
+            sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
+            agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
+            services={
+                # 32 calls in all, Tin's runaway guard for a procedure's services.
+                "gsc": {
+                    "provider_key": GSC_PROVIDER,
+                    "max_calls": 14,
+                    "max_response_bytes": 200_000,
+                },
+                "posthog": {
+                    "provider_key": POSTHOG_PROVIDER,
+                    "max_calls": 12,
+                    "max_response_bytes": 200_000,
+                },
+                "site": {
+                    "provider_key": AGENT_TRAFFIC_PROVIDER,
+                    "max_calls": 6,
+                    "max_response_bytes": 200_000,
+                },
+            },
         ),
     ),
     BuiltinWorkflow(
@@ -5366,6 +5439,8 @@ PARENT_CHILD_KEYS: dict[str, tuple[str, ...]] = {
     intel_world.KEY: (intel_judge.WORLD_JUDGE_KEY,),
     # A client's daily brief starts its analyst at its own pinned revision.
     intel_daily.KEY: (intel_judge.CLIENT_JUDGE_KEY,),
+    # The weekly update starts its writer at its own pinned revision.
+    weekly_update.KEY: (weekly_update.WRITER_KEY,),
     x_draft.KEY: tuple(x_draft.STEPS.values()),
     # The weekly page refresh is pinned beside the steps, so a run reads its exact definition.
     organic_system.KEY: (

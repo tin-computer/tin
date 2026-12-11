@@ -112,12 +112,15 @@ PARENT_EXECUTORS = {
     "social.x_draft",
     "intel.world",
     "intel.daily",
+    "client.weekly_update",
 }
 # Daily intelligence (intel.world, intel.daily) buys nothing itself: its Antigravity judge is a
 # session-funded child with its own $15 ceiling (codex_api_pricing.PROCEDURE_KEY_MAXIMUMS), and
 # the child's actual usage is charged once. Observed judge runs cost $2.00 to $2.30; the
 # ceiling is a runaway guard, not an estimate.
 INTEL_PARENT_USD = 15
+# client.weekly_update: like intel.daily, only its writer child (up to three attempts) spends.
+WEEKLY_UPDATE_PARENT_USD = 15
 # X's pay-per-use price for one post returned by a read, on Tin's X app (2026-11-25). intel.daily
 # runs from 2026-11-25 to 2026-12 pinned it and paid for each List page at this price per post
 # X returned. Lists are now read through Tin's X web session for nothing and new runs pin no
@@ -294,6 +297,9 @@ def service_terms(definition, *, inputs=None):
     elif executor == "intel.daily":
         # The judge is its own session-funded child; the parent buys only X List pages.
         maximum, kinds = INTEL_PARENT_USD * NANOS_PER_DOLLAR, ["tool"]
+    elif executor == "client.weekly_update":
+        # Its writer is a session-funded child with its own ceiling; the parent buys nothing.
+        maximum, kinds = WEEKLY_UPDATE_PARENT_USD * NANOS_PER_DOLLAR, []
     elif executor == "growth.onboarding_plan":
         # About twenty-five bounded model steps; each reserves its conservative ceiling first.
         maximum = 8 * NANOS_PER_DOLLAR

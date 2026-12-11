@@ -7564,6 +7564,7 @@ class Database:
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),
+            "client.weekly_update": ("weekly_update_ready", "This week's client update is ready."),
             "social.linkedin_results": (
                 "linkedin_results_ready",
                 "Today's LinkedIn results are in.",

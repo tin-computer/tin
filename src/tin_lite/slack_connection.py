@@ -501,9 +501,15 @@ class SlackConnection:
         return IntegrationUpstreamError(f"Slack did not return the channel ({error or 'error'})")
 
     async def post(
-        self, project_id: UUID, *, channel_id: str, text: str, blocks: list[dict[str, Any]]
+        self,
+        project_id: UUID,
+        *,
+        channel_id: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str | None = None,
     ) -> str:
-        """Post one message and return its `ts`.
+        """Post one message and return its `ts`; with `thread_ts`, as a reply in that thread.
 
         Raises IntegrationDeliveryRefusedError when Slack refused (nothing posted),
         IntegrationRateLimitedError when Slack asks to wait (nothing posted),
@@ -511,20 +517,21 @@ class SlackConnection:
         and IntegrationDeliveryUnknownError when the message may have been posted."""
         if not CHANNEL.fullmatch(channel_id or ""):
             raise IntegrationInputError("Slack channel is invalid")
+        if thread_ts is not None and not TS.fullmatch(thread_ts):
+            raise IntegrationInputError("Slack thread is invalid")
         connection = await self.connection(project_id)
         token = _token(self.integrations, connection)
+        message: dict[str, Any] = {
+            "channel": channel_id,
+            "text": text,
+            "blocks": blocks,
+            "unfurl_links": False,
+            "unfurl_media": False,
+        }
+        if thread_ts is not None:
+            message["thread_ts"] = thread_ts
         payload = await self._call(
-            "POST",
-            "chat.postMessage",
-            token=token,
-            write=True,
-            json={
-                "channel": channel_id,
-                "text": text,
-                "blocks": blocks,
-                "unfurl_links": False,
-                "unfurl_media": False,
-            },
+            "POST", "chat.postMessage", token=token, write=True, json=message
         )
         if payload["ok"]:
             ts = payload.get("ts")

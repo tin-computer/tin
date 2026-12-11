@@ -199,10 +199,12 @@ async def send(
     key: str,
     channel_id: str,
     body: dict,
+    thread_ts: str | None = None,
 ) -> str:
-    """Post one message once. Returns sent, failed, unknown, or `already` when this key was
-    recorded for this channel before. A post Slack definitely didn't take is tried again for
-    RETRY_HOURS; one that may be in the channel never is."""
+    """Post one message once, with `thread_ts` as a reply in that thread. Returns sent, failed,
+    unknown, or `already` when this key was recorded for this channel before. A post Slack
+    definitely didn't take is tried again for RETRY_HOURS; one that may be in the channel never
+    is. `message_ts` reads back a sent post's `ts`."""
     if not re.fullmatch(r"[A-Z0-9]{1,32}", channel_id or ""):
         return "failed"
     recorded = await db.pool.fetchval(
@@ -224,7 +226,11 @@ async def send(
     status, ts, code, message = "sent", None, None, None
     try:
         ts = await slack.post(
-            poster_project_id, channel_id=channel_id, text=body["text"], blocks=body["blocks"]
+            poster_project_id,
+            channel_id=channel_id,
+            text=body["text"],
+            blocks=body["blocks"],
+            **({"thread_ts": thread_ts} if thread_ts else {}),
         )
     except IntegrationRateLimitedError:
         status, code, message = "failed", "rate_limited", "Slack asked Tin to wait"
@@ -250,6 +256,16 @@ async def send(
         (message or None) and message[:300],
     )
     return status
+
+
+async def message_ts(db, *, key: str, channel_id: str) -> str | None:
+    """The `ts` Slack gave a post this key sent to this channel, or None."""
+    return await db.pool.fetchval(
+        """SELECT message_ts FROM intel_slack_posts
+           WHERE post_key = $1 AND channel_id = $2 AND status = 'sent'""",
+        key,
+        channel_id,
+    )
 
 
 async def recover(db, *, older_than_seconds: int = 600) -> None:

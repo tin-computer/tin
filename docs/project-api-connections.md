@@ -161,6 +161,9 @@ about 4,000–9,000, still under the provider's 25000-row maximum. `search_analy
   with AND. Dimensions are the list above except `date`; operators are `equals`, `notEquals`,
   `contains`, `notContains`, `includingRegex` and `excludingRegex`; expressions are 1–4096
   characters.
+- `scope`: `overall` (the default: every result, AI features included) or `generativeAi`,
+  only the clicks and impressions links to the site got in Google's AI Overviews and AI Mode.
+  Google keeps generative AI data from 2026-05-18 and returns no `position` for it.
 
 Tin gives the adapter the binding's bound. It never asks Google for more rows than could fit,
 and keeps Google's leading rows (highest clicks first) that do. When rows were left out, or may

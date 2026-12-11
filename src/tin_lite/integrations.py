@@ -193,6 +193,10 @@ GSC_FILTER_OPERATORS = frozenset(
 )
 GSC_MAX_FILTERS = 5
 GSC_MAX_START_ROW = 100_000
+# Search Console's performance scope: `overall` (Google's default, every result including AI
+# features) or `generativeAi`, only clicks and impressions in AI Overviews and AI Mode. Google
+# keeps generative AI data from 2026-05-18 and returns no position for it.
+GSC_SCOPES = frozenset({"overall", "generativeAi"})
 # Serialized size (json.dumps defaults, as service bounds measure) of the smallest row Search
 # Console can return. A response within a byte bound has at most bound // this many rows.
 GSC_MIN_ROW_BYTES = 70
@@ -3559,6 +3563,7 @@ class IntegrationService:
         run_id: UUID | None = None,
         expected_site_url: str | None = None,
         max_response_bytes: int | None = None,
+        scope: str = "overall",
     ) -> dict[str, Any]:
         connection = await self._connection(project_id, GSC_PROVIDER)
         selected_site = connection.configuration.get("selected_site_url")
@@ -3567,7 +3572,7 @@ class IntegrationService:
         if expected_site_url is not None and selected_site != expected_site_url:
             raise IntegrationAuthorizationError("The selected Search Console property changed")
         filters = _search_console_request(
-            start_date, end_date, dimensions, row_limit, start_row, dimension_filters
+            start_date, end_date, dimensions, row_limit, start_row, dimension_filters, scope
         )
         sent_limit = row_limit
         if max_response_bytes is not None:
@@ -3581,6 +3586,9 @@ class IntegrationService:
         }
         if start_row:
             request_body["startRow"] = start_row
+        if scope != "overall":
+            # Absent means overall, so every earlier request keeps its exact fingerprint.
+            request_body["scope"] = scope
         if filters:
             request_body["dimensionFilterGroups"] = [{"groupType": "and", "filters": filters}]
         fingerprint = _sha256(_canonical_json({"site": selected_site, **request_body}))
@@ -6099,7 +6107,10 @@ def _search_console_request(
     row_limit: int = 1000,
     start_row: int = 0,
     dimension_filters: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    scope: str = "overall",
 ) -> list[dict[str, str]]:
+    if scope not in GSC_SCOPES:
+        raise IntegrationError("Search Console scope must be overall or generativeAi")
     try:
         start = date.fromisoformat(start_date)
         end = date.fromisoformat(end_date)
