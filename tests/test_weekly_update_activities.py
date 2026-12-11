@@ -71,9 +71,21 @@ async def db():
 
 
 class Slack:
-    def __init__(self, refuse_thread=False):
+    def __init__(self, refuse_thread=False, history=None):
         self.posts = []
         self.refuse_thread = refuse_thread
+        self.messages = history or {}
+        self.read = []
+
+    async def history(self, project_id, *, channel_id, oldest, cursor=""):
+        self.read.append((project_id, channel_id, oldest, cursor))
+        found = self.messages.get(channel_id)
+        if isinstance(found, Exception):
+            raise found
+        pages = found or [[]]
+        page = int(cursor or 0)
+        more = page + 1 < len(pages)
+        return {"messages": pages[page], "next_cursor": str(page + 1) if more else ""}
 
     async def post(self, project_id, *, channel_id, text, blocks, thread_ts=None):
         self.posts.append(
@@ -213,7 +225,19 @@ async def setup(db, *, destinations=True, inputs=None, team=None):
     )
 
 
-async def person(conn, project_id, *, fit, headline, company="", kind="visited", source=None):
+async def person(
+    conn,
+    project_id,
+    *,
+    fit,
+    headline,
+    company="",
+    kind="visited",
+    source=None,
+    email=None,
+    customer=None,
+    web_tier=None,
+):
     record = uuid4()
     await conn.execute(
         "INSERT INTO records (id, project_id, type, source, created_at) "
@@ -227,6 +251,8 @@ async def person(conn, project_id, *, fit, headline, company="", kind="visited",
         ("headline", headline, None),
         ("company", company or None, None),
         ("name", "Never Shown", None),
+        ("customer", customer, None),
+        ("web_tier", web_tier, None),
     ):
         if text is None and number is None:
             continue
@@ -250,6 +276,15 @@ async def person(conn, project_id, *, fit, headline, company="", kind="visited",
         datetime(2026, 12, 9, 12, tzinfo=UTC),
         json.dumps({"source": source} if source else {}),
     )
+    if email:
+        await conn.execute(
+            "INSERT INTO record_identifiers (project_id, kind, value, record_id) "
+            "VALUES ($1, 'email', $2, $3)",
+            project_id,
+            email,
+            record,
+        )
+    return record
 
 
 async def people(db, project_id):
@@ -603,3 +638,104 @@ async def test_the_writer_runs_only_inside_its_weekly_update(db):
     ):
         with pytest.raises(WorkflowInputError):
             await check_parent(db, SimpleNamespace(project_id=env.project.id, input=bad))
+
+
+def ts(at: datetime) -> str:
+    return f"{at.timestamp():.6f}"
+
+
+async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_team(db):
+    team_project = await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")
+    env = await setup(db, team=team_project.id)
+    slug = await db.pool.fetchval(
+        "SELECT slug FROM work_clients WHERE project_id = $1", env.project.id
+    )
+    async with db.pool.acquire() as conn:
+        await people_records.ensure_fields(conn, env.project.id)
+        await person(conn, env.project.id, fit=4, headline="Head of Support at Lorry")
+        # Never warm leads: a customer, a user, the team, the client's own team, and a
+        # company the client listed.
+        await person(conn, env.project.id, fit=4, headline="Buyer", customer="yes")
+        await person(conn, env.project.id, fit=4, headline="User", web_tier="user")
+        await person(conn, env.project.id, fit=4, headline="Ege", email="ege@tin.example")
+        await person(conn, env.project.id, fit=4, headline="Founder", email="max@claw.example")
+        await person(conn, env.project.id, fit=4, headline="CTO at Partner", company="Partner Co")
+    week_call = (
+        "# Weekly sync\n\n## Summary\n\nThe team presented the new pricing page.\n"
+        "Our fee is 5,000 a month.\n\n## Transcript\n\nMax: I love the explainer.\n"
+    )
+    env.storage.repo.edit(
+        {
+            wu.CONFIG_PATH: json.dumps({"not_leads": ["Partner Co", "@other.example"]}).encode(),
+            "meetings/routing.json": json.dumps(
+                {"team": ["tin.example"], "clients": {slug: ["claw.example"]}}
+            ).encode(),
+            "reports/weekly-update/slack.json": json.dumps(
+                {"team": {"U0EGE": "Ege"}, "clients": {slug: ["C0CLAW", "C0GONE"]}}
+            ).encode(),
+            f"meetings/{slug}/2026-12-09-weekly-sync.md": week_call.encode(),
+            f"meetings/{slug}/2026-12-02-kickoff.md": (
+                b"# Kickoff\n\n## Summary\n\nAgreed on three pages.\n\n"
+                b"## Transcript\n\nNot carried for an earlier call.\n"
+            ),
+            f"meetings/{slug}/2026-11-20-intro.md": b"# Intro\n\nToo old.\n",
+            "meetings/other/2026-12-09-call.md": b"# Another client\n",
+        },
+        message="team files",
+    )
+    env.slack.messages = {
+        "C0CLAW": [
+            [
+                {
+                    "ts": ts(datetime(2026, 12, 14, 3, tzinfo=UTC)),
+                    "user": "U0MAX",
+                    "text": "Monday news",
+                    "replies": [],
+                },
+                {
+                    "ts": ts(datetime(2026, 12, 9, 9, tzinfo=UTC)),
+                    "user": "U0EGE",
+                    "text": "Sent the 86 sources to <@U0MAX>",
+                    "replies": [{"user": "U0MAX", "text": "Thanks <@U0EGE>"}],
+                },
+            ],
+            [{"ts": ts(datetime(2026, 12, 8, 9, tzinfo=UTC)), "user": "B0BOT", "text": "Alert"}],
+        ],
+        "C0GONE": IntegrationAuthorizationError("not_in_channel"),
+    }
+
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
+    tree = files_at(env.storage, pack["canonical_commit_sha"])
+
+    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    assert metrics["series"]["warm_leads"][-1] == 1
+    people_pack = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    assert people_pack["not_counted_this_week"] == {
+        "a customer": 1,
+        "already uses the product": 1,
+        "the team": 1,
+        "the client's own team": 1,
+        "on config.json's not_leads": 1,
+    }
+
+    meetings = tree[wu.pack_path(MONDAY, "meetings.md")][1].decode()
+    assert "## Calls in the week" in meetings and "I love the explainer" in meetings
+    assert "5,000" not in meetings
+    assert "Agreed on three pages" in meetings and "Not carried" not in meetings
+    assert "Too old" not in meetings and "Another client" not in meetings
+
+    slack = tree[wu.pack_path(MONDAY, "slack.md")][1].decode()
+    lines = slack.splitlines()
+    alert = next(n for n, line in enumerate(lines) if "a bot: Alert" in line)
+    sent = next(n for n, line in enumerate(lines) if "Sent the 86 sources to @someone" in line)
+    assert alert < sent and "team (Ege)" in lines[sent]
+    assert "  - reply · client: Thanks @Ege" in slack
+    assert "(after the week) · client: Monday news" in slack
+    # Read through the team's Slack, from the week's Monday in the client's time zone.
+    assert {r[0] for r in env.slack.read} == {team_project.id}
+    assert env.slack.read[0][2] == datetime(2026, 12, 6, 21, tzinfo=UTC).timestamp()
+    readme = tree[wu.pack_path(MONDAY, "README.md")][1].decode()
+    assert "- meetings: ok: 1 in the week" in readme
+    assert "- slack: ok: 1 of 2 channels; C0GONE: not connected" in readme

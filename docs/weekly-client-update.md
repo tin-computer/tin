@@ -55,11 +55,12 @@ So a teammate's coding agent edits a week like this: `read_project_file` on `upd
 | `metrics.json` | all below | 13 weeks of each weekly number, oldest first (`null` for a week with no data, which is not a zero); `comparisons` against last week and the 12-week average, with a percentage only at or above each number's floor; warm leads by part |
 | `search.json` | Search Console | this week's queries and pages against the week before, queries new to the top 10, and pages (and queries, when Google gives them) in AI Overviews and AI Mode |
 | `site.json` | Tin Analytics | this week's report without its request records |
-| `people.json` | People | this week's warm leads without their names, by part; reactions and comments counted apart; people added; people marked customers |
+| `people.json` | People | this week's warm leads without their names, by part; reactions and comments counted apart; people added; people marked customers; `not_counted_this_week`, how many were left out and why |
 | `conversions.json` | PostHog | people per week for each event, the configured ones first |
 | `shipped.json` | Google indexing, GitHub | pages Google was asked to index this week (`requested` only) and the website repository's default-branch commits, with who made each |
 | `work.json` | Work, the log, runs | items changed this week or in progress, each marked `finished_this_week` or not, stream steps marked, the log's lines, and the project's runs with their outputs |
-| `meetings.md` | Circleback | summaries and action items of the client's last two calls before the week ended, from the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself), with any line about Tin's fees left out |
+| `meetings.md` | The team project's files | the client's calls in the week, whole with their transcripts (at most six, 40k characters each, 120k in all), and the summary of the last call before it, from every file in the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself) whose name starts with its date, whoever filed it; any line about Tin's fees left out |
+| `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json` |
 
 Definitions:
 
@@ -69,7 +70,10 @@ Definitions:
   connected with a team member (an accepted request or a new connection), or who visited the
   site and is rated a good or strong fit (3 or 4). People rated a poor fit (1 or 2) are left
   out; a visit only a company was identified for counts once per company. Reactions and
-  comments are engagement, counted apart.
+  comments are engagement, counted apart. Never counted: people marked customers, people who
+  already use the product (`web_tier` user), the team (`team` in the team project's
+  `meetings/routing.json`), the client's own team (its domains there, or the client's name as
+  a company), other clients on the team's own project, and the config's `not_leads`.
 - **Floors**: a percentage change only when the earlier value is at least 100 for visits,
   page views and impressions, or 20 for clicks, people, leads and posts. Below it the chart
   shows the average alone and the text gives plain counts, never in bold.
@@ -89,15 +93,18 @@ Tin Analytics (6), each optional, so a client with only some connected still run
   the client expects and the trend lead when it hasn't arrived, a benchmark table it never
   shows, what counts as a highlight, lowlights as market lessons without a fix or a promise,
   work done ranked labor, experiments, systems, finished outcomes only, the floors, and how
-  it reads. Call notes pick and order; they are never a source of a claim. `company.md`
-  section 7 binds every line.
+  it reads. Calls and Slack pick and order the update and show what the team delivered; they
+  are never a source of a number, and the update never contradicts a count the team gave the
+  client there. Whose work it is: the client's commits and posts are theirs, one system is one
+  line. `company.md` section 7 binds every line.
 - `skills/weekly-update`: where the pack and files are, `call_service` examples and the JSON
   format.
 - `skills/ste-writing`: the same plain-writing skill as `content.blog_post`.
 - `skills/update-check`: `check_update.py` checks the header, counts and the lowlight ratio,
   lengths, bold only in highlights, bold or percentages on a change below its floor,
-  "queued" and unfinished words, dashes, markup, mentions of calls and Tin's internals,
-  sign-offs, and the slop list `content.blog_post` uses. The writer runs it, fixes what it
+  any number in bold in a line with a change below its floor, "queued" and unfinished words,
+  "by hand" and "manually", dashes, markup, mentions of calls and Tin's internals, ranks
+  from an average position ("top 10"), "organic", "first" without since when, sign-offs, and the slop list `content.blog_post` uses. The writer runs it, fixes what it
   reports and runs it again.
 
 ## Setting it up for a client
@@ -120,15 +127,26 @@ On the client's project, as a team member:
    {
      "chart": ["visits", "warm_leads"],
      "conversion_events": ["signed_up", "demo_booked"],
-     "started_on": "2026-09-01"
+     "started_on": "2026-09-01",
+     "not_leads": ["partner.com", "Partner Inc"]
    }
    ```
+
+   `not_leads` lists domains, addresses or company names never counted as warm leads (a
+   partner, an investor).
 
    `chart` names one or two of `visits`, `warm_leads`, `posthog_visitors`, `google_clicks`,
    `google_impressions`, `ai_feature_impressions`, `assistant_visits`. A number with no data
    is left out, never replaced by another. A field Tin can't read is named in the pack's README
    and its default used.
-4. Once the first update has posted, archive the client's weekly visitor journeys or traffic
+4. For `slack.md`, list the client's channels in the team project's
+   `reports/weekly-update/slack.json` under the client's slug, and invite Tin's app to them:
+
+   ```json
+   {"team": {"U0...": "Ege Demir"}, "clients": {"cruvo": ["C0..."]}}
+   ```
+
+5. Once the first update has posted, archive the client's weekly visitor journeys or traffic
    snapshot workflow.
 
 To run one week again, start it with `week_of` set to any day of that week. The new run

@@ -54,6 +54,12 @@ EARLIER = re.compile(
     r"\b(?:up|down|rose|fell|grew|dropped|climbed)?\s*from\s+(\d[\d,]*)\b|\b(\d[\d,]*)\s+to\s+\d",
     re.I,
 )
+HANDWORK = re.compile(r"\b(?:by hand|hand-?picked|hand-?checked|manually)\b", re.I)
+# An average position is never a rank: "top 10" and "first page" claim one.
+RANK = re.compile(r"\btop[- ]?(?:10|ten|3|three|5|five)\b|\bfirst page\b|\bpage one\b", re.I)
+ORGANIC = re.compile(r"\borganic(?:ally)?\b", re.I)
+FIRST = re.compile(r"\bfirst\b", re.I)
+SINCE = re.compile(r"\bsince\b|\bever\b", re.I)
 BIG_FLOOR_WORDS = re.compile(r"\b(?:impressions?|visits?|page ?views?|page loads?)\b", re.I)
 
 
@@ -111,21 +117,19 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
                     text,
                 )
             )
-        if (
-            isinstance(bold, str)
-            and bold
-            and match.group(0).strip()
-            and (match.group(0).strip() in bold or bold in text[match.start() - 40 : match.end()])
-        ):
+        # A line with a change below the floor bolds no number at all: the bold would read as
+        # the change, wherever in the line it sits.
+        if isinstance(bold, str) and re.search(r"\d", bold):
             out.append(
                 problem(
                     "fix",
                     where,
-                    f"bold on a change from {earlier}",
-                    f"below {floor}: bold another fact, or none",
+                    f"a number in bold in a line with a change from {earlier}",
+                    f"below {floor}: bold a fact without a number, or none",
                     bold,
                 )
             )
+            break
     if PERCENT.search(text) and not any(EARLIER.finditer(text)):
         out.append(
             problem(
@@ -143,6 +147,7 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
         (CALLS, "mentions a call or meeting", "say the fact without where it came up"),
         (INTERNALS, "Tin's workings", "say what changed for the client"),
         (EXCLAIM, "an exclamation mark", "a full stop"),
+        (HANDWORK, "says how it was done", "say what was done"),
     ):
         for match in rx.finditer(text):
             out.append(problem("fix", where, f"{what} '{match.group(0)}'", fix, text))
@@ -151,6 +156,31 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     for match in UNFINISHED.finditer(text):
         out.append(
             problem("check", where, f"unfinished '{match.group(0)}'", "finished outcomes only")
+        )
+    for match in RANK.finditer(text):
+        out.append(
+            problem(
+                "check",
+                where,
+                f"a rank '{match.group(0)}'",
+                "google_position is an average: 'about position 8'; a rank only from a "
+                "query's own position",
+                text,
+            )
+        )
+    for match in ORGANIC.finditer(text):
+        out.append(
+            problem(
+                "check",
+                where,
+                f"'{match.group(0)}'",
+                "Tin Analytics' Google visits include ads: 'visits from Google'",
+                text,
+            )
+        )
+    if FIRST.search(text) and not SINCE.search(text):
+        out.append(
+            problem("check", where, "'first'", "first since when, from data that far back", text)
         )
     for match in SIGNOFF.finditer(text):
         out.append(problem("check", where, f"a sign-off '{match.group(0)}'", "leave it out"))
