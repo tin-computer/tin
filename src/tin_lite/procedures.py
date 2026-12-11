@@ -786,6 +786,9 @@ class CodexProcedureSource:
     x_searches: int = 0
     # Source checks on Tin's own servers for intel.sources_seed (intel_sources_tools; 0: none).
     intel_probes: int = 0
+    # Service bindings by name ({"provider_key", "max_calls", "max_response_bytes"}), each
+    # matching one of the workflow's integration requirements; call_service in the run.
+    services: dict[str, dict[str, Any]] | None = None
 
     @property
     def identity_policy(self) -> TestIdentityPolicy:
@@ -793,7 +796,9 @@ class CodexProcedureSource:
             return self.identity
         return TestIdentityPolicy(create=bool(self.identity))
 
-    def materialize(self, workflow_key: str) -> tuple[dict[str, Any], dict[str, bytes]]:
+    def materialize(
+        self, workflow_key: str, requirements: list[dict[str, Any]] | None = None
+    ) -> tuple[dict[str, Any], dict[str, bytes]]:
         if not _SKILL_NAME.fullmatch(self.entry_skill):
             raise ValueError("Codex procedure entry skill has an invalid name")
         if not self.root.is_dir() or self.root.is_symlink():
@@ -953,9 +958,16 @@ class CodexProcedureSource:
             procedure["x_search"] = {"max_searches": self.x_searches}
         if self.intel_probes:
             procedure["intel_sources"] = {"max_probes": self.intel_probes}
-        validate_codex_procedure_definition(
-            {"key": workflow_key, "executor": CODEX_PROCEDURE_EXECUTOR, "procedure": procedure}
-        )
+        if self.services:
+            procedure["services"] = {name: dict(entry) for name, entry in self.services.items()}
+        checked: dict[str, Any] = {
+            "key": workflow_key,
+            "executor": CODEX_PROCEDURE_EXECUTOR,
+            "procedure": procedure,
+        }
+        if requirements:
+            checked["integration_requirements"] = requirements
+        validate_codex_procedure_definition(checked)
         return procedure, registry_files
 
 
@@ -1463,6 +1475,9 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
         requirements = parse_integration_requirements(definition.get("integration_requirements"))
         # A repository workspace/delivery owns its GitHub authority separately. It must
         # never become generic service authority, nor require an unused service binding.
+        # A first-party connection may be optional, as for code workflows: the run starts
+        # without it, prepare pins each optional binding's state, and a call to one that isn't
+        # connected is refused before any request (code_services.CodeServices.call).
         services = service_bindings(
             procedure["services"],
             [
@@ -1473,6 +1488,7 @@ def validate_codex_procedure_definition(definition: dict[str, Any]) -> CodexProc
                     and requirement.provider_key == "infra.github"
                 )
             ],
+            allow_optional=True,
         )
         from tin_lite.managed_services import paid
 

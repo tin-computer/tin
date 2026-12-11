@@ -52,6 +52,7 @@ from tin_lite.domain import (
     SITE_HEALTH_WORKFLOW_NAME,
     VISIBILITY_AUDIT_WORKFLOW_NAME,
     WEEKLY_BRIEF_WORKFLOW_NAME,
+    WEEKLY_UPDATE_REVIEW_DAYS,
     WORKFLOW_NAME,
 )
 from tin_lite.failures import classify_workflow_cause, failure_payload
@@ -2738,6 +2739,107 @@ class IntelDailyWorkflow:
             raise
 
 
+@workflow.defn(name="client.weekly_update")
+class WeeklyUpdateWorkflow:
+    """A client's weekly update (client.weekly_update): pin the week, read it into the pack,
+    the writer as a child procedure, the checked update in Files, one approval in Decisions,
+    then Slack. History holds the run ID, the week's Monday and the writer's ids; the pack, the
+    update and every message stay in Postgres and Files. A source missing or the Slack post
+    failing never fails the run; a failed writer does. Discarding the Decision cancels the
+    run, which then records nothing more; unanswered, it closes after REVIEW_DAYS."""
+
+    def __init__(self) -> None:
+        self._approved = False
+        self._stopped = False
+
+    @workflow.signal(name="approve")
+    async def approve(self) -> None:
+        self._approved = True
+
+    @workflow.signal(name="stop")
+    async def stop(self) -> None:
+        self._stopped = True
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        async def call(name, argument=run_id, *, minutes=5, attempts=3, heartbeat=None):
+            return await workflow.execute_activity(
+                name,
+                argument,
+                start_to_close_timeout=timedelta(minutes=minutes),
+                heartbeat_timeout=heartbeat,
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=30),
+                    maximum_attempts=attempts,
+                    non_retryable_error_types=[
+                        "IntegrationAuthorizationError",
+                        "WorkflowInputError",
+                        "BillingError",
+                    ],
+                ),
+            )
+
+        async def writer(child: dict) -> None:
+            if (child or {}).get("temporal_workflow_id"):
+                # The writer's own run records why it stopped; collect decides.
+                with contextlib.suppress(Exception):
+                    await workflow.execute_child_workflow(
+                        child["executor"],
+                        child["run_id"],
+                        id=child["temporal_workflow_id"],
+                        task_queue=workflow.info().task_queue,
+                        parent_close_policy=workflow.ParentClosePolicy.ABANDON,
+                        cancellation_type=workflow.ChildWorkflowCancellationType.ABANDON,
+                    )
+
+        try:
+            await call("weekly_update_prepare")
+            await call(
+                "weekly_update_gather", minutes=20, attempts=2, heartbeat=timedelta(seconds=90)
+            )
+            await writer(await call("weekly_update_writer_start", minutes=10))
+            # Another writer each time the latest died on a temporary failure.
+            for attempt in (2, 3):
+                again = await call(
+                    "weekly_update_writer_retry",
+                    {"run_id": run_id, "attempt": attempt},
+                    minutes=10,
+                )
+                if not (again or {}).get("temporal_workflow_id"):
+                    break
+                await writer(again)
+            await call("weekly_update_collect")
+            await call("weekly_update_publish", minutes=10)
+            await call("weekly_update_request_review")
+            try:
+                await workflow.wait_condition(
+                    lambda: self._approved or self._stopped,
+                    timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
+                )
+            except TimeoutError:
+                # Unanswered, the Decision closes unposted. An approval already on its way
+                # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
+                if not (self._approved or self._stopped):
+                    if await call("weekly_update_expire", minutes=2):
+                        return
+                    await workflow.wait_condition(lambda: self._approved or self._stopped)
+            if self._stopped:
+                return
+            await call("weekly_update_record_approval", minutes=5)
+            try:
+                await call("weekly_update_post")
+            except ActivityError as exc:
+                # Slack never fails the run; its outcome is recorded with the post.
+                if is_cancelled_exception(exc):
+                    raise
+            await call("weekly_update_finish")
+        except BaseException as exc:
+            # A discarded Decision cancels the run; it is already recorded as declined.
+            if not self._stopped and not is_cancelled_exception(exc):
+                await call("weekly_update_failure", failure_input(run_id, exc), minutes=1)
+            raise
+
+
 @workflow.defn(name=INTEL_X_SEED_WORKFLOW_NAME)
 class IntelXListSeedWorkflow:
     """Seed one client's X List (intel_x_seed): create it, then add its accounts far apart.
@@ -2772,6 +2874,7 @@ def registered_workflows() -> list[type]:
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
         IntelDailyWorkflow,
+        WeeklyUpdateWorkflow,
         IntelXListSeedWorkflow,
         PeopleRateWorkflow,
         MeetingTasksWorkflow,
@@ -2826,6 +2929,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         RB2B_VISITOR_WORKFLOW_NAME: RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,
         "intel.daily": IntelDailyWorkflow,
+        "client.weekly_update": WeeklyUpdateWorkflow,
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
         MEETING_TASKS_WORKFLOW_NAME: MeetingTasksWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,

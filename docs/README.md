@@ -32,6 +32,8 @@ remain authoritative; older contract versions are retained for compatibility.
 - [Daily intelligence](daily-intelligence.md): the shared world feed and per-client briefs, the
   judges' `intel` command, and how to operate them;
   [choosing a client's sources](intel-sources-seed.md) with `intel.sources_seed`.
+- [Weekly client update](weekly-client-update.md): the Monday Slack update for each client, its
+  data pack, the Neon writer and how to set it up.
 - [Codex API execution](codex-api-pilot.md), [isolated runtime](isolated-codex-runtime.md),
   [Studio execution](studio-api-and-hosted-credits.md), [worker lanes](activity-worker-lanes.md)
   and [procedures across restarts](procedure-restarts.md).

@@ -215,10 +215,18 @@ def from_output(
         return None
 
 
+# Workflows that post to their saved workflow's channels themselves, in their own form
+# (client.weekly_update): they write no run summary, so the summary loop never posts twice.
+SELF_POSTING = frozenset({"client.weekly_update"})
+
+
 def supported(definition: dict[str, Any] | None) -> bool:
-    """Whether runs of this workflow definition produce a summary."""
+    """Whether runs of this workflow definition produce a summary, or post to the saved
+    workflow's channels themselves."""
     if not isinstance(definition, dict):
         return False
+    if definition.get("executor") in SELF_POSTING:
+        return True
     for executor in ("procedure", "code"):
         output = (definition.get(executor) or {}).get("output") or {}
         if not isinstance(output, dict):

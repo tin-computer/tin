@@ -193,6 +193,10 @@ GSC_FILTER_OPERATORS = frozenset(
 )
 GSC_MAX_FILTERS = 5
 GSC_MAX_START_ROW = 100_000
+# Search Console's performance scope: `overall` (Google's default, every result including AI
+# features) or `generativeAi`, only clicks and impressions in AI Overviews and AI Mode. Google
+# keeps generative AI data from 2026-05-18 and returns no position for it.
+GSC_SCOPES = frozenset({"overall", "generativeAi"})
 # Serialized size (json.dumps defaults, as service bounds measure) of the smallest row Search
 # Console can return. A response within a byte bound has at most bound // this many rows.
 GSC_MIN_ROW_BYTES = 70
@@ -2193,6 +2197,50 @@ class IntegrationService:
             raise IntegrationAuthorizationError("Read only the selected GitHub repository")
         return await self._github_installation_token(_installation_id(connection))
 
+    async def github_recent_commits(
+        self, *, project_id: UUID, since: datetime, until: datetime, limit: int = 100
+    ) -> dict[str, Any]:
+        """The website repository's default-branch commits in [since, until): when, who and the
+        first line of each message, at most `limit`. Diffs and auth never leave this method."""
+        connection = await self._connection(project_id, GITHUB_PROVIDER)
+        repository = connection.configuration.get("selected_repository")
+        if not isinstance(repository, str) or repository.count("/") != 1:
+            raise IntegrationAuthorizationError("Choose the website's GitHub repository first")
+        token = await self._selected_repository_token(project_id, repository)
+        payload = _provider_list(
+            await self._client.get(
+                f"https://api.github.com/repos/{quote(repository, safe='/')}/commits",
+                headers=self._github_headers(token),
+                params={
+                    "since": since.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "until": until.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                    "per_page": max(1, min(limit, 100)),
+                },
+            ),
+            provider="GitHub",
+        )
+        commits = []
+        for item in payload:
+            if not isinstance(item, dict) or not isinstance(item.get("commit"), dict):
+                continue
+            commit = item["commit"]
+            author = commit.get("author") if isinstance(commit.get("author"), dict) else {}
+            login = (
+                (item.get("author") or {}).get("login")
+                if isinstance(item.get("author"), dict)
+                else None
+            )
+            message = commit.get("message") if isinstance(commit.get("message"), str) else ""
+            commits.append(
+                {
+                    "sha": str(item.get("sha") or "")[:12],
+                    "at": author.get("date"),
+                    "author": login or author.get("name"),
+                    "message": message.split("\n", 1)[0][:200],
+                }
+            )
+        return {"repository": repository, "commits": commits, "complete": len(payload) < limit}
+
     async def github_pull_request_state(
         self, *, project_id: UUID, repository: str, number: int
     ) -> dict[str, Any]:
@@ -3559,6 +3607,7 @@ class IntegrationService:
         run_id: UUID | None = None,
         expected_site_url: str | None = None,
         max_response_bytes: int | None = None,
+        scope: str = "overall",
     ) -> dict[str, Any]:
         connection = await self._connection(project_id, GSC_PROVIDER)
         selected_site = connection.configuration.get("selected_site_url")
@@ -3567,7 +3616,7 @@ class IntegrationService:
         if expected_site_url is not None and selected_site != expected_site_url:
             raise IntegrationAuthorizationError("The selected Search Console property changed")
         filters = _search_console_request(
-            start_date, end_date, dimensions, row_limit, start_row, dimension_filters
+            start_date, end_date, dimensions, row_limit, start_row, dimension_filters, scope
         )
         sent_limit = row_limit
         if max_response_bytes is not None:
@@ -3581,6 +3630,9 @@ class IntegrationService:
         }
         if start_row:
             request_body["startRow"] = start_row
+        if scope != "overall":
+            # Absent means overall, so every earlier request keeps its exact fingerprint.
+            request_body["scope"] = scope
         if filters:
             request_body["dimensionFilterGroups"] = [{"groupType": "and", "filters": filters}]
         fingerprint = _sha256(_canonical_json({"site": selected_site, **request_body}))
@@ -6099,7 +6151,10 @@ def _search_console_request(
     row_limit: int = 1000,
     start_row: int = 0,
     dimension_filters: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    scope: str = "overall",
 ) -> list[dict[str, str]]:
+    if scope not in GSC_SCOPES:
+        raise IntegrationError("Search Console scope must be overall or generativeAi")
     try:
         start = date.fromisoformat(start_date)
         end = date.fromisoformat(end_date)

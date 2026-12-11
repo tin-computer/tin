@@ -4856,6 +4856,11 @@ def create_mcp_app(
         and supply its review_token. Approval applies both declared destinations atomically;
         delivery and writing-style feedback do not apply to these pairs. A writing style
         proposal from style.capture 1.2.0 needs its review_token the same way.
+
+        A weekly client update (client.weekly_update) posts update.md and chart.png from its
+        reports/weekly-update/<Monday>/ folder as they are in Files when you approve: edit them
+        first with commit_project_changes (or a new chart.png through prepare_file_upload, or
+        chart.json to have Tin draw it again), then approve.
         """
         token = await caller()
         clerk_user_id = token.subject

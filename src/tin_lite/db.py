@@ -7321,6 +7321,20 @@ class Database:
         """Close a recovery Decision nobody answered in time: the run stops unsent and the
         next scheduled run may start. Returns False when someone decided first, including an
         approval whose reviewer is recorded but whose signal has not landed yet."""
+        return await self.expire_review(
+            run_id=run_id,
+            executor="revenue.payment_recovery",
+            event_type="payment_recovery_expired",
+            summary=summary,
+            execution_key=execution_key,
+        )
+
+    async def expire_review(
+        self, *, run_id: UUID, executor: str, event_type: str, summary: str, execution_key: str
+    ) -> bool:
+        """Close a Decision nobody answered in time: the run stops with nothing sent and the
+        next scheduled run may start. Returns False when someone decided first, including an
+        approval whose reviewer is recorded but whose signal has not landed yet."""
         async with self.pool.acquire() as conn, conn.transaction():
             closed = await conn.fetchval(
                 """
@@ -7328,13 +7342,14 @@ class Database:
                 SET status = 'stopped', finished_at = COALESCE(finished_at, now()),
                     lease_active = false, lease_released_at = COALESCE(lease_released_at, now()),
                     result_summary = $2, progress_summary = $2, progress_updated_at = now()
-                WHERE id = $1 AND executor = 'revenue.payment_recovery'
+                WHERE id = $1 AND executor = $3
                   AND status = 'needs_input' AND review_decision IS NULL
                   AND reviewed_by_clerk_user_id IS NULL
                 RETURNING id
                 """,
                 run_id,
                 result_line(summary),
+                executor,
             )
             if closed is None:
                 return False
@@ -7351,11 +7366,11 @@ class Database:
             await self.add_activity(
                 conn=conn,
                 run_id=run_id,
-                event_type="payment_recovery_expired",
+                event_type=event_type,
                 details={"kind": "runs", "status": "stopped"},
                 summary=summary,
                 audience="product",
-                dedupe_key=f"{execution_key}:payment_recovery_expired",
+                dedupe_key=f"{execution_key}:{event_type}",
             )
         await self._track_run(run_id, "run_review_recorded", decision="expired")
         return True
@@ -7564,6 +7579,7 @@ class Database:
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),
+            "client.weekly_update": ("weekly_update_ready", "This week's client update is ready."),
             "social.linkedin_results": (
                 "linkedin_results_ready",
                 "Today's LinkedIn results are in.",
