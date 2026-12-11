@@ -3454,6 +3454,7 @@ class TinActivities:
                     execution_key=f"{run_id}:procedure_sandbox_create",
                     run_id=str(run_id),
                     profile=runtime_profile,
+                    following=following,
                 )
                 if following and sandbox_id != run.sandbox_id:
                     raise RuntimeError("The running procedure's sandbox was not found again")
