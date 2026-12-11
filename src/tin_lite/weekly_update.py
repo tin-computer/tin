@@ -7,16 +7,17 @@ in its thread, the work the team did that week. It replaces the weekly visitor j
 traffic reports the team used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
-features; Tin Analytics; PostHog's key events; People's warm leads; the Work board, the log
-and Tin's runs; the client's last calls. It writes that pack beside the week's update in the
-project's files. A writer agent (`client.weekly_update_writer`, Antigravity on Gemini 4 Neon)
-reads the pack and the project's files, reads more through the run's Search Console, PostHog
-and Tin Analytics connections when it needs to, and writes the update. Code checks what it
-wrote, draws the chart from the pack's own numbers and saves the message (update.md), the
-chart's numbers (chart.json) and the chart (chart.png) in Files. The run then waits in
-Decisions. A teammate may change any of the three in Files, by hand or with their coding agent,
-and approves; Tin posts the files as they are at approval to the channels the saved workflow
-names. Unanswered for REVIEW_DAYS, the Decision closes and nothing is posted.
+features; Tin Analytics; PostHog's key events; People's warm leads; the Work board, the log and
+Tin's runs; the client's calls in the week, whole, and its Slack channels with the team. It
+writes that pack beside the week's update in the project's files. A writer agent
+(`client.weekly_update_writer`, Antigravity on Gemini 4 Neon) reads the pack and the project's
+files, reads more through the run's Search Console, PostHog and Tin Analytics connections when
+it needs to, and writes the update. Code checks what it wrote, draws the chart from the pack's
+own numbers and saves the message (update.md), the chart's numbers (chart.json) and the chart
+(chart.png) in Files. The run then waits in Decisions. A teammate may change any of the three
+in Files, by hand or with their coding agent, and approves; Tin posts the files as they are at
+approval to the channels the saved workflow names. Unanswered for REVIEW_DAYS, the Decision
+closes and nothing is posted.
 
 This module is the definition and the pure parts: the week, the chart's numbers, reading and
 checking the writer's update, the message it becomes in Files and the Slack it becomes from
@@ -133,6 +134,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # The day Tin started working with the client, for "since we started"; empty: the
     # client's start on the Work board.
     "started_on": None,
+    # Email domains, whole addresses or company names that are never warm leads: the client's
+    # partners, investors, its own staff's other addresses. Customers, people who already use
+    # the product, the team and the client's own team are left out without being listed.
+    "not_leads": [],
 }
 
 TITLE = "Post the weekly client update"
@@ -142,8 +147,9 @@ DESCRIPTION = (
     "picks others), the week's highlights, at most two lowlights, and the work the team did "
     "in a thread. Tin reads the week first: Search Console, overall and in Google's AI "
     "Overviews and AI Mode, Tin Analytics, PostHog's key events, People's warm leads, Google "
-    "indexing requests, the site repository's commits, the Work board, the log, Tin's runs and "
-    "the client's last two calls. A writer agent finds the wins and writes the update, reading "
+    "indexing requests, the site repository's commits, the Work board, the log, Tin's runs, "
+    "the client's calls in the week and its Slack channels with the team. A writer agent finds "
+    "the wins and writes the update, reading "
     "more from the same connections when it needs to. Tin checks it and draws the chart, then "
     "waits in Decisions: change update.md, chart.json or chart.png in "
     "reports/weekly-update/<Monday>/ if you like, and approve to post them as they are to the "
@@ -166,7 +172,7 @@ PRESENTATION = WorkflowDiagram(
     direction="TD",
     nodes=(
         DiagramNode("week", "store", "Every Monday", "the Monday to Sunday that just ended"),
-        DiagramNode("read", "step", "Read the week", "analytics, People, Work board, calls"),
+        DiagramNode("read", "step", "Read the week", "analytics, People, Work board, calls, Slack"),
         DiagramNode("pack", "store", "The week's data", "13 weeks of numbers, in Files"),
         DiagramNode("writer", "step", "The writer finds the wins", "and reads more when needed"),
         DiagramNode("files", "step", "Tin checks and saves it", "message, chart and notes"),
@@ -280,6 +286,16 @@ def config(raw: bytes | None) -> tuple[dict[str, Any], str | None]:
             found["started_on"] = date.fromisoformat(str(started)).isoformat()
         except ValueError:
             problems.append("started_on must be a date")
+    not_leads = value.get("not_leads")
+    if not_leads is not None:
+        if isinstance(not_leads, list) and all(
+            isinstance(e, str) and 0 < len(e.strip()) <= 200 for e in not_leads[:100]
+        ):
+            found["not_leads"] = list(
+                dict.fromkeys(e.strip().lower().lstrip("@") for e in not_leads[:100])
+            )
+        else:
+            problems.append("not_leads must be a list of domains, addresses or company names")
     note = None
     if problems:
         note = f"{CONFIG_PATH}: " + "; ".join(problems) + "; Tin used its defaults there"
