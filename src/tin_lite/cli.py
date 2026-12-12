@@ -199,6 +199,64 @@ async def _record_invoice_payment(workspace_id: UUID, amount_usd: str, *, refere
     print(f"{action} ${amount_usd} for {reference}; still unpaid: ${result['used_usd']}")
 
 
+async def grant_credits(
+    billing, find_user_ids, *, email: str, amount_usd: str, reference: str, allow_large: bool
+) -> dict:
+    """Operator-only: promotional credits for the Tin user with this email, such as a
+    hackathon's. Refuses before writing anything when the email names no single Tin user."""
+    from tin_lite.billing_contracts import BillingError, usd, usd_nanos
+
+    try:
+        amount = usd_nanos(amount_usd)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    email = email.strip().lower()
+    user_ids = await find_user_ids(email)
+    if not user_ids:
+        raise SystemExit(f"no Tin user has the email {email}")
+    if len(user_ids) > 1:
+        raise SystemExit(f"{len(user_ids)} Tin users have the email {email}; grant by hand")
+    try:
+        result = await billing.grant_promo_credit(
+            user_ids[0], amount, reference=reference, allow_large=allow_large
+        )
+    except LookupError as error:
+        raise SystemExit(f"{email}: {error}") from None
+    except BillingError as error:
+        raise SystemExit(str(error)) from None
+    return {
+        "email": email,
+        "workspace_id": result["workspace_id"],
+        "amount_usd": usd(amount),
+        "reference": reference.strip(),
+        "status": "granted" if result["granted"] else "already_granted",
+        "balance_usd": result["balance_usd"],
+    }
+
+
+async def _grant_credits(email: str, amount_usd: str, *, reference: str, allow_large: bool) -> None:
+    from tin_lite.auth import ClerkAuth
+    from tin_lite.billing import BillingService
+
+    settings = get_settings()
+    auth = ClerkAuth(settings)
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        result = await grant_credits(
+            BillingService(database=database, settings=settings),
+            auth.user_ids_by_email,
+            email=email,
+            amount_usd=amount_usd,
+            reference=reference,
+            allow_large=allow_large,
+        )
+    finally:
+        await database.close()
+        await auth.close()
+    print(json.dumps(result))
+
+
 async def _import_ai_visibility(project_id: UUID, path: Path) -> None:
     """Operator-only: store a week's AI Visibility report for a project, replacing that week's
     report if one is stored. The project's AI Visibility tab shows once it has one."""
@@ -915,6 +973,16 @@ def main() -> None:
     invoice.add_argument("--workspace-id", required=True, type=UUID)
     invoice.add_argument("--amount-usd", required=True, help="such as 412.50")
     invoice.add_argument("--reference", required=True, help="the invoice number; one entry each")
+    grant = commands.add_parser(
+        "grant-credits",
+        help="give a Tin user promotional credits, such as a hackathon's (one grant per reference)",
+    )
+    grant.add_argument("--email", required=True, help="the email the person signs in to Tin with")
+    grant.add_argument("--amount-usd", required=True, help="such as 300")
+    grant.add_argument(
+        "--reference", required=True, help="such as hackathon:<slug>:<github user>; one grant each"
+    )
+    grant.add_argument("--allow-large", action="store_true", help="allow a grant above $1000")
     visibility = commands.add_parser(
         "import-ai-visibility",
         help="store a week's AI Visibility report for a project (replaces that week's)",
@@ -1063,6 +1131,15 @@ def main() -> None:
     elif args.command == "record-invoice-payment":
         asyncio.run(
             _record_invoice_payment(args.workspace_id, args.amount_usd, reference=args.reference)
+        )
+    elif args.command == "grant-credits":
+        asyncio.run(
+            _grant_credits(
+                args.email,
+                args.amount_usd,
+                reference=args.reference,
+                allow_large=args.allow_large,
+            )
         )
     elif args.command == "import-ai-visibility":
         asyncio.run(_import_ai_visibility(args.project_id, args.file))

@@ -166,6 +166,17 @@ class ClerkAuth:
         ).strip()
         return {"display_name": name or email or "Project member", "email": email}
 
+    async def user_ids_by_email(self, email: str) -> list[str]:
+        """Clerk user IDs with this email address, for operator commands. Raises on API errors."""
+        response = await self._client.get(
+            "/users", params={"email_address": email.strip().lower(), "limit": 10}
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ValueError("Invalid user list")
+        return [item["id"] for item in payload if isinstance(item, dict) and item.get("id")]
+
     async def primary_email(self, clerk_user_id: str) -> str | None:
         """The person's primary email from Clerk's Backend API, or None when unavailable."""
         try:
