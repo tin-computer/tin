@@ -77,7 +77,8 @@ Google's harness rather than its own loop.
   stored one (never one cut to metadata by the size caps), so a sandbox that ends early still
   leaves the transcript up to the last snapshot. The stream carries the lead conversation only,
   so every four minutes and once after the freeze the root helper's `collect-transcripts` also
-  copies each Antigravity conversation's own `transcript.jsonl` (subagents' included, from
+  copies each Antigravity conversation's own `transcript_full.jsonl` (falling back to
+  `transcript.jsonl` when absent, subagents' included, from
   `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/`) into
   `sessions/agy/`, one file per conversation, cut at a line end past 16 MB.
 - **A failed run's error.** The ignored-file clean-up (`git clean -fdX`) runs whether or not

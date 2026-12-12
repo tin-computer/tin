@@ -1289,21 +1289,33 @@ def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypat
         "33333333-3333-4333-8333-333333333333",
     )
     brain = home / "antigravity-cli" / "brain"
-    for conversation, text in ((lead, b'{"lead":1}\n'), (sub, b'{"sub":1}\n')):
-        logs = brain / conversation / ".system_generated" / "logs"
-        logs.mkdir(parents=True)
-        (logs / "transcript.jsonl").write_bytes(text)
+    # When both exist, transcript_full.jsonl wins; when only transcript.jsonl exists, it falls back.
+    lead_logs = brain / lead / ".system_generated" / "logs"
+    lead_logs.mkdir(parents=True)
+    (lead_logs / "transcript.jsonl").write_bytes(b'{"lead":"compact"}\n')
+    (lead_logs / "transcript_full.jsonl").write_bytes(b'{"lead":"full"}\n')
+    sub_logs = brain / sub / ".system_generated" / "logs"
+    sub_logs.mkdir(parents=True)
+    (sub_logs / "transcript.jsonl").write_bytes(b'{"sub":1}\n')
     # A conversation whose logs are a link elsewhere, and a name that is not one, are skipped.
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "logs").mkdir(parents=True)
-    (elsewhere / "logs" / "transcript.jsonl").write_bytes(b"secret\n")
+    (elsewhere / "logs" / "transcript_full.jsonl").write_bytes(b"secret\n")
     (brain / linked).mkdir()
     (brain / linked / ".system_generated").symlink_to(elsewhere)
     (brain / "notes").mkdir()
-    # A FIFO in a transcript's place is skipped without waiting for a writer.
+    # A FIFO in transcript_full.jsonl's place is skipped without waiting or falling back.
     fifo = "55555555-5555-4555-8555-555555555555"
-    (brain / fifo / ".system_generated" / "logs").mkdir(parents=True)
-    os.mkfifo(brain / fifo / ".system_generated" / "logs" / "transcript.jsonl")
+    fifo_logs = brain / fifo / ".system_generated" / "logs"
+    fifo_logs.mkdir(parents=True)
+    os.mkfifo(fifo_logs / "transcript_full.jsonl")
+    (fifo_logs / "transcript.jsonl").write_bytes(b'{"fallback":"must-not-read"}\n')
+    # A symlink in transcript_full.jsonl's place is also refused without falling back.
+    sym_file = "66666666-6666-4666-8666-666666666666"
+    sym_logs = brain / sym_file / ".system_generated" / "logs"
+    sym_logs.mkdir(parents=True)
+    (sym_logs / "transcript_full.jsonl").symlink_to(elsewhere / "logs" / "transcript_full.jsonl")
+    (sym_logs / "transcript.jsonl").write_bytes(b'{"fallback":"must-not-read"}\n')
     monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", home)
     monkeypatch.setattr(helper, "TRANSCRIPTS_TO", sessions / "agy")
     monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
@@ -1312,15 +1324,15 @@ def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypat
     assert helper.collect_transcripts() == 2
     first = sorted(path.name for path in (sessions / "agy").iterdir())
     assert [parse_rollout_filename(name)[1] for name in first] == [lead, sub]
+    lead_copy = next(path for path in (sessions / "agy").iterdir() if lead in path.name)
+    assert lead_copy.read_bytes() == b'{"lead":"full"}\n'
 
-    # A later copy keeps each file's name and replaces its content.
-    (brain / sub / ".system_generated" / "logs" / "transcript.jsonl").write_bytes(
-        b'{"sub":1}\n{"sub":2}\n'
-    )
+    # A later copy keeps each file's name and replaces its content, upgrading to full once written.
+    (sub_logs / "transcript_full.jsonl").write_bytes(b'{"sub":1}\n{"sub":2,"full":true}\n')
     assert helper.collect_transcripts() == 2
     assert sorted(path.name for path in (sessions / "agy").iterdir()) == first
     copy = next(path for path in (sessions / "agy").iterdir() if sub in path.name)
-    assert copy.read_bytes() == b'{"sub":1}\n{"sub":2}\n'
+    assert copy.read_bytes() == b'{"sub":1}\n{"sub":2,"full":true}\n'
 
 
 def test_a_transcript_past_the_cap_is_cut_at_a_line_end(tmp_path, monkeypatch):
@@ -1332,7 +1344,7 @@ def test_a_transcript_past_the_cap_is_cut_at_a_line_end(tmp_path, monkeypatch):
     logs = tmp_path / "gemini" / "antigravity-cli" / "brain" / conversation
     logs = logs / ".system_generated" / "logs"
     logs.mkdir(parents=True)
-    (logs / "transcript.jsonl").write_bytes(b"a" * 9 + b"\n" + b"b" * 9 + b"\n")
+    (logs / "transcript_full.jsonl").write_bytes(b"a" * 9 + b"\n" + b"b" * 9 + b"\n")
     monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "gemini")
     monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
     monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)
