@@ -189,7 +189,9 @@ SUMMARY_SUPPORTED_SQL = (
     "(COALESCE(workflows.definition -> 'procedure' -> 'output' ->> 'validator', '') IN ("
     + ", ".join(f"'{key}'" for key in sorted(run_summaries.SOURCES))
     + ") OR COALESCE(workflows.definition -> 'code' -> 'output' -> 'summary' = 'true'::jsonb,"
-    " false))"
+    " false) OR COALESCE(workflows.definition ->> 'executor', '') IN ("
+    + ", ".join(f"'{key}'" for key in sorted(run_summaries.NATIVE))
+    + "))"
 )
 
 PROJECT_ADMISSION_LOCK = (
@@ -7163,7 +7165,8 @@ class Database:
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
             "'social.linkedin_feed', 'social.linkedin_inbox', "
-            "'social.linkedin_requests', 'people.rb2b_visitor', 'people.rate', 'meetings.tasks', "
+            "'social.linkedin_requests', 'outreach.linkedin_campaign', 'people.rb2b_visitor', "
+            "'people.rate', 'meetings.tasks', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
             "WHERE project_id = $1)",
@@ -7535,7 +7538,10 @@ class Database:
         summary: str | None,
         workflow_key: str,
         final_status: str = "succeeded",
+        run_summary: dict[str, Any] | None = None,
     ) -> None:
+        """Finish a native run on its report. A `run_summary` (`run_summaries`) is kept on
+        the run and queued for its pinned Slack channels when it succeeds."""
         if final_status not in {"succeeded", "failed"}:
             raise ValueError("Unsupported report result status")
         event, default_summary = {
@@ -7575,6 +7581,10 @@ class Database:
             "social.linkedin_requests": (
                 "linkedin_requests_ready",
                 "Tin finished sending your connection requests.",
+            ),
+            "outreach.linkedin_campaign": (
+                "linkedin_campaign_ready",
+                "Your LinkedIn campaign's numbers are in Files.",
             ),
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),
@@ -7627,7 +7637,9 @@ class Database:
                         THEN COALESCE($8::text, $9::text) WHEN $6 = 'organic.audit'
                         THEN COALESCE($8::text, progress_summary) ELSE progress_summary END,
                     finished_at = COALESCE(finished_at, now()), progress_percent = 100,
-                    progress_updated_at = now(), heartbeat_at = now()
+                    progress_updated_at = now(), heartbeat_at = now(),
+                    run_summary = CASE WHEN $7 = 'succeeded'
+                        THEN COALESCE($10::jsonb, run_summary) ELSE run_summary END
                 WHERE id = $1 AND executor = $6
                   AND status NOT IN ('failed', 'stopped', 'superseded')
                   AND (NOT review_required OR review_decision = 'approved' OR (
@@ -7658,9 +7670,12 @@ class Database:
                 final_status,
                 result_line(summary),
                 default_summary,
+                json.dumps(run_summary) if run_summary else None,
             )
             if projected is None:
                 raise SideEffectConflictError("report cannot complete in its current state")
+            if run_summary and final_status == "succeeded":
+                await self.enqueue_summary_posts(conn, run_id)
             await self.add_activity(
                 conn=conn,
                 run_id=run_id,

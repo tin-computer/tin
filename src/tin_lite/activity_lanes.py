@@ -48,6 +48,7 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_viewers_accepted",
         "linkedin_requests_send",
         "linkedin_requests_check",
+        "linkedin_campaign_accepted",
     }
 )
 
@@ -100,6 +101,10 @@ TRUSTED_ACTIVITIES = frozenset(
         "linkedin_requests_next",
         "linkedin_requests_finish",
         "linkedin_requests_failure",
+        "linkedin_campaign_prepare",
+        "linkedin_campaign_top_up",
+        "linkedin_campaign_publish",
+        "linkedin_campaign_failure",
         "people_rate_score",
         "people_rate_phones",
         "people_rate_publish",

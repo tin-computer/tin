@@ -286,12 +286,15 @@ class LinkedInRequestsActivities:
                 return None, "rate_limited"
             await self.db.start_effect(conn, execution_key=key, operation=REQUEST_OPERATION)
             try:
+                packet = {"kind": "linkedin_invite", "member": request["target"], "actor": actor}
+                if request.get("note"):
+                    packet["note"] = request["note"]
                 raw = await self.cloud.engagement(
                     conn,
                     execution_key=key,
                     run_id=run.id,
                     session=session,
-                    packet={"kind": "linkedin_invite", "member": request["target"], "actor": actor},
+                    packet=packet,
                     seconds=110,
                 )
                 answer = InviteResult.model_validate(raw)

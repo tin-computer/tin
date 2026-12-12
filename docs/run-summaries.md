@@ -46,6 +46,11 @@ breaks the shape is dropped, never grounds to fail a run that already published 
   ```
 
   Without the declaration the result must still be exactly `path` and `content`.
+- **A native workflow** in `run_summaries.NATIVE`, which writes its own summary and passes it
+  as `run_summary` to `Database._complete_readonly_report_projection`; the run's posts are
+  queued in the same transaction that succeeds it. Today that is `outreach.linkedin_campaign`:
+  the run's line (what it queued, then the campaign so far) and a table of the campaign's days
+  (sent, accepted, rate).
 
 The summary is saved with the publication receipt and stored on `workflow_runs.run_summary`
 when the result is published. `get_run` over MCP returns it as `run_summary`, with

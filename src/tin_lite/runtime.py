@@ -47,6 +47,7 @@ from tin_lite.integrations import IntegrationService
 from tin_lite.keyword_plan import POLICY as KEYWORD_POLICY
 from tin_lite.keyword_plan import ROUTE_KEY as KEYWORD_ROUTE_KEY
 from tin_lite.keyword_plan_activities import KeywordPlanActivities
+from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
 from tin_lite.linkedin_connections_activities import LinkedInConnectionsActivities
 from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
 from tin_lite.linkedin_feed_activities import LinkedInFeedActivities
@@ -434,6 +435,17 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         integrations=integrations,
         temporal=temporal,
     )
+    # A LinkedIn campaign: queues requests, reads who accepted; no model step.
+    campaign_activities = LinkedInCampaignActivities(
+        database=database,
+        storage=storage,
+        settings=settings,
+        cloud=LinkedInCloud(database, settings),
+        cipher=integrations._cipher,
+        router=None,
+        integrations=integrations,
+        temporal=temporal,
+    )
     requests_activities = LinkedInRequestsActivities(
         database=database,
         storage=storage,
@@ -587,6 +599,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         requests_activities.check,
         requests_activities.finish,
         requests_activities.failure,
+        campaign_activities.campaign_prepare,
+        campaign_activities.campaign_top_up,
+        campaign_activities.campaign_accepted,
+        campaign_activities.campaign_publish,
+        campaign_activities.campaign_failure,
         rb2b_activities.record,
         rb2b_activities.enrich,
         rb2b_activities.rate,
