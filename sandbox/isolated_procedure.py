@@ -665,12 +665,14 @@ def collect_screenshots() -> None:
 
 
 # Antigravity keeps every conversation, each subagent's included, at
-# <appData>/brain/<conversation>/.system_generated/logs/transcript.jsonl. Its stream to the
-# controller carries the lead conversation only, so these are copied to where Tin collects
-# rollouts. Bounds match Tin's rollout capture.
+# <appData>/brain/<conversation>/.system_generated/logs/transcript_full.jsonl (alongside a
+# compact transcript.jsonl that trims fields past ~4 KB). Its stream to the controller carries
+# the lead conversation only, so the full transcripts are copied to where Tin collects rollouts,
+# falling back to transcript.jsonl when absent. Bounds match Tin's rollout capture.
 TRANSCRIPTS_FROM = AGENT_HOME / ".gemini"
 TRANSCRIPT_APPS = ("antigravity-cli", "antigravity")
-TRANSCRIPT_PATH = (".system_generated", "logs", "transcript.jsonl")
+TRANSCRIPT_DIR = (".system_generated", "logs")
+TRANSCRIPT_FILES = ("transcript_full.jsonl", "transcript.jsonl")
 TRANSCRIPTS_TO = Path("/home/user/.codex/sessions/agy")
 TRANSCRIPT_MAX_BYTES = 16 * 1024 * 1024
 TRANSCRIPTS_MAX_FILES = 24
@@ -693,29 +695,39 @@ def _open_below(folder: int, parts: tuple[str, ...]) -> int:
 
 
 def _read_transcript(conversation: int) -> bytes | None:
-    """A conversation's transcript, cut at a line end within the cap; None when unreadable."""
+    """A conversation's full transcript (falling back to the compact one), cut at a line end
+    within the cap; None when unreadable."""
     logs = -1
     try:
-        logs = _open_below(conversation, TRANSCRIPT_PATH[:-1])
-        # Non-blocking, so a FIFO the worker left in its place cannot hold the root helper.
-        descriptor = os.open(
-            TRANSCRIPT_PATH[-1],
-            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
-            dir_fd=logs,
-        )
+        logs = _open_below(conversation, TRANSCRIPT_DIR)
+        for filename in TRANSCRIPT_FILES:
+            try:
+                # Non-blocking, so a FIFO the worker left in its place cannot hold the root helper.
+                descriptor = os.open(
+                    filename,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+                    dir_fd=logs,
+                )
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            with os.fdopen(descriptor, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return None
+                if info.st_size == 0:
+                    continue
+                raw = source.read(TRANSCRIPT_MAX_BYTES + 1)
+            if len(raw) > TRANSCRIPT_MAX_BYTES:
+                raw = raw[: raw.rfind(b"\n", 0, TRANSCRIPT_MAX_BYTES) + 1]
+            return raw or None
+        return None
     except OSError:
         return None
     finally:
         if logs >= 0:
             os.close(logs)
-    with os.fdopen(descriptor, "rb") as source:
-        info = os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
-            return None
-        raw = source.read(TRANSCRIPT_MAX_BYTES + 1)
-    if len(raw) > TRANSCRIPT_MAX_BYTES:
-        raw = raw[: raw.rfind(b"\n", 0, TRANSCRIPT_MAX_BYTES) + 1]
-    return raw or None
 
 
 def collect_transcripts() -> int:
