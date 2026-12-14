@@ -40,7 +40,8 @@ class Reader:
         self.error = error
         self.calls = 0
 
-    async def account(self):
+    async def account(self, *, fresh=False):
+        assert fresh, "the probe reads the session afresh every time"
         self.calls += 1
         if self.error:
             raise self.error
@@ -94,7 +95,7 @@ async def test_an_unset_reader_matters_only_when_lists_are_pinned(db, monkeypatc
     assert problem.subject == "unset" and "1 client X Lists" in problem.detail
 
 
-async def test_the_probe_asks_x_at_most_once_an_hour(db, monkeypatch):
+async def test_the_probe_asks_x_at_most_once_in_ten_minutes(db, monkeypatch):
     host = await project(db)
     reader = Reader(x_web.XWebError("session", "X ended the reader account's session"))
     monkeypatch.setattr(x_web, "reader", lambda s: reader)
@@ -102,6 +103,54 @@ async def test_the_probe_asks_x_at_most_once_an_hour(db, monkeypatch):
     first = await probe(db, settings(host))
     second = await probe(db, settings(host))
     assert reader.calls == 1 and first == second and first[0].subject == "session"
+
+
+async def test_an_account_x_holds_for_a_check_says_to_verify_it(db, monkeypatch):
+    host = await project(db)
+    held = x_web.XWebError(
+        "session", "X wants the reader account verified before it serves it", verify=True
+    )
+    monkeypatch.setattr(x_web, "reader", lambda s: Reader(held))
+    slack = Slack()
+    outcomes = await ops_watch.sweep(db, slack, settings(host), checks=no_checks(), now=NOW)
+    assert outcomes == {"ops:x_reader:verify:2026-12-11": "sent"}
+    _, _, text, blocks = slack.posts[0]
+    assert text.startswith("X wants Tin's X account verified")
+    fix = blocks[1]["elements"][0]["text"]
+    assert "pass X's check" in fix and "no deploy" in fix
+
+
+async def test_the_reader_coming_back_is_posted_and_a_later_break_is_new(db, monkeypatch):
+    host = await project(db)
+    conf = settings(host)
+    slack = Slack()
+    broken = Reader(x_web.XWebError("session", "X ended the reader account's session"))
+    fine = Reader()
+
+    async def sweep(reader, now=NOW):
+        monkeypatch.setattr(x_web, "reader", lambda s: reader)
+        return await ops_watch.sweep(db, slack, conf, checks=no_checks(), now=now)
+
+    assert await sweep(fine) == {}  # nothing broke, nothing to say
+    assert await sweep(broken) == {"ops:x_reader:session:2026-12-11": "sent"}
+    assert await sweep(broken) == {"ops:x_reader:session:2026-12-11": "already"}
+    assert await sweep(fine) == {"ops:x_reader_ok:session:2026-12-11": "sent"}
+    assert await sweep(fine) == {}
+    assert slack.posts[-1][2].startswith("X reader is back")
+    assert len(slack.posts[-1][3]) == 1  # no "To fix" line on good news
+
+    # X holds the account again the same afternoon: a new alert, then a new all-clear.
+    assert await sweep(broken) == {"ops:x_reader:session:2026-12-11.2": "sent"}
+    assert await sweep(broken) == {"ops:x_reader:session:2026-12-11.2": "already"}
+    assert await sweep(fine) == {"ops:x_reader_ok:session:2026-12-11.2": "sent"}
+
+    # A break that lasts past midnight is posted again on the new day, and cleared once.
+    assert await sweep(broken) == {"ops:x_reader:session:2026-12-11.3": "sent"}
+    next_day = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+    assert await sweep(broken, next_day) == {"ops:x_reader:session:2026-12-12": "sent"}
+    assert await sweep(fine, next_day) == {"ops:x_reader_ok:session:2026-12-12": "sent"}
+    assert await sweep(fine, next_day) == {}
+    assert len(slack.posts) == 7
 
 
 async def test_runs_that_failed_on_tins_side_are_grouped_by_workflow(db, monkeypatch):

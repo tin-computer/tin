@@ -868,7 +868,8 @@ async def _x_web_check() -> None:
         found = await web.search("data engineering lang:en", 10)
         print(f"search: {len(found['posts'])} posts")
     except x_web.XWebError as exc:
-        raise SystemExit(f"X reader {exc.kind}: {exc}") from None
+        hint = ". Open X signed in as the reader account and pass its check" if exc.verify else ""
+        raise SystemExit(f"X reader {exc.kind}: {exc}{hint}") from None
 
 
 async def _rollouts(run_id: UUID, *, out: Path | None, trace: bool, max_output_chars: int) -> None:

@@ -7,7 +7,8 @@ brief read no X for two days before anyone noticed. A background loop in the mai
 every few minutes and posts each problem once a day to TIN_LITE_OPS_SLACK_CHANNEL, through the
 host project's Slack (Tin's own app), with what to do about it:
 
-- the X reader: a probe of the configured session at most once an hour;
+- the X reader: a fresh probe of the configured session every ten minutes, posted when it
+  breaks (again each day it stays broken) and once more when it is back;
 - runs that failed for a reason of Tin's own (`error_kind` internal), by workflow;
 - Tin's own Slack posts (client briefs, the world summary) that Slack refused;
 - X List seedings that stopped or ended unknown.
@@ -31,7 +32,7 @@ from tin_lite import intel_slack, x_web
 logger = logging.getLogger(__name__)
 
 LOOP_SECONDS = 300
-X_PROBE_SECONDS = 3600
+X_PROBE_SECONDS = 600
 DETAIL_LIMIT = 300
 # Reader failures an operator fixes (new cookies, new query IDs); the rest pass on their own.
 X_OPERATOR_KINDS = frozenset({"session", "changed"})
@@ -43,7 +44,7 @@ class Problem:
     subject: str  # what it is about, stable within a day: a workflow key, a channel, a row id
     title: str
     detail: str
-    fix: str
+    fix: str = ""
 
     def key(self, day: str) -> str:
         return f"ops:{self.check}:{self.subject}:{day}"[:100]
@@ -56,8 +57,9 @@ def message(problem: Problem) -> dict:
             f"*{intel_slack.escape(problem.title)}*\n"
             + intel_slack.escape(intel_slack.cut(problem.detail, DETAIL_LIMIT))
         ),
-        intel_slack.context("To fix: " + intel_slack.escape(problem.fix)),
     ]
+    if problem.fix:
+        blocks.append(intel_slack.context("To fix: " + intel_slack.escape(problem.fix)))
     return {"text": intel_slack.plain(text), "blocks": blocks}
 
 
@@ -65,7 +67,8 @@ def message(problem: Problem) -> dict:
 
 
 class XProbe:
-    """At most one probe of the reader an hour; the last answer counts in between."""
+    """At most one probe of the reader every X_PROBE_SECONDS; the last answer counts in
+    between."""
 
     def __init__(self, interval: float = X_PROBE_SECONDS) -> None:
         self.interval = interval
@@ -101,10 +104,28 @@ async def x_reader(db, settings) -> list[Problem]:
             )
         ]
     try:
-        await web.account()
+        # Fresh each time: the process's reader keeps the account it read at start, so a
+        # cached answer would say the session is fine long after X stopped serving it.
+        await web.account(fresh=True)
     except x_web.XWebError as exc:
         if exc.kind not in X_OPERATOR_KINDS:
             return []
+        effect = (
+            "Until it is fixed, no client brief reads its X List, blog runs can't search X and "
+            "X List seeding can't run."
+        )
+        if exc.verify:
+            return [
+                Problem(
+                    "x_reader",
+                    "verify",
+                    "X wants Tin's X account verified",
+                    f"{str(exc)[:200]}. {effect}",
+                    "open X (the app or x.com) signed in as Tin's X account, @tincomputer in "
+                    "production, and pass X's check. The cookies stay good, so no deploy; "
+                    "`tin-lite x-web-check` confirms.",
+                )
+            ]
         fix = (
             "sign in to x.com as Tin's X account, copy its auth_token and ct0 cookies into "
             "TIN_LITE_X_WEB_AUTH_TOKEN and TIN_LITE_X_WEB_CT0, run deploy by hand, then "
@@ -120,8 +141,7 @@ async def x_reader(db, settings) -> list[Problem]:
                 "x_reader",
                 exc.kind,
                 "X reader is down",
-                f"{str(exc)[:200]}. Until it is fixed, no client brief reads its X List, blog "
-                "runs can't search X and X List seeding can't run.",
+                f"{str(exc)[:200]}. {effect}",
                 fix,
             )
         ]
@@ -253,17 +273,72 @@ async def report(db, slack, settings, problems: list[Problem], *, day: str) -> d
     return outcomes
 
 
+X_DOWN = "ops:x_reader:"
+X_BACK = "ops:x_reader_ok:"
+
+
+async def report_x(db, slack, settings, problems: list[Problem], *, day: str) -> dict[str, str]:
+    """The X reader's alerts. A break is posted when it starts and again each UTC day it lasts;
+    once the probe passes, a post says the reader is back. A break after that, the same day, is
+    a new alert (`<day>.2`, `<day>.3`): X can hold the account again an hour after it was
+    verified. Every key is the same in every app slot, so nothing posts twice."""
+    where = target(settings)
+    if where is None:
+        return {}
+    rows = await db.pool.fetch(
+        """SELECT d.post_key,
+                  EXISTS (SELECT 1 FROM intel_slack_posts b
+                          WHERE b.channel_id = d.channel_id
+                            AND b.post_key = $3 || substr(d.post_key, $4)) AS back
+           FROM intel_slack_posts d
+           WHERE d.channel_id = $1 AND left(d.post_key, $4 - 1) = $2 AND d.status <> 'failed'
+             AND d.created_at > now() - interval '3 days'
+           ORDER BY d.created_at DESC""",
+        where[1],
+        X_DOWN,
+        X_BACK,
+        len(X_DOWN) + 1,
+    )
+    latest = rows[0] if rows else None
+    if not problems:
+        if latest is None or latest["back"]:
+            return {}
+        subject, mark = latest["post_key"][len(X_DOWN) :].split(":", 1)
+        back = Problem(
+            "x_reader_ok",
+            subject,
+            "X reader is back",
+            "Briefs and blog runs read X again. Runs while it was down went without X.",
+        )
+        return await report(db, slack, settings, [back], day=mark)
+    marks = [row["post_key"].rsplit(":", 1)[-1] for row in rows]
+    today = {mark for mark in marks if mark.split(".", 1)[0] == day}
+    if latest is not None and not latest["back"] and marks[0] in today:
+        mark = marks[0]  # the break already posted today, still going
+    else:
+        mark = day if not today else f"{day}.{len(today) + 1}"
+    return await report(db, slack, settings, problems, day=mark)
+
+
 async def sweep(db, slack, settings, *, probe=x_reader, checks=CHECKS, now=None) -> dict:
+    day = (now or datetime.now(UTC)).date().isoformat()
+    outcomes: dict[str, str] = {}
+    try:
+        outcomes |= await report_x(db, slack, settings, await probe(db, settings), day=day)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - a broken probe never hides the other checks
+        logger.exception("Ops check x_reader could not run.")
     problems: list[Problem] = []
-    for check in (probe, *checks):
+    for check in checks:
         try:
             problems.extend(await check(db, settings))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - one broken check never hides the others
             logger.exception("Ops check %s could not run.", getattr(check, "__name__", check))
-    day = (now or datetime.now(UTC)).date().isoformat()
-    return await report(db, slack, settings, problems, day=day)
+    outcomes |= await report(db, slack, settings, problems, day=day)
+    return outcomes
 
 
 async def ops_watch_loop(runtime: Any, settings: Any) -> None:
