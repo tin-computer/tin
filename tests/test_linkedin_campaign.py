@@ -351,19 +351,18 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     wednesday = MONDAY + timedelta(days=2, hours=-4)  # 09:00 in Istanbul
     summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone, now=wednesday)
     assert run_summaries.parse(summary) == summary
-    # It leads with the last weekday (what went out, who accepted and replied since that time
-    # that day), then the campaign so far, what waits and what today's run did.
+    # A short line: the last weekday (what went out, who accepted and replied since that time
+    # that day), what waits and what today's run did.
     assert summary["headline"] == (
         "Tue 15 Dec: 1 sent, 1 accepted, 0 replied. "
-        "Total: 3 sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent). "
-        "1 waits to go out, 1 waits for an answer, "
-        "none left to ask. Queued 2 today."
+        "1 waits to go out, 1 waits for an answer, none left to ask. Queued 2 today."
     )
     assert summary["table"] == {
         "columns": ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
         "rows": [
             ["2026-12-15", "1", "0", "0%", "0", "–"],
             ["2026-12-14", "2", "1", "50%", "0", "0%"],
+            ["Total", "3", "1", "33%", "0", "0%"],
         ],
     }
     # Who accepted, newest first, each linked to their LinkedIn profile.
@@ -383,7 +382,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)[
         "headline"
     ] == (
-        "Tue 15 Dec: 0 sent, 0 accepted, 0 replied. Total: 0 sent, 0 accepted. "
+        "Tue 15 Dec: 0 sent, 0 accepted, 0 replied. "
         "Nothing waits to go out, 2 left to ask. Queued none today."
     )
     # Monday reads back to Friday, not Sunday: what went out Friday and what came in since.
@@ -415,7 +414,27 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     monday_morning = MONDAY - timedelta(hours=1)
     assert campaign.summary(TAG, weekend, notes={"queued": 0}, zone=zone, now=monday_morning)[
         "headline"
-    ].startswith("Fri 11 Dec: 1 sent, 1 accepted, 0 replied. Total: 2 sent, 1 accepted (50%)")
+    ].startswith("Fri 11 Dec: 1 sent, 1 accepted, 0 replied. Nothing waits to go out")
+    # A long campaign shows its latest days, and the total is never cut by the row limit.
+    many = {
+        "requests": [
+            {
+                "status": "sent",
+                "sent_at": MONDAY - timedelta(days=d),
+                "settled_at": None,
+                "replied_at": None,
+                "queued_at": MONDAY,
+                "name": "X",
+                "slug": None,
+            }
+            for d in range(12)
+        ],
+        "tagged": 12,
+        "left": 0,
+    }
+    rows = campaign.summary(TAG, many, notes={}, zone=zone, now=wednesday)["table"]["rows"]
+    assert len(rows) == run_summaries.TABLE_ROWS
+    assert rows[0][0] == "2026-12-14" and rows[-1] == ["Total", "12", "0", "0%", "0", "–"]
     # Nothing goes out on a weekend, so a weekend run posts nothing.
     for day in (1, 2):
         assert (
@@ -623,7 +642,7 @@ async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collecti
     )
     summary = json.loads(saved) if isinstance(saved, str) else saved
     assert summary["headline"].endswith(
-        "Total: 0 sent, 0 accepted. 1 waits to go out, none left to ask. Queued 1 today."
+        "0 replied. 1 waits to go out, none left to ask. Queued 1 today."
     )
     posts = await f.db.pool.fetch(
         "SELECT channel_id, status FROM run_summary_posts WHERE run_id = $1", UUID(run_id)
@@ -907,10 +926,7 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
     weekday = now + timedelta(days=7 - now.weekday()) if now.weekday() >= 5 else now
     summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone, now=weekday)
     assert run_summaries.parse(summary) == summary
-    assert (
-        " Total: 5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent)."
-        in summary["headline"]
-    )
+    assert summary["table"]["rows"][-1] == ["Total", "5", "4", "80%", "2", "50%"]
     assert summary["table"]["columns"] == [
         "Day",
         "Sent",

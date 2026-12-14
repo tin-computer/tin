@@ -33,7 +33,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from tin_lite import linkedin_requests
+from tin_lite import linkedin_requests, run_summaries
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 from tin_lite.linkedin_inbox import CONVERSATIONS_PER_BATCH
@@ -424,26 +424,22 @@ def _since(requests: list[dict], start: datetime, now: datetime) -> tuple[int, i
 def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo, now: datetime
 ) -> dict[str, Any] | None:
-    """The run's summary for the saved workflow's Slack channels (`run_summaries`): the last
-    weekday first (what went out, who accepted and who replied since this time that day), then
-    the campaign so far, what waits and what today's run queued; the campaign's days; who
-    replied and who accepted, newest first, linked to their LinkedIn profile. None on a
-    weekend: nothing goes out then, so there's nothing new to post."""
+    """The run's summary for the saved workflow's Slack channels (`run_summaries`): a short
+    line first, the last weekday (what went out, who accepted and who replied since this time
+    that day), what waits and what today's run queued; the campaign's latest days with its
+    total last; who replied and who accepted, newest first, linked to their LinkedIn profile.
+    None on a weekend: nothing goes out then, so there's nothing new to post."""
 
     if now.astimezone(zone).weekday() >= 5:
         return None
     requests = found["requests"]
     numbers = counts(requests)
-    sent, accepted = numbers["sent"], numbers["accepted"]
     start = last_day(now, zone)
-    day_sent, day_accepted, day_replied = _since(requests, start, now)
-    day = (
-        f"{start:%a} {start.day} {start:%b}: {day_sent:,} sent, {day_accepted:,} accepted, "
-        f"{day_replied:,} replied."
+    last_sent, last_accepted, last_replied = _since(requests, start, now)
+    last = (
+        f"{start:%a} {start.day} {start:%b}: {last_sent:,} sent, {last_accepted:,} accepted, "
+        f"{last_replied:,} replied."
     )
-    results = f"{sent:,} sent, {accepted:,} accepted"
-    if sent:
-        results += f" ({rate(accepted, sent)}), {replies(numbers)}"
     waits = [
         _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
     ]
@@ -456,17 +452,21 @@ def summary(
         today += f" {notes['refused']}"
     if notes.get("inbox_unread"):
         today += f" {INBOX_UNREAD}"
-    days = [
-        [
-            day,
-            str(day_sent),
-            str(day_accepted),
-            rate(day_accepted, day_sent),
-            str(day_replied),
-            rate(day_replied, day_accepted),
+
+    def row(label: str, sent: int, accepted: int, replied: int) -> list[str]:
+        return [
+            label,
+            f"{sent:,}",
+            f"{accepted:,}",
+            rate(accepted, sent),
+            f"{replied:,}",
+            rate(replied, accepted),
         ]
-        for day, day_sent, day_accepted, day_replied in by_day(requests, zone)
-    ]
+
+    # The latest days, then the campaign's total, which the table's row limit never cuts.
+    days = [row(*tally) for tally in by_day(requests, zone)[: run_summaries.TABLE_ROWS - 1]]
+    if days:
+        days.append(row("Total", numbers["sent"], numbers["accepted"], numbers["replied"]))
     replied_people = sorted(
         (r for r in requests if _replied(r)), key=lambda r: r["replied_at"], reverse=True
     )
@@ -483,7 +483,7 @@ def summary(
     columns = ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
     return {
         "version": 1,
-        "headline": f"{day} Total: {results}. {', '.join(waits)}. {today}",
+        "headline": f"{last} {', '.join(waits)}. {today}",
         "table": {"columns": columns, "rows": days} if days else None,
         "sections": sections,
     }
