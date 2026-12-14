@@ -429,7 +429,7 @@ def summary(
 ) -> dict[str, Any]:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`), shaped like
     the other daily summaries: a short line on the day it's sent (what went out, and the new
-    accepts and replies in the last 24 hours); that day beside its week, with their rates;
+    accepts and replies in the last 24 hours); that day beside last week, with their rates;
     the new replies and accepts, linked to their LinkedIn profile; then the campaign's total
     since its first request, what waits and what the run queued. The report in Files keeps the
     days and everyone."""
@@ -463,13 +463,15 @@ def summary(
             rate(replied, accepted),
         ]
 
-    # That day beside its week, Monday on: two rows that never grow.
+    # That day beside last week, Monday to Sunday: a whole week to compare it with, in two
+    # rows that never grow.
     monday = (today - timedelta(days=today.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
+    last_monday = monday - timedelta(days=7)
     rows = [
         row(label, new),
-        row(f"Week of {monday.day} {monday:%b}", _since(requests, monday, now)),
+        row(f"Week of {last_monday.day} {last_monday:%b}", _since(requests, last_monday, monday)),
     ]
     first = min(
         (r["sent_at"] for r in requests if r["status"] in SENT and r["sent_at"]), default=None

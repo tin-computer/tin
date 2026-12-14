@@ -343,10 +343,10 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert summary["headline"] == "Wed 16 Dec: 1 sent, 1 new accept, 0 new replies."
     assert summary["table"] == {
         "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
-        # That day, then its week from Monday: two rows that never grow.
+        # That day, then last week (Monday to Sunday): two rows that never grow.
         "rows": [
             ["Wed 16 Dec", "1", "1", "100%", "0", "0%"],
-            ["Week of 14 Dec", "3", "1", "33%", "0", "0%"],
+            ["Week of 7 Dec", "0", "0", "–", "0", "–"],
         ],
     }
     assert summary["sections"] == [
@@ -375,7 +375,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     nobody = {"requests": [], "tagged": 2, "left": 2}
     empty = campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)
     assert empty["headline"] == "Wed 16 Dec: 0 sent, 0 new accepts, 0 new replies."
-    assert empty["table"]["rows"][1] == ["Week of 14 Dec", "0", "0", "–", "0", "–"]
+    assert empty["table"]["rows"][1] == ["Week of 7 Dec", "0", "0", "–", "0", "–"]
     assert empty["sections"] == [
         {
             "heading": "Campaign",
@@ -428,8 +428,16 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         TAG, weekend, notes={}, zone=zone, now=friday + timedelta(days=1, hours=8)
     )
     assert saturday["headline"] == "Sat 12 Dec: 0 sent, 1 new accept, 0 new replies."
-    # The week runs from Monday; the total counts from the first request.
-    assert saturday["table"]["rows"][1] == ["Week of 7 Dec", "2", "1", "50%", "0", "0%"]
+    # On Monday, last week is the week the Friday was in.
+    monday = campaign.summary(
+        TAG, weekend, notes={}, zone=zone, now=friday + timedelta(days=3, hours=-1)
+    )
+    assert monday["table"]["rows"] == [
+        ["Mon 14 Dec", "0", "0", "–", "0", "–"],
+        ["Week of 7 Dec", "2", "1", "50%", "0", "0%"],
+    ]
+    # Last week runs Monday to Sunday; the total counts from the first request.
+    assert saturday["table"]["rows"][1] == ["Week of 30 Nov", "1", "0", "0%", "0", "–"]
     assert saturday["sections"][-1]["items"][0]["text"] == (
         "Total since 4 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted)."
     )
