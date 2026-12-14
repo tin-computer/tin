@@ -401,15 +401,6 @@ def _waits(count: int, what: str) -> str:
     return f"{count:,} wait{'s' if count == 1 else ''} {what}"
 
 
-def last_day(now: datetime, zone: ZoneInfo) -> datetime:
-    """The same time of day on the last weekday before `now`, in the zone: the start of the
-    window a morning summary reports, so Monday's reads back to Friday's run, not Sunday's."""
-
-    local = now.astimezone(zone)
-    back = {0: 3, 6: 2}.get(local.weekday(), 1)
-    return local - timedelta(days=back)
-
-
 def _since(requests: list[dict], start: datetime, now: datetime) -> dict[str, list[dict]]:
     """What happened in (start, now]: requests that went out, people who accepted (as Tin read
     it) and people who first replied, newest first."""
@@ -435,21 +426,21 @@ def _since(requests: list[dict], start: datetime, now: datetime) -> dict[str, li
 
 def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo, now: datetime
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`), shaped like
-    the other daily summaries: a short line on the last weekday (what went out, and the new
-    accepts and replies since this time that day); that day beside its week, with their rates;
+    the other daily summaries: a short line on the day it's sent (what went out, and the new
+    accepts and replies in the last 24 hours); that day beside its week, with their rates;
     the new replies and accepts, linked to their LinkedIn profile; then the campaign's total
-    since its first request, what waits and what today's run queued.
-    The report in Files keeps the days and everyone. None on a weekend: nothing goes out then,
-    so there's nothing new to post."""
+    since its first request, what waits and what the run queued. The report in Files keeps the
+    days and everyone."""
 
-    if now.astimezone(zone).weekday() >= 5:
-        return None
     requests = found["requests"]
     numbers = counts(requests)
-    start = last_day(now, zone)
-    label = f"{start:%a} {start.day} {start:%b}"
+    # The day the summary reports: the last 24 hours, named by the day it's sent (an evening
+    # run tells that day; a weekend's tells its new accepts and replies).
+    today = now.astimezone(zone)
+    start = today - timedelta(days=1)
+    label = f"{today:%a} {today.day} {today:%b}"
     new = _since(requests, start, now)
     sent, accepted, replied = (len(new[key]) for key in ("sent", "accepted", "replied"))
     # An accept or a first reply may be to an earlier request: it's new, not that day's own.
@@ -473,8 +464,7 @@ def summary(
         ]
 
     # That day beside its week, Monday on: two rows that never grow.
-    local = start.astimezone(zone)
-    monday = (local - timedelta(days=local.weekday())).replace(
+    monday = (today - timedelta(days=today.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
     rows = [

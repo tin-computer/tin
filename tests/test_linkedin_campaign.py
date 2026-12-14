@@ -33,20 +33,6 @@ NOTE = "Hi, I run talent at Cruvo. Glad to connect."
 MONDAY = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
 
-@pytest.fixture(autouse=True)
-def weekday_clock(monkeypatch):
-    """A run's summary is posted on weekdays only: runs in these tests report on a weekday,
-    the next Monday when the suite runs on a weekend."""
-
-    from tin_lite import linkedin_campaign_activities
-
-    def clock():
-        now = datetime.now(UTC)
-        return now + timedelta(days=7 - now.weekday()) if now.weekday() >= 5 else now
-
-    monkeypatch.setattr(linkedin_campaign_activities, "clock", clock)
-
-
 async def tagged(f, index: int, *, fit: float | None = None, tag=TAG, slug_only=False) -> UUID:
     """A person in People with this tag, named on LinkedIn by profile ID (or slug alone)."""
 
@@ -354,12 +340,12 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     # Shaped like the other daily summaries: a short line on the last weekday (what went out,
     # and the new accepts and replies since that time that day), then that day beside the
     # campaign so far, then who's new and what waits.
-    assert summary["headline"] == "Tue 15 Dec: 1 sent, 1 new accept, 0 new replies."
+    assert summary["headline"] == "Wed 16 Dec: 1 sent, 1 new accept, 0 new replies."
     assert summary["table"] == {
         "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
         # That day, then its week from Monday: two rows that never grow.
         "rows": [
-            ["Tue 15 Dec", "1", "1", "100%", "0", "0%"],
+            ["Wed 16 Dec", "1", "1", "100%", "0", "0%"],
             ["Week of 14 Dec", "3", "1", "33%", "0", "0%"],
         ],
     }
@@ -388,7 +374,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     ]
     nobody = {"requests": [], "tagged": 2, "left": 2}
     empty = campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)
-    assert empty["headline"] == "Tue 15 Dec: 0 sent, 0 new accepts, 0 new replies."
+    assert empty["headline"] == "Wed 16 Dec: 0 sent, 0 new accepts, 0 new replies."
     assert empty["table"]["rows"][1] == ["Week of 14 Dec", "0", "0", "–", "0", "–"]
     assert empty["sections"] == [
         {
@@ -403,7 +389,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
             ],
         }
     ]
-    # Monday reads back to Friday, not Sunday: what went out Friday and what came in since.
+    # A weekend's summary is posted too: nothing goes out, but people accept and reply.
     friday = MONDAY - timedelta(days=3)
     weekend = {
         "requests": [
@@ -425,38 +411,28 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
                 "name": "Bo",
                 "slug": None,
             },
+            {
+                "status": "sent",
+                "sent_at": MONDAY - timedelta(days=10),
+                "settled_at": None,
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Cy",
+                "slug": None,
+            },
         ],
-        "tagged": 2,
+        "tagged": 3,
         "left": 0,
     }
-    monday_morning = MONDAY - timedelta(hours=1)
-    assert (
-        campaign.summary(TAG, weekend, notes={"queued": 0}, zone=zone, now=monday_morning)[
-            "headline"
-        ]
-        == "Fri 11 Dec: 1 sent, 1 new accept, 0 new replies."
+    saturday = campaign.summary(
+        TAG, weekend, notes={}, zone=zone, now=friday + timedelta(days=1, hours=8)
     )
-    # Monday's week row is Friday's week; the total counts from the first request.
-    older = {
-        **weekend,
-        "requests": [
-            *weekend["requests"],
-            {**weekend["requests"][1], "sent_at": MONDAY - timedelta(days=10), "name": "Cy"},
-        ],
-    }
-    monday = campaign.summary(TAG, older, notes={}, zone=zone, now=monday_morning)
-    assert monday["table"]["rows"][1] == ["Week of 7 Dec", "2", "1", "50%", "0", "0%"]
-    assert monday["sections"][-1]["items"][0]["text"] == (
+    assert saturday["headline"] == "Sat 12 Dec: 0 sent, 1 new accept, 0 new replies."
+    # The week runs from Monday; the total counts from the first request.
+    assert saturday["table"]["rows"][1] == ["Week of 7 Dec", "2", "1", "50%", "0", "0%"]
+    assert saturday["sections"][-1]["items"][0]["text"] == (
         "Total since 4 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted)."
     )
-    # Nothing goes out on a weekend, so a weekend run posts nothing.
-    for day in (1, 2):
-        assert (
-            campaign.summary(
-                TAG, weekend, notes={"queued": 0}, zone=zone, now=MONDAY - timedelta(days=day)
-            )
-            is None
-        )
 
 
 async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
@@ -945,9 +921,8 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
         in text
     )
     assert f"| {sent_at:%Y-%m-%d} | 5 | 4 | 80% | 2 | 50% |" in text
-    # The morning after the replies, on a weekday (the next Monday if that's a weekend).
+    # An hour after the last reply.
     at = max(r["replied_at"] for r in found["requests"] if r["replied_at"]) + timedelta(hours=1)
-    at += timedelta(days=7 - at.weekday()) if at.weekday() >= 5 else timedelta()
     summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone, now=at)
     assert run_summaries.parse(summary) == summary
     assert summary["sections"][-1]["items"][0]["text"].endswith(
