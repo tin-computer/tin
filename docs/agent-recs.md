@@ -33,8 +33,8 @@ from `data.json` names the key it reads.
 ```json
 {
   "version": 1,
-  "title": "Quickads agent recs",
-  "brand": "Quickads",
+  "title": "Example Co agent recs",
+  "brand": "Example Co",
   "agents": [{"key": "claude", "name": "Claude Code"}, {"key": "codex", "name": "Codex"}],
   "pages": [
     {"id": "mcp-test", "name": "MCP test", "state": "done", "tip": "Shown when hovering the dot"},
@@ -72,7 +72,7 @@ from `data.json` names the key it reads.
 | `mentions-to-win` | `MW.src` (source notes) from `data.json` and the rows in `mentions-to-win/`. |
 | `process-setup` | Nothing from `data.json`: `copy.runs` in `recs.json`. |
 
-The shapes are the ones the Quickads research writes; `scripts/agent_recs_files.py` produces
+The shapes are the ones the research writes; `scripts/agent_recs_files.py` produces
 them from an agent recs artifact page, and the renderers in `src/tin_lite/static/agent-recs.js`
 are the reference for every field.
 
