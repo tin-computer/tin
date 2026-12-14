@@ -364,12 +364,35 @@ def panel(metric: str, series: list[float | None]) -> Panel:
     )
 
 
+def _this_week(series: dict[str, Any], metric: str) -> float | None:
+    values = series.get(metric)
+    return values[-1] if isinstance(values, list) and values else None
+
+
+def _visits_tile(series: dict[str, Any]) -> str:
+    """Tin Analytics' visits, unless it counted fewer visits this week than Google sent clicks:
+    every click is a visit, so it is missing some (a consent banner that loads it only for
+    those who accept). PostHog's visitors stand in then, when PostHog counted more."""
+    visits = _this_week(series, "visits")
+    clicks = _this_week(series, "google_clicks")
+    visitors = _this_week(series, "posthog_visitors")
+    if visits is None or clicks is None or visitors is None:
+        return "visits"
+    return "posthog_visitors" if visits < clicks and visitors > visits else "visits"
+
+
 def chart_panels(metrics: dict[str, Any], chosen: list[str]) -> list[Panel]:
     """The chart's tiles: the chosen numbers only, each when it has any data. One number gives
-    one tile and none gives no image; another number never stands in."""
+    one tile and none gives no image. Only two things change the choice: visits Tin Analytics
+    undercounts show as PostHog's visitors, and a week with no warm leads shows no tile for
+    them."""
     series = metrics.get("series") or {}
     panels = []
     for metric in chosen[:2]:
+        if metric == "visits":
+            metric = _visits_tile(series)
+        if metric == "warm_leads" and not _this_week(series, metric):
+            continue
         values = series.get(metric)
         if isinstance(values, list) and any(v is not None for v in values):
             panels.append(panel(metric, values))

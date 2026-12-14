@@ -126,6 +126,25 @@ def test_the_chart_shows_only_the_chosen_numbers():
     assert wu.chart_panels({"series": {}}, ["visits", "warm_leads"]) == []
 
 
+def test_undercounted_visits_show_posthog_and_no_warm_leads_show_no_tile():
+    series = {
+        "visits": [10] * 12 + [14],
+        "google_clicks": [5] * 12 + [20],
+        "posthog_visitors": [18] * 12 + [32],
+        "warm_leads": [2] * 12 + [0],
+    }
+    panels = wu.chart_panels({"series": series}, ["visits", "warm_leads"])
+    # Fewer visits than Google clicks: PostHog's count stands in; zero warm leads: no tile.
+    assert [(p.metric, p.title, p.value) for p in panels] == [
+        ("posthog_visitors", "Website visitors", 32)
+    ]
+    # Visits at least the clicks, or PostHog counting no more: Tin Analytics stays.
+    for changed in ({"google_clicks": [5] * 13}, {"posthog_visitors": [9] * 13}):
+        again = wu.chart_panels({"series": {**series, **changed}}, ["visits"])
+        assert [p.metric for p in again] == ["visits"]
+    assert [p.metric for p in wu.chart_panels({"series": series}, ["warm_leads"])] == []
+
+
 def test_comparisons_give_a_percentage_only_at_the_floor():
     found = wu.comparisons(
         {

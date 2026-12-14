@@ -1343,21 +1343,54 @@ async def _run_document_assets(database, run, path, source):
     return assets, notes, page_assets.folder(path) if assets or notes else None
 
 
+async def _weekly_update_latest(runtime, run, output):
+    """While a weekly update waits for review, its view reads update.md as it is in Files now:
+    approval posts that copy, so a reviewer's edits show where they review. Decided runs, and a
+    file no longer in Files, keep the run's own copy."""
+    from tin_lite.publication import RunOutput
+
+    if run.status != RunStatus.NEEDS_INPUT:
+        return output
+    project = await runtime.database.get_project(run.project_id)
+    repo = await runtime.storage.get_repo(project.state_repo_id)
+    head = await runtime.storage.head_sha(repo, project.canonical_branch)
+    if not head or head == output.revision:
+        return output
+    content = await runtime.storage.read_canonical_artifact_if_exists(
+        repo_id=project.state_repo_id, commit_sha=head, path=output.path
+    )
+    return output if content is None else RunOutput(output.path, head, content)
+
+
 async def _weekly_update_chart(runtime, run, path, revision, html):
-    """A weekly update's review shows the chart Tin drew beside update.md under the title, as
-    Slack will; update.md itself carries no image. Returns the assets and the html."""
+    """A weekly update's review shows the chart beside update.md under the title, as Slack
+    will; update.md itself carries no image. Returns the assets, a note when chart.json changed
+    since the image was drawn (approval draws it again), and the html."""
     from tin_lite import weekly_update
 
-    chart = f"{PurePosixPath(path).parent}/{weekly_update.CHART_NAME}"
+    folder = PurePosixPath(path).parent
+    chart = f"{folder}/{weekly_update.CHART_NAME}"
     project = await runtime.database.get_project(run.project_id)
     try:
         present = await runtime.storage.list_canonical_files_at(
             repo_id=project.state_repo_id, revision=revision
         )
     except LookupError:
-        return [], html
+        return [], [], html
+    notes = []
+    drawn = await runtime.database.get_effect(f"weekly:{run.id}:review_files")
+    drawn_json = ((drawn.result or {}) if drawn else {}).get("chart_json_sha256")
+    chart_json = await runtime.storage.read_canonical_artifact_if_exists(
+        repo_id=project.state_repo_id, commit_sha=revision, path=f"{folder}/chart.json"
+    )
+    if drawn_json and chart_json is not None:
+        if hashlib.sha256(chart_json).hexdigest() != drawn_json:
+            notes.append(
+                "chart.json changed after the chart was drawn: approving draws the chart again "
+                "from chart.json, so the image here may be out of date."
+            )
     if chart not in present:
-        return [], html
+        return [], notes, html
     figure = f'<p><img class="md-asset" data-asset="{escape(chart)}" alt="The chart"></p>\n'
     title_end = html.find("</h1>")
     if title_end < 0:
@@ -1365,7 +1398,7 @@ async def _weekly_update_chart(runtime, run, path, revision, html):
     else:
         cut = html.find("\n", title_end) + 1 or title_end + len("</h1>")
         html = html[:cut] + figure + html[cut:]
-    return [MarkdownAssetView(path=chart, media_type="image/png")], html
+    return [MarkdownAssetView(path=chart, media_type="image/png")], notes, html
 
 
 async def _file_document_assets(storage, project, path, revision, markdown):
@@ -5767,6 +5800,9 @@ async def get_artifact_document(
     from tin_lite.publication import related_output_documents
 
     run, output = await _read_run_artifact(run_id, request, user, source=source)
+    weekly = run.executor == "client.weekly_update" and source == "canonical"
+    if weekly:
+        output = await _weekly_update_latest(request.app.state.runtime, run, output)
     if PurePosixPath(output.path).suffix.casefold() not in {".md", ".markdown"}:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -5787,11 +5823,12 @@ async def get_artifact_document(
     )
     document = render_markdown(markdown, asset_folder=folder)
     html = document.html
-    if run.executor == "client.weekly_update" and source == "canonical":
-        chart, html = await _weekly_update_chart(
+    if weekly:
+        chart, chart_notes, html = await _weekly_update_chart(
             request.app.state.runtime, run, output.path, output.revision, html
         )
         assets = [*assets, *chart]
+        asset_notes = [*asset_notes, *chart_notes]
     response.headers["X-Tin-Artifact-Source"] = "code.storage"
     response.headers["X-Tin-Output-Kind"] = source
     response.headers["X-Tin-Output-Revision"] = output.revision

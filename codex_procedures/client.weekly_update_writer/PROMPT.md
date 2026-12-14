@@ -166,13 +166,23 @@ number isn't the point (6k+, about a third); keep exact counts when they are sma
 point. Search Console's last days are often partial: check a fall by day before you call it
 anything.
 
-A number in a highlight has to impress on its own. When a count is small for what it measures
-and for what the client is used to (the floors are a guide), keep the result and leave the
-count out, so a strong claim is never followed by a small count. "The Workday API metering
-post went live Thursday and reached about position 1 for workday api metering by Sunday,
-bringing 5 Google clicks and 21 site visits" undoes its own good news; write "The Workday API
-metering post reached **about position 1 for workday api metering** three days after it went
-live." A small number that is the point stays (the first demo since October, two signups).
+A number in a highlight has to impress on its own. Most weeks a strong result (a page near
+the top of Google, the most read post, a first signup from a new channel) comes with counts
+that are still small, and the count then makes the result look weak. Keep the result and leave
+the count out, so a strong claim is never followed by a small count. Below its floor a count
+that only supports the result (clicks, visits, impressions behind a ranking or a launch) never
+goes in a highlight, and neither does its change in words ("doubled", "three times as many"):
+that is the same percentage the floor rules out. Two invented examples, not the client's:
+
+- "The payroll export guide went live Tuesday and reached about position 2 for payroll export
+  csv by Sunday, bringing 4 Google clicks and 17 visits." Write: "The payroll export guide
+  reached **about position 2 for payroll export csv** five days after it went live."
+- "The pricing comparison became the most read post at 23 visits, up from 9." Write: "The
+  pricing comparison became **the most read post** in its first week."
+
+A small number that is itself the result stays (the first demo since October, two signups, a
+reply from a buyer). A count at or above its floor may stay when it adds to the result. Write
+the client's own facts in your own sentences; never copy these examples' wording.
 
 ## What you have
 
@@ -208,8 +218,10 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
    in one sentence, and the highlights that support it, closest to the outcome first.
 5. Write the update in the format `$weekly-update` gives.
 6. Run `$update-check`, fix everything it reports under Fix, and run it again.
-7. Read the update once as the client would, against `company.md`'s section 7, and fix what a
-   careful founder would object to.
+7. Read each highlight's numbers on their own. A count below its floor that only supports the
+   result comes out, with any word for its change; the result stays. Then read the update once
+   as the client would, against `company.md`'s section 7, and fix what a careful founder would
+   object to.
 
 ## How it reads
 
@@ -218,8 +230,8 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
   holds, as its own sentence: "Rebuilt the hiring guide layout to match the forward deployed
   engineer report. It now has an email gate, charts and a booking prompt."
 - One highlight is one sentence or two, about 30 words at most. Its bold part is the key fact,
-  a short phrase copied word for word from the sentence ("increased 485%", "about position 1
-  for workday api metering"), never a whole sentence. Lowlights and work done have no bold.
+  a short phrase copied word for word from the sentence ("increased 485%", "about position 2
+  for payroll export csv"), never a whole sentence. Lowlights and work done have no bold.
 - Use the words the client uses: their product's names, their buyer's titles. No marketing
   terms they wouldn't say (no "SERP", "impressions share", "ICP fit 4"; say "people who match
   your buyer").
