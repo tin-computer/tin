@@ -181,10 +181,18 @@ class WeeklyUpdateActivities:
         await self.db.mark_run_running(run.id)
         await self._progress(run, "prepare", 1, "Pinning the week")
         project = await self.db.get_project(run.project_id)
+        # "Last week" is read on the saved schedule's clock: a Monday 09:00 Istanbul run on a
+        # project kept in Los Angeles time is still Sunday there, a week too early.
+        timezone = project.timezone
+        if run.project_workflow_id:
+            saved = await self.db.get_project_workflow(
+                run.project_workflow_id, include_archived=True
+            )
+            timezone = ((saved.schedule if saved else None) or {}).get("timezone") or timezone
 
         async def compute(conn) -> dict:
-            created = run.created_at or datetime.now(UTC)
-            today = created.astimezone(zone(project.timezone)).date()
+            when = run.scheduled_for or run.created_at or datetime.now(UTC)
+            today = when.astimezone(zone(timezone)).date()
             inputs = run.input or {}
             from tin_lite.workflow_inputs import WorkflowInputError
 
