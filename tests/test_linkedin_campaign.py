@@ -763,8 +763,8 @@ def said(mid: str, when: datetime, direction="inbound") -> dict:
 async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=25)
-    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 6)]
-    first = await campaign_run(f, by=USER, tag=TAG)
+    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 7)]
+    first = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
     acts = LinkedInCampaignActivities(
         database=f.db,
         storage=f.storage,
@@ -773,11 +773,11 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
         cloud=InviteCloud(f.db),
         router=None,
     )
-    assert (await acts.campaign_top_up(first))["queued"] == 5
+    assert (await acts.campaign_top_up(first))["queued"] == 6
     now = datetime.now(UTC)
     sent_at = now - timedelta(days=3)
     for record_id, status in zip(
-        people, ("accepted", "accepted", "sent", "accepted", "queued"), strict=True
+        people, ("accepted", "accepted", "sent", "accepted", "queued", "accepted"), strict=True
     ):
         await f.db.pool.execute(
             "UPDATE linkedin_requests SET status = $2, "
@@ -798,6 +798,8 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
             thread("2-two", 2, now - day),
             # Person 3 wrote, but in a group chat.
             thread("2-three", 3, now - day, group=True),
+            # Person 6 accepted: LinkedIn shows the request's note as their message.
+            thread("2-six", 6, now - day),
             # Person 4 is known in the thread by slug only, and replied.
             thread("2-four", 4, now - 2 * day, slug_only=True),
             # Nobody of the campaign's: its messages aren't read.
@@ -807,6 +809,7 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
             "2-one": [said("m1", now - 2 * day, "outbound"), said("m2", now - day)],
             "2-two": [said("m3", now - 5 * day), said("m4", now - day, "outbound")],
             "2-four": [said("m5", now - 2 * day)],
+            "2-six": [{**said("m6", now - day), "body": f"  {NOTE} "}],
         },
     )
     acts.cloud = cloud
@@ -818,9 +821,9 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
     assert cloud.calls[0]["since_ms"] == int(sent_at.timestamp() * 1000)
     read = await acts.campaign_messages({"run_id": run_id, "read": 0})
     assert read["outcome"] == "read" and read["more"] is False
-    assert sorted(cloud.calls[1]["conversation_ids"]) == ["2-four", "2-one", "2-two"]
+    assert sorted(cloud.calls[1]["conversation_ids"]) == ["2-four", "2-one", "2-six", "2-two"]
     # A retry reads nothing again.
-    assert (await acts.campaign_messages({"run_id": run_id, "read": 0}))["messages"] == 5
+    assert (await acts.campaign_messages({"run_id": run_id, "read": 0}))["messages"] == 6
     assert len(cloud.calls) == 2
 
     async with f.db.pool.acquire() as conn:
@@ -834,18 +837,18 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
     replied = {r["record_id"] for r in found["requests"] if r["replied_at"]}
     assert replied == {people[0], people[3]}
     numbers = campaign.counts(found["requests"])
-    assert (numbers["sent"], numbers["accepted"], numbers["replied"]) == (4, 3, 2)
+    assert (numbers["sent"], numbers["accepted"], numbers["replied"]) == (5, 4, 2)
     zone = ZoneInfo("UTC")
     text = campaign.render(TAG, found, notes={}, now=now, zone=zone)
     assert (
-        "So far 4 requests sent, 3 accepted (75%), 2 replied (67% of accepted, 50% of sent)."
+        "So far 5 requests sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent)."
         in text
     )
-    assert f"| {sent_at:%Y-%m-%d} | 4 | 3 | 75% | 2 | 67% |" in text
+    assert f"| {sent_at:%Y-%m-%d} | 5 | 4 | 80% | 2 | 50% |" in text
     summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone)
     assert run_summaries.parse(summary) == summary
     assert summary["headline"].startswith(
-        "4 sent, 3 accepted (75%), 2 replied (67% of accepted, 50% of sent) so far."
+        "5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent) so far."
     )
     assert summary["table"]["columns"] == [
         "Day",

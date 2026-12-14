@@ -201,8 +201,9 @@ async def results(
 ) -> dict[str, Any]:
     """The campaign's requests, newest first, with when the person first wrote back
     (`replied_at`: their first message in a one-to-one thread with the member after the request
-    went out, from what Tin has read of the inbox), how many people carry its tag now, and how
-    many of them the member's campaign can still ask (`left`)."""
+    went out, from what Tin has read of the inbox; the request's own note, which LinkedIn
+    shows in the thread as theirs once they accept, doesn't count), how many people carry its
+    tag now, and how many of them the member's campaign can still ask (`left`)."""
 
     rows = await conn.fetch(
         """SELECT q.record_id, q.status, q.queued_at, q.sent_at, q.settled_at,
@@ -211,6 +212,11 @@ async def results(
                  AND msg.member = c.member AND msg.conversation_id = c.conversation_id
                 WHERE c.project_id = q.project_id AND c.member = q.member AND NOT c.group_chat
                   AND msg.direction = 'inbound' AND msg.created_at > q.sent_at
+                  -- LinkedIn puts an accepted request's note in the thread as the person's
+                  -- own message: it isn't a reply.
+                  AND (q.note IS NULL
+                       OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
+                          <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
                   AND EXISTS (
                       SELECT 1 FROM jsonb_array_elements(c.participants) p
                       JOIN record_identifiers i ON i.project_id = c.project_id
