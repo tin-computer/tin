@@ -284,6 +284,30 @@ def by_day(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int, in
     return [(day, *tally) for day, tally in sorted(days.items(), reverse=True)]
 
 
+def by_week(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int, int]]:
+    """Each week requests went out, newest first: (its Monday, as "Week of 7 Dec", then sent,
+    accepted and replied of those)."""
+
+    weeks: dict[str, list[int]] = {}
+    for request in requests:
+        if request["status"] not in SENT or request["sent_at"] is None:
+            continue
+        sent = request["sent_at"].astimezone(zone)
+        monday = (sent - timedelta(days=sent.weekday())).strftime("%Y-%m-%d")
+        tally = weeks.setdefault(monday, [0, 0, 0])
+        tally[0] += 1
+        tally[1] += request["status"] == "accepted"
+        tally[2] += _replied(request)
+    return [
+        (f"Week of {int(monday[8:])} {datetime.strptime(monday, '%Y-%m-%d'):%b}", *tally)
+        for monday, tally in sorted(weeks.items(), reverse=True)
+    ]
+
+
+def _plural(count: int, one: str, many: str | None = None) -> str:
+    return f"{count:,} {one if count == 1 else many or one + 's'}"
+
+
 def replies(numbers: dict[str, int]) -> str:
     """Who replied and the rates: of the people who accepted, and of every request sent."""
 
@@ -425,9 +449,10 @@ def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo, now: datetime
 ) -> dict[str, Any] | None:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`): a short
-    line first, the last weekday (what went out, who accepted and who replied since this time
-    that day), what waits and what today's run queued; the campaign's latest days with its
-    total last; who replied and who accepted, newest first, linked to their LinkedIn profile.
+    line first, the last weekday (what went out, and the new accepts and replies since this
+    time that day), what waits and what today's run queued; the campaign by week, with its
+    total once there are two; who replied and who accepted, newest first, linked to their
+    LinkedIn profile.
     None on a weekend: nothing goes out then, so there's nothing new to post."""
 
     if now.astimezone(zone).weekday() >= 5:
@@ -436,9 +461,12 @@ def summary(
     numbers = counts(requests)
     start = last_day(now, zone)
     last_sent, last_accepted, last_replied = _since(requests, start, now)
+    # What went out that day, and who answered since: an accept or a first reply may be to an
+    # earlier request, so it isn't said as that day's own.
     last = (
-        f"{start:%a} {start.day} {start:%b}: {last_sent:,} sent, {last_accepted:,} accepted, "
-        f"{last_replied:,} replied."
+        f"{start:%a} {start.day} {start:%b}: {last_sent:,} sent. Since then "
+        f"{_plural(last_accepted, 'new accept')}, "
+        f"{_plural(last_replied, 'new reply', 'new replies')}."
     )
     waits = [
         _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
@@ -463,10 +491,12 @@ def summary(
             rate(replied, accepted),
         ]
 
-    # The latest days, then the campaign's total, which the table's row limit never cuts.
-    days = [row(*tally) for tally in by_day(requests, zone)[: run_summaries.TABLE_ROWS - 1]]
-    if days:
-        days.append(row("Total", numbers["sent"], numbers["accepted"], numbers["replied"]))
+    # A week a row, newest first: each week's requests and how many of them were accepted and
+    # replied to. The total follows only when there's more than one week to add up, and the
+    # table's row limit never cuts it. The report in Files keeps the days.
+    weeks = [row(*tally) for tally in by_week(requests, zone)[: run_summaries.TABLE_ROWS - 1]]
+    if len(weeks) > 1:
+        weeks.append(row("Total", numbers["sent"], numbers["accepted"], numbers["replied"]))
     replied_people = sorted(
         (r for r in requests if _replied(r)), key=lambda r: r["replied_at"], reverse=True
     )
@@ -480,11 +510,11 @@ def summary(
         for heading, people in (("Replied", replied_people), ("Accepted", accepted_people))
         if people
     ]
-    columns = ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
+    columns = ["Week", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
     return {
         "version": 1,
         "headline": f"{last} {', '.join(waits)}. {today}",
-        "table": {"columns": columns, "rows": days} if days else None,
+        "table": {"columns": columns, "rows": weeks} if weeks else None,
         "sections": sections,
     }
 
