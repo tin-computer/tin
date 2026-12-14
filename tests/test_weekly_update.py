@@ -562,12 +562,17 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(7, "Beta", {"visited": 1}),
         lead(8, "Gamma", {"viewed": 1}, intent="hot"),
         lead(9, "Delta", {"viewed": 1}),
+        # A connection is all a good fit did: not enough for the table.
+        lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
     ]
     top = top_leads(leads)
-    # Asked, connected, came back, visited, then the hot single view; one Tom James; nobody
-    # unrated and no company-only guess.
-    assert [t["lead"] for t in top] == [3, 4, 2, 7, 8]
-    assert [t["signal"] for t in top] == ["asked", "connected", "viewed again", "visited", "viewed"]
+    # Asked, came back, visited, the strong-fit connection, then the hot single view; one Tom
+    # James; nobody unrated, no company-only guess and no good-fit connection on its own.
+    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8]
+    assert [t["signal"] for t in top] == ["asked", "viewed again", "visited", "connected", "viewed"]
+    # A good fit who connected and also visited counts as the visit.
+    both = top_leads([lead(1, "Wordsmith", {"accepted": 1, "visited": 1})])
+    assert [t["signal"] for t in both] == ["visited"]
 
 
 def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():

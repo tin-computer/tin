@@ -105,6 +105,11 @@ again. A fit a member set is never sent to the model. Editing the ICP file doesn
 scorer version or another ICP file marks ratings old (`people_records.rubric`), so routine
 edits never rate everyone again.
 
+Fit weighs the person's role as much as their company: 4 is a named segment in a role that buys
+or decides, 3 a role that buys, decides or shapes the decision at a company near the ICP, and the
+right company in a role that does neither is 2. Judging an organisation with no person
+(`rb2b_company`) keeps the earlier, company-only wording (`people_icp.ACCOUNT_MEANS`).
+
 ## Adding people and tags
 
 A member brings people in over MCP with `add_people` (up to 1,000 a call), each by a LinkedIn

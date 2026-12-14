@@ -78,8 +78,10 @@ Definitions:
   left out; a visit only a company was identified for counts once per company, with names
   like "Tom James" and "Tom James Company" or "eposnow.com" and "Epos Now" read as one.
 - **Top warm leads**: the strongest thing each did this week decides the order: asked for
-  something on the site (`web_tier` lead), connected, viewed a profile more than once,
-  visited, viewed once. Then intent (hot, warm, cold), fit and the latest activity. One person
+  something on the site (`web_tier` lead), viewed a profile more than once, visited,
+  connected, viewed once. Someone whose strongest signal is a connection (most are accepted
+  outbound requests) needs a strong fit (4) to make the table. Then intent (hot, warm, cold),
+  fit and the latest activity. One person
   per company; a visit matched to a company only never makes the table. Reactions and
   comments are engagement, counted apart. Never counted: people marked customers, people who
   already use the product (`web_tier` user), the team (`team` in the team project's

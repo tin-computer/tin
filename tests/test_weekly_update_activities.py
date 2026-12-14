@@ -300,7 +300,7 @@ async def people(db, project_id):
         await person(conn, project_id, fit=4, headline="Head of Support at Lorry")
         await person(conn, project_id, fit=3, headline="CTO at Fleet")
         await person(conn, project_id, fit=3, headline="Ops lead", kind="viewed")
-        await person(conn, project_id, fit=3, headline="VP Sales", kind="new_connection")
+        await person(conn, project_id, fit=4, headline="VP Sales", kind="new_connection")
         for headline, company in (("Analyst at Acme", "Acme"), ("Engineer at Acme", "Acme Ltd")):
             await person(
                 conn,
@@ -441,11 +441,11 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert "Student" not in shown and "Recruiter" not in shown and "Fan" not in shown
     assert "Human" not in shown
     assert people_pack["engaged_on_linkedin_this_week"] == 1
-    # The thread's table: the connection first, then the visitors and the viewer; never a
+    # The thread's table: the visitors, then the strong-fit connection and the viewer; never a
     # company-only visit. Names are there for the table only.
     top_leads = people_pack["top_leads"]
-    assert [lead["signal"] for lead in top_leads] == ["connected", "visited", "visited", "viewed"]
-    assert top_leads[0]["headline"] == "VP Sales" and top_leads[0]["name"] == "Never Shown"
+    assert [lead["signal"] for lead in top_leads] == ["visited", "visited", "connected", "viewed"]
+    assert top_leads[2]["headline"] == "VP Sales" and top_leads[2]["name"] == "Never Shown"
     shipped = json.loads(tree[wu.pack_path(MONDAY, "shipped.json")][1])
     assert shipped["indexing_requested"][0]["url"] == "https://claw.example/pricing"
     assert shipped["site_commits"]["commits"][0]["on"] == "2026-12-09"
@@ -465,7 +465,7 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     await acts.gather(str(env.run_id))
     assert len(env.traffic.days) == asked
 
-    connection = top_leads[0]["person_id"]
+    connection = top_leads[2]["person_id"]
     await writer_succeeded(
         db,
         env,
@@ -487,9 +487,8 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert [p["metric"] for p in chart["panels"]] == ["visits", "warm_leads"]
     assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
     people_link = f"https://app.example/people?project={env.project.id}&person={connection}"
-    assert f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | Good |" in (
-        text
-    )
+    row = f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | Strong |"
+    assert row in text
     # Lowlights carry no bold.
     assert "**fell to 70**" not in text
 
@@ -527,7 +526,8 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert leads["thread_ts"] == "1765700000.000101"
     table = leads["blocks"][1]
     assert table["type"] == "table" and len(table["rows"]) == 5
-    assert table["rows"][1][0]["elements"][0]["elements"][0]["url"] == people_link
+    # The header, then the leads in Tin's order: the connection is third.
+    assert table["rows"][3][0]["elements"][0]["elements"][0]["url"] == people_link
     # Posted once: a retry finds every post recorded.
     assert await acts.post(str(env.run_id)) == {"outcome": "already"}
     assert len(env.slack.posts) == 3
