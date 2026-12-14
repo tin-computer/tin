@@ -585,6 +585,35 @@ async def test_no_channel_and_unfinished_weeks(db):
         await current.acts.prepare(str(current.run_id))
 
 
+async def test_a_scheduled_run_reads_last_week_on_the_schedules_clock(db, monkeypatch):
+    """Monday 09:00 Istanbul is still Sunday in Los Angeles: the week is the one that just
+    ended on the schedule's clock, not the one before it."""
+    from dataclasses import replace
+
+    env = await setup(db)
+    await db.pool.execute(
+        "UPDATE projects SET timezone = 'America/Los_Angeles' WHERE id = $1", env.project.id
+    )
+    saved_id = uuid4()
+    active = env.acts._active
+
+    async def scheduled(run_id):
+        run = await active(run_id)
+        return replace(
+            run,
+            project_workflow_id=saved_id,
+            scheduled_for=datetime(2026, 12, 14, 6, 0, tzinfo=UTC),
+        )
+
+    async def saved(project_workflow_id, *, include_archived=False):
+        assert project_workflow_id == saved_id and include_archived
+        return SimpleNamespace(schedule={"timezone": "Europe/Istanbul"})
+
+    monkeypatch.setattr(env.acts, "_active", scheduled)
+    monkeypatch.setattr(env.acts.db, "get_project_workflow", saved)
+    assert await env.acts.prepare(str(env.run_id)) == {"week_start": "2026-12-07"}
+
+
 async def approved_by(db, env, clerk_user_id):
     await db.pool.execute(
         "UPDATE workflow_runs SET reviewed_by_clerk_user_id = $2 WHERE id = $1",
