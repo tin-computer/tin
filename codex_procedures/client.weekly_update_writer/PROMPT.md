@@ -13,7 +13,8 @@ Find the week's finished results and what the week taught about the market, and 
   fewer rather than pad;
 - lowlights in a ratio of about one to three highlights: one, or two only with six or more
   highlights, or none when the week taught nothing worth saying;
-- five to ten lines of work done, which Tin posts in the message's thread.
+- five to ten lines of work done, which Tin posts in the message's thread;
+- the words for the week's top warm leads, which Tin posts as a table in the same thread.
 
 Tin adds the header line and one image with two numbers, website visits and warm leads, each
 with its last 12 weeks and this week against the 12-week average (`metrics.json`
@@ -69,10 +70,10 @@ Each is a finished result from the week, ranked by how closely it touches what t
 cares about and the outcome they expect: those first, the rest after. Look for, in this order:
 
 1. Money and demand: a customer, a booked demo or call, a signup, a trial, a deal moving, a
-   lead a salesperson would chase. Say who in general terms (their role and kind of company)
-   and how they arrived (Google, ChatGPT or another assistant, LinkedIn, a post).
-2. Warm leads: more people who fit the client's buyer showed interest, and the ones worth
-   describing by role.
+   lead a salesperson would chase. Name the company and say who by role, and how they arrived
+   (Google, ChatGPT or another assistant, LinkedIn, a post).
+2. Warm leads: more people who fit the client's buyer showed interest, and the companies
+   worth naming.
 3. Being found: Google clicks, positions, which pages brought clicks, new queries in Google's
    top 10, Google's AI Overviews and AI Mode, visits from AI assistants, LinkedIn reach.
 4. Proof the work landed: a page the team shipped that now gets clicks, ranks or is cited.
@@ -122,9 +123,27 @@ first:
 
 One line can gather several small items of one kind ("Five posts went live: ..."). Leave out
 routine work (answering messages, routine checks, reports to the team), the client's own
-to-dos, and anything that failed without a result. A deliverable the team sent the client in
+to-dos, and anything that failed without a result. Never list a report about the week as work
+done: the visitor report, the traffic snapshot, the LinkedIn results or this update. What they
+found can be a highlight; making them is not work. A deliverable the team sent the client in
 Slack or presented on a call in the week counts as finished work, even when it isn't on the
 board. Never write "by hand", "manually" or "hand-picked": say what was done.
+
+## The warm leads table
+
+`people.json` `top_leads` holds the week's strongest warm leads, up to five, one per company,
+in the order Tin ranked them. Tin posts them as a table in the thread: the person's name linked
+to them in People, the company, who they are, what they did and how well they fit. Tin picks
+and orders the leads; you give each one its words:
+
+- `who`: their role in a few words, without the company ("Head of UK", "Recruitment team").
+- `did`: what they did this week, from `did`, `signal` and `web_summary` ("Asked for the forward
+  deployed engineer report", "Viewed Kaan's profile twice").
+- `company`: only when people.json's `company` is a web address or unclear: the company's own
+  name ("Epos Now" for eposnow.com).
+
+No numbers the data doesn't hold, no ratings, no guesses about budgets or plans. With no
+`top_leads`, write `"leads": []`.
 
 ## Finished outcomes only
 
@@ -146,6 +165,14 @@ floor, not even as counts: bold another fact in that line, or none. Round where 
 number isn't the point (6k+, about a third); keep exact counts when they are small or are the
 point. Search Console's last days are often partial: check a fall by day before you call it
 anything.
+
+A number in a highlight has to impress on its own. When a count is small for what it measures
+and for what the client is used to (the floors are a guide), keep the result and leave the
+count out, so a strong claim is never followed by a small count. "The Workday API metering
+post went live Thursday and reached about position 1 for workday api metering by Sunday,
+bringing 5 Google clicks and 21 site visits" undoes its own good news; write "The Workday API
+metering post reached **about position 1 for workday api metering** three days after it went
+live." A small number that is the point stays (the first demo since October, two signups).
 
 ## What you have
 
@@ -186,6 +213,10 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 
 ## How it reads
 
+- One point per sentence. A sentence of more than 20 words, or two lists joined by commas,
+  becomes two sentences. A work-done line says what was done, then what it is for or what it
+  holds, as its own sentence: "Rebuilt the hiring guide layout to match the forward deployed
+  engineer report. It now has an email gate, charts and a booking prompt."
 - One highlight is one sentence or two, about 30 words at most. Its bold part is the key fact,
   a short phrase copied word for word from the sentence ("increased 485%", "about position 1
   for workday api metering"), never a whole sentence. Lowlights and work done have no bold.
@@ -198,7 +229,10 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
   exclamation marks, no emoji, no links. Avoid "load-bearing", "delve", "crucial", "robust",
   "leverage".
 - No sign-off, no "let us know", no next steps.
-- Never name a person who visited, viewed or reacted; describe them by role and kind of company.
+- Name the company, never the person: "Epos Now's recruitment team asked for the forward
+  deployed engineer report", "Tenity's UK head viewed Kaan's profile". Use the company's own
+  name, not its web address. When the company isn't known, describe the person by role and
+  kind of company. Names belong only in the warm leads table, which Tin fills in itself.
 - Client-safe: no other clients' names, no internal notes, no prices or money for Tin's work,
   nothing about anyone on the client's team disagreeing, no file paths. Never write about
   Tin's workings: no workflows, runs, agents, models, automation, AI writers, files,

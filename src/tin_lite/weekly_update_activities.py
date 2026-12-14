@@ -417,9 +417,28 @@ class WeeklyUpdateActivities:
                 non_retryable=True,
             )
         pinned = await self._receipt(run, "prepare")
+        facts = await self._receipt(run, "pack_facts")
         project = await self.db.get_project(run.project_id)
+        start = date.fromisoformat(pinned["week_start"])
+        from tin_lite.product_urls import dashboard_url
+
+        people = f"{dashboard_url(self.settings)}/people?project={run.project_id}"
+        people_url = people + "&person={person}"
 
         async def compute(conn) -> dict:
+            # The thread's table comes from the pack as committed: people.json's top_leads.
+            top: list = []
+            raw = await self.storage.read_canonical_artifact_if_exists(
+                repo_id=project.state_repo_id,
+                commit_sha=facts["revision"],
+                path=wu.pack_path(start, "people.json"),
+            )
+            if raw:
+                try:
+                    found = json.loads(raw)
+                except ValueError:
+                    found = {}
+                top = (found.get("top_leads") or []) if isinstance(found, dict) else []
             document = ""
             if child.artifact_path and child.canonical_commit_sha:
                 document = (
@@ -433,10 +452,18 @@ class WeeklyUpdateActivities:
                 update, notes = wu.read_update(
                     document,
                     client=pinned["client_name"],
-                    start=date.fromisoformat(pinned["week_start"]),
+                    start=start,
+                    leads=top,
+                    people_url=people_url,
                 )
             except wu.UpdateUnusable as exc:
-                return {"update": None, "unusable": str(exc), "document": document[:50_000]}
+                rows, _ = wu.lead_rows(top, [], people_url=people_url)
+                return {
+                    "update": None,
+                    "unusable": str(exc),
+                    "document": document[:50_000],
+                    "leads": rows,
+                }
             return {"update": update, "notes": notes}
 
         checked = await self._once(f"weekly:{run.id}:checked", compute)
@@ -501,7 +528,9 @@ class WeeklyUpdateActivities:
         project = await self.db.get_project(run.project_id)
         start = date.fromisoformat(pinned["week_start"])
         panels = wu.chart_panels({"series": facts["series"]}, pinned["config"]["chart"])
-        update = checked.get("update") or wu.empty_update(pinned["client_name"], start)
+        update = checked.get("update") or wu.empty_update(
+            pinned["client_name"], start, checked.get("leads")
+        )
         record = {
             "week_start": start.isoformat(),
             "update": checked.get("update"),
@@ -717,8 +746,9 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_post")
     async def post(self, run_id: str) -> dict:
-        """The approved update in each channel the saved workflow names, then the work done in
-        its thread. Recorded before Slack is called; never fails the run."""
+        """The approved update in each channel the saved workflow names, then in its thread the
+        work done and the warm leads table. Recorded before Slack is called; never fails the
+        run."""
         run = await self._active(run_id)
         pinned = await self._receipt(run, "prepare")
         approved = await self._receipt(run, "approved")
@@ -732,7 +762,7 @@ class WeeklyUpdateActivities:
         if not channels:
             await self._progress(run, "post", 7, "No Slack channel is set for the update")
             return {"outcome": "no_destination"}
-        top, thread = wu.slack_messages(
+        top, replies = wu.slack_messages(
             approved["message"], chart_url=approved.get("chart_url"), chart_alt=approved["alt"]
         )
         await self._progress(run, "post", 7, "Posting the update in Slack")
@@ -750,21 +780,24 @@ class WeeklyUpdateActivities:
                 channel_id=channel_id,
                 body=top,
             )
-            if thread is not None and outcome in {"sent", "already"}:
+            if replies and outcome in {"sent", "already"}:
                 ts = await intel_slack.message_ts(
                     self.db, key=f"weekly:{run.id}:top", channel_id=channel_id
                 )
-                if ts:
+                for name, body in replies if ts else ():
+                    # "thread" keeps the work done's key from before the table existed.
                     outcome = await intel_slack.send(
                         self.db,
                         self.integrations.slack,
                         poster_project_id=poster,
                         project_id=run.project_id,
-                        key=f"weekly:{run.id}:thread",
+                        key=f"weekly:{run.id}:{name}",
                         channel_id=channel_id,
-                        body=thread,
+                        body=body,
                         thread_ts=ts,
                     )
+                    if outcome not in {"sent", "already"}:
+                        break
             outcomes.append(outcome)
         worst = next((o for o in ("failed", "unknown") if o in outcomes), outcomes[0])
         intel_slack.retry_refused(worst)

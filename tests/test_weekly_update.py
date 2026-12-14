@@ -230,7 +230,9 @@ def test_update_md_is_the_message_and_slack_is_made_from_it():
     assert text.startswith("# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- Google sent")
     assert "- Google sent **12 more clicks** to the pricing page" in text
     assert "## Lowlights" in text and "## Work done" in text
-    top, thread = wu.slack_messages(text, chart_url="https://tin.test/c.png", chart_alt="alt")
+    top, replies = wu.slack_messages(text, chart_url="https://tin.test/c.png", chart_alt="alt")
+    assert [name for name, _ in replies] == ["thread"]
+    thread = replies[0][1]
     assert [b["type"] for b in top["blocks"]] == ["section", "image", "section"]
     assert top["blocks"][0]["text"]["text"] == "*Claw Messenger, week of Dec 7*"
     body = top["blocks"][2]["text"]["text"]
@@ -248,8 +250,8 @@ def test_an_edited_update_md_posts_as_edited():
         "1. A numbered line\n\n"
         "A plain closing line.\n"
     )
-    top, thread = wu.slack_messages(edited, chart_url=None, chart_alt="alt")
-    assert thread is None and [b["type"] for b in top["blocks"]] == ["section", "section"]
+    top, replies = wu.slack_messages(edited, chart_url=None, chart_alt="alt")
+    assert replies == [] and [b["type"] for b in top["blocks"]] == ["section", "section"]
     body = top["blocks"][1]["text"]["text"]
     assert "&lt;script&gt;" in body and "*14 more clicks*" in body
     assert "example.com" not in body  # Slack would link it
@@ -285,9 +287,13 @@ def test_notes_keep_sources_and_the_unreadable_writer_document():
 # The writer's check script.
 
 
-def run_check(tmp_path, update: dict) -> str:
+def run_check(tmp_path, update: dict, people: dict | None = None) -> str:
     path = tmp_path / "update.md"
     path.write_text(doc(update), encoding="utf-8")
+    extra = []
+    if people is not None:
+        (tmp_path / "people.json").write_text(json.dumps(people), encoding="utf-8")
+        extra = ["--people", str(tmp_path / "people.json")]
     return subprocess.run(  # noqa: S603 — the skill's own script
         [
             sys.executable,
@@ -298,6 +304,7 @@ def run_check(tmp_path, update: dict) -> str:
             "Claw Messenger",
             "--week",
             "2026-12-07",
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -508,3 +515,163 @@ def test_the_events_query_stays_within_posthogs_row_limit():
 
     limit = int(EVENTS_QUERY.rsplit("LIMIT", 1)[1])
     assert 1 <= limit <= HOGQL_MAX_LIMIT
+
+
+# The warm leads table.
+
+PERSON_A = "8e2309d1-5389-4ecb-962b-8035ad1257e4"
+PERSON_B = "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84"
+PEOPLE_URL = "https://app.test/people?project=3efa7055-03bb-5043-b803-97ecc1d66ddd&person={person}"
+
+
+def top_lead(person: str, **fields) -> dict:
+    return {
+        "person_id": person,
+        "name": "Jane Doe",
+        "company": "eposnow.com",
+        "position": "Talent Partner",
+        "icp_fit": {"value": 3.0, "why": "x"},
+        "signal": "viewed",
+        **fields,
+    }
+
+
+def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
+    from tin_lite.weekly_update_pack import company_key, top_leads
+
+    assert company_key("eposnow.com") == company_key("Epos Now") == company_key("Epos Now Ltd")
+    assert company_key("Tom James") == company_key("Tom James Company")
+
+    def lead(n, company, did, fit=3.0, **fields):
+        return {
+            "lead": n,
+            "company": company,
+            "did": did,
+            "icp_fit": {"value": fit},
+            "last_this_week": f"2026-12-0{n}",
+            **fields,
+        }
+
+    leads = [
+        lead(1, "Tom James", {"viewed": 1}),
+        lead(2, "Tom James Company", {"viewed": 2}),
+        lead(3, "eposnow.com", {"visited": 1}, web_tier="lead"),
+        lead(4, "Acme", {"accepted": 1}, fit=4.0),
+        lead(5, "Unrated Co", {"viewed": 3}, fit=None),
+        lead(6, "Guessed Co", {"visited (company only)": 1}, fit=4.0),
+        lead(7, "Beta", {"visited": 1}),
+        lead(8, "Gamma", {"viewed": 1}, intent="hot"),
+        lead(9, "Delta", {"viewed": 1}),
+    ]
+    top = top_leads(leads)
+    # Asked, connected, came back, visited, then the hot single view; one Tom James; nobody
+    # unrated and no company-only guess.
+    assert [t["lead"] for t in top] == [3, 4, 2, 7, 8]
+    assert [t["signal"] for t in top] == ["asked", "connected", "viewed again", "visited", "viewed"]
+
+
+def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
+    raw = good_update()
+    raw["leads"] = [
+        {"person": PERSON_B, "who": "Head of UK", "did": "Connected | twice"},
+        {
+            "person": PERSON_A,
+            "who": "Recruitment team",
+            "did": "Asked for the report",
+            "company": "Epos Now",
+        },
+        {"person": "someone-else", "who": "x", "did": "y"},
+    ]
+    top = [top_lead(PERSON_A, icp_fit={"value": 4.0}), top_lead(PERSON_B, name="Ali [Veli]")]
+    update, notes = wu.read_update(
+        doc(raw), client="Claw Messenger", start=MONDAY, leads=top, people_url=PEOPLE_URL
+    )
+    assert [row["person"] for row in update["leads"]] == [PERSON_A, PERSON_B]
+    first, second = update["leads"]
+    assert first["company"] == "Epos Now" and first["fit"] == "Strong"
+    assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
+    assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
+    assert second["name"] == "Ali (Veli)"
+    assert any("outside the top ones" in n for n in notes)
+
+    # A lead the writer skipped gets Tin's own words.
+    rows, notes = wu.lead_rows(top, [], people_url=PEOPLE_URL)
+    assert rows[0]["who"] == "Talent Partner" and rows[0]["did"] == "Viewed a profile"
+    assert any("2 of the top warm leads" in n for n in notes)
+
+    text = wu.message(update)
+    assert "## Warm leads" in text
+    assert f"| [Jane Doe]({PEOPLE_URL.format(person=PERSON_A)}) | Epos Now |" in text
+    assert "| [Ali (Veli)](" in text
+
+    _top, replies = wu.slack_messages(text, chart_url=None, chart_alt="alt")
+    assert [name for name, _ in replies] == ["thread", "leads"]
+    leads = replies[1][1]
+    table = leads["blocks"][1]
+    assert leads["blocks"][0]["text"]["text"] == "*Warm leads*"
+    assert table["type"] == "table" and len(table["rows"]) == 3
+    head = table["rows"][0][0]["elements"][0]["elements"][0]
+    assert head == {"type": "text", "text": "Name", "style": {"bold": True}}
+    name = table["rows"][1][0]["elements"][0]["elements"][0]
+    assert name == {"type": "link", "text": "Jane Doe", "url": PEOPLE_URL.format(person=PERSON_A)}
+    assert table["rows"][1][1] == {"type": "raw_text", "text": "Epos Now"}
+    # Slack refuses an empty cell.
+    assert all(cell.get("text", "x") for row in table["rows"] for cell in row)
+    assert "Jane Doe, Epos Now, Recruitment team" in leads["text"]
+
+
+def test_an_edited_leads_section_that_is_no_longer_a_table_posts_as_lines():
+    text = (
+        "# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- One\n\n"
+        "## Warm leads\n\n- Jane Doe at Epos Now\n"
+    )
+    _top, replies = wu.slack_messages(text, chart_url=None, chart_alt="alt")
+    assert [name for name, _ in replies] == ["leads"]
+    assert replies[0][1]["blocks"][0]["type"] == "section"
+
+
+def test_the_check_wants_short_sentences_and_only_the_ranked_leads(tmp_path):
+    update = good_update()
+    update["work_done"][0] = {
+        "text": "Rebuilt the layout for the hiring guides to match the report, adding an email "
+        "gate, charts, a contents bar and a booking prompt for buyers who read it."
+    }
+    update["leads"] = [
+        {"person": PERSON_A, "who": "Recruitment team", "did": "Asked for the report"},
+        {"person": "made-up", "who": "Someone", "did": "Viewed"},
+        {"person": PERSON_B, "who": "Head of UK"},
+    ]
+    people = {"top_leads": [top_lead(PERSON_A), top_lead(PERSON_B), top_lead("third")]}
+    out = run_check(tmp_path, update, people)
+    for expected in (
+        "work_done 1: a sentence of 28 words",
+        "leads 2: not in top_leads",
+        "leads 3: no did",
+        "a top lead with no words",
+    ):
+        assert expected in out, expected
+    clean = good_update()
+    clean["leads"] = [
+        {"person": PERSON_A, "who": "Recruitment team", "did": "Asked for the report"}
+    ]
+    assert run_check(tmp_path, clean, {"top_leads": [top_lead(PERSON_A)]}).strip() == "Clean."
+
+
+def test_only_the_name_links_and_only_to_people():
+    text = (
+        "# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- One\n\n## Warm leads\n\n"
+        "| Name | Company | Who |\n|---|---|---|\n"
+        "| [Jane](https://evil.test/x) | [Acme](https://evil.test/y) | Head |\n"
+        f"| [Ali]({PEOPLE_URL.format(person=PERSON_A)}) | Beta | CTO |\n"
+    )
+    _top, replies = wu.slack_messages(text, chart_url=None, chart_alt="alt")
+    rows = replies[0][1]["blocks"][1]["rows"]
+    assert rows[1][0] == {"type": "raw_text", "text": "Jane"}
+    assert rows[1][1] == {"type": "raw_text", "text": "Acme"}
+    assert rows[2][0]["elements"][0]["elements"][0]["type"] == "link"
+    words, _ = wu.lead_rows(
+        [top_lead(PERSON_A)],
+        [{"person": PERSON_A, "who": "[Click](https://evil.test)", "did": "x"}],
+        people_url=PEOPLE_URL,
+    )
+    assert words[0]["who"] == "(Click)(https://evil.test)"

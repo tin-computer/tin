@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check the weekly update's JSON block and report what to fix. Never edits.
 
-    python3 check_update.py --document update.md --client "Claw Messenger" --week 2026-12-01
+    python3 check_update.py --document update.md --client "Claw Messenger" --week 2026-12-01 \
+        --people pack/people.json
 
 Reads the last ```json block of the document. Two levels: fix (a rule the update breaks, or a
 hard entry of the slop list) and check (worth a look; fine when the sense is literal).
@@ -25,6 +26,11 @@ from slop import slop  # noqa: E402  (beside this file)
 COUNTS = {"highlights": (5, 8), "lowlights": (0, 2), "work_done": (5, 10)}
 WORDS = {"highlights": 40, "lowlights": 45, "work_done": 30}
 BOLD_WORDS = 8
+# One point per sentence: a longer one reads as a run-on on a phone.
+SENTENCE_WORDS = 25
+SENTENCE = re.compile(r"(?<=[.?])\s+(?=[A-Z0-9\"'])")
+LEAD_WORDS = {"who": 10, "did": 16, "company": 8}
+TOP_LEADS = 5
 JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 DASH = re.compile(r"[—–]|\s-\s|\s--\s")
 MARKUP = re.compile(r"\*\*|__|\[[^\]]+\]\([^)]+\)|https?://|<[^>]+>|`")
@@ -100,6 +106,17 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
             )
         elif words(bold) > BOLD_WORDS:
             out.append(problem("fix", where, f"bold of {words(bold)} words", "a few words", bold))
+    for sentence in SENTENCE.split(text):
+        if words(sentence) > SENTENCE_WORDS:
+            out.append(
+                problem(
+                    "fix",
+                    where,
+                    f"a sentence of {words(sentence)} words",
+                    f"at most {SENTENCE_WORDS}: split it with a full stop",
+                    sentence,
+                )
+            )
     if field == "highlights" and not item.get("source"):
         out.append(problem("fix", where, "no source", "the file and field, or the call"))
     floor = 100 if BIG_FLOOR_WORDS.search(text) else 20
@@ -189,7 +206,49 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     return out
 
 
-def check(document: str, client: str, week: str) -> list[dict]:
+def check_leads(given: object, top: list[dict] | None) -> list[dict]:
+    """`leads` against people.json's top_leads: one entry per top lead, by its person_id, with
+    a few words of `who` and `did`."""
+    out: list[dict] = []
+    if given is None:
+        given = []
+    if not isinstance(given, list):
+        return [problem("fix", "leads", "not a list", "one entry per top_leads lead, or []")]
+    if len(given) > TOP_LEADS:
+        out.append(problem("fix", "leads", f"{len(given)} entries", f"at most {TOP_LEADS}"))
+    ids = {str(lead.get("person_id")) for lead in top or [] if isinstance(lead, dict)}
+    seen = set()
+    for n, entry in enumerate(given, 1):
+        where = f"leads {n}"
+        if not isinstance(entry, dict) or not isinstance(entry.get("person"), str):
+            out.append(problem("fix", where, "no person", "the lead's person_id from top_leads"))
+            continue
+        seen.add(entry["person"])
+        if top is not None and entry["person"] not in ids:
+            out.append(
+                problem("fix", where, "not in top_leads", "only ranked leads", entry["person"])
+            )
+        for key, most in LEAD_WORDS.items():
+            value = entry.get(key)
+            if value is None and key == "company":
+                continue
+            if not isinstance(value, str) or not value.strip():
+                out.append(problem("fix", where, f"no {key}", "a few plain words"))
+                continue
+            if words(value) > most:
+                found = f"{key} of {words(value)} words"
+                out.append(problem("fix", where, found, f"at most {most}"))
+            if MARKUP.search(value) or DASH.search(value):
+                found = f"markup or a dash in {key}"
+                out.append(problem("fix", where, found, "plain words", value))
+    for missing in sorted(ids - seen):
+        out.append(
+            problem("check", "leads", "a top lead with no words", "Tin writes its own", missing)
+        )
+    return out
+
+
+def check(document: str, client: str, week: str, top: list[dict] | None = None) -> list[dict]:
     blocks = JSON_BLOCK.findall(document)
     if not blocks:
         return [problem("fix", "document", "no ```json block", "end with the update's JSON")]
@@ -223,7 +282,8 @@ def check(document: str, client: str, week: str) -> list[dict]:
         out.append(
             problem("fix", "lowlights", "two lowlights", "one, unless there are six highlights")
         )
-    extra = set(update) - {"header", *COUNTS, "notes_for_reviewer"}
+    out += check_leads(update.get("leads"), top)
+    extra = set(update) - {"header", *COUNTS, "leads", "notes_for_reviewer"}
     if extra:
         out.append(problem("check", "json", f"unknown fields {sorted(extra)}", "Tin ignores them"))
     return out
@@ -234,8 +294,17 @@ def main() -> int:
     parser.add_argument("--document", required=True)
     parser.add_argument("--client", required=True)
     parser.add_argument("--week", required=True, help="the week's Monday, YYYY-MM-DD")
+    parser.add_argument("--people", help="the week's pack/people.json, for top_leads")
     args = parser.parse_args()
-    found = check(pathlib.Path(args.document).read_text(encoding="utf-8"), args.client, args.week)
+    top = None
+    if args.people:
+        try:
+            people = json.loads(pathlib.Path(args.people).read_text(encoding="utf-8"))
+            top = (people.get("top_leads") or []) if isinstance(people, dict) else []
+        except (OSError, ValueError):
+            print(f"Couldn't read {args.people}; leads checked for shape only.")
+    document = pathlib.Path(args.document).read_text(encoding="utf-8")
+    found = check(document, args.client, args.week, top)
     if not found:
         print("Clean.")
     for title, level in (("Fix", "fix"), ("Check (fine when the sense is literal)", "check")):

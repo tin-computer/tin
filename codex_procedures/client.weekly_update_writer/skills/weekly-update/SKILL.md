@@ -25,10 +25,10 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   that may be there:
   - `visits`, `page_views`, `assistant_visits`: Tin Analytics on the client's site.
     `assistant_visits` are people who arrived from ChatGPT, Claude, Perplexity and the like.
-  - `warm_leads`: each person once a week who viewed a team member's LinkedIn profile, who
-    connected with a team member, or who visited the site and is rated a good or strong fit
-    (3 or 4 of 4). People rated a poor fit are left out; reactions and comments are not
-    counted.
+  - `warm_leads`: each person once a week, rated a good or strong fit (3 or 4 of 4), who
+    viewed a team member's LinkedIn profile, connected with a team member, or visited the
+    site. People rated a poor fit or not rated at all are left out; reactions and comments
+    are not counted.
   - `google_clicks`, `google_impressions`, `google_position` (average, lower is better).
   - `ai_feature_impressions`, `ai_feature_clicks`: the client's pages shown in Google's AI
     Overviews and AI Mode (Google has these from 2026-05-18 only).
@@ -40,6 +40,8 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   assistants, top and landing pages, and `previous` (the week before).
 - `people.json`: this week's warm leads, without names: headline, company, what they did,
   how their last visit arrived (`web_source`) and why they were rated as they were;
+  `top_leads`, the up to five Tin posts as a table in the thread, strongest first, each with
+  its `person_id`, name and `signal` (the strongest thing they did);
   `parts_this_week`, `engaged_on_linkedin_this_week` (reactions and comments, not leads) and
   `not_counted_this_week`: how many people were left out and why (customers, people who
   already use the product, the team, the client's own team, other clients, `not_leads`).
@@ -118,7 +120,7 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
   "header": "Claw Messenger, week of Dec 1",
   "highlights": [
     {
-      "text": "A head of support at a 40-person logistics company found you through ChatGPT and booked a demo on Thursday.",
+      "text": "Northwind Freight's head of support found you through ChatGPT and booked a demo on Thursday.",
       "bold": "booked a demo",
       "source": "people.json lead 1; site.json came_from"
     }
@@ -130,7 +132,15 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
     }
   ],
   "work_done": [
-    {"text": "Rebuilt the pricing page by hand with the three plan comparisons buyers asked about."}
+    {"text": "Rebuilt the pricing page around the three plans buyers compare. Each plan now shows its limits side by side."}
+  ],
+  "leads": [
+    {
+      "person": "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84",
+      "who": "Head of support",
+      "did": "Booked a demo after finding you through ChatGPT",
+      "company": "Northwind Freight"
+    }
   ],
   "notes_for_reviewer": "Counted signed_up and demo_booked as conversions."
 }
@@ -144,6 +154,10 @@ The example's client and numbers are made up; use none of them.
   or the call the fact came from (it stays in the notes, the client never sees it).
 - `lowlights`: zero, one, or two only with six or more highlights. No `bold`; a `source`.
 - `work_done`: five to ten, hand work and experiments first. No `bold`.
+- `leads`: one entry per `top_leads` lead, by its `person_id`: `who` (role, a few words),
+  `did` (what they did this week) and `company` only to give a web address its own name.
+  Tin adds the name, the link to People and the fit, and keeps its own order. `[]` when
+  `top_leads` is empty.
 - `notes_for_reviewer`: anything the team should know before approving; never posted.
 
 Write `**bold**` nowhere: Tin bolds the `bold` words itself. No links, no emoji, no Slack
