@@ -10,22 +10,26 @@ Run it on your finished document, fix what it reports, and run it once more. Don
 
 ```
 python3 /home/user/.agents/skills/update-check/check_update.py \
-  --document <your output file> --client "<client_name>" --week <week_start>
+  --document <your output file> --client "<client_name>" --week <week_start> \
+  --people /home/user/project/reports/weekly-update/<week_start>/pack/people.json
 ```
 
-It reads the last ```json block in the document.
+It reads the last ```json block in the document, and people.json's `top_leads` to check
+`leads` against.
 
 ## What it reports
 
 - **Fix**: a broken rule. The header, the counts (five to ten work lines; at most two
   lowlights, and two only with six or more highlights), bold in a lowlight or a work line, a
   highlight's `bold` that isn't in its sentence, a bold change below the floor ("up from 18"),
-  a percentage on an earlier value below 20, a line that is too long, an em or en dash,
+  a percentage on an earlier value below 20, a line that is too long, a sentence over 25
+  words, a lead that isn't in `top_leads` or lacks its `who` or `did`, an em or en dash,
   Markdown or a link, "queued", a call or meeting mentioned, Tin's workings mentioned, or a
   hard entry of the slop list. Fix each one.
 - **Check**: worth a look and fine when the sense is literal: fewer than five highlights (fine
   when the week holds no more), a percentage to compare with its floor, an unfinished word
-  ("scheduled", "drafted", "planned", "in review"), a sign-off.
+  ("scheduled", "drafted", "planned", "in review"), a sign-off, a top lead with no words
+  (Tin writes its own).
 
 The script never blocks the run. Say in your notes what it found on its first and last run,
 and anything you left on purpose and why.

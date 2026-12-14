@@ -3,7 +3,8 @@
 Every Monday, for the Monday to Sunday that just ended, Tin writes one message for the client's
 main Slack channel: a header, one image with two 13-week charts (website visits and warm leads
 unless the client's config says otherwise), the week's highlights and at most two lowlights; and
-in its thread, the work the team did that week. It replaces the weekly visitor journeys and
+in its thread, the work the team did that week and a table of the week's top warm leads, each
+name linked to the person in People. It replaces the weekly visitor journeys and
 traffic reports the team used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
@@ -121,6 +122,8 @@ FLOORS: dict[str, int] = {
     "linkedin_impressions": 100,
 }
 PEOPLE_FLOOR = 20
+# The thread's table of warm leads: at most this many, ranked by code (weekly_update_pack).
+TOP_LEADS = 5
 
 
 def floor(metric: str) -> int:
@@ -144,14 +147,14 @@ TITLE = "Post the weekly client update"
 DESCRIPTION = (
     "Every Monday, write the client's week for their main Slack channel: one image with two "
     "13-week charts (website visits and warm leads unless reports/weekly-update/config.json "
-    "picks others), the week's highlights, at most two lowlights, and the work the team did "
-    "in a thread. Tin reads the week first: Search Console, overall and in Google's AI "
-    "Overviews and AI Mode, Tin Analytics, PostHog's key events, People's warm leads, Google "
-    "indexing requests, the site repository's commits, the Work board, the log, Tin's runs, "
-    "the client's calls in the week and its Slack channels with the team. A writer agent finds "
-    "the wins and writes the update, reading "
-    "more from the same connections when it needs to. Tin checks it and draws the chart, then "
-    "waits in Decisions: change update.md, chart.json or chart.png in "
+    "picks others), the week's highlights, at most two lowlights, and in a thread the work "
+    "the team did and the week's top five warm leads, each linked to People. Tin reads the "
+    "week first: Search Console, overall and in Google's AI Overviews and AI Mode, Tin "
+    "Analytics, PostHog's key events, People's warm leads, Google indexing requests, the site "
+    "repository's commits, the Work board, the log, Tin's runs, the client's calls in the week "
+    "and its Slack channels with the team. A writer agent finds the wins and writes the "
+    "update, reading more from the same connections when it needs to. Tin checks it and draws "
+    "the chart, then waits in Decisions: change update.md, chart.json or chart.png in "
     "reports/weekly-update/<Monday>/ if you like, and approve to post them as they are to the "
     "channels this saved workflow names. Unanswered for six days, nothing is posted."
 )
@@ -177,7 +180,7 @@ PRESENTATION = WorkflowDiagram(
         DiagramNode("writer", "step", "The writer finds the wins", "and reads more when needed"),
         DiagramNode("files", "step", "Tin checks and saves it", "message, chart and notes"),
         DiagramNode("review", "gate", "Approve in Decisions", "after any edits in Files"),
-        DiagramNode("slack", "surface", "Posted in Slack", "work done in its thread"),
+        DiagramNode("slack", "surface", "Posted in Slack", "work done and top leads in its thread"),
         DiagramNode("closed", "receipt", "Not posted", "unanswered for six days"),
     ),
     edges=(
@@ -197,7 +200,7 @@ WRITER_PRESENTATION = WorkflowDiagram(
         DiagramNode("pack", "store", "The week's data", "and the project's files"),
         DiagramNode("more", "surface", "Search Console and analytics", "read when needed"),
         DiagramNode("wins", "step", "Find the wins", "traced to the work behind them"),
-        DiagramNode("write", "step", "Write the update", "highlights, lowlights, work done"),
+        DiagramNode("write", "step", "Write the update", "highlights, work done, top leads"),
         DiagramNode("doc", "receipt", "The update", "checked by Tin before it posts"),
     ),
     edges=(
@@ -521,9 +524,83 @@ def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
     return item
 
 
-def read_update(document: str, *, client: str, start: date) -> tuple[dict[str, Any], list[str]]:
+# The thread's table: the leads code ranked (people.json's top_leads), in code's order, with
+# the writer's words for who each is and what they did. A lead the writer skipped gets Tin's
+# own words; one the writer added that code didn't rank is left out.
+FIT_WORDS = {3: "Good", 4: "Strong"}
+SIGNAL_WORDS = {
+    "asked": "Asked for something on the site",
+    "connected": "Connected on LinkedIn",
+    "viewed again": "Viewed a profile more than once",
+    "visited": "Visited the site",
+    "viewed": "Viewed a profile",
+}
+LEAD_LIMITS = {"name": 60, "company": 60, "who": 80, "did": 120}
+
+
+def _cell(text: Any, limit: int) -> str:
+    # A table cell: one line, no pipe to break the Markdown table.
+    return _clean(text).replace("|", "/")[:limit].strip()
+
+
+def _fit_word(lead: dict[str, Any]) -> str:
+    fit = lead.get("icp_fit")
+    value = fit.get("value") if isinstance(fit, dict) else fit
+    if isinstance(value, int | float):
+        return FIT_WORDS.get(round(value), "")
+    return ""
+
+
+def lead_rows(
+    top: list[dict[str, Any]], given: Any, *, people_url: str = ""
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The thread's table rows, and what Tin changed. `people_url` has `{person}` for the
+    person's id in People."""
+    words: dict[str, dict] = {}
+    for entry in given if isinstance(given, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("person"), str):
+            words.setdefault(entry["person"].strip(), entry)
+    rows, filled = [], 0
+    for lead in top[:TOP_LEADS]:
+        person = str(lead.get("person_id") or "")
+        said = words.pop(person, {})
+        who = _cell(said.get("who"), LEAD_LIMITS["who"])
+        did = _cell(said.get("did"), LEAD_LIMITS["did"])
+        if not who or not did:
+            filled += 1
+        rows.append(
+            {
+                "person": person,
+                "name": _cell(lead.get("name"), LEAD_LIMITS["name"]) or "Someone",
+                "url": people_url.format(person=person) if people_url and person else "",
+                "company": _cell(
+                    said.get("company") or lead.get("company"), LEAD_LIMITS["company"]
+                ),
+                "who": who
+                or _cell(lead.get("position") or lead.get("headline"), LEAD_LIMITS["who"]),
+                "did": did or SIGNAL_WORDS.get(str(lead.get("signal")), ""),
+                "fit": _fit_word(lead),
+            }
+        )
+    notes = []
+    if filled:
+        notes.append(f"Tin wrote who and what they did for {filled} of the top warm leads")
+    if words:
+        notes.append(f"{len(words)} warm leads the writer named outside the top ones left out")
+    return rows, notes
+
+
+def read_update(
+    document: str,
+    *,
+    client: str,
+    start: date,
+    leads: list[dict[str, Any]] | None = None,
+    people_url: str = "",
+) -> tuple[dict[str, Any], list[str]]:
     """The update in the writer's document, checked: what Tin will post, and what it changed
-    or dropped. Raises UpdateUnusable when nothing postable is left."""
+    or dropped. Raises UpdateUnusable when nothing postable is left. `leads` is people.json's
+    top_leads, for the thread's table."""
     # The last block is the update; an earlier one may be an example.
     blocks = list(JSON_BLOCK.finditer(document or ""))
     match = blocks[-1] if blocks else None
@@ -572,17 +649,29 @@ def read_update(document: str, *, client: str, start: date) -> tuple[dict[str, A
         notes.append("two lowlights with fewer than six highlights: keep one before approving")
     if not lists["work_done"]:
         notes.append("no work done listed: the thread reply is left out")
+    rows, lead_notes = lead_rows(leads or [], raw.get("leads"), people_url=people_url)
+    notes += lead_notes
     reviewer = _clean(raw.get("notes_for_reviewer"))
     return {
         "header": title,
         **lists,
+        "leads": rows,
         "notes_for_reviewer": reviewer,
     }, notes
 
 
 # What it becomes: update.md, the message in Files, and the Slack it is posted as.
 
-THREAD_SECTIONS = frozenset({"work done"})
+WORK_SECTION = "work done"
+LEADS_SECTION = "warm leads"
+THREAD_SECTIONS = frozenset({WORK_SECTION, LEADS_SECTION})
+LEAD_COLUMNS = ("Name", "Company", "Who", "What they did", "Fit")
+TABLE_ROW = re.compile(r"^\|(.*)\|$")
+TABLE_RULE = re.compile(r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$")
+MD_LINK = re.compile(r"^\[([^\]]+)\]\((https://[^)\s<>|]+)\)$")
+# Slack refuses an empty table cell, so a missing value reads as a dash.
+EMPTY_CELL = "—"
+MAX_TABLE_ROWS = 20
 BULLET = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
 DOUBLE_BOLD = re.compile(r"\*\*(.+?)\*\*")
 
@@ -591,20 +680,37 @@ class MessageUnusable(ValueError):
     """update.md holds nothing Tin can post; the message says what to fix."""
 
 
-def empty_update(client: str, start: date) -> dict[str, Any]:
+def empty_update(
+    client: str, start: date, leads: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
     return {
         "header": header(client, start),
         "highlights": [],
         "lowlights": [],
         "work_done": [],
+        "leads": leads or [],
         "notes_for_reviewer": "",
     }
+
+
+def leads_table(rows: list[dict[str, str]]) -> list[str]:
+    """The Warm leads section's Markdown table: each name linked to the person in People."""
+
+    def name(row: dict[str, str]) -> str:
+        shown = row["name"].replace("[", "(").replace("]", ")")
+        return f"[{shown}]({row['url']})" if row.get("url") else shown
+
+    out = ["| " + " | ".join(LEAD_COLUMNS) + " |", "|" + "---|" * len(LEAD_COLUMNS)]
+    for row in rows:
+        cells = [name(row), row.get("company"), row.get("who"), row.get("did"), row.get("fit")]
+        out.append("| " + " | ".join(c or EMPTY_CELL for c in cells) + " |")
+    return out
 
 
 def message(update: dict[str, Any]) -> str:
     """update.md: the message as Tin will post it, in plain Markdown a person or a coding agent
     can edit. `# ` is the header line, each `## ` a section, `- ` a bullet and `**…**` bold;
-    the Work done section goes in the thread."""
+    the Work done section and the Warm leads table go in the thread, each its own reply."""
 
     def line(item: dict[str, str]) -> str:
         text = item["text"]
@@ -619,6 +725,8 @@ def message(update: dict[str, Any]) -> str:
         out += ["## Lowlights", "", *(line(i) for i in update["lowlights"]), ""]
     if update["work_done"]:
         out += ["## Work done", "", *(line(i) for i in update["work_done"]), ""]
+    if update.get("leads"):
+        out += ["## Warm leads", "", *leads_table(update["leads"]), ""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -728,11 +836,65 @@ def read_message(text: str) -> tuple[str, list[tuple[str, list[str]]], list[tupl
     return head, top, thread
 
 
+def _table_rows(lines: list[str]) -> list[list[str]] | None:
+    """A Markdown table's rows (the header first, the rule left out); None when the lines are
+    not one table."""
+    rows = []
+    for line in lines:
+        if TABLE_RULE.match(line):
+            continue
+        match = TABLE_ROW.match(line)
+        if not match:
+            return None
+        rows.append([cell.strip() for cell in match.group(1).split("|")])
+    return rows or None
+
+
+def _raw_cell(text: str) -> dict[str, Any]:
+    return {"type": "raw_text", "text": text[:200] or EMPTY_CELL}
+
+
+def _rich_cell(element: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [element]}]}
+
+
+def _table_cell(text: str, *, head: bool) -> dict[str, Any]:
+    text = text.replace("**", "").strip()
+    if head:
+        return _rich_cell({"type": "text", "text": text or EMPTY_CELL, "style": {"bold": True}})
+    if link := MD_LINK.match(text):
+        return _rich_cell({"type": "link", "text": link.group(1)[:200], "url": link.group(2)})
+    return _raw_cell(text)
+
+
+def _table_reply(title: str, rows: list[list[str]]) -> dict[str, Any]:
+    """A Markdown table as one Slack table block, with its title above and the rows as lines
+    in the notification text, which clients without tables show."""
+    from tin_lite.intel_slack import cut, plain, section
+
+    width = len(rows[0])
+    shaped = [(row + [""] * width)[:width] for row in rows[: MAX_TABLE_ROWS + 1]]
+    table = [[_table_cell(cell, head=n == 0) for cell in row] for n, row in enumerate(shaped)]
+
+    def words(cell: str) -> str:
+        return link.group(1) if (link := MD_LINK.match(cell)) else cell
+
+    lines = [", ".join(words(c) for c in row if c and c != EMPTY_CELL) for row in shaped[1:]]
+    return {
+        "text": cut(plain(f"{title}: " + "; ".join(lines)), 3000),
+        "blocks": [
+            section(f"*{plain(title)}*"),
+            {"type": "table", "column_settings": [{"is_wrapped": True}] * width, "rows": table},
+        ],
+    }
+
+
 def slack_messages(
     text: str, *, chart_url: str | None, chart_alt: str
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The top message and the thread reply (None without a Work done section), as Block Kit,
-    from update.md as it is at approval."""
+) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    """The top message and its thread replies, as Block Kit, from update.md as it is at
+    approval: the Work done section as one reply (named "thread") and the Warm leads table as
+    another ("leads"), each only when update.md has it."""
     from tin_lite.intel_slack import cut, plain, section
 
     head, top, thread = read_message(text)
@@ -741,9 +903,21 @@ def slack_messages(
         blocks.append({"type": "image", "image_url": chart_url, "alt_text": cut(chart_alt, 1900)})
     blocks += _sections(top)
     first = {"text": cut(head, 300), "blocks": blocks[:50]}
-    if not thread:
-        return first, None
-    return first, {"text": "Work done", "blocks": _sections(thread)[:50]}
+    work = [(title, body) for title, body in thread if title.casefold() == WORK_SECTION]
+    replies: list[tuple[str, dict[str, Any]]] = []
+    if work:
+        replies.append(("thread", {"text": "Work done", "blocks": _sections(work)[:50]}))
+    for title, body in thread:
+        if title.casefold() != LEADS_SECTION:
+            continue
+        rows = _table_rows(body)
+        if rows and len(rows) > 1:
+            replies.append(("leads", _table_reply(title, rows)))
+        else:
+            # Not a table any more after an edit: posted as the lines it holds.
+            replies.append(("leads", {"text": title, "blocks": _sections([(title, body)])[:50]}))
+        break
+    return first, replies
 
 
 def chart_alt(panels: list[Panel]) -> str:

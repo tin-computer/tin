@@ -9,7 +9,7 @@ checkout and the team can see what the update was written from.
 - search.json: this week's Google queries and pages against the week before, overall and in
   Google's AI features;
 - site.json: this week's Tin Analytics report;
-- people.json: this week's warm leads, described without their names;
+- people.json: this week's warm leads, and the five Tin ranks first for the update's thread;
 - conversions.json: PostHog's events, week by week;
 - shipped.json: pages Google was asked to index and the site repository's commits this week;
 - work.json: the Work board, the log and Tin's runs this week;
@@ -92,8 +92,9 @@ FILE_LIMIT = 400_000
 WARM_FIT = 3
 MAX_COMMITS = 100
 MAX_INDEXED = 100
-# Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors
-# rated a good or strong fit. Reactions and comments are engagement, not a warm lead.
+# Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors,
+# each rated a good or strong fit; nobody unrated counts. Reactions and comments are engagement,
+# not a warm lead.
 LEAD_PARTS = {
     "viewed": "profile_viewers",
     "accepted": "new_connections",
@@ -105,6 +106,28 @@ FEES = re.compile(
     r"[$€£]\s?\d|\b\d[\d,.]*\s?(?:k\s?)?(?:usd|eur|gbp|dollars|euros)\b|\bretainer\b|"
     r"\b(?:our|tin'?s|monthly|agency|management) fees?\b|\binvoic",
     re.I,
+)
+# The leads posted as a table in the update's thread: the strongest this week, one per company.
+TOP_LEADS = wu.TOP_LEADS
+# What a lead did, strongest first: asked for something on the site, connected, came back to a
+# profile, visited the site, viewed a profile once. A visit matched to a company only, never to
+# a person, never makes the table.
+SIGNALS = ("asked", "connected", "viewed again", "visited", "viewed")
+# Words that don't tell two companies apart: "Tom James" and "Tom James Company" are one.
+COMPANY_WORDS = re.compile(
+    r"\b(?:the|company|co|corp|corporation|inc|incorporated|llc|ltd|limited|plc|gmbh|ag|sa|"
+    r"group|holdings|hq)\b"
+)
+DOMAIN_TAIL = re.compile(r"^(?:https?://)?(?:www\.)?([^/\s]+?)\.[a-z.]{2,12}(?:/.*)?$")
+# Runs that report on the week: what they found can be a highlight, but making them is not
+# work done, so the writer never sees them as work.
+REPORT_RUNS = (
+    "organic.traffic_snapshot",
+    "organic.content_efficacy",
+    "organic.error_surface",
+    "product.visitor_journeys",
+    "product.analytics_brief",
+    "social.linkedin_results",
 )
 GSC_LAG_NOTE = (
     "Search Console data lags two to three days: the week's last days may be partial, so "
@@ -118,6 +141,70 @@ def zone(name: str | None) -> ZoneInfo:
         return ZoneInfo(name or "UTC")
     except (ZoneInfoNotFoundError, ValueError):
         return ZoneInfo("UTC")
+
+
+def company_key(name: str | None) -> str:
+    """One key per company: 'eposnow.com', 'Epos Now' and 'Epos Now Ltd' all read 'eposnow'."""
+    value = (name or "").strip().lower()
+    if domain := DOMAIN_TAIL.match(value):
+        value = domain.group(1).rsplit(".", 1)[-1]
+    value = COMPANY_WORDS.sub(" ", value.replace("&", " "))
+    return re.sub(r"[^a-z0-9]", "", value)
+
+
+def signal(lead: dict[str, Any]) -> str | None:
+    """The strongest thing a lead did this week (SIGNALS), or None for a company-only visit."""
+    did = {kind: n for kind, n in (lead.get("did") or {}).items() if "company only" not in kind}
+    if not did:
+        return None
+    if lead.get("web_tier") == "lead":
+        return "asked"
+    if did.get("accepted") or did.get("new_connection"):
+        return "connected"
+    if did.get("viewed", 0) > 1:
+        return "viewed again"
+    if did.get("visited"):
+        return "visited"
+    if did.get("viewed"):
+        return "viewed"
+    return None
+
+
+INTENT_ORDER = {"hot": 0, "warm": 1, "cold": 2}
+
+
+def top_leads(leads: list[dict[str, Any]], count: int = TOP_LEADS) -> list[dict[str, Any]]:
+    """The update thread's table: the strongest signal first, then intent, fit and the latest
+    activity; one person per company, and only people rated a good or strong fit."""
+    eligible = [lead for lead in leads if signal(lead) and _fit_value(lead) >= WARM_FIT]
+    # Newest first, then a stable sort on the rest: the latest activity breaks a tie.
+    eligible.sort(key=lambda lead: lead.get("last_this_week") or "", reverse=True)
+    ranked = sorted(
+        eligible,
+        key=lambda lead: (
+            SIGNALS.index(signal(lead)),
+            INTENT_ORDER.get(lead.get("intent"), 3),
+            -_fit_value(lead),
+        ),
+    )
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for lead in ranked:
+        key = company_key(lead.get("company") or lead.get("headline"))
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        out.append({**lead, "signal": signal(lead)})
+        if len(out) == count:
+            break
+    return out
+
+
+def _fit_value(lead: dict[str, Any]) -> float:
+    fit = lead.get("icp_fit")
+    value = fit.get("value") if isinstance(fit, dict) else fit
+    return float(value) if isinstance(value, int | float) else 0.0
 
 
 def _failed(exc: BaseException) -> str:
@@ -228,14 +315,15 @@ class PackReader:
             "sources": dict(self.status),
             "labels": {k: wu.METRICS.get(k, k) for k in self.series},
             "notes": {
-                "warm_leads": "Each person once a week: who viewed a team member's LinkedIn "
-                "profile, who connected with a team member (a request they accepted or a new "
-                "connection), and website visitors rated a good or strong fit (3 or 4). People "
-                "rated a poor fit (1 or 2) are left out; a visit only a company was identified "
-                "for counts once per company. Reactions and comments are not counted. Never "
-                "counted: customers, people who already use the product, the team, the "
-                "client's own team, other clients of the team and config.json's not_leads; "
-                "people.json's not_counted_this_week says how many were left out and why.",
+                "warm_leads": "Each person once a week, rated a good or strong fit (3 or 4): "
+                "who viewed a team member's LinkedIn profile, who connected with a team member "
+                "(a request they accepted or a new connection), and website visitors. People "
+                "rated a poor fit (1 or 2) or not rated at all are left out; a visit only a "
+                "company was identified for counts once per company. Reactions and comments "
+                "are not counted. Never counted: customers, people who already use the "
+                "product, the team, the client's own team, other clients of the team and "
+                "config.json's not_leads; people.json's not_counted_this_week says how many "
+                "were left out and why.",
                 "google": GSC_LAG_NOTE,
                 "ai_feature": "Google's AI Overviews and AI Mode, from Search Console's "
                 f"generative AI report; it has data from {AI_SCOPE_SINCE.isoformat()} only.",
@@ -586,8 +674,7 @@ class PackReader:
                SELECT ev.person, ev.kind, ev.at, ev.source, fit.fit, company.company
                FROM ev LEFT JOIN fit ON fit.record_id = ev.person
                        LEFT JOIN company ON company.record_id = ev.person
-               WHERE (ev.kind <> 'visited' AND (fit.fit IS NULL OR fit.fit >= $5))
-                  OR (ev.kind = 'visited' AND fit.fit >= $5)""",
+               WHERE fit.fit >= $5""",
             self.project.id,
             list(LEAD_PARTS),
             since,
@@ -608,7 +695,7 @@ class PackReader:
                 continue
             company_visit = row["kind"] == "visited" and row["source"] == COMPANY_VISIT
             unit = (
-                f"company:{row['company']}"
+                f"company:{company_key(row['company']) or row['company']}"
                 if company_visit and row["company"]
                 else f"person:{row['person']}"
             )
@@ -616,10 +703,17 @@ class PackReader:
             parts[LEAD_PARTS[row["kind"]]][week].add(unit)
             if week == self.start:
                 lead = this_week.setdefault(
-                    row["person"], {"fit": row["fit"], "did": defaultdict(int), "first": row["at"]}
+                    row["person"],
+                    {
+                        "fit": row["fit"],
+                        "did": defaultdict(int),
+                        "first": row["at"],
+                        "last": row["at"],
+                    },
                 )
                 lead["did"][row["kind"] + (" (company only)" if company_visit else "")] += 1
                 lead["first"] = min(lead["first"], row["at"])
+                lead["last"] = max(lead["last"], row["at"])
         known_week = known.astimezone(self.tz).date()
         self.series["warm_leads"] = [
             len(units.get(s, ())) if e >= known_week else None for s, e in self.weeks
@@ -635,7 +729,7 @@ class PackReader:
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
-                 AND field IN ('headline', 'company', 'position', 'location', 'intent',
+                 AND field IN ('name', 'headline', 'company', 'position', 'location', 'intent',
                                'web_source', 'web_tier', 'web_summary', 'customer', 'icp_fit')""",
             chosen,
         )
@@ -672,6 +766,45 @@ class PackReader:
             week_since,
             week_until,
         )
+
+        def day(value) -> str:
+            return value.astimezone(self.tz).date().isoformat()
+
+        leads = [
+            {
+                "lead": index + 1,
+                "person_id": str(person),
+                **fields.get(person, {}),
+                "did": dict(sorted(this_week[person]["did"].items())),
+                "first_this_week": day(this_week[person]["first"]),
+                "last_this_week": day(this_week[person]["last"]),
+            }
+            for index, person in enumerate(chosen)
+        ]
+        top = [
+            {
+                key: lead.get(key)
+                for key in (
+                    "lead",
+                    "person_id",
+                    "name",
+                    "company",
+                    "headline",
+                    "position",
+                    "intent",
+                    "icp_fit",
+                    "web_summary",
+                    "did",
+                    "signal",
+                    "last_this_week",
+                )
+                if lead.get(key) is not None
+            }
+            for lead in top_leads(leads)
+        ]
+        # Names stay in top_leads, for the thread's table; the leads list goes without them.
+        for lead in leads:
+            lead.pop("name", None)
         return {
             "warm_leads_this_week": self.series["warm_leads"][-1],
             "parts_this_week": {part: v[-1] for part, v in self.lead_parts.items()},
@@ -679,21 +812,12 @@ class PackReader:
             "people_added_this_week": new,
             "marked_customer_this_week": customers,
             "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
-            "leads": [
-                {
-                    "lead": index + 1,
-                    **fields.get(person, {}),
-                    "did": dict(sorted(this_week[person]["did"].items())),
-                    "first_this_week": this_week[person]["first"]
-                    .astimezone(self.tz)
-                    .date()
-                    .isoformat(),
-                }
-                for index, person in enumerate(chosen)
-            ],
-            "note": "Warm leads are described without their names; never name a person in the "
-            "update. engaged_on_linkedin_this_week (reactions and comments) is not part of the "
-            "warm-lead count.",
+            "leads": leads,
+            "top_leads": top,
+            "note": "Name a lead's company in the update, never the person. top_leads are the "
+            "leads Tin posts as a table in the thread, strongest first, one per company; give "
+            "each its who and what they did. engaged_on_linkedin_this_week (reactions and "
+            "comments) is not part of the warm-lead count.",
         }
 
     # PostHog.
@@ -795,13 +919,12 @@ class PackReader:
                FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
                WHERE r.project_id = $1 AND r.created_at >= $2 AND r.created_at < $3
                  AND NOT (r.input ? 'parent_run_id')
-                 AND w.key NOT IN ($4, $5)
-               ORDER BY r.created_at LIMIT $6""",
+                 AND w.key <> ALL($4::text[])
+               ORDER BY r.created_at LIMIT $5""",
             self.project.id,
             since,
             until,
-            wu.KEY,
-            wu.WRITER_KEY,
+            [wu.KEY, wu.WRITER_KEY, *REPORT_RUNS],
             MAX_RUNS,
         )
 
