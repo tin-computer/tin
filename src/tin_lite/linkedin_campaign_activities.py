@@ -158,15 +158,14 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
                         found = await campaign.results(
                             conn, run.project_id, campaign_id, tag, account_of(run)
                         )
-                        text = campaign.render(
-                            tag, found, notes=notes, now=datetime.now(UTC), zone=zone
-                        )
+                        now = datetime.now(UTC)
+                        text = campaign.render(tag, found, notes=notes, now=now, zone=zone)
                         documents = {path: text}
                         headline = campaign.headline(
                             campaign.counts(found["requests"]), found["tagged"], found["left"]
                         )
                         brief = run_summaries.parse(
-                            campaign.summary(tag, found, notes=notes, zone=zone)
+                            campaign.summary(tag, found, notes=notes, zone=zone, now=now)
                         )
                         await self.db.save_effect_progress(
                             conn,
