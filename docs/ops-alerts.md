@@ -10,7 +10,7 @@ looks for these problems and posts each new one to one channel in Tin's Slack:
 
 | Check | What it sees | What to do |
 |---|---|---|
-| `x_reader` | The X reader's session fails (`session`) or answers in a shape Tin doesn't know (`changed`). Probed at most once an hour. Also cookies that are unset while client Lists are pinned. | New cookies, a deploy run by hand, `tin-lite x-web-check`; see [daily intelligence](daily-intelligence.md#operating-it). |
+| `x_reader` | X holds Tin's X account until it passes X's check (`verify`), the reader's session ends (`session`), or X answers in a shape Tin doesn't know (`changed`). Probed afresh every ten minutes. Also cookies that are unset while client Lists are pinned. | `verify`: open X signed in as Tin's X account and pass the check; nothing else. Otherwise new cookies, a deploy run by hand, `tin-lite x-web-check`; see [daily intelligence](daily-intelligence.md#operating-it). |
 | `run_internal` | Runs that failed for a reason of Tin's own (`error_kind` internal) in the last 24 hours, grouped by workflow. | Read the run's `error_detail` and the journal. |
 | `slack_refused` | Tin's own Slack posts that Slack refused in the last 24 hours (client briefs, the world summary), by channel. | Add Tin's app to the channel, or set the right one with `tin-lite intel-channel`. |
 | `x_seed` | X List seedings that stopped or ended `unknown` in the last 48 hours. | `tin-lite intel-x-seed`, or pin the List by hand. |
@@ -25,6 +25,15 @@ before Slack is called, through `intel_slack.send`. A problem that lasts several
 posted once a day. A restart or a second app slot never posts it twice. A post Slack refused is
 tried again for a few hours. A check that breaks is logged and never hides the others, and
 nothing here touches a run.
+
+## The X reader's alerts
+
+The probe reads the reader account's settings page each time, without the account the
+process read at start: X can stop serving a session that worked an hour ago. A break is posted
+once, again each UTC day it lasts, and an "X reader is back" post follows once the probe
+passes. A break after that, the same day, is a new alert (keys `ops:x_reader:<kind>:<day>.2`,
+`.3` and so on; the all-clear is `ops:x_reader_ok:<kind>:<day>`). The keys come from the posts
+already recorded, so every app slot picks the same one.
 
 ## Settings
 

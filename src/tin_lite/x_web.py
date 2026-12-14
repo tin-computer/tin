@@ -140,7 +140,8 @@ SEARCH_FEATURES = {**_COMMON, "rweb_video_timestamps_enabled": True}
 class XWebError(Exception):
     """A read that didn't happen, with its kind:
 
-    - `session`: X ended the reader account's session (new cookies needed, an operator's job);
+    - `session`: X ended the reader account's session (new cookies needed, an operator's job),
+      or, with `verify`, holds it until the account passes X's check in X's app or on x.com;
     - `rate_limited`: the account's rate window is spent for longer than the read waits;
     - `changed`: X's web API answered in a shape this adapter doesn't know (even after reloading
       its query IDs);
@@ -148,9 +149,12 @@ class XWebError(Exception):
     - `unavailable`: X didn't answer usably (timeouts, server errors) after retries.
     """
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, *, verify: bool = False) -> None:
         super().__init__(message)
         self.kind = kind
+        # A `session` X holds until someone signed in as the reader passes X's check: the
+        # cookies stay good, and new ones would meet the same check.
+        self.verify = verify
 
 
 def _text(value: Any, limit: int) -> str | None:
@@ -564,13 +568,23 @@ class XWeb:
                 break
         raise XWebError("changed", f"X's web client no longer serves {name} as this reader asks")
 
-    async def account(self) -> dict[str, str]:
-        """The reader account's id and username, from its session (cached)."""
-        if self._account is not None:
+    async def account(self, *, fresh: bool = False) -> dict[str, str]:
+        """The reader account's id and username, from its session (cached; `fresh` asks X
+        again, as the ops probe does, since a session X locks later still has its cache)."""
+        if self._account is not None and not fresh:
             return self._account
         response = await self._send("GET", "https://x.com/settings/account", page=True)
-        if response.status_code in (302, 303):
-            raise XWebError("session", "X ended the reader account's session")
+        if response.status_code in (301, 302, 303, 307, 308):
+            # A session X ended goes to its login flow. Any other redirect is X holding the
+            # account until someone signed in as it passes X's check (prove you're human,
+            # confirm a code): on 2026-12-13 X answered 307 for 17 hours, until the account
+            # was verified in X's app, and the cookies kept working after.
+            location = response.headers.get("location", "")
+            if "login" in location or "logout" in location:
+                raise XWebError("session", "X ended the reader account's session")
+            raise XWebError(
+                "session", "X wants the reader account verified before it serves it", verify=True
+            )
         twid = response.cookies.get("twid") or ""
         match = re.search(r"u(?:=|%3D)(\d{1,19})", twid) or re.search(
             r'"user_id"\s*:\s*"(\d{1,19})"', response.text

@@ -433,6 +433,34 @@ async def test_the_account_is_read_from_the_session_or_named():
     assert failed.value.kind == "changed"
 
 
+async def test_an_account_x_holds_for_a_check_is_a_session_to_verify():
+    # 2026-12-13: X answered the settings page with a 307 until the account passed X's check
+    # in its app; the cookies worked again after, unchanged.
+    held = httpx.Response(307, headers={"location": "https://x.com/account/access"})
+    web, _, _ = reader({"account": [held]})
+    with pytest.raises(XWebError) as failed:
+        await web.account()
+    assert failed.value.kind == "session" and failed.value.verify
+    expired = httpx.Response(302, headers={"location": "https://x.com/i/flow/login"})
+    web, _, _ = reader({"account": [expired]})
+    with pytest.raises(XWebError) as failed:
+        await web.account()
+    assert failed.value.kind == "session" and not failed.value.verify
+
+
+async def test_a_fresh_account_read_asks_x_again():
+    page = httpx.Response(
+        200, headers={"set-cookie": f"twid=u%3D{READER}; Path=/; Domain=.x.com"}, text=""
+    )
+    held = httpx.Response(307, headers={"location": "https://x.com/account/access"})
+    web, _, _ = reader({"account": [page, held]})
+    assert await web.account() == {"id": READER, "username": ""}
+    assert await web.account() == {"id": READER, "username": ""}  # cached: X not asked
+    with pytest.raises(XWebError) as failed:
+        await web.account(fresh=True)
+    assert failed.value.verify
+
+
 def test_the_reader_is_one_per_process_and_only_when_configured():
     assert x_web.reader(SimpleNamespace(x_web_auth_token=None, x_web_ct0=None)) is None
     settings = SimpleNamespace(

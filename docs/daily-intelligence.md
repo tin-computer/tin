@@ -177,9 +177,13 @@ Settings:
   client's X List and the procedures' `search_x`. Unset, X is skipped with `x_no_reader` and
   `search_x` refuses. They are a session, not an API key: signing that account out everywhere,
   or changing its password, ends it, and X is skipped with `x_session` until new cookies are
-  set. `tin-lite x-web-check` says whether the session works, reads every pinned List's
-  ownership and newest page, and runs one search. When `TIN_LITE_OPS_SLACK_CHANNEL` is set, a dead
-  session is posted to Tin's Slack within the hour ([alerts in Slack](ops-alerts.md)).
+  set. X can also hold the account until someone signed in as it passes X's check (prove
+  you're human): the session then answers with a redirect, the cookies stay good, and it works
+  again once the account is verified in X's app or at x.com. That happened on 2026-12-13 and
+  went unseen for 17 hours. `tin-lite x-web-check` says whether the session works, reads every
+  pinned List's ownership and newest page, and runs one search. When
+  `TIN_LITE_OPS_SLACK_CHANNEL` is set, a dead or held session is posted to Tin's Slack within
+  ten minutes, and again when it is back ([alerts in Slack](ops-alerts.md)).
 - `TIN_LITE_X_WEB_QUERY_IDS` (optional): a JSON object of x.com GraphQL query IDs by operation
   (`ListLatestTweetsTimeline`, `ListByRestId`, `SearchTimeline`), tried before the ones Tin
   ships. X rotates them; Tin finds `SearchTimeline`'s new ID in x.com's scripts by itself, but
@@ -304,7 +308,7 @@ project needs no X of its own, and one it has is ignored.
   | `x_not_enrolled` | The client has no operator setup (`intel_projects` row) |
   | `x_no_list` | No List is pinned for the client |
   | `x_list_not_enrolled` | The run's old `x_list_id` input names a different List |
-  | `x_session` | X ended the reader's session, or locked the account: set new cookies |
+  | `x_session` | X ended the reader's session (set new cookies), or holds the account until it passes X's check (verify it in X's app; the cookies stay good) |
   | `x_changed` | X's web client changed (a query ID retired, an answer in a new shape): see `TIN_LITE_X_WEB_QUERY_IDS` |
   | `x_list_unavailable` | X doesn't find the List, or won't serve it to the reader |
   | `x_list_not_owned` | The reader account doesn't own the List |
