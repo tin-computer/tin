@@ -25,6 +25,9 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   that may be there:
   - `visits`, `page_views`, `assistant_visits`: Tin Analytics on the client's site.
     `assistant_visits` are people who arrived from ChatGPT, Claude, Perplexity and the like.
+    When this week's `visits` is below `google_clicks`, Tin Analytics missed visits (a consent
+    banner can load it only for people who accept): for the site's visitors quote
+    `posthog_visitors` if it is higher, as the chart does, and never quote `visits` as the total.
   - `warm_leads`: each person once a week, rated a good or strong fit (3 or 4 of 4), who
     viewed a team member's LinkedIn profile, connected with a team member, or visited the
     site. People rated a poor fit or not rated at all are left out; reactions and comments

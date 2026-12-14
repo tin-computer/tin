@@ -364,12 +364,35 @@ def panel(metric: str, series: list[float | None]) -> Panel:
     )
 
 
+def _this_week(series: dict[str, Any], metric: str) -> float | None:
+    values = series.get(metric)
+    return values[-1] if isinstance(values, list) and values else None
+
+
+def _visits_tile(series: dict[str, Any]) -> str:
+    """Tin Analytics' visits, unless it counted fewer visits this week than Google sent clicks:
+    every click is a visit, so it is missing some (a consent banner that loads it only for
+    those who accept). PostHog's visitors stand in then, when PostHog counted more."""
+    visits = _this_week(series, "visits")
+    clicks = _this_week(series, "google_clicks")
+    visitors = _this_week(series, "posthog_visitors")
+    if visits is None or clicks is None or visitors is None:
+        return "visits"
+    return "posthog_visitors" if visits < clicks and visitors > visits else "visits"
+
+
 def chart_panels(metrics: dict[str, Any], chosen: list[str]) -> list[Panel]:
     """The chart's tiles: the chosen numbers only, each when it has any data. One number gives
-    one tile and none gives no image; another number never stands in."""
+    one tile and none gives no image. Only two things change the choice: visits Tin Analytics
+    undercounts show as PostHog's visitors, and a week with no warm leads shows no tile for
+    them."""
     series = metrics.get("series") or {}
     panels = []
     for metric in chosen[:2]:
+        if metric == "visits":
+            metric = _visits_tile(series)
+        if metric == "warm_leads" and not _this_week(series, metric):
+            continue
         values = series.get(metric)
         if isinstance(values, list) and any(v is not None for v in values):
             panels.append(panel(metric, values))
@@ -684,6 +707,36 @@ DOUBLE_BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 class MessageUnusable(ValueError):
     """update.md holds nothing Tin can post; the message says what to fix."""
+
+
+def _counted(n: int, one: str, many: str) -> str:
+    return f"{n} {one}" if n == 1 else f"{n or 'no'} {many}"
+
+
+def card_line(update: dict[str, Any], destinations: list[dict[str, Any]], *, chart: bool) -> str:
+    """The Decisions card's one sentence: what this week's update holds and what approving
+    does with it. No file names: the card shows one sentence, and Open shows the update."""
+
+    work = len(update.get("work_done") or [])
+    leads = len(update.get("leads") or [])
+    held = [
+        _counted(len(update.get("highlights") or []), "highlight", "highlights"),
+        _counted(len(update.get("lowlights") or []), "lowlight", "lowlights"),
+        _counted(work, "line of work done", "lines of work done"),
+        _counted(leads, "warm lead", "warm leads"),
+    ]
+    held_text = f"{', '.join(held[:-1])} and {held[-1]}"
+    names = [
+        d.get("channel_name") if d.get("via_team") else f"#{d.get('channel_name') or 'Slack'}"
+        for d in destinations
+    ]
+    if not names:
+        return f"{held_text}; no Slack channel is set, so approving posts nothing."
+    where = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    thread = [part for part, n in (("work done", work), ("the warm leads table", leads)) if n]
+    posted = f"approving posts it to {where}{' with the chart' if chart else ''}"
+    replies = f", then {' and '.join(thread)} as thread replies" if thread else ""
+    return f"{held_text}; {posted}{replies}."
 
 
 def empty_update(

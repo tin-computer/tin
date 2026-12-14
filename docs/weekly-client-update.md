@@ -33,7 +33,7 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 | Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). |
 | Check | Reads the writer's document (`reports/weekly-update/<child run>.md`) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. The warm leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
 | Publish | Commits the files below to `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a second commit. |
-| Review | Waits in Decisions ("Approve & post"), showing chart.png under the title as Slack will. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
+| Review | Waits in Decisions ("Approve & post"), showing update.md and chart.png as they are in Files now, as approval will post them (a changed chart.json is noted, since approval draws it again). Once decided, the view keeps the run's own copy. The card's line counts what the update holds (highlights, lowlights, work done, warm leads) and says where approving posts it; how to change the files follows in the explanation MCP reads. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
 | Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval: what Tin posts. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
 | Post | Posts the top message to each channel, then the Work done section and the Warm leads table (a Slack table block) as replies in its thread, through the project's own Slack connection. Each post is recorded before Slack is called (`intel_slack_posts`), so a retry never posts twice. Slack never fails the run. |
 
@@ -78,8 +78,10 @@ Definitions:
   left out; a visit only a company was identified for counts once per company, with names
   like "Tom James" and "Tom James Company" or "eposnow.com" and "Epos Now" read as one.
 - **Top warm leads**: the strongest thing each did this week decides the order: asked for
-  something on the site (`web_tier` lead), connected, viewed a profile more than once,
-  visited, viewed once. Then intent (hot, warm, cold), fit and the latest activity. One person
+  something on the site (`web_tier` lead), viewed a profile more than once, visited,
+  connected, viewed once. Someone whose strongest signal is a connection (most are accepted
+  outbound requests) needs a strong fit (4) to make the table. Then intent (hot, warm, cold),
+  fit and the latest activity. One person
   per company; a visit matched to a company only never makes the table. Reactions and
   comments are engagement, counted apart. Never counted: people marked customers, people who
   already use the product (`web_tier` user), the team (`team` in the team project's
@@ -148,7 +150,10 @@ On the client's project, as a team member:
 
    `chart` names one or two of `visits`, `warm_leads`, `posthog_visitors`, `google_clicks`,
    `google_impressions`, `ai_feature_impressions`, `assistant_visits`. A number with no data
-   is left out, never replaced by another. A field Tin can't read is named in the pack's README
+   is left out, and so is `warm_leads` in a week with none. `visits` shows PostHog's
+   visitors instead when Tin Analytics counted fewer visits that week than Google sent clicks
+   (a consent banner can load it only for those who accept) and PostHog counted more; no other
+   number stands in. A field Tin can't read is named in the pack's README
    and its default used.
 4. For `slack.md`, list the client's channels in the team project's
    `reports/weekly-update/slack.json` under the client's slug, and invite Tin's app to them.

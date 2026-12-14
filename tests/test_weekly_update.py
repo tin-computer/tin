@@ -126,6 +126,25 @@ def test_the_chart_shows_only_the_chosen_numbers():
     assert wu.chart_panels({"series": {}}, ["visits", "warm_leads"]) == []
 
 
+def test_undercounted_visits_show_posthog_and_no_warm_leads_show_no_tile():
+    series = {
+        "visits": [10] * 12 + [14],
+        "google_clicks": [5] * 12 + [20],
+        "posthog_visitors": [18] * 12 + [32],
+        "warm_leads": [2] * 12 + [0],
+    }
+    panels = wu.chart_panels({"series": series}, ["visits", "warm_leads"])
+    # Fewer visits than Google clicks: PostHog's count stands in; zero warm leads: no tile.
+    assert [(p.metric, p.title, p.value) for p in panels] == [
+        ("posthog_visitors", "Website visitors", 32)
+    ]
+    # Visits at least the clicks, or PostHog counting no more: Tin Analytics stays.
+    for changed in ({"google_clicks": [5] * 13}, {"posthog_visitors": [9] * 13}):
+        again = wu.chart_panels({"series": {**series, **changed}}, ["visits"])
+        assert [p.metric for p in again] == ["visits"]
+    assert [p.metric for p in wu.chart_panels({"series": series}, ["warm_leads"])] == []
+
+
 def test_comparisons_give_a_percentage_only_at_the_floor():
     found = wu.comparisons(
         {
@@ -562,12 +581,17 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(7, "Beta", {"visited": 1}),
         lead(8, "Gamma", {"viewed": 1}, intent="hot"),
         lead(9, "Delta", {"viewed": 1}),
+        # A connection is all a good fit did: not enough for the table.
+        lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
     ]
     top = top_leads(leads)
-    # Asked, connected, came back, visited, then the hot single view; one Tom James; nobody
-    # unrated and no company-only guess.
-    assert [t["lead"] for t in top] == [3, 4, 2, 7, 8]
-    assert [t["signal"] for t in top] == ["asked", "connected", "viewed again", "visited", "viewed"]
+    # Asked, came back, visited, the strong-fit connection, then the hot single view; one Tom
+    # James; nobody unrated, no company-only guess and no good-fit connection on its own.
+    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8]
+    assert [t["signal"] for t in top] == ["asked", "viewed again", "visited", "connected", "viewed"]
+    # A good fit who connected and also visited counts as the visit.
+    both = top_leads([lead(1, "Wordsmith", {"accepted": 1, "visited": 1})])
+    assert [t["signal"] for t in both] == ["visited"]
 
 
 def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
@@ -675,3 +699,28 @@ def test_only_the_name_links_and_only_to_people():
         people_url=PEOPLE_URL,
     )
     assert words[0]["who"] == "(Click)(https://evil.test)"
+
+
+def test_the_decision_card_says_what_the_update_holds_and_where_it_posts():
+    update = {
+        "highlights": [{}, {}],
+        "lowlights": [{}],
+        "work_done": ["a", "b", "c"],
+        "leads": [],
+    }
+    channel = [{"channel_id": "C1", "channel_name": "tin-notifications"}]
+    assert wu.card_line(update, channel, chart=True) == (
+        "2 highlights, 1 lowlight, 3 lines of work done and no warm leads; approving posts it "
+        "to #tin-notifications with the chart, then work done as thread replies."
+    )
+    update["leads"] = [{}] * 5
+    team = [{"channel_id": "C2", "channel_name": "the Tin team's Slack", "via_team": True}]
+    line = wu.card_line(update, team, chart=False)
+    assert line.endswith(
+        "approving posts it to the Tin team's Slack, then work done and the warm leads table as "
+        "thread replies."
+    )
+    assert wu.card_line({}, [], chart=True) == (
+        "no highlights, no lowlights, no lines of work done and no warm leads; no Slack channel "
+        "is set, so approving posts nothing."
+    )
