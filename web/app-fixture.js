@@ -211,7 +211,7 @@ export function syntheticWork() {
   };
 }
 
-export async function serveApp({decisionCount = 4, people = syntheticPeople(), engagers = false, visitors = false, integrations = [], removed = [], requests = null, requestWrites = [], analytics = null, visibility = null, projectName = "Example Co", now = () => new Date(), work = syntheticWork(), workWrites = [], workProject = "project"} = {}) {
+export async function serveApp({decisionCount = 4, people = syntheticPeople(), engagers = false, visitors = false, integrations = [], removed = [], requests = null, requestWrites = [], analytics = null, visibility = null, agentRecs = null, projectName = "Example Co", now = () => new Date(), work = syntheticWork(), workWrites = [], workProject = "project"} = {}) {
   const project = {id: "project", name: projectName, workspace_id: "ws", workspace_name: "Example", member_count: 1, hidden: false};
   const catalog = [{id: "wf-answer", key: "content.generate", title: "Draft planned content", description: "Draft the next planned page for review.", definition: {schedule_modes: ["weekly", "on_demand"]}}];
   // The workflow that finds people is offered only to some projects; People shows with it.
@@ -227,7 +227,7 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const send = value => {response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(value));};
-    if (/^\/(?:system|chat|activity|decisions|work(?:\/[a-z0-9-]+){0,2}|people|analytics|files|file|integrations)?$/.test(url.pathname)) {
+    if (/^\/(?:system|chat|activity|decisions|work(?:\/[a-z0-9-]+){0,2}|people|analytics|ai-visibility|agent-recs(?:\/[a-z0-9-]+)?|files|file|integrations)?$/.test(url.pathname)) {
       const html = (await fs.readFile(path.join(assets, "index.html"), "utf8"))
         .replaceAll("{{ASSET_VERSION}}", "test").replaceAll("{{CLERK_PUBLISHABLE_KEY}}", "")
         .replaceAll("{{BROWSER_LOCK_ENABLED}}", "false").replaceAll("{{WORK_TEAM_PROJECT_ID}}", workProject).replaceAll("{{MCP_URL}}", "https://app.tin.test/mcp")
@@ -406,6 +406,22 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
       const cell = visibility.answers[`${url.searchParams.get("question")}|${url.searchParams.get("engine")}`];
       if (!cell) {response.statusCode = 404; return send({detail: "No such question or engine in this week"});}
       return send(cell);
+    }
+    // Agent Recs: `agentRecs` is {files: {path: text}}, the project's agent-recs/ files; recs.json
+    // in it makes the tab show.
+    if (/^\/api\/projects\/[^/]+\/agent-recs$/.test(url.pathname)) {
+      const files = agentRecs?.files || {};
+      const paths = Object.keys(files).filter(file => file.endsWith(".json")).sort();
+      if (!files["agent-recs/recs.json"]) return send({revision, files: [], recs: null});
+      try {
+        return send({revision, files: paths, recs: JSON.parse(files["agent-recs/recs.json"])});
+      } catch {
+        return send({revision, files: paths, recs: null, problem: "agent-recs/recs.json isn't valid JSON (line 1, column 1)."});
+      }
+    }
+    if (agentRecs && url.pathname.endsWith("/files/raw") && agentRecs.files[url.searchParams.get("path")] !== undefined) {
+      response.setHeader("Content-Type", "application/json");
+      return response.end(agentRecs.files[url.searchParams.get("path")]);
     }
     if (url.pathname.endsWith("/system")) return send({workflow_count: projectWorkflows.length, running_count: 0, waiting_count: decisions.length, runs_this_month: runs.length, ai_visibility_weeks: visibility?.page.weeks.length || 0});
     if (url.pathname.endsWith("/files")) return send({revision, files: projectFiles.map(file => ({path: file}))});
