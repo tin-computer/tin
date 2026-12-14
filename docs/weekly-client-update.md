@@ -135,7 +135,7 @@ Tin Analytics (6), each optional, so a client with only some connected still run
 On the client's project, as a team member:
 
 1. Give the client's `company.md` a section 13 with Emre's OK, and keep it current after each
-   call (`meetings.tasks` suggests changes in `<call>.tasks.md`; Tin never edits it):
+   call. Whoever files the call proposes the changes; Tin never edits it:
 
    ```markdown
    ## 13. What we told them looks promising

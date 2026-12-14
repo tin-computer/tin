@@ -11,14 +11,12 @@ next to what the team already knows about that client:
 - its streams with their steps and circles, and what each stream is for,
 - the team members who can own work there.
 
-It answers with new tasks, changes to open ones, circles it thinks moved, changes it suggests
-to company.md section 13 (what the team told the client looks promising), and what it left out
+It answers with new tasks, changes to open ones, circles it thinks moved, and what it left out
 on purpose. Code then checks every answer before anything is written: each one must quote the
 call, name a real stream, member, item or circle, and not repeat an open item. New tasks and
 notes on open items are written straight to the client's Work board as the member who set up
 Circleback (`source` meeting, dated the day of the call); a task the call says is done and a
-circle it says moved are listed for a person to confirm, never applied, and so are the
-suggested section 13 lines: Tin never changes company.md. The run writes what it
+circle it says moved are listed for a person to confirm, never applied. The run writes what it
 did next to the meeting, `<meeting>.tasks.md`.
 
 Only identifiers pass through Temporal; the meeting, the board and the model's answer stay in
@@ -73,8 +71,6 @@ ITEMS_PER_STEP = 20
 MAX_TASKS = 25
 MAX_UPDATES = 25
 MAX_CIRCLES = 40
-MAX_PROMISING = 10
-PROMISING_CHARS = 300
 TITLE_CHARS = 160
 DETAIL_CHARS = 3_000
 WAITING_CHARS = 200
@@ -86,7 +82,6 @@ SAME_TITLE = 0.7
 QUOTED = 0.5
 STATUSES = ("green", "yellow", "red")
 CHANGES = ("note", "waiting", "open", "done")
-PROMISING_CHANGES = ("add", "change", "remove")
 CLIENT_ID = "tin:meeting-tasks"
 
 
@@ -272,17 +267,6 @@ the streams list (a circle's key or a step's key), with the new status and why. 
 call says it happened: green when it is done, yellow when work on it started, red when it is
 blocked. Asking for access is not access given; a plan is not a result. Each circle once.
 
-Promising (`promising`): company.md section 13, "What we told them looks promising", lists the
-bets the team told the client look promising, in order, one line each: the bet, the call's date
-(MM-DD) and "Watch:" what shows it moving, for example "- Cold email to freight companies
-(12-08). Watch: replies, meetings booked." The weekly update frames its highlights around it.
-The list stays short, a few lines: a new bet in the same area as a listed one changes that line
-rather than adding one. Suggest a change only when a team member told the client on this call that something looks
-promising (add), changed what a listed bet is or what shows it moving (change), or said a listed
-bet stopped or the client dropped it (remove). Give the whole line as it should read, with this
-call's date for a new bet, and for change or remove the current line copied from company.md.
-Usually none. These are suggestions for a person; Tin never edits company.md.
-
 Skipped (`skipped`): each action item in the notes you did not file, and anything else someone
 might expect a task for, with the reason (already #12 on the board, done on the call, the
 client's own work, floated not agreed).
@@ -309,7 +293,7 @@ def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["tasks", "updates", "circles", "promising", "skipped"],
+        "required": ["tasks", "updates", "circles", "skipped"],
         "properties": {
             "tasks": {
                 "type": "array",
@@ -364,20 +348,6 @@ def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
                         "key": {"type": "string", "maxLength": 200},
                         "status": {"type": "string", "enum": list(STATUSES)},
                         "why": {"type": "string", "maxLength": NOTE_CHARS},
-                        "evidence": quote,
-                    },
-                },
-            },
-            "promising": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["change", "line", "current", "evidence"],
-                    "properties": {
-                        "change": {"type": "string", "enum": list(PROMISING_CHANGES)},
-                        "line": {"type": "string", "maxLength": PROMISING_CHARS},
-                        "current": nullable({"type": "string", "maxLength": PROMISING_CHARS}),
                         "evidence": quote,
                     },
                 },
@@ -508,7 +478,6 @@ def plan(
         "notes": [],
         "states": [],
         "confirm": [],
-        "promising": [],
         "dropped": [],
         "skipped": [],
     }
@@ -640,30 +609,6 @@ def plan(
             }
         )
 
-    promising = output.get("promising") if isinstance(output.get("promising"), list) else []
-    for entry in promising[: MAX_PROMISING * 2]:
-        if not isinstance(entry, dict) or entry.get("change") not in PROMISING_CHANGES:
-            continue
-        line = _line(str(entry.get("line") or "").lstrip("-* "), PROMISING_CHARS)
-        current = _line(str(entry.get("current") or "").lstrip("-* "), PROMISING_CHARS)
-        if not (current if entry["change"] == "remove" else line):
-            continue
-        what = f"company.md section 13: {entry['change']} {line or current}"
-        if len(out["promising"]) >= MAX_PROMISING:
-            drop("promising", what, f"more than {MAX_PROMISING} suggestions from one call")
-            continue
-        if not quotes.found(entry.get("evidence")):
-            drop("promising", what, "its quote isn't in the call")
-            continue
-        out["promising"].append(
-            {
-                "change": entry["change"],
-                "line": line if entry["change"] != "remove" else None,
-                "current": current if entry["change"] != "add" else None,
-                "evidence": _line(entry.get("evidence"), EVIDENCE_CHARS),
-            }
-        )
-
     skipped = output.get("skipped") if isinstance(output.get("skipped"), list) else []
     for entry in skipped[:60]:
         if isinstance(entry, dict) and _line(entry.get("what"), 300):
@@ -697,7 +642,6 @@ def report(
     dropped: list[dict],
     skipped: list[dict],
     failed: list[dict],
-    promising: list[dict] | None = None,
     available: bool = True,
     no_board: bool = False,
 ) -> str:
@@ -741,18 +685,6 @@ def report(
                     f"(`{entry['key']}`): {entry['now'] or 'none'} → {entry['status']}. "
                     f"{entry.get('note') or ''}".rstrip()
                 )
-            if entry.get("evidence"):
-                lines.append(f'  "{entry["evidence"]}"')
-    if promising:
-        lines += ["", "## Suggested for company.md section 13", ""]
-        for entry in promising:
-            if entry["change"] == "add":
-                lines.append(f"- Add: {entry['line']}")
-            elif entry["change"] == "change":
-                lines.append(f"- Change: {entry['current']}")
-                lines.append(f"  To: {entry['line']}")
-            else:
-                lines.append(f"- Remove: {entry['current']}")
             if entry.get("evidence"):
                 lines.append(f'  "{entry["evidence"]}"')
     if failed:
