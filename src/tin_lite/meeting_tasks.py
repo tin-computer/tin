@@ -276,7 +276,8 @@ Promising (`promising`): company.md section 13, "What we told them looks promisi
 bets the team told the client look promising, in order, one line each: the bet, the call's date
 (MM-DD) and "Watch:" what shows it moving, for example "- Cold email to freight companies
 (12-08). Watch: replies, meetings booked." The weekly update frames its highlights around it.
-Suggest a change only when a team member told the client on this call that something looks
+The list stays short, a few lines: a new bet in the same area as a listed one changes that line
+rather than adding one. Suggest a change only when a team member told the client on this call that something looks
 promising (add), changed what a listed bet is or what shows it moving (change), or said a listed
 bet stopped or the client dropped it (remove). Give the whole line as it should read, with this
 call's date for a new bet, and for change or remove the current line copied from company.md.

@@ -145,8 +145,8 @@ On the client's project, as a team member:
    - Organic search: runs on autopilot (12-08). One line at most, unless it brings a target buyer.
    ```
 
-   One line per bet the team told the client looks promising: the call's date and "Watch:",
-   what shows it moving. Without the section the writer leads with the outcome and the trend
+   A few lines, one per area the team told the client looks promising (bets in the same area
+   share a line): the call's date and "Watch:", what shows it moving. Without the section the writer leads with the outcome and the trend
    in visits and warm leads, as before.
 2. Create the saved workflow (`create_project_workflow`, key `client.weekly_update`) with the
    default schedule, Mondays 08:00 in the project's time zone. Check the project's time zone
