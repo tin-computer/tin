@@ -30,7 +30,6 @@ BOLD_WORDS = 8
 SENTENCE_WORDS = 25
 SENTENCE = re.compile(r"(?<=[.?])\s+(?=[A-Z0-9\"'])")
 LEAD_WORDS = {"who": 10, "did": 16, "company": 8}
-TOP_LEADS = 5
 JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 DASH = re.compile(r"[—–]|\s-\s|\s--\s")
 MARKUP = re.compile(r"\*\*|__|\[[^\]]+\]\([^)]+\)|https?://|<[^>]+>|`")
@@ -214,8 +213,6 @@ def check_leads(given: object, top: list[dict] | None) -> list[dict]:
         given = []
     if not isinstance(given, list):
         return [problem("fix", "leads", "not a list", "one entry per top_leads lead, or []")]
-    if len(given) > TOP_LEADS:
-        out.append(problem("fix", "leads", f"{len(given)} entries", f"at most {TOP_LEADS}"))
     ids = {str(lead.get("person_id")) for lead in top or [] if isinstance(lead, dict)}
     seen = set()
     for n, entry in enumerate(given, 1):

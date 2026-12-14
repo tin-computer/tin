@@ -9,7 +9,8 @@ checkout and the team can see what the update was written from.
 - search.json: this week's Google queries and pages against the week before, overall and in
   Google's AI features;
 - site.json: this week's Tin Analytics report;
-- people.json: this week's warm leads, and the five Tin ranks first for the update's thread;
+- people.json: this week's warm leads, and the ones Tin ranks for the update's thread, one per
+  company;
 - conversions.json: PostHog's events, week by week;
 - shipped.json: pages Google was asked to index and the site repository's commits this week;
 - work.json: the Work board, the log and Tin's runs this week;
@@ -110,8 +111,6 @@ FEES = re.compile(
     r"\b(?:our|tin'?s|monthly|agency|management) fees?\b|\binvoic",
     re.I,
 )
-# The leads posted as a table in the update's thread: the strongest this week, one per company.
-TOP_LEADS = wu.TOP_LEADS
 # What a lead did, strongest first: asked for something on the site, came back to a profile,
 # visited the site, connected, viewed a profile once. A connection ranks below a visit because
 # most are accepted outbound requests. A visit matched to a company only, never to a person,
@@ -177,10 +176,10 @@ def signal(lead: dict[str, Any]) -> str | None:
 INTENT_ORDER = {"hot": 0, "warm": 1, "cold": 2}
 
 
-def top_leads(leads: list[dict[str, Any]], count: int = TOP_LEADS) -> list[dict[str, Any]]:
-    """The update thread's table: the strongest signal first, then intent, fit and the latest
-    activity; one person per company, and only people rated a good or strong fit (strong when
-    a connection is all they did)."""
+def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dict[str, Any]]:
+    """The update thread's table: every warm lead of the week, the strongest signal first, then
+    intent, fit and the latest activity; one person per company, and only people rated a good
+    or strong fit (strong when a connection is all they did). `count` keeps the first few."""
 
     def fits(lead: dict[str, Any]) -> bool:
         floor = CONNECTED_FIT if signal(lead) == "connected" else WARM_FIT
@@ -206,7 +205,7 @@ def top_leads(leads: list[dict[str, Any]], count: int = TOP_LEADS) -> list[dict[
         if key:
             seen.add(key)
         out.append({**lead, "signal": signal(lead)})
-        if len(out) == count:
+        if count is not None and len(out) == count:
             break
     return out
 
@@ -824,8 +823,9 @@ class PackReader:
             "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
             "leads": leads,
             "top_leads": top,
-            "note": "Name a lead's company in the update, never the person. top_leads are the "
-            "leads Tin posts as a table in the thread, strongest first, one per company; give "
+            "note": "Name a lead's company in the update, never the person. top_leads are all "
+            "the week's warm leads Tin posts as a table in the thread, strongest first, one per "
+            "company; give "
             "each its who and what they did. engaged_on_linkedin_this_week (reactions and "
             "comments) is not part of the warm-lead count.",
         }

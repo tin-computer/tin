@@ -585,10 +585,19 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
     ]
     top = top_leads(leads)
-    # Asked, came back, visited, the strong-fit connection, then the hot single view; one Tom
+    # Asked, came back, visited, the strong-fit connection, then single views, hot first; one Tom
     # James; nobody unrated, no company-only guess and no good-fit connection on its own.
-    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8]
-    assert [t["signal"] for t in top] == ["asked", "viewed again", "visited", "connected", "viewed"]
+    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8, 9]
+    assert [t["signal"] for t in top] == [
+        "asked",
+        "viewed again",
+        "visited",
+        "connected",
+        "viewed",
+        "viewed",
+    ]
+    # Every warm lead of the week makes the table, not only the first five; count still cuts.
+    assert [t["lead"] for t in top_leads(leads, count=2)] == [3, 2]
     # A good fit who connected and also visited counts as the visit.
     both = top_leads([lead(1, "Wordsmith", {"accepted": 1, "visited": 1})])
     assert [t["signal"] for t in both] == ["visited"]
@@ -616,12 +625,12 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
     assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
     assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
     assert second["name"] == "Ali (Veli)"
-    assert any("outside the top ones" in n for n in notes)
+    assert any("outside the ranked ones" in n for n in notes)
 
     # A lead the writer skipped gets Tin's own words.
     rows, notes = wu.lead_rows(top, [], people_url=PEOPLE_URL)
     assert rows[0]["who"] == "Talent Partner" and rows[0]["did"] == "Viewed a profile"
-    assert any("2 of the top warm leads" in n for n in notes)
+    assert any("2 of the warm leads" in n for n in notes)
 
     text = wu.message(update)
     assert "## Warm leads" in text
