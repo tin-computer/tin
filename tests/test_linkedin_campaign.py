@@ -306,22 +306,30 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         found = await campaign.results(conn, f.project.id, campaign_id, TAG, USER)
     assert found["tagged"] == 5
     numbers = campaign.counts(found["requests"])
-    assert numbers == {"asked": 4, "sent": 3, "accepted": 1, "answer": 1, "waiting": 1}
+    assert numbers == {
+        "asked": 4,
+        "sent": 3,
+        "accepted": 1,
+        "replied": 0,
+        "answer": 1,
+        "waiting": 1,
+    }
     zone = ZoneInfo("Europe/Istanbul")
     assert campaign.by_day(found["requests"], zone) == [
-        ("2026-12-15", 1, 0),
-        ("2026-12-14", 2, 1),
+        ("2026-12-15", 1, 0, 0),
+        ("2026-12-14", 2, 1, 0),
     ]
     text = campaign.render(TAG, found, notes={}, now=tuesday, zone=zone)
     assert "# LinkedIn campaign: universe: In-house TA/Frac-TA" in text
     assert (
-        "So far 3 requests sent, 1 accepted (33%). 1 wait to go out, 1 wait for an answer, "
+        "So far 3 requests sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent). "
+        "1 wait to go out, 1 wait for an answer, "
         "0 of the 5 people with this tag are left to ask (1 can't be: asked before, already "
         "connected or taken out)."
     ) in text
-    assert "| 2026-12-14 | 2 | 1 | 50% |" in text
+    assert "| 2026-12-14 | 2 | 1 | 50% | 0 | 0% |" in text
     # A name can't break the table.
-    assert "| Ada / Lovelace | accepted | 2026-12-14 | 2026-12-15 |" in text
+    assert "| Ada / Lovelace | accepted | 2026-12-14 | 2026-12-15 | – |" in text
     assert campaign.sentence(TAG, {"queued": 2, "headline": "So far."}) == (
         "Queued 2 requests to universe: In-house TA/Frac-TA. So far."
     )
@@ -330,12 +338,16 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert run_summaries.parse(summary) == summary
     # It leads with the results, then what waits, then what today's run did.
     assert summary["headline"] == (
-        "3 sent, 1 accepted (33%) so far. 1 waits to go out, 1 waits for an answer, "
+        "3 sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent) so far. "
+        "1 waits to go out, 1 waits for an answer, "
         "none left to ask. Queued 2 today."
     )
     assert summary["table"] == {
-        "columns": ["Day", "Sent", "Accepted", "Rate"],
-        "rows": [["2026-12-15", "1", "0", "0%"], ["2026-12-14", "2", "1", "50%"]],
+        "columns": ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
+        "rows": [
+            ["2026-12-15", "1", "0", "0%", "0", "–"],
+            ["2026-12-14", "2", "1", "50%", "0", "0%"],
+        ],
     }
     # Who accepted, newest first, each linked to their LinkedIn profile.
     assert summary["sections"] == [
@@ -377,8 +389,10 @@ async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
         "1 of the 3 people with this tag are left to ask (2 can't be: asked before, already "
         "connected or taken out)."
     )
-    one = {"asked": 1, "sent": 1, "accepted": 0, "answer": 1, "waiting": 0}
-    assert campaign.headline(one, 1, 0).startswith("So far 1 request sent, 0 accepted (0%).")
+    one = {"asked": 1, "sent": 1, "accepted": 0, "replied": 0, "answer": 1, "waiting": 0}
+    assert campaign.headline(one, 1, 0).startswith(
+        "So far 1 request sent, 0 accepted (0%), 0 replied (– of accepted, 0% of sent)."
+    )
     # The one left is the one a top-up queues; then nobody is.
     assert (await top_up(f, uuid4()))["queued"] == 1
     async with f.db.pool.acquire() as conn:
@@ -614,6 +628,16 @@ async def test_the_workflow_runs_each_step_once_and_keeps_only_counts_in_history
         calls.append("accepted")
         return {"outcome": "read", "accepted": 2}
 
+    @activity.defn(name="linkedin_campaign_conversations")
+    async def conversations(control):
+        calls.append(("conversations", control["read"]))
+        return {"outcome": "read", "reason": None, "more": control["read"] == 0}
+
+    @activity.defn(name="linkedin_campaign_messages")
+    async def messages(control):
+        calls.append(("messages", control["read"]))
+        return {"outcome": "stopped", "reason": "rate_limited", "more": True}
+
     @activity.defn(name="linkedin_campaign_publish")
     async def publish(control):
         calls.append(("publish", control["notes"]))
@@ -629,7 +653,7 @@ async def test_the_workflow_runs_each_step_once_and_keeps_only_counts_in_history
             env.client,
             task_queue=queue,
             workflows=[LinkedInCampaignWorkflow],
-            activities=[prepare, top_up_, accepted, publish, failure],
+            activities=[prepare, top_up_, accepted, conversations, messages, publish, failure],
         ):
             handle = await env.client.start_workflow(
                 LinkedInCampaignWorkflow.run,
@@ -644,8 +668,255 @@ async def test_the_workflow_runs_each_step_once_and_keeps_only_counts_in_history
         "prepare",
         "top_up",
         "accepted",
-        ("publish", {"queued": 3, "refused": None, "accepted": 2}),
+        ("conversations", 0),
+        ("conversations", 1),
+        ("messages", 0),
+        (
+            "publish",
+            {"queued": 3, "refused": None, "accepted": 2, "inbox_unread": "rate_limited"},
+        ),
     ]
     # Neither the tag nor the note reaches Temporal.
     text = history.to_json()
     assert TAG not in text and NOTE not in text
+
+
+async def test_untiered_people_of_one_fit_go_after_tier_01_then_tier_02(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=25)
+    none = await tagged(f, 1)
+    second = await tagged(f, 2)
+    first = await tagged(f, 3)
+    best = await tagged(f, 4, fit=4)
+    async with f.db.pool.acquire() as conn:
+        await records.add_tags(conn, f.project.id, [second], ["tier 02"], member=USER)
+        await records.add_tags(conn, f.project.id, [first, best], ["Tier 01"], member=USER)
+        # A tag that only starts like a tier doesn't count as one.
+        await records.add_tags(conn, f.project.id, [none], ["tier 1 accounts"], member=USER)
+
+    batch = await top_up(f, uuid4())
+
+    # ICP fit still leads; the tier orders the rest.
+    rows = await queued(f, batch["batch_id"])
+    assert [r["record_id"] for r in rows] == [best, first, second, none]
+
+
+class InboxCloud(InviteCloud):
+    """The LinkedIn sandbox for the inbox: the conversations it lists and each one's messages."""
+
+    def __init__(self, db, *, conversations=(), messages=None, refuse=None):
+        super().__init__(db)
+        self.conversations, self.messages, self.refuse = list(conversations), messages or {}, refuse
+
+    async def engagement(self, conn, *, execution_key, run_id, session, packet, seconds=270):
+        if packet["kind"] == "linkedin_inbox_conversations":
+            self.calls.append(packet)
+            if self.refuse:
+                from tin_lite.connection_collection import CollectionError
+
+                raise CollectionError(self.refuse)
+            now = datetime.now(UTC).isoformat()
+            return {"conversations": self.conversations, "pages": 1, "skipped": 0, "read_at": now}
+        if packet["kind"] == "linkedin_inbox_messages":
+            self.calls.append(packet)
+            return {
+                "conversations": [
+                    {"id": cid, "messages": self.messages.get(cid, [])}
+                    for cid in packet["conversation_ids"]
+                ],
+                "read_at": datetime.now(UTC).isoformat(),
+            }
+        return await super().engagement(
+            conn,
+            execution_key=execution_key,
+            run_id=run_id,
+            session=session,
+            packet=packet,
+            seconds=seconds,
+        )
+
+
+def thread(cid: str, index: int | None, when: datetime, *, group=False, slug_only=False) -> dict:
+    """A conversation with a person (person-<index> on LinkedIn), or with a stranger."""
+
+    person = (
+        {"member": None if slug_only else member(index), "slug": f"person-{index}"}
+        if index is not None
+        else {"member": member(999), "slug": "stranger"}
+    )
+    people = [{**person, "name": f"Person {index}"}]
+    if group:
+        people.append({"member": member(998), "slug": "other", "name": "Other"})
+    return {
+        "id": cid,
+        "url": f"https://www.linkedin.com/messaging/thread/{cid}/",
+        "group_chat": group,
+        "participants": people,
+        "last_activity_at": when.isoformat(),
+    }
+
+
+def said(mid: str, when: datetime, direction="inbound") -> dict:
+    return {"id": mid, "created_at": when.isoformat(), "direction": direction, "body": "Hi"}
+
+
+async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=25)
+    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 7)]
+    first = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InviteCloud(f.db),
+        router=None,
+    )
+    assert (await acts.campaign_top_up(first))["queued"] == 6
+    now = datetime.now(UTC)
+    sent_at = now - timedelta(days=3)
+    for record_id, status in zip(
+        people, ("accepted", "accepted", "sent", "accepted", "queued", "accepted"), strict=True
+    ):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET status = $2, "
+            "sent_at = CASE WHEN $2 <> 'queued' THEN $3::timestamptz END, "
+            "settled_at = CASE WHEN $2 = 'accepted' THEN $3::timestamptz + interval '1 day' END "
+            "WHERE record_id = $1",
+            record_id,
+            status,
+            sent_at,
+        )
+    day = timedelta(days=1)
+    cloud = InboxCloud(
+        f.db,
+        conversations=[
+            # Person 1 wrote back after the request: replied.
+            thread("2-one", 1, now - day),
+            # Person 2 wrote before the request went out, and only the member wrote since.
+            thread("2-two", 2, now - day),
+            # Person 3 wrote, but in a group chat.
+            thread("2-three", 3, now - day, group=True),
+            # Person 6 accepted: LinkedIn shows the request's note as their message.
+            thread("2-six", 6, now - day),
+            # Person 4 is known in the thread by slug only, and replied.
+            thread("2-four", 4, now - 2 * day, slug_only=True),
+            # Nobody of the campaign's: its messages aren't read.
+            thread("2-stranger", None, now - day),
+        ],
+        messages={
+            "2-one": [said("m1", now - 2 * day, "outbound"), said("m2", now - day)],
+            "2-two": [said("m3", now - 5 * day), said("m4", now - day, "outbound")],
+            "2-four": [said("m5", now - 2 * day)],
+            "2-six": [{**said("m6", now - day), "body": f"  {NOTE} "}],
+        },
+    )
+    acts.cloud = cloud
+    run_id = await campaign_run(f, by=USER, tag=TAG)
+
+    read = await acts.campaign_conversations({"run_id": run_id, "read": 0})
+    assert read["outcome"] == "read" and read["more"] is False
+    # The window starts at the campaign's first request, inside the last two weeks.
+    assert cloud.calls[0]["since_ms"] == int(sent_at.timestamp() * 1000)
+    read = await acts.campaign_messages({"run_id": run_id, "read": 0})
+    assert read["outcome"] == "read" and read["more"] is False
+    assert sorted(cloud.calls[1]["conversation_ids"]) == ["2-four", "2-one", "2-six", "2-two"]
+    # A retry reads nothing again.
+    assert (await acts.campaign_messages({"run_id": run_id, "read": 0}))["messages"] == 6
+    assert len(cloud.calls) == 2
+
+    async with f.db.pool.acquire() as conn:
+        found = await campaign.results(
+            conn,
+            f.project.id,
+            campaign.campaign_of(SimpleNamespace(project_id=f.project.id), USER, TAG),
+            TAG,
+            USER,
+        )
+    replied = {r["record_id"] for r in found["requests"] if r["replied_at"]}
+    assert replied == {people[0], people[3]}
+    numbers = campaign.counts(found["requests"])
+    assert (numbers["sent"], numbers["accepted"], numbers["replied"]) == (5, 4, 2)
+    zone = ZoneInfo("UTC")
+    text = campaign.render(TAG, found, notes={}, now=now, zone=zone)
+    assert (
+        "So far 5 requests sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent)."
+        in text
+    )
+    assert f"| {sent_at:%Y-%m-%d} | 5 | 4 | 80% | 2 | 50% |" in text
+    summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone)
+    assert run_summaries.parse(summary) == summary
+    assert summary["headline"].startswith(
+        "5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent) so far."
+    )
+    assert summary["table"]["columns"] == [
+        "Day",
+        "Sent",
+        "Accepted",
+        "Rate",
+        "Replied",
+        "Reply rate",
+    ]
+    # Who replied, newest reply first, then who accepted.
+    assert [s["heading"] for s in summary["sections"]] == ["Replied", "Accepted"]
+    assert [i["url"] for i in summary["sections"][0]["items"]] == [
+        "https://www.linkedin.com/in/person-1",
+        "https://www.linkedin.com/in/person-4",
+    ]
+
+
+async def test_a_campaign_reads_no_inbox_before_a_request_went_out(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    await tagged(f, 1, fit=4)
+    run_id = await campaign_run(f, by=USER, tag=TAG)
+    cloud = InboxCloud(f.db)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=cloud,
+        router=None,
+    )
+    await acts.campaign_top_up(run_id)
+    assert (await acts.campaign_conversations({"run_id": run_id, "read": 0}))["outcome"] == (
+        "nothing"
+    )
+    assert (await acts.campaign_messages({"run_id": run_id, "read": 0}))["more"] is False
+    assert cloud.calls == []
+
+
+async def test_an_inbox_linkedin_refuses_leaves_replies_as_they_were(collection_db, no_temporal):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    person = await tagged(f, 1, fit=4)
+    run_id = await campaign_run(f, by=USER, tag=TAG)
+    acts = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=InboxCloud(f.db, refuse="rate_limited"),
+        router=None,
+    )
+    await acts.campaign_prepare(run_id)
+    await acts.campaign_top_up(run_id)
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'accepted', sent_at = now() - interval '1 day' "
+        "WHERE record_id = $1",
+        person,
+    )
+    read = await acts.campaign_conversations({"run_id": run_id, "read": 0})
+    assert read["outcome"] == "stopped" and read["reason"] == "rate_limited"
+    await acts.campaign_publish(
+        {"run_id": run_id, "notes": {"queued": 1, "inbox_unread": read["reason"]}}
+    )
+    status = await f.db.pool.fetchval("SELECT status FROM workflow_runs WHERE id=$1", UUID(run_id))
+    assert status == "succeeded"
+    saved = await f.db.pool.fetchval(
+        "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
+    )
+    summary = json.loads(saved) if isinstance(saved, str) else saved
+    assert summary["headline"].endswith(campaign.INBOX_UNREAD)

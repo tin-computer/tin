@@ -49,6 +49,8 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_requests_send",
         "linkedin_requests_check",
         "linkedin_campaign_accepted",
+        "linkedin_campaign_conversations",
+        "linkedin_campaign_messages",
     }
 )
 

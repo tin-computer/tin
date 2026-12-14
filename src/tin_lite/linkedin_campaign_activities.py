@@ -2,8 +2,11 @@
 
 The top-up queues requests in Postgres and hands them to the member's sending run; it calls no
 sandbox. Who accepted is the read the member's LinkedIn reads share, in the LinkedIn sandbox
-under its receipt. The report is written to project Files under its own receipt. Temporal sees
-counts and Tin's own sentences only.
+under its receipt. Who replied comes from the member's inbox, read like `social.linkedin_inbox`
+reads it (the same sandbox reads and Postgres tables) but only into the campaign people's own
+threads; a read LinkedIn refuses leaves the replies as of the last read and never fails the
+run. The report is written to project Files under its own receipt. Temporal sees counts and
+Tin's own sentences only.
 """
 
 from __future__ import annotations
@@ -20,14 +23,14 @@ from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite import run_summaries
 from tin_lite.connection_collection import account_of
-from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
+from tin_lite.linkedin_inbox_activities import LinkedInInboxActivities
 from tin_lite.organic_audit_publication import publish_artifacts
 
-STEPS = 3
+STEPS = 4
 FALLBACK = "Tin couldn't finish today's LinkedIn campaign run. Try again later."
 
 
-class LinkedInCampaignActivities(LinkedInEngagersActivities):
+class LinkedInCampaignActivities(LinkedInInboxActivities):
     key = campaign.KEY
     prefix = "campaign"
     fallback = FALLBACK
@@ -76,6 +79,58 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
         await self._progress(run.id, "accepted", 1, STEPS, "Reading who accepted")
         return await self._accepted(run_id)
 
+    async def _reply_since(self, run) -> datetime | None:
+        """Where the run's inbox read starts, kept in a receipt so every read of the run uses
+        the same window; None while nothing went out."""
+
+        key = f"{run.id}:{self.prefix}:replies:window"
+        async with self.db.effect_lock(key, self.key) as (conn, receipt):
+            if receipt and receipt.status == "completed":
+                since = (receipt.result or {}).get("since")
+                return datetime.fromisoformat(since) if since else None
+            if receipt is None:
+                await self.db.start_effect(conn, execution_key=key, operation=self.key)
+            anchor = run.created_at if run.created_at.tzinfo else run.created_at.replace(tzinfo=UTC)
+            since = await campaign.reply_since(conn, run.project_id, self._campaign(run), anchor)
+            await self.db.complete_effect(
+                conn, execution_key=key, result={"since": since.isoformat() if since else None}
+            )
+        return since
+
+    async def _need_messages(self, conn, run, since: datetime) -> list[str]:
+        return await campaign.reply_threads(
+            conn, run.project_id, account_of(run), self._campaign(run), since
+        )
+
+    async def _messages_left(self, conn, run, since: datetime) -> bool:
+        return await campaign.reply_threads_left(
+            conn, run.project_id, account_of(run), self._campaign(run), since
+        )
+
+    @activity.defn(name="linkedin_campaign_conversations")
+    async def campaign_conversations(self, control: dict) -> dict:
+        """One read of the member's inbox conversations active in the reply window, from where
+        the last read stopped. Nothing is read while no request has gone out."""
+
+        run = await self._active(control["run_id"])
+        index = int(control["read"])
+        if index == 0:
+            await self._progress(run.id, "replies", 2, STEPS, "Reading who replied")
+        since = await self._reply_since(run)
+        if since is None:
+            return {"outcome": "nothing", "reason": None, "conversations": 0, "more": False}
+        return await self._conversations_read(run, index, since, strict=False)
+
+    @activity.defn(name="linkedin_campaign_messages")
+    async def campaign_messages(self, control: dict) -> dict:
+        """One read of the messages in the next campaign people's threads with new activity."""
+
+        run = await self._active(control["run_id"])
+        since = await self._reply_since(run)
+        if since is None:
+            return {"outcome": "read", "reason": None, "messages": 0, "more": False}
+        return await self._messages_read(run, int(control["read"]), since)
+
     @activity.defn(name="linkedin_campaign_publish")
     async def campaign_publish(self, control: dict) -> None:
         run = await self._active(control["run_id"])
@@ -83,7 +138,7 @@ class LinkedInCampaignActivities(LinkedInEngagersActivities):
         tag = self._tag(run)
         campaign_id = self._campaign(run)
         path = campaign.report_path(tag, campaign_id)
-        await self._progress(run.id, "publish", 2, STEPS, "Writing the campaign's numbers")
+        await self._progress(run.id, "publish", 3, STEPS, "Writing the campaign's numbers")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:campaign:files"
         async with self.db.effect_lock(key, self.key) as (conn, receipt):

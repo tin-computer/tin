@@ -75,13 +75,19 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
         """One read of up to five pages of conversations active since `since`, from where the
         last read stopped."""
         run = await self._active(control["run_id"])
-        index = int(control["read"])
-        since = datetime.fromisoformat(control["since"])
+        return await self._conversations_read(
+            run, int(control["read"]), datetime.fromisoformat(control["since"]), strict=True
+        )
+
+    async def _conversations_read(self, run, index: int, since: datetime, *, strict: bool) -> dict:
+        """One receipted read of conversations active since `since` into Postgres, under this
+        workflow's receipts. A first read LinkedIn refuses fails a `strict` run; otherwise it
+        comes back as stopped or unread."""
         since_ms = int(since.timestamp() * 1000)
-        key = f"{run.id}:inbox:conversations:{index}"
+        key = f"{run.id}:{self.prefix}:conversations:{index}"
         before_ms: int | None = None
         if index:
-            previous = await self.db.get_effect(f"{run.id}:inbox:conversations:{index - 1}")
+            previous = await self.db.get_effect(f"{run.id}:{self.prefix}:conversations:{index - 1}")
             saved = (previous.result or {}) if previous else {}
             before_ms = saved.get("next_before")
             if before_ms is None:
@@ -102,7 +108,7 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
         if reason == "done":
             return _returned(parsed)
         if reason:
-            if index == 0:
+            if index == 0 and strict:
                 raise refusal(reason)
             outcome = "stopped" if reason in STOPS else "unread"
             return _returned({"outcome": outcome, "reason": reason, "conversations": 0, "new": 0})
@@ -136,23 +142,37 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
         run = await self._active(control["run_id"])
         index = int(control["read"])
         since = datetime.fromisoformat(control["since"])
-        since_ms = int(since.timestamp() * 1000)
-        member = account_of(run)
-        key = f"{run.id}:inbox:messages:{index}"
-        conversation_ids: list[str] = []
-        if await self.db.get_effect(key) is None:
-            async with self.db.pool.acquire() as conn:
-                conversation_ids = await store.need_messages(
-                    conn, project_id=run.project_id, member=member, since=since
-                )
-            if not conversation_ids:
-                return _returned(
-                    {"outcome": "read", "synced": 0, "failed": 0, "messages": 0, "more": False}
-                )
         if index == 0:
             await self._progress(
                 run.id, "messages", 1, STEPS, "Reading messages in recent conversations"
             )
+        return await self._messages_read(run, index, since)
+
+    async def _need_messages(self, conn, run, since: datetime) -> list[str]:
+        """The next conversations whose messages this workflow reads: every recent one."""
+        return await store.need_messages(
+            conn, project_id=run.project_id, member=account_of(run), since=since
+        )
+
+    async def _messages_left(self, conn, run, since: datetime) -> bool:
+        return await store.messages_left(
+            conn, project_id=run.project_id, member=account_of(run), since=since
+        )
+
+    async def _messages_read(self, run, index: int, since: datetime) -> dict:
+        """One receipted read of the messages in the next conversations `_need_messages`
+        picks, kept in Postgres under this workflow's receipts."""
+        since_ms = int(since.timestamp() * 1000)
+        member = account_of(run)
+        key = f"{run.id}:{self.prefix}:messages:{index}"
+        conversation_ids: list[str] = []
+        if await self.db.get_effect(key) is None:
+            async with self.db.pool.acquire() as conn:
+                conversation_ids = await self._need_messages(conn, run, since)
+            if not conversation_ids:
+                return _returned(
+                    {"outcome": "read", "synced": 0, "failed": 0, "messages": 0, "more": False}
+                )
         parsed, reason = await self._read_beating(
             run,
             key,
@@ -184,9 +204,7 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
                             await self.db.start_effect(
                                 conn, execution_key=skipped_key, operation=self.key
                             )
-                        conv_ids = conversation_ids or await store.need_messages(
-                            conn, project_id=run.project_id, member=member, since=since
-                        )
+                        conv_ids = conversation_ids or await self._need_messages(conn, run, since)
                         await store.record_messages(
                             conn,
                             project_id=run.project_id,
@@ -199,9 +217,7 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
                             execution_key=skipped_key,
                             result={"conversation_ids": conv_ids},
                         )
-                more = await store.messages_left(
-                    conn, project_id=run.project_id, member=member, since=since
-                )
+                more = await self._messages_left(conn, run, since)
             return _returned(
                 {
                     "outcome": "read",
@@ -222,9 +238,7 @@ class LinkedInInboxActivities(LinkedInConnectionsActivities):
                     since=since,
                     conversations=items,
                 )
-                more = await store.messages_left(
-                    conn, project_id=run.project_id, member=member, since=since
-                )
+                more = await self._messages_left(conn, run, since)
                 result = {
                     "outcome": "read",
                     "synced": synced,

@@ -1966,9 +1966,14 @@ class LinkedInProfileViewersWorkflow:
 @workflow.defn(name=LINKEDIN_CAMPAIGN_WORKFLOW_NAME)
 class LinkedInCampaignWorkflow:
     """A LinkedIn campaign's daily run: queue a day of connection requests to its tag's people
-    on the account's LinkedIn (the member's own sending run sends them), read who accepted, and
-    write the campaign's numbers. History holds counts and Tin's own sentences; the tag, note and
-    names stay in Postgres and Files."""
+    on the account's LinkedIn (the member's own sending run sends them), read who accepted and
+    who replied, and write the campaign's numbers. History holds counts and Tin's own sentences;
+    the tag, note, names and messages stay in Postgres and Files."""
+
+    # Inbox reads per run: conversation pages five at a time, then the campaign people's
+    # threads a batch at a time. Runaway guards well above a day of a campaign's replies.
+    conversation_reads = 3
+    message_reads = 5
 
     @workflow.run
     async def run(self, run_id: str) -> None:
@@ -1998,10 +2003,37 @@ class LinkedInCampaignWorkflow:
                 "refused": queued.get("refused"),
                 "accepted": accepted.get("accepted", 0),
             }
+            if workflow.patched("linkedin-campaign-replies"):
+                unread = await self._replies(call, run_id)
+                if unread:
+                    notes["inbox_unread"] = unread
             await call("linkedin_campaign_publish", {"run_id": run_id, "notes": notes})
         except BaseException as exc:
             await call("linkedin_campaign_failure", failure_input(run_id, exc))
             raise
+
+    async def _replies(self, call, run_id: str) -> str | None:
+        """Read the inbox for the campaign's replies; the reason a read stopped, if one did."""
+
+        for index in range(self.conversation_reads):
+            read = await call(
+                "linkedin_campaign_conversations", {"run_id": run_id, "read": index}, minutes=8
+            )
+            if read["outcome"] == "nothing":
+                return None
+            if read["outcome"] != "read":
+                return read.get("reason") or read["outcome"]
+            if not read["more"]:
+                break
+        for index in range(self.message_reads):
+            read = await call(
+                "linkedin_campaign_messages", {"run_id": run_id, "read": index}, minutes=8
+            )
+            if read["outcome"] != "read":
+                return read.get("reason") or read["outcome"]
+            if not read["more"]:
+                break
+        return None
 
 
 @workflow.defn(name=LINKEDIN_CONNECTIONS_WORKFLOW_NAME)

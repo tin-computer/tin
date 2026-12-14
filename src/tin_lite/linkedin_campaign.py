@@ -9,7 +9,10 @@ teammate whose LinkedIn is connected, else it is its starter's. Each run:
    member's own `social.linkedin_requests` run sends them, paced and capped like every request;
 2. reads who accepted, about once a day, the same read the member's other LinkedIn reads share
    (`read_accepted`);
-3. writes the campaign's report to project Files: sent, accepted and the acceptance rate in
+3. reads who replied from the member's LinkedIn inbox: the conversations active lately, then
+   the messages of the campaign people's own threads (`reply_threads`). Someone replied when
+   they wrote to the member after their request went out;
+4. writes the campaign's report to project Files: sent, accepted, replied and the rates in
    total and by day, what waits, how much of the tag is left, and a line per person.
 
 Unlike profile viewers, a teammate's run on another member's account queues requests (decided
@@ -25,7 +28,7 @@ report.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
@@ -33,6 +36,7 @@ from zoneinfo import ZoneInfo
 from tin_lite import linkedin_requests
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
+from tin_lite.linkedin_inbox import CONVERSATIONS_PER_BATCH
 from tin_lite.linkedin_invitations import NOTE_LIMIT
 from tin_lite.people_records import TAG_LENGTH
 
@@ -43,6 +47,9 @@ REPORT_LIMIT = 2_000_000
 # People listed in the report, newest request first: a runaway guard well above a campaign's
 # months of sending.
 PEOPLE_LISTED = 5_000
+# How far back a run reads the inbox for replies: a daily run's last two weeks, never before
+# the campaign's first request went out.
+REPLY_DAYS = 14
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -98,6 +105,89 @@ def campaign_of(run, member: str, tag: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.project_id}:{member}:{tag}")
 
 
+# One-to-one inbox threads with someone the campaign sent a request to: the conversation's
+# participant is the person by LinkedIn profile ID or slug, merges followed. $1 project, $2
+# member, $3 campaign.
+_PERSON_THREADS = """
+    FROM linkedin_inbox_conversations c
+    WHERE c.project_id = $1 AND c.member = $2 AND NOT c.group_chat
+      AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(c.participants) p
+          JOIN record_identifiers i ON i.project_id = c.project_id
+           AND ((i.kind = 'linkedin_member' AND i.value = p->>'member')
+             OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p->>'slug')))
+          JOIN records x ON x.id = i.record_id
+          JOIN records r ON COALESCE(r.merged_into, r.id) = COALESCE(x.merged_into, x.id)
+          JOIN linkedin_requests q ON q.record_id = r.id
+          JOIN linkedin_request_batches b ON b.id = q.batch_id
+          WHERE q.project_id = $1 AND q.member = $2 AND b.campaign_id = $3
+            AND q.sent_at IS NOT NULL)"""
+# Of those, the ones with activity since $4 whose messages Tin hasn't read since.
+_THREADS_TO_READ = (
+    _PERSON_THREADS
+    + """
+      AND c.last_activity_at >= $4
+      AND (c.messages_read_at IS NULL OR c.last_activity_at > c.messages_read_at
+           OR c.messages_since IS NULL OR c.messages_since > $4)"""
+)
+
+
+async def reply_since(
+    conn, project_id: UUID, campaign_id: UUID, anchor: datetime
+) -> datetime | None:
+    """Where a run's inbox read starts: REPLY_DAYS before the run, or the campaign's first
+    request if that is later. None while no request has gone out: nobody can have replied."""
+
+    first = await conn.fetchval(
+        """SELECT min(q.sent_at) FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           WHERE b.project_id = $1 AND b.campaign_id = $2""",
+        project_id,
+        campaign_id,
+    )
+    if first is None:
+        return None
+    return max(first, anchor - timedelta(days=REPLY_DAYS))
+
+
+async def reply_threads(
+    conn,
+    project_id: UUID,
+    member: str,
+    campaign_id: UUID,
+    since: datetime,
+    *,
+    limit: int = CONVERSATIONS_PER_BATCH,
+) -> list[str]:
+    """The next campaign people's threads whose messages need reading for a window from
+    `since`, newest activity first. Nobody else's messages are read."""
+
+    rows = await conn.fetch(
+        f"SELECT c.conversation_id {_THREADS_TO_READ} "  # noqa: S608 - constant SQL
+        "ORDER BY c.last_activity_at DESC, c.conversation_id LIMIT $5",
+        project_id,
+        member,
+        campaign_id,
+        since,
+        limit,
+    )
+    return [row["conversation_id"] for row in rows]
+
+
+async def reply_threads_left(
+    conn, project_id: UUID, member: str, campaign_id: UUID, since: datetime
+) -> bool:
+    return bool(
+        await conn.fetchval(
+            f"SELECT EXISTS (SELECT 1 {_THREADS_TO_READ})",  # noqa: S608 - constant SQL
+            project_id,
+            member,
+            campaign_id,
+            since,
+        )
+    )
+
+
 def report_path(tag: str, campaign_id: UUID) -> str:
     """Where the campaign's report lives: its tag in words, and a few characters of the
     campaign so two campaigns on one tag keep their own reports."""
@@ -109,11 +199,32 @@ def report_path(tag: str, campaign_id: UUID) -> str:
 async def results(
     conn, project_id: UUID, campaign_id: UUID, tag: str, member: str
 ) -> dict[str, Any]:
-    """The campaign's requests, newest first, how many people carry its tag now, and how many
-    of them the member's campaign can still ask (`left`)."""
+    """The campaign's requests, newest first, with when the person first wrote back
+    (`replied_at`: their first message in a one-to-one thread with the member after the request
+    went out, from what Tin has read of the inbox; the request's own note, which LinkedIn
+    shows in the thread as theirs once they accept, doesn't count), how many people carry its
+    tag now, and how many of them the member's campaign can still ask (`left`)."""
 
     rows = await conn.fetch(
         """SELECT q.record_id, q.status, q.queued_at, q.sent_at, q.settled_at,
+               (SELECT min(msg.created_at) FROM linkedin_inbox_conversations c
+                JOIN linkedin_inbox_messages msg ON msg.project_id = c.project_id
+                 AND msg.member = c.member AND msg.conversation_id = c.conversation_id
+                WHERE c.project_id = q.project_id AND c.member = q.member AND NOT c.group_chat
+                  AND msg.direction = 'inbound' AND msg.created_at > q.sent_at
+                  -- LinkedIn puts an accepted request's note in the thread as the person's
+                  -- own message: it isn't a reply.
+                  AND (q.note IS NULL
+                       OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
+                          <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
+                  AND EXISTS (
+                      SELECT 1 FROM jsonb_array_elements(c.participants) p
+                      JOIN record_identifiers i ON i.project_id = c.project_id
+                       AND ((i.kind = 'linkedin_member' AND i.value = p->>'member')
+                         OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p->>'slug')))
+                      JOIN records x ON x.id = i.record_id
+                      WHERE COALESCE(x.merged_into, x.id) = COALESCE(m.merged_into, m.id)))
+                 AS replied_at,
                (SELECT value_text FROM record_values v
                 WHERE v.record_id = COALESCE(m.merged_into, m.id) AND v.field = 'name') AS name,
                (SELECT min(i.value) FROM record_identifiers i
@@ -138,8 +249,12 @@ async def results(
     return {"requests": [dict(row) for row in rows], "tagged": tagged or 0, "left": left}
 
 
-def rate(accepted: int, sent: int) -> str:
-    return f"{round(100 * accepted / sent)}%" if sent else "–"
+def rate(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)}%" if whole else "–"
+
+
+def _replied(request: dict) -> bool:
+    return request["status"] in SENT and request.get("replied_at") is not None
 
 
 def counts(requests: list[dict]) -> dict[str, int]:
@@ -148,23 +263,35 @@ def counts(requests: list[dict]) -> dict[str, int]:
         "asked": len(requests),
         "sent": len(sent),
         "accepted": sum(1 for r in sent if r["status"] == "accepted"),
+        "replied": sum(1 for r in sent if _replied(r)),
         "answer": sum(1 for r in sent if r["status"] == "sent"),
         "waiting": sum(1 for r in requests if r["status"] in WAITING),
     }
 
 
-def by_day(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int]]:
-    """Each day requests went out, newest first: (day, sent, accepted of those)."""
+def by_day(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int, int]]:
+    """Each day requests went out, newest first: (day, sent, accepted and replied of those)."""
 
     days: dict[str, list[int]] = {}
     for request in requests:
         if request["status"] not in SENT or request["sent_at"] is None:
             continue
         day = request["sent_at"].astimezone(zone).strftime("%Y-%m-%d")
-        tally = days.setdefault(day, [0, 0])
+        tally = days.setdefault(day, [0, 0, 0])
         tally[0] += 1
         tally[1] += request["status"] == "accepted"
-    return [(day, sent, accepted) for day, (sent, accepted) in sorted(days.items(), reverse=True)]
+        tally[2] += _replied(request)
+    return [(day, *tally) for day, tally in sorted(days.items(), reverse=True)]
+
+
+def replies(numbers: dict[str, int]) -> str:
+    """Who replied and the rates: of the people who accepted, and of every request sent."""
+
+    replied = numbers["replied"]
+    return (
+        f"{replied:,} replied ({rate(replied, numbers['accepted'])} of accepted, "
+        f"{rate(replied, numbers['sent'])} of sent)"
+    )
 
 
 def _cell(value: str) -> str:
@@ -185,7 +312,9 @@ def headline(numbers: dict[str, int], tagged: int, left: int) -> str:
     return (
         f"So far {numbers['sent']:,} request{'' if numbers['sent'] == 1 else 's'} sent, "
         f"{numbers['accepted']:,} accepted "
-        f"({rate(numbers['accepted'], numbers['sent'])}). {numbers['waiting']:,} wait to go out, "
+        f"({rate(numbers['accepted'], numbers['sent'])})"
+        f"{f', {replies(numbers)}' if numbers['sent'] else ''}. "
+        f"{numbers['waiting']:,} wait to go out, "
         f"{numbers['answer']:,} wait for an answer, {left:,} of the {tagged:,} people with this "
         f"tag are left to ask{rest}."
     )
@@ -206,19 +335,28 @@ def render(
     ]
     if notes.get("refused"):
         lines += ["", f"Today nobody new was queued: {notes['refused']}"]
+    if notes.get("inbox_unread"):
+        lines += ["", INBOX_UNREAD]
     lines += ["", "## By day", ""]
     days = by_day(requests, zone)
     if days:
-        lines += ["| Day | Sent | Accepted | Rate |", "|---|---:|---:|---:|"]
         lines += [
-            f"| {day} | {sent} | {accepted} | {rate(accepted, sent)} |"
-            for day, sent, accepted in days
+            "| Day | Sent | Accepted | Rate | Replied | Reply rate |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        lines += [
+            f"| {day} | {sent} | {accepted} | {rate(accepted, sent)} "
+            f"| {replied} | {rate(replied, accepted)} |"
+            for day, sent, accepted, replied in days
         ]
     else:
         lines.append("No request has gone out yet.")
     lines += ["", "## People", ""]
     if requests:
-        lines += ["| Person | Request | Sent | Answered |", "|---|---|---|---|"]
+        lines += [
+            "| Person | Request | Sent | Answered | Replied |",
+            "|---|---|---|---|---|",
+        ]
         for request in requests[:PEOPLE_LISTED]:
             answered = (
                 request["settled_at"] if request["status"] in ("accepted", "not_pending") else None
@@ -226,13 +364,33 @@ def render(
             status = SAYS.get(request["status"], request["status"])
             lines.append(
                 f"| {_cell(request['name'] or '')} | {status} "
-                f"| {_day(request['sent_at'], zone)} | {_day(answered, zone)} |"
+                f"| {_day(request['sent_at'], zone)} | {_day(answered, zone)} "
+                f"| {_day(request.get('replied_at') if _replied(request) else None, zone)} |"
             )
         if len(requests) > PEOPLE_LISTED:
             lines += ["", f"And {len(requests) - PEOPLE_LISTED:,} earlier requests."]
     else:
         lines.append("Nobody is asked yet.")
     return "\n".join(lines) + "\n"
+
+
+INBOX_UNREAD = "Tin couldn't read the LinkedIn inbox today, so replies are as of its last read."
+
+
+def _people(requests: list[dict]) -> list[dict]:
+    """Summary items, each linked to the person's LinkedIn profile when Tin knows it."""
+
+    return [
+        {
+            "text": r["name"] or "Someone without a name in People",
+            **(
+                {"url": f"https://www.linkedin.com/in/{r['slug']}", "label": "Profile"}
+                if r.get("slug") and re.fullmatch(r"[A-Za-z0-9%_-]{1,200}", r["slug"])
+                else {}
+            ),
+        }
+        for r in requests
+    ]
 
 
 def _waits(count: int, what: str) -> str:
@@ -243,15 +401,16 @@ def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo
 ) -> dict[str, Any]:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`): the
-    results first (sent, accepted, rate), then what waits, then what today's run queued; the
-    campaign's days; and who accepted, newest first, linked to their LinkedIn profile."""
+    results first (sent, accepted, replied and the rates), then what waits, then what today's
+    run queued; the campaign's days; who replied and who accepted, newest first, linked to
+    their LinkedIn profile."""
 
     requests = found["requests"]
     numbers = counts(requests)
     sent, accepted = numbers["sent"], numbers["accepted"]
     results = f"{sent:,} sent, {accepted:,} accepted"
     if sent:
-        results += f" ({rate(accepted, sent)})"
+        results += f" ({rate(accepted, sent)}), {replies(numbers)}"
     waits = [
         _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
     ]
@@ -262,31 +421,38 @@ def summary(
     today = f"Queued {queued:,} today." if queued else "Queued none today."
     if notes.get("refused"):
         today += f" {notes['refused']}"
+    if notes.get("inbox_unread"):
+        today += f" {INBOX_UNREAD}"
     days = [
-        [day, str(day_sent), str(day_accepted), rate(day_accepted, day_sent)]
-        for day, day_sent, day_accepted in by_day(requests, zone)
+        [
+            day,
+            str(day_sent),
+            str(day_accepted),
+            rate(day_accepted, day_sent),
+            str(day_replied),
+            rate(day_replied, day_accepted),
+        ]
+        for day, day_sent, day_accepted, day_replied in by_day(requests, zone)
     ]
+    replied_people = sorted(
+        (r for r in requests if _replied(r)), key=lambda r: r["replied_at"], reverse=True
+    )
     accepted_people = sorted(
         (r for r in requests if r["status"] == "accepted"),
         key=lambda r: r["settled_at"] or r["sent_at"] or r["queued_at"],
         reverse=True,
     )
-    items = [
-        {
-            "text": r["name"] or "Someone without a name in People",
-            **(
-                {"url": f"https://www.linkedin.com/in/{r['slug']}", "label": "Profile"}
-                if r.get("slug") and re.fullmatch(r"[A-Za-z0-9%_-]{1,200}", r["slug"])
-                else {}
-            ),
-        }
-        for r in accepted_people
+    sections = [
+        {"heading": heading, "items": _people(people)}
+        for heading, people in (("Replied", replied_people), ("Accepted", accepted_people))
+        if people
     ]
+    columns = ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
     return {
         "version": 1,
         "headline": f"{results} so far. {', '.join(waits)}. {today}",
-        "table": {"columns": ["Day", "Sent", "Accepted", "Rate"], "rows": days} if days else None,
-        "sections": [{"heading": "Accepted", "items": items}] if items else [],
+        "table": {"columns": columns, "rows": days} if days else None,
+        "sections": sections,
     }
 
 

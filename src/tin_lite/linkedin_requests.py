@@ -488,11 +488,17 @@ async def _campaign_people(
     conn, project_id: UUID, member: str, tag: str
 ) -> tuple[list[UUID], dict[UUID, dict[str, str | None]]]:
     """The people with this tag the member hasn't taken out of their line, best ICP fit
-    first, and those of them the member can ask now (`pickable`)."""
+    first, then by their `tier NN` tag (tier 01 first, untiered last), and those of them the
+    member can ask now (`pickable`)."""
 
     rows = await conn.fetch(
         """SELECT r.id FROM records r
            LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN LATERAL (
+               SELECT min(substring(t.tag FROM '([0-9]{1,4})$')::int) AS tier
+               FROM record_tags t JOIN records m ON m.id = t.record_id
+               WHERE t.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
+                 AND t.tag ~* '^tier *:? *[0-9]{1,4}$') tier ON true
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
                          WHERE t.project_id = $1 AND t.tag = $3
@@ -501,7 +507,8 @@ async def _campaign_people(
                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
                  WHERE q.project_id = $1 AND q.member = $2
                    AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
-           ORDER BY fit.value_number DESC NULLS LAST, r.created_at, r.id""",
+           ORDER BY fit.value_number DESC NULLS LAST, tier.tier NULLS LAST,
+                    r.created_at, r.id""",
         project_id,
         member,
         tag,
