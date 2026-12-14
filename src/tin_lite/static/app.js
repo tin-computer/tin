@@ -68,11 +68,11 @@ function configuredOrigin(value) {
 }
 // The saved workflow that holds a page's posting times (linkedin_slots.py).
 const LINKEDIN_SLOTS_KEY = "social.linkedin_post_slots";
-const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "people", "analytics", "ai-visibility", "files", "integrations"]);
+const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "people", "analytics", "ai-visibility", "agent-recs", "files", "integrations"]);
 if (BILLING_ENABLED) ALLOWED_VIEWS.add("billing");
 // One small History API router. Legacy bookmarks are input-only compatibility;
 // new links use paths. Document heading fragments are not application routes.
-const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work(?:\/[a-z0-9-]{1,60}){0,2}|people|analytics|ai-visibility|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
+const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work(?:\/[a-z0-9-]{1,60}){0,2}|people|analytics|ai-visibility|agent-recs(?:\/[a-z0-9-]{1,60})?|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
 // `carry` names the only current query parameters that survive; null keeps the rest.
 function routeUrl(route, base = window.location.href, carry = null) {
   const url = new URL(base);
@@ -343,6 +343,8 @@ function viewFromLocation() {
   const path = window.location.pathname.slice(1);
   // Work's pages: /work, /work/<client>, /work/<client>/<stream>.
   if (/^work\/[a-z0-9-]{1,60}(?:\/[a-z0-9-]{1,60})?$/.test(path)) return "work";
+  // Agent Recs' pages: /agent-recs/<page>.
+  if (/^agent-recs\/[a-z0-9-]{1,60}$/.test(path)) return "agent-recs";
   const view = path === "system" ? "workflows" : path;
   return ALLOWED_VIEWS.has(view) ? view : "workflows";
 }
@@ -1352,6 +1354,9 @@ function updateRail() {
   // AI Visibility shows once the project has a stored week; it is read from Postgres, not set up.
   document.querySelector('.nav-item[data-view="ai-visibility"]').hidden =
     state.view !== "ai-visibility" && !state.systemSummary?.ai_visibility_weeks;
+  // Agent Recs shows once agent-recs/recs.json is in the project's files.
+  document.querySelector('.nav-item[data-view="agent-recs"]').hidden =
+    state.view !== "agent-recs" && !state.agentRecs;
   updateAgentRail();
 }
 
@@ -1973,6 +1978,7 @@ function render() {
   document.querySelector('.nav-item[data-view="work"]').hidden = !workShown();
   if (state.view !== "analytics" || state.projectAccess !== "ready") window.TinAnalytics?.close();
   if (state.view !== "ai-visibility" || state.projectAccess !== "ready") window.TinAIVisibility?.close();
+  if (state.view !== "agent-recs" || state.projectAccess !== "ready") window.TinAgentRecs?.close();
   state.comparePage?.destroy();
   state.comparePage = null;
   disposeDocument();
@@ -2009,6 +2015,7 @@ function render() {
   }
   if (state.view === "analytics") renderAnalytics();
   if (state.view === "ai-visibility") renderAIVisibility();
+  if (state.view === "agent-recs") window.TinAgentRecs.mount(main, { api, projectId: state.project.id, go: goToRoute });
   if (state.view === "files") renderFiles();
   if (state.view === "integrations") renderIntegrations();
   if (state.view === "billing") window.TinBilling.mount(main, {
@@ -8580,6 +8587,7 @@ function resetProjectState(project) {
   state.judgmentCalls = [];
   state.films = [];
   state.integrations = [];
+  state.agentRecs = false;
   Object.assign(state, {
     analyticsError: null,
     analyticsAddress: "",
@@ -8636,6 +8644,19 @@ function resetProjectState(project) {
   state.fileRoute = null;
   state.compareRoute = null;
   window.history.replaceState(null, "", routeUrl(nextView, window.location.href, ["project"]));
+}
+
+// Agent Recs lives in the project's files, so its tab waits for one listing after the project
+// opens rather than holding up the load. A failure only leaves the tab hidden.
+async function findAgentRecs(projectId, generation) {
+  try {
+    const found = await api(`/api/projects/${encodeURIComponent(projectId)}/agent-recs`);
+    if (generation !== state.projectGeneration || state.project?.id !== projectId) return;
+    state.agentRecs = Boolean(found?.recs);
+    updateRail();
+  } catch (_error) {
+    // The tab stays hidden; /agent-recs still opens and says what went wrong.
+  }
 }
 
 async function loadProject(project, { announce = false, integrationReturn = null } = {}) {
@@ -8702,6 +8723,7 @@ async function loadProject(project, { announce = false, integrationReturn = null
       return true;
     }
     schedulePolling();
+    findAgentRecs(project.id, generation);
     if (decisionLoadError) showToast("Decisions could not load. Refresh to try again.");
     if (announce) showToast(`Switched to ${project.name}.`);
     return true;

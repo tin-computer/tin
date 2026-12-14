@@ -30,6 +30,7 @@ from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
 
 from tin_lite import analytics, project_task_control
 from tin_lite.agent_api_relay import router as agent_api_router
+from tin_lite.agent_recs import agent_recs
 from tin_lite.ai_visibility import AIVisibilityStore
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.billing_contracts import BillingError
@@ -537,12 +538,15 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/work",
                 "/analytics",
                 "/ai-visibility",
+                "/agent-recs",
                 "/files",
                 "/integrations",
                 "/billing",
                 "/file",
             }
-            or request.url.path.startswith(("/document/", "/task/", "/compare/", "/work/"))
+            or request.url.path.startswith(
+                ("/document/", "/task/", "/compare/", "/work/", "/agent-recs/")
+            )
             or filename == "viewer.html"
         )
         and "redirect_url" not in request.query_params
@@ -1627,6 +1631,8 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/work/{client}/{stream}", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/analytics", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/ai-visibility", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/agent-recs", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/agent-recs/{page}", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/files", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/integrations", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/billing", methods=["GET", "HEAD"], include_in_schema=False)
@@ -2647,6 +2653,25 @@ async def ai_visibility_page(
         return await AIVisibilityStore(request.app.state.runtime.database).page(project_id, week)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
+
+
+@router.get("/api/projects/{project_id}/agent-recs")
+async def agent_recs_page(
+    project_id: UUID,
+    request: Request,
+    response: Response,
+    user: AuthContext = AUTHENTICATED_USER,
+) -> dict:
+    """The Agent Recs tab: the manifest in agent-recs/recs.json, the JSON files beside it and
+    the revision to read them at. `recs` is null when the project has no agent recs."""
+    project = await _require_project_access(project_id, request, user)
+    response.headers["X-Tin-Read-Source"] = "code.storage"
+    try:
+        return await agent_recs(request.app.state.runtime.storage, project)
+    except (LookupError, RuntimeError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="project files are not available"
+        ) from None
 
 
 @router.get("/api/projects/{project_id}/ai-visibility/answers")
