@@ -32,8 +32,20 @@ MAX_PROFILES = 12
 # earlier score stale, so the next run rates everyone again.
 SCORER = 3
 RATINGS = {1: "Not a fit", 2: "Weak fit", 3: "Good fit", 4: "Strong fit"}
-# What each fit means, as the model reads it.
+# What each fit means for a person, as the model reads it. The person's role counts as much as
+# their company: the right company in a role that neither buys nor shapes the decision is a weak
+# fit, so an engineer at a buyer company isn't a lead. Changed without a SCORER bump (12-14):
+# people rated before keep their fit until something new they do gets them rated again.
 MEANS = {
+    4: "in a segment the ICP names, in a role that buys or decides",
+    3: "in a role that buys, decides or shapes the decision, at a company near the ICP",
+    2: "the right company in a role that doesn't buy or shape the decision, or near the ICP "
+    "but not in it",
+    1: "someone the ICP rules out",
+}
+# The same scale for an organisation judged as an account, with no person to weigh
+# (rb2b_company's judge): the earlier wording, kept so that judging is unchanged.
+ACCOUNT_MEANS = {
     4: "in a segment the ICP names, in a role that buys or decides",
     3: "the right company or the right role, not both",
     2: "near the ICP but not in it",

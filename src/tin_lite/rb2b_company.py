@@ -234,7 +234,7 @@ async def known_people(conn, project_id, company: str | None) -> list[dict]:
 
 def judge_instructions(profiles: list[str]) -> str:
     fit = "\n".join(
-        f"{n} {people_icp.RATINGS[n].lower()}: {people_icp.MEANS[n]}"
+        f"{n} {people_icp.RATINGS[n].lower()}: {people_icp.ACCOUNT_MEANS[n]}"
         for n in sorted(people_icp.RATINGS, reverse=True)
     )
     intent = "\n".join(f"{name}: {means}" for name, means in people_icp.INTENT_MEANS.items())

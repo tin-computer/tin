@@ -283,6 +283,17 @@ def test_the_rating_is_the_scale_and_the_icp_file():
     assert text.endswith('Profiles: ["Software founders", "Service agencies"]')
 
 
+def test_a_good_company_in_a_role_that_does_not_buy_is_a_weak_fit():
+    from tin_lite import rb2b_company
+
+    person = people_icp.instructions(["Software founders"])
+    assert "3 good fit: in a role that buys, decides or shapes the decision" in person
+    assert "2 weak fit: the right company in a role that doesn't buy" in person
+    # Judging an organisation, with no person to weigh, keeps the company-only scale.
+    account = rb2b_company.judge_instructions(["Software founders"])
+    assert "3 good fit: the right company or the right role, not both" in account
+
+
 def test_ratings_keep_only_usable_answers():
     profiles = ["Software founders"]
     usable = {

@@ -90,6 +90,9 @@ SECRETISH = re.compile(
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
 WARM_FIT = 3
+# A lead whose strongest signal this week is a connection makes the top table only at this fit:
+# an accepted outbound request says little about interest on its own.
+CONNECTED_FIT = 4
 MAX_COMMITS = 100
 MAX_INDEXED = 100
 # Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors,
@@ -109,10 +112,11 @@ FEES = re.compile(
 )
 # The leads posted as a table in the update's thread: the strongest this week, one per company.
 TOP_LEADS = wu.TOP_LEADS
-# What a lead did, strongest first: asked for something on the site, connected, came back to a
-# profile, visited the site, viewed a profile once. A visit matched to a company only, never to
-# a person, never makes the table.
-SIGNALS = ("asked", "connected", "viewed again", "visited", "viewed")
+# What a lead did, strongest first: asked for something on the site, came back to a profile,
+# visited the site, connected, viewed a profile once. A connection ranks below a visit because
+# most are accepted outbound requests. A visit matched to a company only, never to a person,
+# never makes the table.
+SIGNALS = ("asked", "viewed again", "visited", "connected", "viewed")
 # Words that don't tell two companies apart: "Tom James" and "Tom James Company" are one.
 COMPANY_WORDS = re.compile(
     r"\b(?:the|company|co|corp|corporation|inc|incorporated|llc|ltd|limited|plc|gmbh|ag|sa|"
@@ -159,12 +163,12 @@ def signal(lead: dict[str, Any]) -> str | None:
         return None
     if lead.get("web_tier") == "lead":
         return "asked"
-    if did.get("accepted") or did.get("new_connection"):
-        return "connected"
     if did.get("viewed", 0) > 1:
         return "viewed again"
     if did.get("visited"):
         return "visited"
+    if did.get("accepted") or did.get("new_connection"):
+        return "connected"
     if did.get("viewed"):
         return "viewed"
     return None
@@ -175,8 +179,14 @@ INTENT_ORDER = {"hot": 0, "warm": 1, "cold": 2}
 
 def top_leads(leads: list[dict[str, Any]], count: int = TOP_LEADS) -> list[dict[str, Any]]:
     """The update thread's table: the strongest signal first, then intent, fit and the latest
-    activity; one person per company, and only people rated a good or strong fit."""
-    eligible = [lead for lead in leads if signal(lead) and _fit_value(lead) >= WARM_FIT]
+    activity; one person per company, and only people rated a good or strong fit (strong when
+    a connection is all they did)."""
+
+    def fits(lead: dict[str, Any]) -> bool:
+        floor = CONNECTED_FIT if signal(lead) == "connected" else WARM_FIT
+        return _fit_value(lead) >= floor
+
+    eligible = [lead for lead in leads if signal(lead) and fits(lead)]
     # Newest first, then a stable sort on the rest: the latest activity breaks a tie.
     eligible.sort(key=lambda lead: lead.get("last_this_week") or "", reverse=True)
     ranked = sorted(
