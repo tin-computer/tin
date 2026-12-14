@@ -97,6 +97,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   their current company and position, in the columns of LinkedIn's Connections.csv.
 - [Save your LinkedIn feed](linkedin-feed.md): the home feed's posts daily, with new posts' first
   comments and reactors, as JSON in Files for content work.
+- [LinkedIn messages to people you name](linkedin-messages.md): one message to each named
+  connection, with their first name, one at a time from the member's session in their hours.
 - [Read your LinkedIn inbox](linkedin-inbox.md): recent inbox conversations and messages (last 14
   days by default) in Postgres, project Files and the `read_linkedin_inbox` MCP tool.
 - [Project API connections](project-api-connections.md): secure credentials and external requests.

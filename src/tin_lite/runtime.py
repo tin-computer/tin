@@ -53,6 +53,7 @@ from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
 from tin_lite.linkedin_feed_activities import LinkedInFeedActivities
 from tin_lite.linkedin_inbox_activities import LinkedInInboxActivities
 from tin_lite.linkedin_listening_activities import LinkedInListeningActivities
+from tin_lite.linkedin_messages_activities import LinkedInMessagesActivities
 from tin_lite.linkedin_profile_viewers_activities import LinkedInProfileViewersActivities
 from tin_lite.linkedin_publish_activities import LinkedInPublishActivities
 from tin_lite.linkedin_requests_activities import LinkedInRequestsActivities
@@ -453,6 +454,13 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         cloud=LinkedInCloud(database, settings),
         cipher=integrations._cipher,
     )
+    messages_activities = LinkedInMessagesActivities(
+        database=database,
+        storage=storage,
+        settings=settings,
+        cloud=LinkedInCloud(database, settings),
+        cipher=integrations._cipher,
+    )
     from tin_lite.delegate import Delegate
     from tin_lite.intel_daily_activities import IntelDailyActivities
     from tin_lite.intel_daily_activities import activities_of as intel_daily_activities_of
@@ -599,6 +607,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         requests_activities.check,
         requests_activities.finish,
         requests_activities.failure,
+        messages_activities.prepare,
+        messages_activities.next,
+        messages_activities.send,
+        messages_activities.finish,
+        messages_activities.failure,
         campaign_activities.campaign_prepare,
         campaign_activities.campaign_top_up,
         campaign_activities.campaign_accepted,
