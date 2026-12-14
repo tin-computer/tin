@@ -282,3 +282,21 @@ async def test_a_turn_that_never_reached_linkedin_goes_again(collection_db, cloc
     found = await rows(f, run_id)
     assert [(r["status"], r["tries"]) for r in found] == [("sent", 2)]
     assert len(cloud.calls) == 2
+
+
+async def test_linkedin_s_weekly_limit_on_requests_doesn_t_hold_messages(collection_db, clock):
+    f = await fixture(collection_db)
+    cloud = MessageCloud(f.db)
+    acts = sender(f, cloud)
+    start = clock.now
+    run_id = await messages_run(f, ["linkedin.com/in/someone"])
+    await acts.prepare(run_id)
+    # LinkedIn said enough connection requests for this week: requests wait for next week.
+    async with f.db.pool.acquire() as conn:
+        await requests.pause(conn, USER, "limit", until=clock.now + timedelta(days=7))
+        assert (await requests.sending(conn, f.project.id, USER))["paused"] is True
+    await drive(acts, run_id, clock)
+    found = await rows(f, run_id)
+    assert [r["status"] for r in found] == ["sent"]
+    # Sent the same day, not a week later.
+    assert found[0]["attempted_at"] - start < timedelta(hours=12)

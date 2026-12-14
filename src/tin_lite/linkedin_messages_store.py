@@ -286,6 +286,10 @@ async def hours(conn, project_id: UUID, member: str, timezone: str | None) -> di
     """The account's sending, with its hours in the run's time zone when it names one."""
 
     settings = await requests.sending(conn, project_id, member)
+    if settings.get("paused_reason") == "limit":
+        # LinkedIn's weekly limit on connection requests holds requests, not messages to
+        # connections: messages keep their own hold (`_held_by_limit`).
+        settings = {**settings, "paused_until": None}
     if timezone:
         settings = {**settings, "timezone": timezone}
     return settings

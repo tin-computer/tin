@@ -51,6 +51,8 @@ and the relationship. Nothing is sent and the person is recorded when:
   8 more minutes that each message draws once (`next_slot` with `gap`, `spread`);
 - at most 20 a day and 100 a week per account, across projects, with no halved first week
   (`ramp=False`). Messages count against these caps, not against the connection request caps.
+- LinkedIn's weekly limit on connection requests holds requests until next week, not messages:
+  a message to a connection still goes. A limit on messages holds messages for 12 hours.
 
 The account's owner keeps the last word. If they turned sending off on their LinkedIn card, a
 run refuses to start. An owner who never set it is on by default once their LinkedIn reads in
