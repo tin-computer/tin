@@ -251,13 +251,20 @@ class BillingService:
     async def ensure_hosted_projects(self, actor):
         if not getattr(self.settings, "billing_hosted_defaults_enabled", False):
             return
+        # Every signed-in request reaches this. Once a person's projects have their account and
+        # policy, one read answers it: the transaction below locks each workspace's billing
+        # account, so a page's parallel requests would otherwise run one after another.
+        pending = """SELECT m.project_id FROM project_memberships m
+            JOIN projects p ON p.id=m.project_id AND p.deleted_at IS NULL
+            LEFT JOIN billing_accounts a ON a.workspace_id=p.workspace_id
+            LEFT JOIN billing_project_policies pol ON pol.project_id=p.id
+            WHERE m.clerk_user_id=$1
+              AND (a.workspace_id IS NULL OR NOT a.run_billing_enabled OR pol.project_id IS NULL)
+            ORDER BY p.workspace_id, p.id"""
+        if not await self.db.pool.fetch(pending, actor):
+            return
         async with self.db.pool.acquire() as conn, conn.transaction():
-            projects = await conn.fetch(
-                "SELECT m.project_id FROM project_memberships m "
-                "JOIN projects p ON p.id=m.project_id "
-                "WHERE m.clerk_user_id=$1 ORDER BY p.workspace_id, p.id",
-                actor,
-            )
+            projects = await conn.fetch(pending, actor)
             for project in projects:
                 await self.ensure_hosted_project(conn, project["project_id"])
 
