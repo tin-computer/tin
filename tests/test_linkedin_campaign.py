@@ -334,25 +334,24 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         "Queued 2 requests to universe: In-house TA/Frac-TA. So far."
     )
     # The run's summary, for the saved workflow's Slack channels: the line, then the days.
-    summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone)
+    wednesday = MONDAY + timedelta(days=2, hours=-4)  # 09:00 in Istanbul
+    summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone, now=wednesday)
     assert run_summaries.parse(summary) == summary
-    # It leads with the results, then what waits, then what today's run did.
-    assert summary["headline"] == (
-        "3 sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent) so far. "
-        "1 waits to go out, 1 waits for an answer, "
-        "none left to ask. Queued 2 today."
-    )
+    # Shaped like the other daily summaries: a short line on the last weekday (what went out,
+    # and the new accepts and replies since that time that day), then that day beside the
+    # campaign so far, then who's new and what waits.
+    assert summary["headline"] == "Wed 16 Dec: 1 sent, 1 new accept, 0 new replies."
     assert summary["table"] == {
-        "columns": ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
+        "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
+        # That day, then last week (Monday to Sunday): two rows that never grow.
         "rows": [
-            ["2026-12-15", "1", "0", "0%", "0", "–"],
-            ["2026-12-14", "2", "1", "50%", "0", "0%"],
+            ["Wed 16 Dec", "1", "1", "100%", "0", "0%"],
+            ["Week of 7 Dec", "0", "0", "–", "0", "–"],
         ],
     }
-    # Who accepted, newest first, each linked to their LinkedIn profile.
     assert summary["sections"] == [
         {
-            "heading": "Accepted",
+            "heading": "New accepts",
             "items": [
                 {
                     "text": "Ada | Lovelace",
@@ -360,11 +359,87 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
                     "label": "Profile",
                 }
             ],
-        }
+        },
+        {
+            "heading": "Campaign",
+            "items": [
+                {"text": line, "url": None, "label": None}
+                for line in (
+                    "Total since 14 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted).",
+                    "1 waits to go out, 1 waits for an answer, none left to ask.",
+                    "Queued 2 today.",
+                )
+            ],
+        },
     ]
     nobody = {"requests": [], "tagged": 2, "left": 2}
-    assert campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone)["headline"] == (
-        "0 sent, 0 accepted so far. Nothing waits to go out, 2 left to ask. Queued none today."
+    empty = campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)
+    assert empty["headline"] == "Wed 16 Dec: 0 sent, 0 new accepts, 0 new replies."
+    assert empty["table"]["rows"][1] == ["Week of 7 Dec", "0", "0", "–", "0", "–"]
+    assert empty["sections"] == [
+        {
+            "heading": "Campaign",
+            "items": [
+                {"text": line, "url": None, "label": None}
+                for line in (
+                    "Nothing has gone out yet.",
+                    "Nothing waits to go out, 2 left to ask.",
+                    "Queued none today.",
+                )
+            ],
+        }
+    ]
+    # A weekend's summary is posted too: nothing goes out, but people accept and reply.
+    friday = MONDAY - timedelta(days=3)
+    weekend = {
+        "requests": [
+            {
+                "status": "accepted",
+                "sent_at": friday,
+                "settled_at": friday + timedelta(days=1),
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Ada",
+                "slug": None,
+            },
+            {
+                "status": "sent",
+                "sent_at": MONDAY - timedelta(days=4),
+                "settled_at": None,
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Bo",
+                "slug": None,
+            },
+            {
+                "status": "sent",
+                "sent_at": MONDAY - timedelta(days=10),
+                "settled_at": None,
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Cy",
+                "slug": None,
+            },
+        ],
+        "tagged": 3,
+        "left": 0,
+    }
+    saturday = campaign.summary(
+        TAG, weekend, notes={}, zone=zone, now=friday + timedelta(days=1, hours=8)
+    )
+    assert saturday["headline"] == "Sat 12 Dec: 0 sent, 1 new accept, 0 new replies."
+    # On Monday, last week is the week the Friday was in.
+    monday = campaign.summary(
+        TAG, weekend, notes={}, zone=zone, now=friday + timedelta(days=3, hours=-1)
+    )
+    assert monday["table"]["rows"] == [
+        ["Mon 14 Dec", "0", "0", "–", "0", "–"],
+        ["Week of 7 Dec", "2", "1", "50%", "0", "0%"],
+    ]
+    # Last week runs Monday to Sunday; the total counts from the first request.
+    assert saturday["table"]["rows"][1] == ["Week of 30 Nov", "1", "0", "0%", "0", "–"]
+    assert saturday["sections"][-1]["items"][0]["text"] == (
+        "Total since 4 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted)."
     )
 
 
@@ -564,9 +639,18 @@ async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collecti
         "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
     )
     summary = json.loads(saved) if isinstance(saved, str) else saved
-    assert summary["headline"] == (
-        "0 sent, 0 accepted so far. 1 waits to go out, none left to ask. Queued 1 today."
-    )
+    assert summary["headline"].endswith("0 new replies.")
+    assert summary["sections"][-1] == {
+        "heading": "Campaign",
+        "items": [
+            {"text": line, "url": None, "label": None}
+            for line in (
+                "Nothing has gone out yet.",
+                "1 waits to go out, none left to ask.",
+                "Queued 1 today.",
+            )
+        ],
+    }
     posts = await f.db.pool.fetch(
         "SELECT channel_id, status FROM run_summary_posts WHERE run_id = $1", UUID(run_id)
     )
@@ -845,25 +929,20 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
         in text
     )
     assert f"| {sent_at:%Y-%m-%d} | 5 | 4 | 80% | 2 | 50% |" in text
-    summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone)
+    # An hour after the last reply.
+    at = max(r["replied_at"] for r in found["requests"] if r["replied_at"]) + timedelta(hours=1)
+    summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone, now=at)
     assert run_summaries.parse(summary) == summary
-    assert summary["headline"].startswith(
-        "5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent) so far."
+    assert summary["sections"][-1]["items"][0]["text"].endswith(
+        ": 5 sent, 4 accepted (80%), 2 replied (50% of accepted)."
     )
-    assert summary["table"]["columns"] == [
-        "Day",
-        "Sent",
-        "Accepted",
-        "Rate",
-        "Replied",
-        "Reply rate",
-    ]
-    # Who replied, newest reply first, then who accepted.
-    assert [s["heading"] for s in summary["sections"]] == ["Replied", "Accepted"]
-    assert [i["url"] for i in summary["sections"][0]["items"]] == [
-        "https://www.linkedin.com/in/person-1",
-        "https://www.linkedin.com/in/person-4",
-    ]
+    # Who replied since, newest reply first, linked to their LinkedIn profile.
+    assert summary["sections"][0]["heading"] == "New replies"
+    assert summary["headline"].endswith(
+        f"{len(summary['sections'][0]['items'])} new repl"
+        f"{'y' if len(summary['sections'][0]['items']) == 1 else 'ies'}."
+    )
+    assert summary["sections"][0]["items"][0]["url"] == "https://www.linkedin.com/in/person-1"
 
 
 async def test_a_campaign_reads_no_inbox_before_a_request_went_out(collection_db, no_temporal):
@@ -919,4 +998,8 @@ async def test_an_inbox_linkedin_refuses_leaves_replies_as_they_were(collection_
         "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
     )
     summary = json.loads(saved) if isinstance(saved, str) else saved
-    assert summary["headline"].endswith(campaign.INBOX_UNREAD)
+    assert summary["sections"][-1]["items"][-1] == {
+        "text": campaign.INBOX_UNREAD,
+        "url": None,
+        "label": None,
+    }
