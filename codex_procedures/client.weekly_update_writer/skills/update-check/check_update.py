@@ -52,6 +52,18 @@ QUEUED = re.compile(r"\bqueued?\b", re.I)
 UNFINISHED = re.compile(
     r"\b(?:scheduled|drafted|draft|planned|in review|will go live|coming soon|next week)\b", re.I
 )
+# Work done may say what the team wrote or planned in the week (outbound research, emails
+# written); what gets published still counts only once it is live.
+UNFINISHED_IN_WORK = re.compile(
+    r"\b(?:scheduled|in review|will go live|coming soon|next week)\b", re.I
+)
+# Something said to wait on the client: true only when slack.md shows the team asked them.
+CLIENT_REVIEW = re.compile(
+    r"\b(?:wait(?:s|ing)? (?:for|on)|awaiting|pending|ready for|sent for|with (?:you|them) for)\b"
+    r"[^.]{0,40}\b(?:review|approval|feedback|sign-?off|go-ahead)\b|"
+    r"\bfor (?:your|their|[\w&.-]+'s) (?:review|approval|feedback|sign-?off)\b",
+    re.I,
+)
 SIGNOFF = re.compile(r"\b(?:let us know|reach out|stay tuned|happy to|any questions)\b", re.I)
 PERCENT = re.compile(r"\b(\d[\d,]*)\s?%")
 # "up from 18", "from 18 to 40", "18 to 40": the earlier value of a change.
@@ -169,9 +181,20 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
             out.append(problem("fix", where, f"{what} '{match.group(0)}'", fix, text))
     for match in JARGON.finditer(text):
         out.append(problem("check", where, f"jargon '{match.group(0)}'", "the founder's words"))
-    for match in UNFINISHED.finditer(text):
+    unfinished = UNFINISHED_IN_WORK if field == "work_done" else UNFINISHED
+    for match in unfinished.finditer(text):
         out.append(
             problem("check", where, f"unfinished '{match.group(0)}'", "finished outcomes only")
+        )
+    for match in CLIENT_REVIEW.finditer(text):
+        out.append(
+            problem(
+                "check",
+                where,
+                f"waits on the client '{match.group(0)}'",
+                "only when slack.md shows the team asked them in the week; else say what was done",
+                text,
+            )
         )
     for match in RANK.finditer(text):
         out.append(

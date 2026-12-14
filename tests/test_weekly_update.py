@@ -690,6 +690,30 @@ def test_the_check_wants_short_sentences_and_only_the_ranked_leads(tmp_path):
     assert run_check(tmp_path, clean, {"top_leads": [top_lead(PERSON_A)]}).strip() == "Clean."
 
 
+def test_the_check_takes_written_outbound_work_and_every_lead_but_not_a_review_claim(tmp_path):
+    update = good_update()
+    # Outbound work written or planned in the week is work done; a draft is no highlight.
+    update["work_done"][0] = {"text": "Drafted three cold emails to heads of operations."}
+    update["work_done"][1] = {"text": "Planned the warm intros from the founders' networks."}
+    update["work_done"][2] = {"text": "Wrote the sequences, now waiting for the client's review."}
+    update["work_done"][3] = {"text": "Five posts were scheduled for next week."}
+    update["highlights"][0] = {
+        "text": "The customer story drafted for buyers is ready for your approval.",
+        "bold": "customer story",
+        "source": "x",
+    }
+    ids = [f"person-{n}" for n in range(8)]
+    update["leads"] = [{"person": i, "who": "Head of finance", "did": "Visited"} for i in ids]
+    out = run_check(tmp_path, update, {"top_leads": [top_lead(i) for i in ids]})
+    assert "work_done 1" not in out and "work_done 2" not in out
+    assert "work_done 3: waits on the client 'waiting for the client's review'" in out
+    assert "work_done 4: unfinished 'scheduled'" in out
+    assert "highlights 1: unfinished 'drafted'" in out
+    assert "highlights 1: waits on the client" in out
+    # Eight leads are fine: the table lists every warm lead of the week.
+    assert "leads:" not in out
+
+
 def test_only_the_name_links_and_only_to_people():
     text = (
         "# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- One\n\n## Warm leads\n\n"

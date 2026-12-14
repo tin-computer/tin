@@ -43,8 +43,9 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   assistants, top and landing pages, and `previous` (the week before).
 - `people.json`: this week's warm leads, without names: headline, company, what they did,
   how their last visit arrived (`web_source`) and why they were rated as they were;
-  `top_leads`, the up to five Tin posts as a table in the thread, strongest first, each with
-  its `person_id`, name and `signal` (the strongest thing they did);
+  `top_leads`, every warm lead of the week Tin posts as a table in the thread, one per
+  company, strongest first, each with its `person_id`, name and `signal` (the strongest thing
+  they did);
   `parts_this_week`, `engaged_on_linkedin_this_week` (reactions and comments, not leads) and
   `not_counted_this_week`: how many people were left out and why (customers, people who
   already use the product, the team, the client's own team, other clients, `not_leads`).
@@ -74,6 +75,9 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
 ## The client's files
 
 - `company.md` (some projects keep it as `context/company.md`). Section 7 holds the hard rules.
+  Section 13, "What we told them looks promising", when it is there, lists the bets the team
+  told the client look promising, in order, one line each: the bet, the call's date and
+  "Watch:" what shows it moving. The highlights follow it.
 - `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were approved.
   Read last week's, so this week doesn't repeat it and can say what moved since.
 - `social/linkedin/analytics/<account>/<Monday>.json`: LinkedIn weeks, where the client has
@@ -152,13 +156,16 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
 The example's client and numbers are made up; use none of them.
 
 - `header`: `<client_name>, week of <Mon D>`, the Monday as `Dec 1`.
-- `highlights`: at least five when the week holds them, closest to the client's outcome first.
+- `highlights`: at least five when the week holds them. With `company.md` section 13, one or
+  two per bet that moved, in its order; without it, closest to the client's outcome first.
   `bold` is copied word for word from `text`, a few words; `source` names the file and field
   or the call the fact came from (it stays in the notes, the client never sees it).
 - `lowlights`: zero, one, or two only with six or more highlights. No `bold`; a `source`.
-- `work_done`: five to ten, hand work and experiments first. No `bold`.
-- `leads`: one entry per `top_leads` lead, by its `person_id`: `who` (role, a few words),
-  `did` (what they did this week) and `company` only to give a web address its own name.
+- `work_done`: five to ten, hand work and experiments first, none repeating a highlight. No
+  `bold`.
+- `leads`: one entry per `top_leads` lead, all of them, by its `person_id`: `who` (role, a
+  few words), `did` (what they did this week) and `company` only to give a web address its
+  own name.
   Tin adds the name, the link to People and the fit, and keeps its own order. `[]` when
   `top_leads` is empty.
 - `notes_for_reviewer`: anything the team should know before approving; never posted.
