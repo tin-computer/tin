@@ -440,8 +440,9 @@ def summary(
     the other daily summaries: a short line on the last weekday (what went out, and the new
     accepts and replies since this time that day); that day beside the campaign so far, with
     the last 7 days between them once the campaign is older than a week; the new replies and
-    accepts, linked to their LinkedIn profile; then what waits and what today's run queued. The report in Files keeps the days and everyone. None on a
-    weekend: nothing goes out then, so there's nothing new to post."""
+    accepts, linked to their LinkedIn profile; then what waits and what today's run queued.
+    The report in Files keeps the days and everyone. None on a weekend: nothing goes out then,
+    so there's nothing new to post."""
 
     if now.astimezone(zone).weekday() >= 5:
         return None
