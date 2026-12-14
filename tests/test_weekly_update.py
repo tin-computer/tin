@@ -680,3 +680,28 @@ def test_only_the_name_links_and_only_to_people():
         people_url=PEOPLE_URL,
     )
     assert words[0]["who"] == "(Click)(https://evil.test)"
+
+
+def test_the_decision_card_says_what_the_update_holds_and_where_it_posts():
+    update = {
+        "highlights": [{}, {}],
+        "lowlights": [{}],
+        "work_done": ["a", "b", "c"],
+        "leads": [],
+    }
+    channel = [{"channel_id": "C1", "channel_name": "tin-notifications"}]
+    assert wu.card_line(update, channel, chart=True) == (
+        "2 highlights, 1 lowlight, 3 lines of work done and no warm leads; approving posts it "
+        "to #tin-notifications with the chart, then work done as thread replies."
+    )
+    update["leads"] = [{}] * 5
+    team = [{"channel_id": "C2", "channel_name": "the Tin team's Slack", "via_team": True}]
+    line = wu.card_line(update, team, chart=False)
+    assert line.endswith(
+        "approving posts it to the Tin team's Slack, then work done and the warm leads table as "
+        "thread replies."
+    )
+    assert wu.card_line({}, [], chart=True) == (
+        "no highlights, no lowlights, no lines of work done and no warm leads; no Slack channel "
+        "is set, so approving posts nothing."
+    )
