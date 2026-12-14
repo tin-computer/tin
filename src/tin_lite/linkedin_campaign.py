@@ -469,13 +469,17 @@ def summary(
         hour=0, minute=0, second=0, microsecond=0
     )
     last_monday = monday - timedelta(days=7)
-    rows = [
-        row(label, new),
-        row(f"Week of {last_monday.day} {last_monday:%b}", _since(requests, last_monday, monday)),
-    ]
     first = min(
         (r["sent_at"] for r in requests if r["status"] in SENT and r["sent_at"]), default=None
     )
+    rows = [row(label, new)]
+    # A campaign that started this week has no last week to compare with: no row of zeros.
+    if first is not None and first < monday:
+        rows.append(
+            row(
+                f"Week of {last_monday.day} {last_monday:%b}", _since(requests, last_monday, monday)
+            )
+        )
     total = (
         f"Total since {first.astimezone(zone).day} {first.astimezone(zone):%b}: "
         f"{numbers['sent']:,} sent, {numbers['accepted']:,} accepted "
