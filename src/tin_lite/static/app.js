@@ -5443,7 +5443,8 @@ function decisionBodyLine(decision, run, heading) {
   const text = isTask
     ? String(run.task_summary || run.task_result || "").trim() || taskChangeLine(run) || "Finished without changing any files."
     : String(decision.explanation || "").replace(GENERIC_REVIEW_LINE, "").trim();
-  const line = (text.match(/[^.!?]+[.!?]+(?=\s|$)/g) || [text]).slice(0, isTask ? 3 : 1).join(" ").trim();
+  // A sentence ends at punctuation followed by a space or the end, so "update.md" stays whole.
+  const line = text.split(/(?<=[.!?])\s+/).filter(Boolean).slice(0, isTask ? 3 : 1).join(" ").trim();
   return [heading.title, heading.subtitle].some((text) => sameText(text, line)) ? "" : line;
 }
 

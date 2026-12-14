@@ -501,6 +501,10 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
         env.run_id,
     )
     assert decision["kind"] == "review" and "chart.png" in decision["explanation"]
+    # The card's sentence: what the update holds and what approving does, no file names.
+    card = decision["explanation"].split(". ")[0]
+    assert card.startswith("5 highlights, ") and "warm leads" in card
+    assert "approving posts it to" in card and ".md" not in card
 
     # The reviewer edits the message and the chart's numbers in Files, then approves.
     edited = text.replace("Highlight 0 with", "Edited highlight with")
@@ -574,7 +578,7 @@ async def test_an_unreadable_update_waits_with_the_header_and_is_never_posted_em
         "SELECT explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
         env.run_id,
     )
-    assert "couldn't be read" in explanation
+    assert explanation.startswith("The writer's update couldn't be read, so update.md")
     with pytest.raises(ApplicationError, match="nothing to post"):
         await env.acts.record_approval(str(env.run_id))
     assert env.slack.posts == []

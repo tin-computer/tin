@@ -581,10 +581,21 @@ class WeeklyUpdateActivities:
         run = await self._active(run_id)
         files = await self._receipt(run, "review_files")
         checked = await self._receipt(run, "checked")
+        pinned = await self._receipt(run, "prepare")
         project = await self.db.get_project(run.project_id)
         path = files["paths"]["update.md"]
         folder = path.rsplit("/", 1)[0]
         await self._progress(run, "review", 6, "Waiting for your approval")
+        # The card shows the first sentence: what the update holds and where approving posts
+        # it. How to change it follows for anyone reading the whole explanation (MCP).
+        if checked.get("unusable"):
+            line = "The writer's update couldn't be read, so update.md has only its headings."
+        else:
+            line = wu.card_line(
+                checked.get("update") or {},
+                pinned.get("destinations") or [],
+                chart=bool(files.get("chart")),
+            )
         unreadable = (
             f" The writer's update couldn't be read ({checked['unusable']}): write it in "
             "update.md first, or discard."
@@ -599,7 +610,7 @@ class WeeklyUpdateActivities:
             artifact_title=files["header"],
             summary=f"{files['header']} is ready to review. Nothing is posted until you approve.",
             explanation=(
-                f"{files['header']}: the message is update.md and the image chart.png, in "
+                f"{line} {files['header']}: the message is update.md and the image chart.png, in "
                 f"{folder}/ with the writer's notes in notes.md. Change them in Files, by hand "
                 "or with your coding agent, then approve: Tin posts them as they are then, and "
                 "draws chart.png again if chart.json changed. Unanswered for "
