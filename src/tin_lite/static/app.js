@@ -8743,6 +8743,7 @@ async function bootstrap(invitedProjectId = null, integrationReturn = null) {
     }
     state.projects = projects;
     renderProjectMenu();
+    await claimPendingPromo();
     let project = selectedProject(projects, invitedProjectId);
     if (paymentId !== null) {
       const payment = await api(`/api/billing/payments/${encodeURIComponent(paymentId)}/return`);
@@ -9301,6 +9302,63 @@ async function confirmGitHubInstallation() {
   }
 }
 
+// A promotion's sign-up link (?promo=<slug>, such as a hackathon's credits) is kept through
+// Clerk's sign-up and claimed once the person has a project, so the credits have a wallet.
+const PROMO_KEY = "tin-lite:promo";
+const PROMO_SLUG = /^[a-z0-9][a-z0-9-]{0,119}$/;
+
+function rememberPromo() {
+  const promo = new URL(window.location.href).searchParams.get("promo")?.trim().toLowerCase();
+  if (!promo || !PROMO_SLUG.test(promo)) return;
+  try {
+    window.localStorage.setItem(PROMO_KEY, promo);
+  } catch (_error) {
+    // The query string still carries it through sign-up.
+  }
+}
+
+async function claimPendingPromo() {
+  if (!BILLING_ENABLED) return;
+  const url = new URL(window.location.href);
+  let stored = null;
+  try {
+    stored = window.localStorage.getItem(PROMO_KEY);
+  } catch (_error) {
+    stored = null;
+  }
+  const promo = (url.searchParams.get("promo") || stored || "").trim().toLowerCase();
+  const forget = () => {
+    try {
+      window.localStorage.removeItem(PROMO_KEY);
+    } catch (_error) {
+      // Nothing stored.
+    }
+    if (url.searchParams.has("promo")) {
+      url.searchParams.delete("promo");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  };
+  if (!PROMO_SLUG.test(promo)) {
+    forget();
+    return;
+  }
+  try {
+    const response = await authorizedFetch("/api/promo-claims", {
+      method: "POST",
+      body: JSON.stringify({ campaign: promo }),
+    });
+    const claim = await response.json();
+    forget();
+    showToast(claim.message);
+  } catch (error) {
+    // A refusal is final; an outage keeps the claim for the next visit.
+    if (error.status && error.status < 500) {
+      forget();
+      showToast(error.message);
+    }
+  }
+}
+
 async function acceptPendingInvitation() {
   const url = new URL(window.location.href);
   const token = url.searchParams.get("invite");
@@ -9384,6 +9442,7 @@ function postAuthUrl() {
 }
 
 async function initializeAuth() {
+  rememberPromo();
   if (!window.Clerk) {
     showAuthError("The identity service did not load.");
     return;

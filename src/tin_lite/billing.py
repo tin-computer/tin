@@ -325,6 +325,18 @@ class BillingService:
             )
             return True
 
+    async def retry_promo_claims(self, actor):
+        """Grant promotional claims that waited for this person's workspace (promo_claims.py)."""
+        if not await self.db.pool.fetchval(
+            """SELECT true FROM promo_claims
+               WHERE clerk_user_id=$1 AND state='held' AND reason='no_workspace' LIMIT 1""",
+            actor,
+        ):
+            return 0
+        from tin_lite.promo_claims import PromoClaims
+
+        return await PromoClaims(self).retry_held(actor)
+
     async def open_credit_wallet(self, conn, workspace_id):
         """The workspace's wallet, locked FOR UPDATE, opened if it has none yet.
 
@@ -636,44 +648,11 @@ class BillingService:
                     clerk_user_id,
                 ):
                     raise LookupError("this person has never signed in to Tin")
-                prior = await conn.fetchrow(
-                    "SELECT workspace_id, amount_nanos FROM billing_ledger WHERE event_key=$1",
-                    event_key,
+                workspace_id, granted = await self.post_promo_credit(
+                    conn, clerk_user_id, amount_nanos, event_key=event_key, reference=reference
                 )
-                if prior is not None:
-                    if (
-                        prior["amount_nanos"] != amount_nanos
-                        or await self.workspace_billing_admin(conn, prior["workspace_id"])
-                        != clerk_user_id
-                    ):
-                        raise BillingError(
-                            "ledger_conflict", "This reference was granted with different terms."
-                        )
-                    workspace_id, granted = prior["workspace_id"], False
-                else:
-                    workspace_id = await self.promo_workspace(conn, clerk_user_id)
-                    account = (
-                        await self.open_credit_wallet(conn, workspace_id) if workspace_id else None
-                    )
-                    if account is None:
-                        raise LookupError("this person has no workspace they bill to")
-                    granted = await self.post_ledger(
-                        conn,
-                        account=account,
-                        event_key=event_key,
-                        kind="promo_credit",
-                        amount=amount_nanos,
-                        reference=f"Promotional credit: {reference}",
-                    )
-                    if granted:
-                        # Spent first and kept out of refunds, as welcome_remaining_nanos is.
-                        await conn.execute(
-                            """UPDATE billing_accounts
-                               SET welcome_remaining_nanos=welcome_remaining_nanos+$2
-                               WHERE workspace_id=$1""",
-                            workspace_id,
-                            amount_nanos,
-                        )
+                if workspace_id is None:
+                    raise LookupError("this person has no workspace they bill to")
                 balance = await conn.fetchval(
                     "SELECT balance_nanos FROM billing_accounts WHERE workspace_id=$1",
                     workspace_id,
@@ -688,6 +667,50 @@ class BillingService:
             "granted": granted,
             "balance_usd": usd(balance),
         }
+
+    async def post_promo_credit(self, conn, clerk_user_id, amount_nanos, *, event_key, reference):
+        """Post one promo_credit for a person; the caller holds their tin_users row FOR UPDATE.
+
+        Returns (workspace_id, granted): granted is False when this event key was already
+        posted for the same person and amount, and workspace_id is None when the person has
+        no workspace they bill to yet (nothing is written then). Other terms raise
+        ledger_conflict.
+        """
+        prior = await conn.fetchrow(
+            "SELECT workspace_id, amount_nanos FROM billing_ledger WHERE event_key=$1",
+            event_key,
+        )
+        if prior is not None:
+            if (
+                prior["amount_nanos"] != amount_nanos
+                or await self.workspace_billing_admin(conn, prior["workspace_id"]) != clerk_user_id
+            ):
+                raise BillingError(
+                    "ledger_conflict", "This reference was granted with different terms."
+                )
+            return prior["workspace_id"], False
+        workspace_id = await self.promo_workspace(conn, clerk_user_id)
+        account = await self.open_credit_wallet(conn, workspace_id) if workspace_id else None
+        if account is None:
+            return None, False
+        granted = await self.post_ledger(
+            conn,
+            account=account,
+            event_key=event_key,
+            kind="promo_credit",
+            amount=amount_nanos,
+            reference=f"Promotional credit: {reference}",
+        )
+        if granted:
+            # Spent first and kept out of refunds, as welcome_remaining_nanos is.
+            await conn.execute(
+                """UPDATE billing_accounts
+                   SET welcome_remaining_nanos=welcome_remaining_nanos+$2
+                   WHERE workspace_id=$1""",
+                workspace_id,
+                amount_nanos,
+            )
+        return workspace_id, granted
 
     async def update_policy(self, project_id, actor, policy: ProjectSpendingPolicy):
         if not policy.per_run_nanos or not policy.monthly_nanos or policy.schedule_max_nanos == 0:

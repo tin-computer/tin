@@ -177,6 +177,24 @@ class ClerkAuth:
             raise ValueError("Invalid user list")
         return [item["id"] for item in payload if isinstance(item, dict) and item.get("id")]
 
+    async def verified_emails(self, clerk_user_id: str) -> list[str]:
+        """The person's verified email addresses, lowercased. Raises on API errors."""
+        response = await self._client.get(f"/users/{clerk_user_id}")
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid user")
+        return sorted(
+            {
+                item["email_address"].strip().lower()
+                for item in payload.get("email_addresses") or []
+                if isinstance(item, dict)
+                and isinstance(item.get("email_address"), str)
+                and isinstance(item.get("verification"), dict)
+                and item["verification"].get("status") == "verified"
+            }
+        )
+
     async def primary_email(self, clerk_user_id: str) -> str | None:
         """The person's primary email from Clerk's Backend API, or None when unavailable."""
         try:

@@ -100,6 +100,11 @@ refund, it runs in test mode, where API usage still incurs real supplier costs. 
 customer billing defaults off; the operator still pays providers and infrastructure directly.
 Four provider adapters exist, but a billed route needs explicit registration and pricing.
 
+Promotional credits (a hackathon's $300) are claimed from a `?promo=<slug>` sign-up link
+against an operator-opened campaign with a participant-list or open gate and a cap, or granted
+one-off by `tin-lite grant-credits`; see [promotional credits](self-hosted-billing.md#promotional-credits).
+Fixture-tested; no live acceptance yet.
+
 Managed clients Tin bills outside the product use [invoiced workspaces](invoiced-billing.md): an
 operator-only flag that skips the credit check and the Stripe top-up while metering and project
 limits stay in place.
