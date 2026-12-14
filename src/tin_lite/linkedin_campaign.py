@@ -438,9 +438,9 @@ def summary(
 ) -> dict[str, Any] | None:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`), shaped like
     the other daily summaries: a short line on the last weekday (what went out, and the new
-    accepts and replies since this time that day); that day beside the campaign so far, with
-    the last 7 days between them once the campaign is older than a week; the new replies and
-    accepts, linked to their LinkedIn profile; then what waits and what today's run queued.
+    accepts and replies since this time that day); that day beside its week, with their rates;
+    the new replies and accepts, linked to their LinkedIn profile; then the campaign's total
+    since its first request, what waits and what today's run queued.
     The report in Files keeps the days and everyone. None on a weekend: nothing goes out then,
     so there's nothing new to post."""
 
@@ -458,28 +458,40 @@ def summary(
         f"{_plural(replied, 'new reply', 'new replies')}."
     )
 
-    def share(part: int, whole: int) -> str:
-        return f"{part:,} ({rate(part, whole)})" if whole else f"{part:,}"
+    def row(label: str, period: dict[str, list[dict]]) -> list[str]:
+        """What happened in a period: requests that went out, accepts and first replies, with
+        the accept rate of what went out and the reply rate of who accepted."""
 
-    rows = [[label, f"{sent:,}", f"{accepted:,}", f"{replied:,}"]]
-    # Once the campaign is more than a week old, the last 7 days sit between that day and the
-    # whole campaign; before then they would only repeat it.
+        sent, accepted, replied = (len(period[k]) for k in ("sent", "accepted", "replied"))
+        return [
+            label,
+            f"{sent:,}",
+            f"{accepted:,}",
+            rate(accepted, sent),
+            f"{replied:,}",
+            rate(replied, accepted),
+        ]
+
+    # That day beside its week, Monday on: two rows that never grow.
+    local = start.astimezone(zone)
+    monday = (local - timedelta(days=local.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    rows = [
+        row(label, new),
+        row(f"Week of {monday.day} {monday:%b}", _since(requests, monday, now)),
+    ]
     first = min(
         (r["sent_at"] for r in requests if r["status"] in SENT and r["sent_at"]), default=None
     )
-    if first is not None and first <= now - timedelta(days=7):
-        week = _since(requests, now - timedelta(days=7), now)
-        rows.append(
-            ["Last 7 days", *(f"{len(week[k]):,}" for k in ("sent", "accepted", "replied"))]
-        )
-    rows += [
-        [
-            "So far",
-            f"{numbers['sent']:,}",
-            share(numbers["accepted"], numbers["sent"]),
-            share(numbers["replied"], numbers["accepted"]),
-        ],
-    ]
+    total = (
+        f"Total since {first.astimezone(zone).day} {first.astimezone(zone):%b}: "
+        f"{numbers['sent']:,} sent, {numbers['accepted']:,} accepted "
+        f"({rate(numbers['accepted'], numbers['sent'])}), {numbers['replied']:,} replied "
+        f"({rate(numbers['replied'], numbers['accepted'])} of accepted)."
+        if first
+        else "Nothing has gone out yet."
+    )
     waits = [
         _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
     ]
@@ -487,13 +499,15 @@ def summary(
         waits.append(_waits(numbers["answer"], "for an answer"))
     waits.append(f"{found['left']:,} left to ask" if found["left"] else "none left to ask")
     queued = notes.get("queued", 0)
-    queue = [
-        f"{', '.join(waits)}. " + (f"Queued {queued:,} today." if queued else "Queued none today.")
+    campaign = [
+        total,
+        f"{', '.join(waits)}.",
+        f"Queued {queued:,} today." if queued else "Queued none today.",
     ]
     if notes.get("refused"):
-        queue.append(str(notes["refused"]))
+        campaign.append(str(notes["refused"]))
     if notes.get("inbox_unread"):
-        queue.append(INBOX_UNREAD)
+        campaign.append(INBOX_UNREAD)
     sections = [
         {"heading": heading, "items": _people(people)}
         for heading, people in (("New replies", new["replied"]), ("New accepts", new["accepted"]))
@@ -501,14 +515,17 @@ def summary(
     ]
     sections.append(
         {
-            "heading": "Queue",
-            "items": [{"text": line, "url": None, "label": None} for line in queue],
+            "heading": "Campaign",
+            "items": [{"text": line, "url": None, "label": None} for line in campaign],
         }
     )
     return {
         "version": 1,
         "headline": headline,
-        "table": {"columns": ["", "Sent", "Accepted", "Replied"], "rows": rows},
+        "table": {
+            "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
+            "rows": rows,
+        },
         "sections": sections,
     }
 

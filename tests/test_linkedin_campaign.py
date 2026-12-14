@@ -356,8 +356,12 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     # campaign so far, then who's new and what waits.
     assert summary["headline"] == "Tue 15 Dec: 1 sent, 1 new accept, 0 new replies."
     assert summary["table"] == {
-        "columns": ["", "Sent", "Accepted", "Replied"],
-        "rows": [["Tue 15 Dec", "1", "1", "0"], ["So far", "3", "1 (33%)", "0 (0%)"]],
+        "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
+        # That day, then its week from Monday: two rows that never grow.
+        "rows": [
+            ["Tue 15 Dec", "1", "1", "100%", "0", "0%"],
+            ["Week of 14 Dec", "3", "1", "33%", "0", "0%"],
+        ],
     }
     assert summary["sections"] == [
         {
@@ -371,30 +375,31 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
             ],
         },
         {
-            "heading": "Queue",
+            "heading": "Campaign",
             "items": [
-                {
-                    "text": "1 waits to go out, 1 waits for an answer, none left to ask. "
+                {"text": line, "url": None, "label": None}
+                for line in (
+                    "Total since 14 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted).",
+                    "1 waits to go out, 1 waits for an answer, none left to ask.",
                     "Queued 2 today.",
-                    "url": None,
-                    "label": None,
-                }
+                )
             ],
         },
     ]
     nobody = {"requests": [], "tagged": 2, "left": 2}
     empty = campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)
     assert empty["headline"] == "Tue 15 Dec: 0 sent, 0 new accepts, 0 new replies."
-    assert empty["table"]["rows"][1] == ["So far", "0", "0", "0"]
+    assert empty["table"]["rows"][1] == ["Week of 14 Dec", "0", "0", "–", "0", "–"]
     assert empty["sections"] == [
         {
-            "heading": "Queue",
+            "heading": "Campaign",
             "items": [
-                {
-                    "text": "Nothing waits to go out, 2 left to ask. Queued none today.",
-                    "url": None,
-                    "label": None,
-                }
+                {"text": line, "url": None, "label": None}
+                for line in (
+                    "Nothing has gone out yet.",
+                    "Nothing waits to go out, 2 left to ask.",
+                    "Queued none today.",
+                )
             ],
         }
     ]
@@ -431,7 +436,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         ]
         == "Fri 11 Dec: 1 sent, 1 new accept, 0 new replies."
     )
-    # Once the campaign is more than a week old, the last 7 days come between.
+    # Monday's week row is Friday's week; the total counts from the first request.
     older = {
         **weekend,
         "requests": [
@@ -439,15 +444,11 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
             {**weekend["requests"][1], "sent_at": MONDAY - timedelta(days=10), "name": "Cy"},
         ],
     }
-    rows = campaign.summary(TAG, older, notes={}, zone=zone, now=monday_morning)["table"]["rows"]
-    assert [row[0] for row in rows] == ["Fri 11 Dec", "Last 7 days", "So far"]
-    assert rows[1] == ["Last 7 days", "2", "1", "0"]
-    assert [
-        row[0]
-        for row in campaign.summary(TAG, weekend, notes={}, zone=zone, now=monday_morning)["table"][
-            "rows"
-        ]
-    ] == ["Fri 11 Dec", "So far"]
+    monday = campaign.summary(TAG, older, notes={}, zone=zone, now=monday_morning)
+    assert monday["table"]["rows"][1] == ["Week of 7 Dec", "2", "1", "50%", "0", "0%"]
+    assert monday["sections"][-1]["items"][0]["text"] == (
+        "Total since 4 Dec: 3 sent, 1 accepted (33%), 0 replied (0% of accepted)."
+    )
     # Nothing goes out on a weekend, so a weekend run posts nothing.
     for day in (1, 2):
         assert (
@@ -656,13 +657,14 @@ async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collecti
     summary = json.loads(saved) if isinstance(saved, str) else saved
     assert summary["headline"].endswith("0 new replies.")
     assert summary["sections"][-1] == {
-        "heading": "Queue",
+        "heading": "Campaign",
         "items": [
-            {
-                "text": "1 waits to go out, none left to ask. Queued 1 today.",
-                "url": None,
-                "label": None,
-            }
+            {"text": line, "url": None, "label": None}
+            for line in (
+                "Nothing has gone out yet.",
+                "1 waits to go out, none left to ask.",
+                "Queued 1 today.",
+            )
         ],
     }
     posts = await f.db.pool.fetch(
@@ -948,7 +950,9 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
     at += timedelta(days=7 - at.weekday()) if at.weekday() >= 5 else timedelta()
     summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone, now=at)
     assert run_summaries.parse(summary) == summary
-    assert summary["table"]["rows"][1] == ["So far", "5", "4 (80%)", "2 (50%)"]
+    assert summary["sections"][-1]["items"][0]["text"].endswith(
+        ": 5 sent, 4 accepted (80%), 2 replied (50% of accepted)."
+    )
     # Who replied since, newest reply first, linked to their LinkedIn profile.
     assert summary["sections"][0]["heading"] == "New replies"
     assert summary["headline"].endswith(
