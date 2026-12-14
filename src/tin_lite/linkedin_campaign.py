@@ -33,7 +33,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from tin_lite import linkedin_requests, run_summaries
+from tin_lite import linkedin_requests
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 from tin_lite.linkedin_inbox import CONVERSATIONS_PER_BATCH
@@ -284,26 +284,6 @@ def by_day(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int, in
     return [(day, *tally) for day, tally in sorted(days.items(), reverse=True)]
 
 
-def by_week(requests: list[dict], zone: ZoneInfo) -> list[tuple[str, int, int, int]]:
-    """Each week requests went out, newest first: (its Monday, as "Week of 7 Dec", then sent,
-    accepted and replied of those)."""
-
-    weeks: dict[str, list[int]] = {}
-    for request in requests:
-        if request["status"] not in SENT or request["sent_at"] is None:
-            continue
-        sent = request["sent_at"].astimezone(zone)
-        monday = (sent - timedelta(days=sent.weekday())).strftime("%Y-%m-%d")
-        tally = weeks.setdefault(monday, [0, 0, 0])
-        tally[0] += 1
-        tally[1] += request["status"] == "accepted"
-        tally[2] += _replied(request)
-    return [
-        (f"Week of {int(monday[8:])} {datetime.strptime(monday, '%Y-%m-%d'):%b}", *tally)
-        for monday, tally in sorted(weeks.items(), reverse=True)
-    ]
-
-
 def _plural(count: int, one: str, many: str | None = None) -> str:
     return f"{count:,} {one if count == 1 else many or one + 's'}"
 
@@ -430,44 +410,65 @@ def last_day(now: datetime, zone: ZoneInfo) -> datetime:
     return local - timedelta(days=back)
 
 
-def _since(requests: list[dict], start: datetime, now: datetime) -> tuple[int, int, int]:
+def _since(requests: list[dict], start: datetime, now: datetime) -> dict[str, list[dict]]:
     """What happened in (start, now]: requests that went out, people who accepted (as Tin read
-    it) and people who first replied."""
+    it) and people who first replied, newest first."""
 
     def inside(value: datetime | None) -> bool:
         return value is not None and start < value <= now
 
     sent = [r for r in requests if r["status"] in SENT]
-    return (
-        sum(1 for r in sent if inside(r["sent_at"])),
-        sum(1 for r in sent if r["status"] == "accepted" and inside(r["settled_at"])),
-        sum(1 for r in sent if _replied(r) and inside(r["replied_at"])),
-    )
+    return {
+        "sent": [r for r in sent if inside(r["sent_at"])],
+        "accepted": sorted(
+            (r for r in sent if r["status"] == "accepted" and inside(r["settled_at"])),
+            key=lambda r: r["settled_at"],
+            reverse=True,
+        ),
+        "replied": sorted(
+            (r for r in sent if _replied(r) and inside(r["replied_at"])),
+            key=lambda r: r["replied_at"],
+            reverse=True,
+        ),
+    }
 
 
 def summary(
     tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo, now: datetime
 ) -> dict[str, Any] | None:
-    """The run's summary for the saved workflow's Slack channels (`run_summaries`): a short
-    line first, the last weekday (what went out, and the new accepts and replies since this
-    time that day), what waits and what today's run queued; the campaign by week, with its
-    total once there are two; who replied and who accepted, newest first, linked to their
-    LinkedIn profile.
-    None on a weekend: nothing goes out then, so there's nothing new to post."""
+    """The run's summary for the saved workflow's Slack channels (`run_summaries`), shaped like
+    the other daily summaries: a short line on the last weekday (what went out, and the new
+    accepts and replies since this time that day); two rows, that day beside the campaign so
+    far; the new replies and accepts, linked to their LinkedIn profile; then what waits and
+    what today's run queued. The report in Files keeps the days and everyone. None on a
+    weekend: nothing goes out then, so there's nothing new to post."""
 
     if now.astimezone(zone).weekday() >= 5:
         return None
     requests = found["requests"]
     numbers = counts(requests)
     start = last_day(now, zone)
-    last_sent, last_accepted, last_replied = _since(requests, start, now)
-    # What went out that day, and who answered since: an accept or a first reply may be to an
-    # earlier request, so it isn't said as that day's own.
-    last = (
-        f"{start:%a} {start.day} {start:%b}: {last_sent:,} sent. Since then "
-        f"{_plural(last_accepted, 'new accept')}, "
-        f"{_plural(last_replied, 'new reply', 'new replies')}."
+    label = f"{start:%a} {start.day} {start:%b}"
+    new = _since(requests, start, now)
+    sent, accepted, replied = (len(new[key]) for key in ("sent", "accepted", "replied"))
+    # An accept or a first reply may be to an earlier request: it's new, not that day's own.
+    headline = (
+        f"{label}: {sent:,} sent, {_plural(accepted, 'new accept')}, "
+        f"{_plural(replied, 'new reply', 'new replies')}."
     )
+
+    def share(part: int, whole: int) -> str:
+        return f"{part:,} ({rate(part, whole)})" if whole else f"{part:,}"
+
+    rows = [
+        [label, f"{sent:,}", f"{accepted:,}", f"{replied:,}"],
+        [
+            "So far",
+            f"{numbers['sent']:,}",
+            share(numbers["accepted"], numbers["sent"]),
+            share(numbers["replied"], numbers["accepted"]),
+        ],
+    ]
     waits = [
         _waits(numbers["waiting"], "to go out") if numbers["waiting"] else "Nothing waits to go out"
     ]
@@ -475,46 +476,28 @@ def summary(
         waits.append(_waits(numbers["answer"], "for an answer"))
     waits.append(f"{found['left']:,} left to ask" if found["left"] else "none left to ask")
     queued = notes.get("queued", 0)
-    today = f"Queued {queued:,} today." if queued else "Queued none today."
+    queue = [
+        f"{', '.join(waits)}. " + (f"Queued {queued:,} today." if queued else "Queued none today.")
+    ]
     if notes.get("refused"):
-        today += f" {notes['refused']}"
+        queue.append(str(notes["refused"]))
     if notes.get("inbox_unread"):
-        today += f" {INBOX_UNREAD}"
-
-    def row(label: str, sent: int, accepted: int, replied: int) -> list[str]:
-        return [
-            label,
-            f"{sent:,}",
-            f"{accepted:,}",
-            rate(accepted, sent),
-            f"{replied:,}",
-            rate(replied, accepted),
-        ]
-
-    # A week a row, newest first: each week's requests and how many of them were accepted and
-    # replied to. The total follows only when there's more than one week to add up, and the
-    # table's row limit never cuts it. The report in Files keeps the days.
-    weeks = [row(*tally) for tally in by_week(requests, zone)[: run_summaries.TABLE_ROWS - 1]]
-    if len(weeks) > 1:
-        weeks.append(row("Total", numbers["sent"], numbers["accepted"], numbers["replied"]))
-    replied_people = sorted(
-        (r for r in requests if _replied(r)), key=lambda r: r["replied_at"], reverse=True
-    )
-    accepted_people = sorted(
-        (r for r in requests if r["status"] == "accepted"),
-        key=lambda r: r["settled_at"] or r["sent_at"] or r["queued_at"],
-        reverse=True,
-    )
+        queue.append(INBOX_UNREAD)
     sections = [
         {"heading": heading, "items": _people(people)}
-        for heading, people in (("Replied", replied_people), ("Accepted", accepted_people))
+        for heading, people in (("New replies", new["replied"]), ("New accepts", new["accepted"]))
         if people
     ]
-    columns = ["Week", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
+    sections.append(
+        {
+            "heading": "Queue",
+            "items": [{"text": line, "url": None, "label": None} for line in queue],
+        }
+    )
     return {
         "version": 1,
-        "headline": f"{last} {', '.join(waits)}. {today}",
-        "table": {"columns": columns, "rows": weeks} if weeks else None,
+        "headline": headline,
+        "table": {"columns": ["", "Sent", "Accepted", "Replied"], "rows": rows},
         "sections": sections,
     }
 
