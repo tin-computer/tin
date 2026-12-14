@@ -31,6 +31,7 @@ Kaan: We agreed the question pages go live on Friday, after Selin reviews the co
 Ege Demir: Good. I'll send the AI visibility panel for last week by Thursday.
 Kaan: We still owe you access to the Search Console property, I'll ask our IT person.
 Ege Demir: And the outreach list is finished, we sent all forty emails yesterday.
+Ege Demir: The forty emails already got three replies, cold email to clinics looks promising.
 """
 STREAMS = [
     {
@@ -126,6 +127,21 @@ def answer(**changes):
                 "status": "green",
                 "why": "Twice.",
                 "evidence": "I'll ask our IT person",
+            },
+        ],
+        "promising": [
+            {
+                "change": "add",
+                "line": "- Cold email to clinics (12-09). Watch: replies, meetings booked.",
+                "current": None,
+                "evidence": "cold email to clinics looks promising",
+            },
+            {
+                # Nobody said this.
+                "change": "remove",
+                "line": "",
+                "current": "Organic search: runs on autopilot (12-01).",
+                "evidence": "we are dropping organic search for good",
             },
         ],
         "skipped": [{"what": "Outreach emails", "why": "Already done, nothing to file."}],
@@ -225,7 +241,15 @@ def test_a_due_date_far_from_the_call_is_dropped():
 
 
 def test_a_plausible_but_unusable_answer_is_an_empty_plan():
-    empty = {"add": [], "notes": [], "states": [], "confirm": [], "dropped": [], "skipped": []}
+    empty = {
+        "add": [],
+        "notes": [],
+        "states": [],
+        "confirm": [],
+        "promising": [],
+        "dropped": [],
+        "skipped": [],
+    }
     assert checked("I couldn't find tasks.") == empty
     assert checked({"tasks": "none", "updates": {}, "circles": 3}) == empty
     # Well formed, but every task is the board's already, every quote invented.
@@ -310,11 +334,16 @@ def test_the_report_and_summary_say_what_was_done():
         dropped=out["dropped"],
         skipped=out["skipped"],
         failed=[],
+        promising=out["promising"],
     )
     assert "- #12 Publish the question pages after Selin's review (Ege Demir)" in text
     assert "#4 Get Search Console access: now waiting on Kaan: Search Console access" in text
     assert "AEO/SEO / Search Console access (`r:audit:gsc`): red → green" in text
     assert "Rebuild the pricing page: its quote isn't in the call" in text
+    # Section 13 changes are suggestions in the report; an invented one is left out.
+    assert "## Suggested for company.md section 13" in text
+    assert "- Add: Cold email to clinics (12-09). Watch: replies, meetings booked." in text
+    assert "remove Organic search: runs on autopilot (12-01).: its quote isn't" in text
     assert meeting_tasks.report_path(PATH).endswith("482913.tasks.md")
     said = meeting_tasks.summary(filed=1, changed=1, confirm=1, available=True, no_board=False)
     assert (

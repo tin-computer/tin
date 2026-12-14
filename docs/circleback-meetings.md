@@ -76,7 +76,8 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`); a team ca
   the stream brief (`client-work/compendium/INDEX.md`) and the team members on the client's
   project. It starts from Circleback's action items, which are usually right about what was
   agreed, and checks each against the transcript and the board. It answers in a fixed schema:
-  tasks, changes to open items, circles, and what it left out and why.
+  tasks, changes to open items, circles, changes to `company.md` section 13 (what the team told
+  the client looks promising), and what it left out and why.
 - Code checks every answer before it reaches the board: each one quotes the call (most of its
   word triples are in the call's file: notes, action items or transcript), a task that matches
   an open item's title is dropped as already there, owners and streams must be the ones it was
@@ -88,6 +89,11 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`); a team ca
   set up the address is the recorded actor, since Work needs a team member. It never marks
   anything done or changes a circle: those go in "For a person to confirm" in
   `<call>.tasks.md`, written next to the call with what was filed, changed and left out.
+- When a team member tells the client on the call that a bet looks promising, changes one or
+  drops one, the run suggests the section 13 line to add, change or remove, with the quote,
+  under "Suggested for company.md section 13" in `<call>.tasks.md`. Tin never edits
+  `company.md`: a person makes the change with Emre's OK, and the
+  [weekly update](weekly-client-update.md) frames its highlights around the list.
 - Each write has its receipt and each task an idempotency key from the meeting, so retries
   file nothing twice; the model is bought once per run.
 - `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls

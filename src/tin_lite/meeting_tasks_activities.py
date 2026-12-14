@@ -352,6 +352,7 @@ class MeetingTasksActivities:
             dropped=planned.get("dropped", []),
             skipped=planned.get("skipped", []),
             failed=failed,
+            promising=planned.get("promising", []),
             available=kept.get("available", True) and kept.get("answered", True),
             no_board=bool(kept.get("no_board")),
         )
