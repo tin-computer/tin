@@ -1088,6 +1088,7 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
             "social.linkedin_feed",
             "social.linkedin_inbox",
             "social.linkedin_requests",
+            "outreach.linkedin_campaign",
             "people.rb2b_visitor",
             "people.rate",
             "meetings.tasks",

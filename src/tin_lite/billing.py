@@ -71,6 +71,9 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "social.linkedin_inbox": "tin-funded-linkedin-inbox-v1",
     # Tin pays the LinkedIn sandbox calls that send approved requests and read who accepted.
     "social.linkedin_requests": "tin-funded-linkedin-requests-v1",
+    # Tin pays the LinkedIn sandbox reads of who accepted a campaign's requests; the requests
+    # themselves go out in the member's social.linkedin_requests run.
+    "outreach.linkedin_campaign": "tin-funded-linkedin-campaign-v1",
     # Tin pays the PostHog reads and the ICP rating of each visitor RB2B posts, as for the
     # LinkedIn reads' rating.
     "people.rb2b_visitor": "tin-funded-rb2b-visitors-v1",

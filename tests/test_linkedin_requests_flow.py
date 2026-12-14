@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import asyncpg
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -456,6 +457,8 @@ async def test_queued_requests_go_one_at_a_time_and_acceptances_are_read(
     first = await acts.send({"run_id": run_id, "request_id": step["request_id"]})
     assert first["outcome"] == "sent"
     assert [c["kind"] for c in cloud.calls] == ["linkedin_invite"]
+    # A request without a note sends no note.
+    assert "note" not in cloud.calls[0]
     # The next waits its turn: never two together.
     after = await acts.next(run_id)
     assert after["action"] == "wait" and after["seconds"] >= 15 * 60
@@ -587,6 +590,43 @@ async def test_a_send_that_may_have_gone_out_is_never_sent_again(collection_db, 
     assert (await work(f, cloud).accepted(str(await engagers_run(f))))["outcome"] == "read"
     assert await status(f, known[member(1)]) == "not_sent"
     assert [c["kind"] for c in cloud.calls].count("linkedin_invite") == 1
+
+
+async def test_a_request_s_note_goes_with_it_to_linkedin(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    batch, known = await read_and_queue(f, 1)
+    note = "Hi, I run talent at Cruvo. Glad to connect."
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET note = $2 WHERE record_id = $1", known[member(1)], note
+    )
+    monkeypatch.setattr(linkedin_requests_activities, "datetime", Clock(MONDAY)())
+    cloud = InviteCloud(f.db)
+    acts = sender(f, cloud)
+    run_id = await requests_run(f, batch)
+    await acts.prepare(run_id)
+    step = await acts.next(run_id)
+    assert (await acts.send({"run_id": run_id, "request_id": step["request_id"]}))[
+        "outcome"
+    ] == "sent"
+    assert cloud.calls == [
+        {
+            "kind": "linkedin_invite",
+            "member": member(1),
+            "actor": cloud.calls[0]["actor"],
+            "note": note,
+        }
+    ]
+
+
+async def test_a_note_longer_than_linkedin_takes_is_never_stored(collection_db):
+    f = await fixture(collection_db)
+    _batch, known = await read_and_queue(f, 1)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET note = $2 WHERE record_id = $1",
+            known[member(1)],
+            "x" * 301,
+        )
 
 
 async def test_a_run_from_before_still_reads_who_accepted_when_it_asks(collection_db, monkeypatch):

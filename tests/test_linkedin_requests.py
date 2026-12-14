@@ -153,6 +153,47 @@ async def test_a_warning_on_the_request_stops_sending(answer, code):
 
 
 @pytest.mark.asyncio
+async def test_a_request_with_a_note_carries_it_as_linkedin_s_custom_message():
+    target = engagement_member(3)
+    respond, posts = linkedin({target: NOBODY})
+    note = "Hi, I run talent at Cruvo. Glad to connect."
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await invitations.send_invitation(
+            validate_session(session_envelope()),
+            ACTOR,
+            client=client,
+            member=target,
+            note=note,
+            sleep=no_wait,
+        )
+    assert result["outcome"] == "sent"
+    assert posts == [
+        {
+            "invitee": {"inviteeUnion": {"memberProfile": f"urn:li:fsd_profile:{target}"}},
+            "customMessage": note,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("note", ["", "x" * 301, 42])
+async def test_a_note_linkedin_would_not_take_sends_nothing(note):
+    target = engagement_member(3)
+    respond, posts = linkedin({target: NOBODY})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(CollectionError, match="unsupported_contract"):
+            await invitations.send_invitation(
+                validate_session(session_envelope()),
+                ACTOR,
+                client=client,
+                member=target,
+                note=note,
+                sleep=no_wait,
+            )
+    assert posts == []
+
+
+@pytest.mark.asyncio
 async def test_never_to_yourself_and_never_to_a_malformed_id():
     respond, posts = linkedin({})
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:

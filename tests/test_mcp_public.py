@@ -665,6 +665,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "social.linkedin_feed",
         "social.linkedin_inbox",
         "social.linkedin_requests",
+        # Started from the dashboard or a schedule on a member's LinkedIn; no public tool yet.
+        "outreach.linkedin_campaign",
         # Tin starts it for each visitor RB2B posts to a project's webhook.
         "people.rb2b_visitor",
         # Started on request to rate a project's earlier people.

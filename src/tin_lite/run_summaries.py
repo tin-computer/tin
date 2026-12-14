@@ -18,7 +18,8 @@ A workflow supports a summary when its result can produce one:
 
 - a procedure whose output validator has a reader here (`SOURCES`), such as a visitor journal;
 - a code workflow that declares `code.output.summary: true` and returns `summary` beside
-  `path` and `content` (see `parse`).
+  `path` and `content` (see `parse`);
+- a native workflow in `NATIVE`, which writes its own when it finishes.
 
 Everything is bounded and plain text: a summary that breaks the shape is dropped, never fatal,
 so it cannot fail a run that already published its result.
@@ -219,13 +220,17 @@ def from_output(
 # (client.weekly_update): they write no run summary, so the summary loop never posts twice.
 SELF_POSTING = frozenset({"client.weekly_update"})
 
+# Native workflows that write their run's summary themselves when they finish
+# (`Database._complete_readonly_report_projection`).
+NATIVE = frozenset({"outreach.linkedin_campaign"})
+
 
 def supported(definition: dict[str, Any] | None) -> bool:
     """Whether runs of this workflow definition produce a summary, or post to the saved
     workflow's channels themselves."""
     if not isinstance(definition, dict):
         return False
-    if definition.get("executor") in SELF_POSTING:
+    if definition.get("executor") in SELF_POSTING | NATIVE:
         return True
     for executor in ("procedure", "code"):
         output = (definition.get(executor) or {}).get("output") or {}
