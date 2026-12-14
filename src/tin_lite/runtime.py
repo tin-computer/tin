@@ -602,6 +602,8 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         campaign_activities.campaign_prepare,
         campaign_activities.campaign_top_up,
         campaign_activities.campaign_accepted,
+        campaign_activities.campaign_conversations,
+        campaign_activities.campaign_messages,
         campaign_activities.campaign_publish,
         campaign_activities.campaign_failure,
         rb2b_activities.record,

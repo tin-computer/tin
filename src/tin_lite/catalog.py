@@ -2502,8 +2502,9 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Send a connection request to everyone in People with one tag, best fit first, a "
             "few each weekday, with an optional note, and count the campaign each day: requests "
-            "sent, accepted and the acceptance rate in total and by day, what waits and how much "
-            "of the tag is left, in people/linkedin-campaigns/ in Files. Each run queues one "
+            "sent, accepted and the acceptance rate, who replied and the reply rate, in total "
+            "and by day, what waits and how much of the tag is left, in "
+            "people/linkedin-campaigns/ in Files. Each run queues one "
             "day of your sending; your connection requests run sends them under its usual caps "
             "and hours. Runs on your LinkedIn, or on a teammate's you pick as the account."
         ),
@@ -2534,17 +2535,24 @@ BUILTIN_WORKFLOWS = (
                     "about once a day, with your other LinkedIn reads",
                 ),
                 DiagramNode(
+                    "replies",
+                    "surface",
+                    "Read who replied",
+                    "your inbox, only the campaign people's threads",
+                ),
+                DiagramNode(
                     "files",
                     "receipt",
                     "The campaign's numbers in Files",
-                    "sent, accepted and the rate, by day",
+                    "sent, accepted, replied and the rates, by day",
                 ),
             ),
             edges=(
                 DiagramEdge("tag", "queue"),
                 DiagramEdge("queue", "send"),
                 DiagramEdge("queue", "accepted"),
-                DiagramEdge("accepted", "files"),
+                DiagramEdge("accepted", "replies"),
+                DiagramEdge("replies", "files"),
                 DiagramEdge("send", "tag", label="next run, the next day's people"),
             ),
         ),
