@@ -343,11 +343,9 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     assert summary["headline"] == "Wed 16 Dec: 1 sent, 1 new accept, 0 new replies."
     assert summary["table"] == {
         "columns": ["", "Sent", "Accepted", "Rate", "Replied", "Reply rate"],
-        # That day, then last week (Monday to Sunday): two rows that never grow.
-        "rows": [
-            ["Wed 16 Dec", "1", "1", "100%", "0", "0%"],
-            ["Week of 7 Dec", "0", "0", "–", "0", "–"],
-        ],
+        # That day, then last week (Monday to Sunday); a campaign that started this week has
+        # no last week, so no row of zeros.
+        "rows": [["Wed 16 Dec", "1", "1", "100%", "0", "0%"]],
     }
     assert summary["sections"] == [
         {
@@ -375,7 +373,7 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
     nobody = {"requests": [], "tagged": 2, "left": 2}
     empty = campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)
     assert empty["headline"] == "Wed 16 Dec: 0 sent, 0 new accepts, 0 new replies."
-    assert empty["table"]["rows"][1] == ["Week of 7 Dec", "0", "0", "–", "0", "–"]
+    assert empty["table"]["rows"] == [["Wed 16 Dec", "0", "0", "–", "0", "–"]]
     assert empty["sections"] == [
         {
             "heading": "Campaign",
