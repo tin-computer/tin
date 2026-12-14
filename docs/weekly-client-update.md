@@ -10,8 +10,9 @@ Tin, waits for one teammate's approval in Decisions, and posts it:
 - at least five highlights when the week holds them, each a finished result with one key fact
   in bold, and lowlights at about one to three highlights (one, or two with six or more
   highlights, or none), each a lesson about the market. When the client's `company.md` has
-  section 13 (below), each highlight says how one listed bet moved, in the list's order; a bet
-  that didn't move gets none, and anything unlisted gets one highlight at most;
+  section 13 (below), the highlights lead with progress on its bets, as the week's results
+  fall rather than one per bet; a quiet bet is left out, and a channel the list limits gets
+  one line at most;
 - in the message's thread, five to ten lines about the work the team did: hand work first,
   then experiments, then systems. Outbound and other hand work counts once done in the week,
   research, lists built and emails written included; what gets published counts only once it
@@ -138,7 +139,7 @@ On the client's project, as a team member:
 
    ```markdown
    ## 13. What we told them looks promising
-   Updated after each call, with Emre's OK. The weekly update frames its highlights around these, in this order; anything else gets one line at most.
+   Updated after each call, with Emre's OK. The weekly update leads with progress on these; a line marked "one line at most" gets no more.
    - Cold email to heads of operations at freight companies (12-08). Watch: replies, meetings booked.
    - Warm intros through the founders' networks (12-01). Watch: intros made, replies.
    - Organic search: runs on autopilot (12-08). One line at most, unless it brings a target buyer.

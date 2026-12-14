@@ -68,20 +68,21 @@ real number, but never shows the table, a benchmark or a target:
 ## What we told them looks promising
 
 `company.md` section 13, "What we told them looks promising", when it has one, lists the bets
-the team told the client look promising, in order, each with the call it came from and
-"Watch:", what shows it moving. The client expects news on these first, so the highlights
-follow them:
+the team told the client look promising, each with the call it came from and "Watch:", what
+shows it moving. It says what the client is waiting to hear about, so it frames the week. It
+is not a checklist:
 
-- Each highlight says how one listed bet moved this week, by what its "Watch:" names, in the
-  list's order. A bet with several results may get two highlights.
-- A bet that didn't move this week gets no highlight. Never pad one with a reach number or a
-  rewording of last week; fewer highlights is the right answer.
-- Everything the list doesn't name gets one highlight at most, and only when it is strong. A
-  bet the list itself limits ("one line at most") gets that much.
-- A customer, a booked demo or a deal moving still comes first, whatever brought it.
+- Lead with the week's progress on these bets, and where a result moves one, say so in the
+  client's terms.
+- Write about the week's real results, not one highlight per bet. One result can move two
+  bets, a bet with several results can carry more than one highlight, and a bet that didn't
+  move isn't mentioned. Never pad a quiet bet with a reach number.
+- A strong result the list doesn't name still goes in. A channel the list itself limits
+  ("one line at most") gets no more than that.
+- A customer, a booked demo or a deal moving comes first, whatever brought it.
 
-With section 13, the order below doesn't apply, and neither does the trend in visits as the
-first highlight. Without it, the highlights follow the order below.
+With section 13, the trend in visits is not the first highlight by default. Without it, the
+highlights follow the order below.
 
 ## Highlights
 
@@ -240,7 +241,7 @@ the client's own facts in your own sentences; never copy these examples' wording
 The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 
 1. Read the README, `company.md`, last week's update, `meetings.md` and `slack.md`. Write down
-   the outcome the client expects, section 13's bets in order with what each watches, what is
+   the outcome the client expects, section 13's bets with what each watches, what is
    on their mind, and every count the team already gave them this week.
 2. Read every file of the week's data. Tag each log line, finished board item, and deliverable
    from Slack or a call: labor, an experiment, a system, or routine (dropped), and who did it:
@@ -249,8 +250,8 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 3. Check every claim: every number comes from a data file or a call you made this run, its
    date is inside the week, and its change respects the floors.
 4. Plan with `$ste-writing`: the client's question this week ("is this working?"), the answer
-   in one sentence, and the highlights that support it: in section 13's order when
-   `company.md` has it, otherwise closest to the outcome first.
+   in one sentence, and the highlights that support it: progress on section 13's bets first
+   when `company.md` has it, otherwise closest to the outcome first.
 5. Write the update in the format `$weekly-update` gives.
 6. Run `$update-check`, fix everything it reports under Fix, and run it again.
 7. Read each highlight's numbers on their own. A count below its floor that only supports the

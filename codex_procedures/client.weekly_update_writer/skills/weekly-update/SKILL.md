@@ -76,8 +76,8 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
 
 - `company.md` (some projects keep it as `context/company.md`). Section 7 holds the hard rules.
   Section 13, "What we told them looks promising", when it is there, lists the bets the team
-  told the client look promising, in order, one line each: the bet, the call's date and
-  "Watch:" what shows it moving. The highlights follow it.
+  told the client look promising, one line each: the bet, the call's date and "Watch:" what
+  shows it moving. It frames the highlights; it is not one highlight per bet.
 - `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were approved.
   Read last week's, so this week doesn't repeat it and can say what moved since.
 - `social/linkedin/analytics/<account>/<Monday>.json`: LinkedIn weeks, where the client has
@@ -156,8 +156,8 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
 The example's client and numbers are made up; use none of them.
 
 - `header`: `<client_name>, week of <Mon D>`, the Monday as `Dec 1`.
-- `highlights`: at least five when the week holds them. With `company.md` section 13, one or
-  two per bet that moved, in its order; without it, closest to the client's outcome first.
+- `highlights`: at least five when the week holds them. With `company.md` section 13, progress on
+  its bets first, as the week's results fall; without it, closest to the client's outcome first.
   `bold` is copied word for word from `text`, a few words; `source` names the file and field
   or the call the fact came from (it stays in the notes, the client never sees it).
 - `lowlights`: zero, one, or two only with six or more highlights. No `bold`; a `source`.
