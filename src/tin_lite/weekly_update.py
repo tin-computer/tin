@@ -539,8 +539,10 @@ LEAD_LIMITS = {"name": 60, "company": 60, "who": 80, "did": 120}
 
 
 def _cell(text: Any, limit: int) -> str:
-    # A table cell: one line, no pipe to break the Markdown table.
-    return _clean(text).replace("|", "/")[:limit].strip()
+    # A table cell: one line, no pipe to break the Markdown table and no brackets to make a
+    # link of the writer's words; only Tin's own link on the name is ever a link.
+    value = _clean(text).replace("|", "/").replace("[", "(").replace("]", ")")
+    return value[:limit].strip()
 
 
 def _fit_word(lead: dict[str, Any]) -> str:
@@ -669,6 +671,10 @@ LEAD_COLUMNS = ("Name", "Company", "Who", "What they did", "Fit")
 TABLE_ROW = re.compile(r"^\|(.*)\|$")
 TABLE_RULE = re.compile(r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$")
 MD_LINK = re.compile(r"^\[([^\]]+)\]\((https://[^)\s<>|]+)\)$")
+# The only link the table posts: the name, to the person in Tin's People.
+PEOPLE_LINK = re.compile(
+    r"^https://[A-Za-z0-9.-]+(?::\d+)?/people\?project=[0-9a-f-]{36}&person=[0-9a-f-]{36}$"
+)
 # Slack refuses an empty table cell, so a missing value reads as a dash.
 EMPTY_CELL = "—"
 MAX_TABLE_ROWS = 20
@@ -697,7 +703,7 @@ def leads_table(rows: list[dict[str, str]]) -> list[str]:
     """The Warm leads section's Markdown table: each name linked to the person in People."""
 
     def name(row: dict[str, str]) -> str:
-        shown = row["name"].replace("[", "(").replace("]", ")")
+        shown = row["name"]
         return f"[{shown}]({row['url']})" if row.get("url") else shown
 
     out = ["| " + " | ".join(LEAD_COLUMNS) + " |", "|" + "---|" * len(LEAD_COLUMNS)]
@@ -858,13 +864,15 @@ def _rich_cell(element: dict[str, Any]) -> dict[str, Any]:
     return {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [element]}]}
 
 
-def _table_cell(text: str, *, head: bool) -> dict[str, Any]:
+def _table_cell(text: str, *, head: bool, name: bool) -> dict[str, Any]:
     text = text.replace("**", "").strip()
     if head:
         return _rich_cell({"type": "text", "text": text or EMPTY_CELL, "style": {"bold": True}})
-    if link := MD_LINK.match(text):
+    link = MD_LINK.match(text)
+    if link and name and PEOPLE_LINK.match(link.group(2)):
         return _rich_cell({"type": "link", "text": link.group(1)[:200], "url": link.group(2)})
-    return _raw_cell(text)
+    # Anywhere else a link posts as its words only.
+    return _raw_cell(link.group(1) if link else text)
 
 
 def _table_reply(title: str, rows: list[list[str]]) -> dict[str, Any]:
@@ -874,7 +882,10 @@ def _table_reply(title: str, rows: list[list[str]]) -> dict[str, Any]:
 
     width = len(rows[0])
     shaped = [(row + [""] * width)[:width] for row in rows[: MAX_TABLE_ROWS + 1]]
-    table = [[_table_cell(cell, head=n == 0) for cell in row] for n, row in enumerate(shaped)]
+    table = [
+        [_table_cell(cell, head=n == 0, name=i == 0) for i, cell in enumerate(row)]
+        for n, row in enumerate(shaped)
+    ]
 
     def words(cell: str) -> str:
         return link.group(1) if (link := MD_LINK.match(cell)) else cell

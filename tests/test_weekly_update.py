@@ -521,7 +521,7 @@ def test_the_events_query_stays_within_posthogs_row_limit():
 
 PERSON_A = "8e2309d1-5389-4ecb-962b-8035ad1257e4"
 PERSON_B = "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84"
-PEOPLE_URL = "https://app.test/people?project=p1&person={person}"
+PEOPLE_URL = "https://app.test/people?project=3efa7055-03bb-5043-b803-97ecc1d66ddd&person={person}"
 
 
 def top_lead(person: str, **fields) -> dict:
@@ -591,6 +591,7 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
     assert first["company"] == "Epos Now" and first["fit"] == "Strong"
     assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
     assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
+    assert second["name"] == "Ali (Veli)"
     assert any("outside the top ones" in n for n in notes)
 
     # A lead the writer skipped gets Tin's own words.
@@ -654,3 +655,23 @@ def test_the_check_wants_short_sentences_and_only_the_ranked_leads(tmp_path):
         {"person": PERSON_A, "who": "Recruitment team", "did": "Asked for the report"}
     ]
     assert run_check(tmp_path, clean, {"top_leads": [top_lead(PERSON_A)]}).strip() == "Clean."
+
+
+def test_only_the_name_links_and_only_to_people():
+    text = (
+        "# Claw Messenger, week of Dec 7\n\n## Highlights\n\n- One\n\n## Warm leads\n\n"
+        "| Name | Company | Who |\n|---|---|---|\n"
+        "| [Jane](https://evil.test/x) | [Acme](https://evil.test/y) | Head |\n"
+        f"| [Ali]({PEOPLE_URL.format(person=PERSON_A)}) | Beta | CTO |\n"
+    )
+    _top, replies = wu.slack_messages(text, chart_url=None, chart_alt="alt")
+    rows = replies[0][1]["blocks"][1]["rows"]
+    assert rows[1][0] == {"type": "raw_text", "text": "Jane"}
+    assert rows[1][1] == {"type": "raw_text", "text": "Acme"}
+    assert rows[2][0]["elements"][0]["elements"][0]["type"] == "link"
+    words, _ = wu.lead_rows(
+        [top_lead(PERSON_A)],
+        [{"person": PERSON_A, "who": "[Click](https://evil.test)", "did": "x"}],
+        people_url=PEOPLE_URL,
+    )
+    assert words[0]["who"] == "(Click)(https://evil.test)"
