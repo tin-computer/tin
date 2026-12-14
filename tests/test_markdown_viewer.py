@@ -214,9 +214,21 @@ async def test_a_weekly_update_review_shows_its_chart_under_the_title(drawn: boo
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
 
+        async def get_effect(self, key):
+            return None
+
     class Storage:
         async def read_canonical_artifact(self, *, repo_id, commit_sha, path):
             return markdown
+
+        async def get_repo(self, repo_id):
+            return repo_id
+
+        async def head_sha(self, repo, branch):
+            return "c" * 40
+
+        async def read_canonical_artifact_if_exists(self, *, repo_id, commit_sha, path):
+            return None
 
         async def list_canonical_files_at(self, *, repo_id, revision):
             assert (repo_id, revision) == (project.state_repo_id, "c" * 40)
@@ -251,6 +263,95 @@ async def test_a_weekly_update_review_shows_its_chart_under_the_title(drawn: boo
         assert figure in rest and rest.index(figure) < rest.index("Highlights")
     else:
         assert payload["assets"] == [] and figure not in payload["html"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [RunStatus.NEEDS_INPUT, RunStatus.SUCCEEDED])
+async def test_a_weekly_update_waiting_for_review_shows_the_files_approval_will_post(status):
+    import hashlib
+
+    project = Project(uuid4(), "Claw", "projects/claw", "main")
+    folder = "reports/weekly-update/2026-11-30"
+    run = WorkflowRun(
+        id=uuid4(),
+        project_id=project.id,
+        workflow_id=uuid4(),
+        executor="client.weekly_update",
+        definition_commit_sha="d" * 40,
+        temporal_workflow_id=f"client.weekly_update:{uuid4()}",
+        thread_id="thread",
+        generation=1,
+        fencing_token=1,
+        status=status,
+        review_required=True,
+        canonical_commit_sha="c" * 40,
+        artifact_path=f"{folder}/update.md",
+    )
+    drawn = b'{"panels": []}'
+    files = {
+        ("c" * 40, f"{folder}/update.md"): b"# Claw, week of Nov 30\n\n- As written.\n",
+        ("c" * 40, f"{folder}/chart.json"): drawn,
+        ("e" * 40, f"{folder}/update.md"): b"# Claw, week of Nov 30\n\n- As edited.\n",
+        ("e" * 40, f"{folder}/chart.json"): b'{"panels": [{"title": "Visitors"}]}',
+    }
+
+    class Database:
+        async def get_run(self, run_id):
+            return run if run_id == run.id else None
+
+        async def get_project(self, project_id):
+            return project if project_id == project.id else None
+
+        async def has_project_access(self, *, project_id, clerk_user_id):
+            return project_id == project.id and clerk_user_id == "user_test"
+
+        async def get_effect(self, key):
+            assert key == f"weekly:{run.id}:review_files"
+            return SimpleNamespace(result={"chart_json_sha256": hashlib.sha256(drawn).hexdigest()})
+
+    class Storage:
+        async def read_canonical_artifact(self, *, repo_id, commit_sha, path):
+            return files[(commit_sha, path)]
+
+        async def get_repo(self, repo_id):
+            return repo_id
+
+        async def head_sha(self, repo, branch):
+            return "e" * 40
+
+        async def read_canonical_artifact_if_exists(self, *, repo_id, commit_sha, path):
+            return files.get((commit_sha, path))
+
+        async def list_canonical_files_at(self, *, repo_id, revision):
+            return [f"{folder}/update.md", f"{folder}/chart.png"]
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_user] = lambda: AuthContext(
+        clerk_user_id="user_test",
+        token_type="session_token",  # noqa: S106
+        session_id="sess_test",
+    )
+    app.state.settings = SimpleNamespace(
+        clerk_publishable_key="pk_test_test",
+        clerk_frontend_api_url="https://clerk.test",
+        switchboard_public_url="http://test",
+    )
+    app.state.runtime = SimpleNamespace(database=Database(), storage=Storage())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        payload = (await client.get(f"/api/workflows/runs/{run.id}/artifact/document")).json()
+
+    if status == RunStatus.NEEDS_INPUT:
+        # Waiting: the copy in Files now, its chart at that revision, and a word that approval
+        # draws the edited chart.json again.
+        assert "As edited" in payload["markdown"] and payload["revision"] == "e" * 40
+        assert any("chart.json changed" in note for note in payload["asset_notes"])
+    else:
+        # Decided: the run's own copy stays.
+        assert "As written" in payload["markdown"] and payload["revision"] == "c" * 40
+        assert payload["asset_notes"] == []
 
 
 @pytest.mark.asyncio
