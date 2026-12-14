@@ -7009,7 +7009,14 @@ function renderFile() {
     return;
   }
   main.innerHTML = '<div class="viewer-loading">Loading project files…</div>';
-  if (state.fileLoadingKey === key) return;
+  loadProjectFile(route);
+}
+
+// A link to one file asks for it as the project starts loading, so the reader has it by the
+// time the project is ready. renderFile calls this too and finds the request already running.
+function loadProjectFile(route) {
+  const key = `${route.revision}:${route.path}`;
+  if (state.fileLoadingKey === key || state.fileCache.has(key) || state.fileError?.key === key) return;
   const context = currentProjectContext();
   state.fileLoadingKey = key;
   const extension = route.path.split(".").at(-1)?.toLowerCase();
@@ -8680,8 +8687,10 @@ async function loadProject(project, { announce = false, integrationReturn = null
     decisionLoadError = error;
     return [];
   });
+  if (state.view === "file" && state.fileRoute) loadProjectFile(state.fileRoute);
+  const billingRequest = BILLING_ENABLED ? api(`/api/projects/${projectId}/billing`).catch(() => null) : null;
   try {
-    const [workflows, projectWorkflows, systemSummary, runs, activity, decisions, integrations, websiteChanges] = await Promise.all([
+    const [workflows, projectWorkflows, systemSummary, runs, activity, decisions, integrations, websiteChanges, billing] = await Promise.all([
       api(`/api/workflows?project_id=${projectId}`),
       api(`/api/projects/${projectId}/workflows`),
       api(`/api/projects/${projectId}/system`),
@@ -8690,6 +8699,7 @@ async function loadProject(project, { announce = false, integrationReturn = null
       decisionsRequest,
       api(`/api/projects/${projectId}/integrations`),
       fetchWebsiteChanges(projectId),
+      billingRequest,
     ]);
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     const allRuns = await includeDecisionRuns(runs, decisions, project.id);
@@ -8706,7 +8716,16 @@ async function loadProject(project, { announce = false, integrationReturn = null
     state.films = websiteChanges.films;
     state.linkedInSlots = websiteChanges.slots;
     state.integrations = integrations;
-    await loadRunWorkflows(allRuns);
+    // The file reader shows no workflow names, so it opens without waiting for them. Every
+    // other view gets them before it renders, and a view opened meanwhile is rendered again.
+    const runWorkflows = loadRunWorkflows(allRuns);
+    if (state.view === "file") {
+      runWorkflows.then((found) => {
+        if (found && state.view !== "file" && state.projectAccess === "ready") render();
+      });
+    } else {
+      await runWorkflows;
+    }
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     state.activityHasMore = activity.length === 100;
     state.projectAccess = BROWSER_LOCK_ENABLED && !projectWorkflows.length && !allRuns.length ? "locked" : "ready";
@@ -8715,7 +8734,7 @@ async function loadProject(project, { announce = false, integrationReturn = null
     if (state.projectAccess === "locked" && integrationReturn?.projectId === project.id) {
       rememberConnectRequest(project.id, [...connectRequest(project.id), integrationReturn.provider]);
     }
-    state.billing = BILLING_ENABLED ? await api(`/api/projects/${projectId}/billing`).catch(() => null) : null;
+    state.billing = billing;
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     renderProjectMenu();
     render();

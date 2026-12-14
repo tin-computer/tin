@@ -183,3 +183,30 @@ test("canonical X draft JSON in Files opens the editor without replacing the gen
     await context.close();
   } finally {await browser.close(); server.close();}
 });
+
+test("a link to one file asks for it while the project is still loading", async () => {
+  const {server, base} = await serveApp();
+  const browser = await chromium.launch({headless: true});
+  try {
+    const {page, context, errors} = await openApp(browser, base, {url: "/files"});
+    const order = [];
+    // Hold the project's summary back, as a slow call would, and note what was asked before it came.
+    await page.route(url => new URL(url).pathname === "/api/projects/project/system", async route => {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      order.push("system answered");
+      await route.fallback();
+    });
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/projects/project/files/document") order.push("file asked");
+    });
+    await page.goto(`${base}${fileUrl("brand/proposals/2026-09-28-1a2b3c4d/BRAND.md")}&project=project`);
+    await page.getByRole("navigation", {name: "File path"}).waitFor();
+    assert.deepEqual(order, ["file asked", "system answered"]);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
