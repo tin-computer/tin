@@ -91,6 +91,14 @@ as uncertain. If it was interrupted before any sandbox started, it waits its tur
 Temporal's history holds message IDs, waits and outcomes. Names and the message's words stay in
 Postgres and Files.
 
+## Stopping a run
+
+`stop_procedure` (MCP, and the same service over HTTP) stops a run for any member of the
+project. It marks the run stopped, lapses every message still queued, and cancels the Temporal
+workflow; the send step takes only a queued message, so none goes after the stop. A message
+already handed to LinkedIn can't be recalled: the answer says how many went out and how many
+may have reached LinkedIn. Stopping again changes nothing.
+
 ## Deploying
 
 The LinkedIn sandbox image gains `linkedin_messages.py` and the `linkedin_message` runner kind.

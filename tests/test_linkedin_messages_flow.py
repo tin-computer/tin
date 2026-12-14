@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
+from temporalio.exceptions import ApplicationError
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import fixture
@@ -18,6 +21,7 @@ from tin_lite import linkedin_messages_store as store
 from tin_lite import linkedin_requests as requests
 from tin_lite.connection_collection import CollectionError
 from tin_lite.linkedin_messages_activities import LinkedInMessagesActivities
+from tin_lite.procedure_control import stop_procedure
 from tin_lite.workflow_inputs import WorkflowInputError
 
 # Monday 14 December 2026, 10:00 in San Francisco.
@@ -300,3 +304,37 @@ async def test_linkedin_s_weekly_limit_on_requests_doesn_t_hold_messages(collect
     assert [r["status"] for r in found] == ["sent"]
     # Sent the same day, not a week later.
     assert found[0]["attempted_at"] - start < timedelta(hours=12)
+
+
+async def test_stopping_a_run_sends_nothing_still_waiting(collection_db, clock):
+    f = await fixture(collection_db)
+    cloud = MessageCloud(f.db)
+    acts = sender(f, cloud)
+    run_id = await messages_run(f, ["linkedin.com/in/a", "linkedin.com/in/b", "linkedin.com/in/c"])
+    await acts.prepare(run_id)
+    step = await acts.next(run_id)
+    assert (await acts.send({"run_id": run_id, "message_id": step["message_id"]}))[
+        "outcome"
+    ] == "sent"
+    handle = SimpleNamespace(cancel=AsyncMock())
+    runtime = SimpleNamespace(
+        database=f.db, temporal=SimpleNamespace(get_workflow_handle=Mock(return_value=handle))
+    )
+    # Only a member of the project can stop it.
+    with pytest.raises(LookupError):
+        await stop_procedure(runtime=runtime, run_id=UUID(run_id), actor="user_stranger")
+    stopped = await stop_procedure(runtime=runtime, run_id=UUID(run_id), actor=USER)
+    assert stopped["status"] == "stopped" and stopped["cancellation_pending"] is False
+    assert stopped["notice"] == "Stopped. 1 message had gone out. 2 waiting won't be sent."
+    handle.cancel.assert_awaited()
+    assert [r["status"] for r in await rows(f, run_id)] == ["sent", "lapsed", "lapsed"]
+    assert (await f.db.get_run(UUID(run_id))).status.value == "stopped"
+    # The workflow's next step refuses, and its failure handler leaves the stop as it is.
+    with pytest.raises(ApplicationError, match="no longer active"):
+        await acts.next(run_id)
+    await acts.failure(run_id)
+    assert (await f.db.get_run(UUID(run_id))).status.value == "stopped"
+    assert len(cloud.calls) == 1
+    # Stopping again changes nothing.
+    again = await stop_procedure(runtime=runtime, run_id=UUID(run_id), actor=USER)
+    assert again["status"] == "stopped"
