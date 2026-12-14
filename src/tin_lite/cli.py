@@ -257,6 +257,82 @@ async def _grant_credits(email: str, amount_usd: str, *, reference: str, allow_l
     print(json.dumps(result))
 
 
+async def promo_command(claims, find_user_ids, primary_email, args) -> list[dict]:
+    """Operator-only promotion commands (promo_claims.py). Returns the JSON lines to print."""
+    from datetime import datetime
+
+    from tin_lite.billing_contracts import BillingError, usd_nanos
+    from tin_lite.promo_claims import emails_in
+
+    async def one_user(email: str) -> str:
+        user_ids = await find_user_ids(email.strip().lower())
+        if len(user_ids) != 1:
+            raise SystemExit(f"{len(user_ids)} Tin users have the email {email}")
+        return user_ids[0]
+
+    try:
+        if args.command == "promo-campaign":
+            when = {
+                key: datetime.fromisoformat(value) if value else None
+                for key, value in (("opens_at", args.opens), ("closes_at", args.closes))
+            }
+            for key, value in when.items():
+                if value is not None and value.tzinfo is None:
+                    raise SystemExit(
+                        f"--{key.removesuffix('_at').replace('_', '-')} needs a UTC offset"
+                    )
+            return [
+                await claims.save_campaign(
+                    args.slug,
+                    name=args.name,
+                    amount_nanos=usd_nanos(args.amount_usd) if args.amount_usd else None,
+                    max_claims=args.max_claims,
+                    gate=args.gate,
+                    sponsorship_confirmed=args.confirmed,
+                    allow_large=args.allow_large,
+                    **when,
+                )
+            ]
+        if args.command == "promo-participants":
+            text = args.file.read_text(encoding="utf-8")
+            emails = emails_in(text)
+            if not emails:
+                raise SystemExit(f"no email addresses in {args.file}")
+            return [{"emails_read": len(emails), **await claims.add_entrants(args.slug, emails)}]
+        if args.command == "promo-claims":
+            rows = await claims.claims(args.slug)
+            for row in rows:
+                row["email"] = await primary_email(row["clerk_user_id"])
+            return rows
+        if args.command == "promo-decide":
+            user_id = await one_user(args.email)
+            return [await claims.decide(args.slug, user_id, approve=args.decision == "approve")]
+    except (ValueError, LookupError, BillingError) as error:
+        raise SystemExit(str(error)) from None
+    raise SystemExit(f"unknown command {args.command}")
+
+
+async def _promo(args) -> None:
+    from tin_lite.auth import ClerkAuth
+    from tin_lite.billing import BillingService
+    from tin_lite.promo_claims import PromoClaims
+
+    settings = get_settings()
+    auth = ClerkAuth(settings)
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        claims = PromoClaims(
+            BillingService(database=database, settings=settings), auth.verified_emails
+        )
+        lines = await promo_command(claims, auth.user_ids_by_email, auth.primary_email, args)
+    finally:
+        await database.close()
+        await auth.close()
+    for line in lines:
+        print(json.dumps(line))
+
+
 async def _import_ai_visibility(project_id: UUID, path: Path) -> None:
     """Operator-only: store a week's AI Visibility report for a project, replacing that week's
     report if one is stored. The project's AI Visibility tab shows once it has one."""
@@ -983,6 +1059,46 @@ def main() -> None:
         "--reference", required=True, help="such as hackathon:<slug>:<github user>; one grant each"
     )
     grant.add_argument("--allow-large", action="store_true", help="allow a grant above $1000")
+    campaign = commands.add_parser(
+        "promo-campaign",
+        help="open or change a promotion people claim from their sign-up link, such as a "
+        "hackathon's; a new one needs --name, --amount-usd, --max-claims and --gate",
+    )
+    campaign.add_argument("--slug", required=True, help="the ?promo= value, such as rlc-hacks")
+    campaign.add_argument("--name", help="shown to the person, such as RLC Hacks")
+    campaign.add_argument("--amount-usd", help="credits per person, such as 300")
+    campaign.add_argument("--max-claims", type=int, help="grants beyond this wait for review")
+    campaign.add_argument(
+        "--gate",
+        choices=("list", "open"),
+        help="list: only emails on promo-participants are granted; open: anyone signed in",
+    )
+    campaign.add_argument(
+        "--confirmed",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="the sponsorship is confirmed; grants wait until it is",
+    )
+    campaign.add_argument("--opens", help="ISO time with offset; claims before it are refused")
+    campaign.add_argument("--closes", help="ISO time with offset; claims after it are refused")
+    campaign.add_argument("--allow-large", action="store_true", help="allow above $1000")
+    participants = commands.add_parser(
+        "promo-participants",
+        help="add an organizer's participant list (any file with email addresses) to a promotion",
+    )
+    participants.add_argument("--slug", required=True)
+    participants.add_argument("--file", required=True, type=Path)
+    claim_list = commands.add_parser(
+        "promo-claims", help="list a promotion's claims, one JSON line each, with emails"
+    )
+    claim_list.add_argument("--slug", required=True)
+    decide = commands.add_parser(
+        "promo-decide",
+        help="approve a held claim past the list and cap, or refuse it",
+    )
+    decide.add_argument("--slug", required=True)
+    decide.add_argument("--email", required=True)
+    decide.add_argument("decision", choices=("approve", "refuse"))
     visibility = commands.add_parser(
         "import-ai-visibility",
         help="store a week's AI Visibility report for a project (replaces that week's)",
@@ -1141,6 +1257,8 @@ def main() -> None:
                 allow_large=args.allow_large,
             )
         )
+    elif args.command in ("promo-campaign", "promo-participants", "promo-claims", "promo-decide"):
+        asyncio.run(_promo(args))
     elif args.command == "import-ai-visibility":
         asyncio.run(_import_ai_visibility(args.project_id, args.file))
     elif args.command == "circleback":

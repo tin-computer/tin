@@ -34,6 +34,11 @@ class QuoteRequest(BaseModel):
         return self
 
 
+class PromoClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    campaign: str = Field(min_length=1, max_length=120)
+
+
 class TopupRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
@@ -133,6 +138,25 @@ async def checkout(
             **payload.model_dump(),
         )
     )
+
+
+@router.post("/api/promo-claims")
+async def claim_promo(payload: PromoClaimRequest, request: Request, user: AuthContext = USER):
+    """Claim a promotion's credits, such as a hackathon's, from the person's sign-up link."""
+    from tin_lite.promo_claims import PromoClaims
+
+    claims = PromoClaims(
+        service(request), getattr(getattr(request.app.state, "auth", None), "verified_emails", None)
+    )
+    try:
+        return await claims.claim(user.clerk_user_id, payload.campaign)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "promo_not_found", "message": "That offer isn't available."},
+        ) from exc
+    except BillingError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.diagnostic()) from exc
 
 
 @router.post("/webhooks/stripe/tin-lite")

@@ -342,6 +342,7 @@ class Database:
         if billing is not None:
             await billing.grant_welcome_credit(clerk_user_id)
             await billing.ensure_hosted_projects(clerk_user_id)
+            await billing.retry_promo_claims(clerk_user_id)
 
     async def list_projects_for_user(self, clerk_user_id: str) -> list[Project]:
         # Both HTTP and MCP use this projection after first-project/invitation setup.

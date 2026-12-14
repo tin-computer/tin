@@ -78,3 +78,42 @@ The append-only ledger records `welcome_credit`, not a paid Stripe top-up or inv
 Welcome credits are spent before paid funds. They do not become refundable deposits.
 Refunds are handled by support through Stripe, with no dashboard, HTTP or MCP refund action.
 Existing payment/webhook reconciliation and financial history remain intact.
+
+## Promotional credits
+
+Promotional credits, such as a hackathon's $300, post a `promo_credit` ledger row (migration
+112). Like welcome credits they go to a workspace the person bills to, are spent before paid
+funds and never become refundable. A workspace someone else bills to never receives them.
+
+People claim them from a sign-up link, `https://app.tin.computer/sign-up?promo=<slug>`. The
+dashboard keeps the `promo` value through Clerk's sign-up and posts it to `POST
+/api/promo-claims` once the person has a project. An operator opens the campaign first:
+
+```
+tin-lite promo-campaign --slug rlc-hacks --name "RLC Hacks" --amount-usd 300 \
+  --max-claims 120 --gate list --confirmed --closes 2027-01-31T23:59:00+00:00
+tin-lite promo-participants --slug rlc-hacks --file participants.csv
+tin-lite promo-claims --slug rlc-hacks
+tin-lite promo-decide --slug rlc-hacks --email person@example.com approve
+```
+
+`promo-campaign` changes only the fields given once a campaign exists. A claim is granted at
+once when its gate passes, and held with a reason otherwise:
+
+- `sponsorship_pending` until the campaign is `--confirmed`;
+- `not_on_list` for a `--gate list` campaign when none of the person's verified Clerk emails
+  is on the organizer's list (`promo-participants` reads every address in any file);
+- `over_cap` once the campaign has granted `--max-claims`;
+- `no_workspace` until the person has a workspace they bill to; their next sign-in retries.
+
+Every change to a campaign or its list grants the held claims that now pass. `promo-decide
+approve` grants one past the list and cap (not before the sponsorship is confirmed), and
+`refuse` keeps it from being granted. Each person claims a campaign once; the ledger's event
+key comes from the campaign and the Clerk user. Claims outside `--opens`/`--closes` are
+refused, but a claim made in time is still granted after the campaign closes. Tin keeps the
+participant list as SHA-256 digests of lowercased emails, never the addresses. Grants send
+`promo_credit_claimed` and `promo_credit_granted` to product analytics.
+
+For a one-off grant without a campaign, `tin-lite grant-credits --email <e> --amount-usd 300
+--reference <text>` grants once per reference. The two don't know about each other: don't use
+both for the same person and promotion.
