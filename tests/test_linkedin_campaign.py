@@ -431,6 +431,23 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         ]
         == "Fri 11 Dec: 1 sent, 1 new accept, 0 new replies."
     )
+    # Once the campaign is more than a week old, the last 7 days come between.
+    older = {
+        **weekend,
+        "requests": [
+            *weekend["requests"],
+            {**weekend["requests"][1], "sent_at": MONDAY - timedelta(days=10), "name": "Cy"},
+        ],
+    }
+    rows = campaign.summary(TAG, older, notes={}, zone=zone, now=monday_morning)["table"]["rows"]
+    assert [row[0] for row in rows] == ["Fri 11 Dec", "Last 7 days", "So far"]
+    assert rows[1] == ["Last 7 days", "2", "1", "0"]
+    assert [
+        row[0]
+        for row in campaign.summary(TAG, weekend, notes={}, zone=zone, now=monday_morning)["table"][
+            "rows"
+        ]
+    ] == ["Fri 11 Dec", "So far"]
     # Nothing goes out on a weekend, so a weekend run posts nothing.
     for day in (1, 2):
         assert (

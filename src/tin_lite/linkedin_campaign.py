@@ -438,9 +438,9 @@ def summary(
 ) -> dict[str, Any] | None:
     """The run's summary for the saved workflow's Slack channels (`run_summaries`), shaped like
     the other daily summaries: a short line on the last weekday (what went out, and the new
-    accepts and replies since this time that day); two rows, that day beside the campaign so
-    far; the new replies and accepts, linked to their LinkedIn profile; then what waits and
-    what today's run queued. The report in Files keeps the days and everyone. None on a
+    accepts and replies since this time that day); that day beside the campaign so far, with
+    the last 7 days between them once the campaign is older than a week; the new replies and
+    accepts, linked to their LinkedIn profile; then what waits and what today's run queued. The report in Files keeps the days and everyone. None on a
     weekend: nothing goes out then, so there's nothing new to post."""
 
     if now.astimezone(zone).weekday() >= 5:
@@ -460,8 +460,18 @@ def summary(
     def share(part: int, whole: int) -> str:
         return f"{part:,} ({rate(part, whole)})" if whole else f"{part:,}"
 
-    rows = [
-        [label, f"{sent:,}", f"{accepted:,}", f"{replied:,}"],
+    rows = [[label, f"{sent:,}", f"{accepted:,}", f"{replied:,}"]]
+    # Once the campaign is more than a week old, the last 7 days sit between that day and the
+    # whole campaign; before then they would only repeat it.
+    first = min(
+        (r["sent_at"] for r in requests if r["status"] in SENT and r["sent_at"]), default=None
+    )
+    if first is not None and first <= now - timedelta(days=7):
+        week = _since(requests, now - timedelta(days=7), now)
+        rows.append(
+            ["Last 7 days", *(f"{len(week[k]):,}" for k in ("sent", "accepted", "replied"))]
+        )
+    rows += [
         [
             "So far",
             f"{numbers['sent']:,}",
