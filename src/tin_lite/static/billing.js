@@ -149,7 +149,7 @@ window.TinBilling = (() => {
             ${data.is_admin ? `<button data-limits="${escape(p.id)}">${p.revision ? "Edit" : "Set limits"} →</button>` : "<span></span>"}</div>`).join("")}</div><div data-policy-editor></div></section>
         <section><div class="billing-section-heading"><h2>Transactions</h2><button data-refresh>Refresh</button></div>
           ${!data.transactions.length ? '<p class="billing-empty">No transactions yet.</p>' : `<div class="billing-transactions">
-            ${data.transactions.map((t) => `<div class="billing-transaction"><time>${escape(new Date(t.created_at).toLocaleDateString())}</time><span>${escape(({topup:"Funds added",welcome_credit:"Welcome credits",charge:"Workflow run",refund:"Refund",dispute:"Payment disputed",adjustment:"Adjustment"})[t.kind] || t.kind)}</span><span>${dollars(t.amount_usd)}</span></div>`).join("")}</div>`}
+            ${data.transactions.map((t) => `<div class="billing-transaction"><time>${escape(new Date(t.created_at).toLocaleDateString())}</time><span>${escape(({topup:"Funds added",welcome_credit:"Welcome credits",promo_credit:"Promotional credits",charge:"Workflow run",refund:"Refund",dispute:"Payment disputed",adjustment:"Adjustment"})[t.kind] || t.kind)}</span><span>${dollars(t.amount_usd)}</span></div>`).join("")}</div>`}
         </section><section id="billing-invoices"><h2>Top-ups and invoices</h2>${payments.filter((p) => p.status === "paid").map((p) => {
           const url = safeLink(p.invoice_url, "invoice.stripe.com");
           return `<div class="billing-account-row"><strong>${dollars(p.amount_usd)} added</strong><span>${url ? `<a href="${escape(url)}" target="_blank" rel="noopener">View invoice →</a>` : "Invoice pending"}
