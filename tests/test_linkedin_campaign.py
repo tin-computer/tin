@@ -33,6 +33,20 @@ NOTE = "Hi, I run talent at Cruvo. Glad to connect."
 MONDAY = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def weekday_clock(monkeypatch):
+    """A run's summary is posted on weekdays only: runs in these tests report on a weekday,
+    the next Monday when the suite runs on a weekend."""
+
+    from tin_lite import linkedin_campaign_activities
+
+    def clock():
+        now = datetime.now(UTC)
+        return now + timedelta(days=7 - now.weekday()) if now.weekday() >= 5 else now
+
+    monkeypatch.setattr(linkedin_campaign_activities, "clock", clock)
+
+
 async def tagged(f, index: int, *, fit: float | None = None, tag=TAG, slug_only=False) -> UUID:
     """A person in People with this tag, named on LinkedIn by profile ID (or slug alone)."""
 
@@ -334,11 +348,14 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         "Queued 2 requests to universe: In-house TA/Frac-TA. So far."
     )
     # The run's summary, for the saved workflow's Slack channels: the line, then the days.
-    summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone)
+    wednesday = MONDAY + timedelta(days=2, hours=-4)  # 09:00 in Istanbul
+    summary = campaign.summary(TAG, found, notes={"queued": 2}, zone=zone, now=wednesday)
     assert run_summaries.parse(summary) == summary
-    # It leads with the results, then what waits, then what today's run did.
+    # It leads with the last weekday (what went out, who accepted and replied since that time
+    # that day), then the campaign so far, what waits and what today's run did.
     assert summary["headline"] == (
-        "3 sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent) so far. "
+        "Tue 15 Dec: 1 sent, 1 accepted, 0 replied. "
+        "Total: 3 sent, 1 accepted (33%), 0 replied (0% of accepted, 0% of sent). "
         "1 waits to go out, 1 waits for an answer, "
         "none left to ask. Queued 2 today."
     )
@@ -363,9 +380,50 @@ async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collec
         }
     ]
     nobody = {"requests": [], "tagged": 2, "left": 2}
-    assert campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone)["headline"] == (
-        "0 sent, 0 accepted so far. Nothing waits to go out, 2 left to ask. Queued none today."
+    assert campaign.summary(TAG, nobody, notes={"queued": 0}, zone=zone, now=wednesday)[
+        "headline"
+    ] == (
+        "Tue 15 Dec: 0 sent, 0 accepted, 0 replied. Total: 0 sent, 0 accepted. "
+        "Nothing waits to go out, 2 left to ask. Queued none today."
     )
+    # Monday reads back to Friday, not Sunday: what went out Friday and what came in since.
+    friday = MONDAY - timedelta(days=3)
+    weekend = {
+        "requests": [
+            {
+                "status": "accepted",
+                "sent_at": friday,
+                "settled_at": friday + timedelta(days=1),
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Ada",
+                "slug": None,
+            },
+            {
+                "status": "sent",
+                "sent_at": MONDAY - timedelta(days=4),
+                "settled_at": None,
+                "replied_at": None,
+                "queued_at": friday,
+                "name": "Bo",
+                "slug": None,
+            },
+        ],
+        "tagged": 2,
+        "left": 0,
+    }
+    monday_morning = MONDAY - timedelta(hours=1)
+    assert campaign.summary(TAG, weekend, notes={"queued": 0}, zone=zone, now=monday_morning)[
+        "headline"
+    ].startswith("Fri 11 Dec: 1 sent, 1 accepted, 0 replied. Total: 2 sent, 1 accepted (50%)")
+    # Nothing goes out on a weekend, so a weekend run posts nothing.
+    for day in (1, 2):
+        assert (
+            campaign.summary(
+                TAG, weekend, notes={"queued": 0}, zone=zone, now=MONDAY - timedelta(days=day)
+            )
+            is None
+        )
 
 
 async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
@@ -564,8 +622,8 @@ async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collecti
         "SELECT run_summary FROM workflow_runs WHERE id = $1", UUID(run_id)
     )
     summary = json.loads(saved) if isinstance(saved, str) else saved
-    assert summary["headline"] == (
-        "0 sent, 0 accepted so far. 1 waits to go out, none left to ask. Queued 1 today."
+    assert summary["headline"].endswith(
+        "Total: 0 sent, 0 accepted. 1 waits to go out, none left to ask. Queued 1 today."
     )
     posts = await f.db.pool.fetch(
         "SELECT channel_id, status FROM run_summary_posts WHERE run_id = $1", UUID(run_id)
@@ -845,10 +903,13 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
         in text
     )
     assert f"| {sent_at:%Y-%m-%d} | 5 | 4 | 80% | 2 | 50% |" in text
-    summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone)
+    # A weekday, so there is a summary: the next Monday when the test runs on a weekend.
+    weekday = now + timedelta(days=7 - now.weekday()) if now.weekday() >= 5 else now
+    summary = campaign.summary(TAG, found, notes={"queued": 0}, zone=zone, now=weekday)
     assert run_summaries.parse(summary) == summary
-    assert summary["headline"].startswith(
-        "5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent) so far."
+    assert (
+        " Total: 5 sent, 4 accepted (80%), 2 replied (50% of accepted, 40% of sent)."
+        in summary["headline"]
     )
     assert summary["table"]["columns"] == [
         "Day",

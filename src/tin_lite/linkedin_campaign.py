@@ -397,17 +397,50 @@ def _waits(count: int, what: str) -> str:
     return f"{count:,} wait{'s' if count == 1 else ''} {what}"
 
 
-def summary(
-    tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo
-) -> dict[str, Any]:
-    """The run's summary for the saved workflow's Slack channels (`run_summaries`): the
-    results first (sent, accepted, replied and the rates), then what waits, then what today's
-    run queued; the campaign's days; who replied and who accepted, newest first, linked to
-    their LinkedIn profile."""
+def last_day(now: datetime, zone: ZoneInfo) -> datetime:
+    """The same time of day on the last weekday before `now`, in the zone: the start of the
+    window a morning summary reports, so Monday's reads back to Friday's run, not Sunday's."""
 
+    local = now.astimezone(zone)
+    back = {0: 3, 6: 2}.get(local.weekday(), 1)
+    return local - timedelta(days=back)
+
+
+def _since(requests: list[dict], start: datetime, now: datetime) -> tuple[int, int, int]:
+    """What happened in (start, now]: requests that went out, people who accepted (as Tin read
+    it) and people who first replied."""
+
+    def inside(value: datetime | None) -> bool:
+        return value is not None and start < value <= now
+
+    sent = [r for r in requests if r["status"] in SENT]
+    return (
+        sum(1 for r in sent if inside(r["sent_at"])),
+        sum(1 for r in sent if r["status"] == "accepted" and inside(r["settled_at"])),
+        sum(1 for r in sent if _replied(r) and inside(r["replied_at"])),
+    )
+
+
+def summary(
+    tag: str, found: dict[str, Any], *, notes: dict[str, Any], zone: ZoneInfo, now: datetime
+) -> dict[str, Any] | None:
+    """The run's summary for the saved workflow's Slack channels (`run_summaries`): the last
+    weekday first (what went out, who accepted and who replied since this time that day), then
+    the campaign so far, what waits and what today's run queued; the campaign's days; who
+    replied and who accepted, newest first, linked to their LinkedIn profile. None on a
+    weekend: nothing goes out then, so there's nothing new to post."""
+
+    if now.astimezone(zone).weekday() >= 5:
+        return None
     requests = found["requests"]
     numbers = counts(requests)
     sent, accepted = numbers["sent"], numbers["accepted"]
+    start = last_day(now, zone)
+    day_sent, day_accepted, day_replied = _since(requests, start, now)
+    day = (
+        f"{start:%a} {start.day} {start:%b}: {day_sent:,} sent, {day_accepted:,} accepted, "
+        f"{day_replied:,} replied."
+    )
     results = f"{sent:,} sent, {accepted:,} accepted"
     if sent:
         results += f" ({rate(accepted, sent)}), {replies(numbers)}"
@@ -450,7 +483,7 @@ def summary(
     columns = ["Day", "Sent", "Accepted", "Rate", "Replied", "Reply rate"]
     return {
         "version": 1,
-        "headline": f"{results} so far. {', '.join(waits)}. {today}",
+        "headline": f"{day} Total: {results}. {', '.join(waits)}. {today}",
         "table": {"columns": columns, "rows": days} if days else None,
         "sections": sections,
     }
