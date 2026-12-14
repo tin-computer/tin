@@ -344,3 +344,10 @@ def test_the_workflow_is_a_personal_linkedin_workflow_a_teammate_can_run_on_an_a
     schema = workflow.definition["input_schema"]
     assert set(schema["required"]) == {"project_id", "people", "message"}
     assert {"account", "timezone"} <= set(schema["properties"])
+
+
+def test_the_workflow_is_started_by_an_agent_not_from_the_catalog():
+    workflow = next(w for w in BUILTIN_WORKFLOWS if w.key == store.KEY)
+    assert workflow.definition.get("agent_only") is True
+    # Still listed over MCP, where an agent starts it.
+    assert workflow.definition.get("public_discovery", True) is True

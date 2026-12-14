@@ -5,6 +5,9 @@ connections that the run names. It sends one at a time from the account's saved 
 same session its reads and [connection requests](linkedin-requests.md) use. It finishes once
 nobody is left and writes what happened to each person to `people/linkedin-messages/<run>.md`.
 
+It is agent only: the dashboard's catalog does not list it, and an agent starts it over MCP
+(`start_workflow`). Opening it to founders in the catalog is a separate product decision.
+
 This is the message step from the
 [LinkedIn campaign design](superpowers/specs/2026-12-11-linkedin-campaign-design.md), built as
 its own on-demand workflow first. The first use is a list a member already wrote: for example,

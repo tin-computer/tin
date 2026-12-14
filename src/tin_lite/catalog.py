@@ -2547,6 +2547,8 @@ BUILTIN_WORKFLOWS = (
         ),
         schedule_modes=("on_demand",),
         system=LINKEDIN_SYSTEM,
+        # Sends from a member's LinkedIn: started by an agent over MCP, not from the catalog.
+        agent_only=True,
         input_schema=linkedin_messages_store.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(
