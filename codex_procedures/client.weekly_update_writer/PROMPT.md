@@ -69,7 +69,8 @@ real number, but never shows the table, a benchmark or a target:
 
 `company.md` section 13, "What we told them looks promising", when it has one, lists the bets
 the team told the client look promising, in order, each with the call it came from and
-"Watch:", what shows it moving. The client agreed to these, so the highlights follow them:
+"Watch:", what shows it moving. The client expects news on these first, so the highlights
+follow them:
 
 - Each highlight says how one listed bet moved this week, by what its "Watch:" names, in the
   list's order. A bet with several results may get two highlights.
