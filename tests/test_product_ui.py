@@ -594,7 +594,8 @@ def test_product_ui_assets_are_packaged_beside_the_application() -> None:
     assert "Tin could not load this project." in script
     assert "Tin could not load ${escapeHtml(project.name)}" not in script
     assert "api(`/api/projects/${encodeURIComponent(projectId)}/runs?limit=100`)" in script
-    assert "immediate ? 0 : active ? 1800 : 5000" in script
+    assert "immediate ? 0 : active ? 1800 : IDLE_POLL_MS" in script
+    assert "const IDLE_POLL_MS = 15000;" in script
     assert "updateWorkflowRunRegions()" in script
     assert 'document.addEventListener("visibilitychange"' in script
     assert "@media (max-width: 900px)" in stylesheet

@@ -22,7 +22,7 @@ class FakePool:
 def pools(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
     made: list[FakePool] = []
 
-    async def create_pool(dsn: str, *, min_size: int, max_size: int) -> FakePool:
+    async def create_pool(dsn: str, *, min_size: int, max_size: int, init=None) -> FakePool:
         made.append(FakePool(max_size))
         return made[-1]
 

@@ -94,6 +94,21 @@ HOSTED_DEFAULT_MONTHLY_NANOS = 100_000_000_000
 HOSTED_DEFAULT_SCHEDULE_MAX_NANOS = 50_000_000_000
 # The largest promotional grant the operator CLI makes without --allow-large.
 PROMO_CREDIT_LIMIT_NANOS = 1000 * NANOS_PER_DOLLAR
+# A person's projects that still lack their workspace's enabled account or their own policy:
+# what ensure_hosted_project would write. A workspace without a billing admin stays here.
+HOSTED_PENDING = """FROM project_memberships m
+    JOIN projects p ON p.id=m.project_id AND p.deleted_at IS NULL
+    LEFT JOIN billing_accounts a ON a.workspace_id=p.workspace_id
+    LEFT JOIN billing_project_policies pol ON pol.project_id=p.id
+    WHERE m.clerk_user_id=$1
+      AND (a.workspace_id IS NULL OR NOT a.run_billing_enabled OR pol.project_id IS NULL)"""
+# Whether each signed-in step has work: the welcome credit, hosted defaults, held promo claims.
+SIGNED_IN_BILLING_STATE = f"""EXISTS (SELECT 1 FROM billing_welcome_grants
+        WHERE clerk_user_id=$1) AS credited,
+    EXISTS (SELECT 1 {HOSTED_PENDING}) AS hosted_pending,
+    EXISTS (SELECT 1 FROM promo_claims
+        WHERE clerk_user_id=$1 AND state='held' AND reason='no_workspace') AS promo_held"""  # noqa: S608
+
 LIMIT_HINT = " Raise the project's limits with set_project_spending_limits or on the Billing page."
 
 # A billing_run_budgets row's liability() in SQL: committed usage, plus the execution fee
@@ -254,19 +269,28 @@ class BillingService:
         # Every signed-in request reaches this. Once a person's projects have their account and
         # policy, one read answers it: the transaction below locks each workspace's billing
         # account, so a page's parallel requests would otherwise run one after another.
-        pending = """SELECT m.project_id FROM project_memberships m
-            JOIN projects p ON p.id=m.project_id AND p.deleted_at IS NULL
-            LEFT JOIN billing_accounts a ON a.workspace_id=p.workspace_id
-            LEFT JOIN billing_project_policies pol ON pol.project_id=p.id
-            WHERE m.clerk_user_id=$1
-              AND (a.workspace_id IS NULL OR NOT a.run_billing_enabled OR pol.project_id IS NULL)
-            ORDER BY p.workspace_id, p.id"""
+        pending = f"SELECT m.project_id {HOSTED_PENDING} ORDER BY p.workspace_id, p.id"
         if not await self.db.pool.fetch(pending, actor):
             return
         async with self.db.pool.acquire() as conn, conn.transaction():
             projects = await conn.fetch(pending, actor)
             for project in projects:
                 await self.ensure_hosted_project(conn, project["project_id"])
+
+    async def settle_signed_in(self, actor, state=None):
+        """What a signed-in request owes billing, each step only when `state` says it has work.
+
+        `state` holds SIGNED_IN_BILLING_STATE's columns; Database.record_tin_user reads them
+        with its own in one query. Each step still checks again before it writes.
+        """
+        if state is None:
+            state = await self.db.pool.fetchrow(f"SELECT {SIGNED_IN_BILLING_STATE}", actor)
+        if not state["credited"]:
+            await self.grant_welcome_credit(actor)
+        if state["hosted_pending"]:
+            await self.ensure_hosted_projects(actor)
+        if state["promo_held"]:
+            await self.retry_promo_claims(actor)
 
     async def grant_welcome_credit(self, actor):
         """One $10 grant per Tin user, pooled in their first joined workspace.

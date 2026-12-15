@@ -7012,6 +7012,12 @@ function renderFile() {
   loadProjectFile(route);
 }
 
+// A file asked for while its project loads waits for loadProject's own render: rendering
+// earlier would put the rail's empty counts over "Connecting to live state".
+function fileStillShown(route) {
+  return state.projectAccess === "ready" && state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision;
+}
+
 // A link to one file asks for it as the project starts loading, so the reader has it by the
 // time the project is ready. renderFile calls this too and finds the request already running.
 function loadProjectFile(route) {
@@ -7064,12 +7070,12 @@ function loadProjectFile(route) {
       if (!isCurrentProjectContext(context)) return;
       state.fileCache.set(key, file);
       state.fileError = null;
-      if (state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision) render();
+      if (fileStillShown(route)) render();
     })
     .catch((error) => {
       if (!isCurrentProjectContext(context)) return;
       state.fileError = { key, error };
-      if (state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision) render();
+      if (fileStillShown(route)) render();
     })
     .finally(() => {
       if (isCurrentProjectContext(context) && state.fileLoadingKey === key) state.fileLoadingKey = null;
@@ -8411,6 +8417,8 @@ function upsertRun(run) {
   else state.runs.unshift(run);
 }
 
+const IDLE_POLL_MS = 15000;
+
 function schedulePolling({ immediate = false } = {}) {
   window.clearTimeout(state.pollTimer);
   state.pollTimer = null;
@@ -8418,7 +8426,9 @@ function schedulePolling({ immediate = false } = {}) {
   const active =
     state.runs.some((run) => RUNNING_STATES.has(run.status) || (run.status === "succeeded" && ["pending", "started"].includes(run.content_delivery?.status))) ||
     state.pendingReviewRunIds.size > 0;
-  state.pollTimer = window.setTimeout(pollRuns, immediate ? 0 : active ? 1800 : 5000);
+  // Idle, nothing changes on its own faster than a schedule fires, and every poll is eight
+  // requests; coming back to the tab polls at once (see visibilitychange).
+  state.pollTimer = window.setTimeout(pollRuns, immediate ? 0 : active ? 1800 : IDLE_POLL_MS);
 }
 
 function runFingerprint(run) {
@@ -9894,7 +9904,7 @@ document.addEventListener("visibilitychange", () => {
     state.pollTimer = null;
     stopLockPolling();
   } else {
-    schedulePolling({ immediate: state.view === "workflows" });
+    schedulePolling({ immediate: true });
     // Back from the terminal: show what the agent did while this tab was hidden.
     if (main.querySelector(".lock-page") && !lockProgress(state.lockSetup).ready) scheduleLockPolling({ immediate: true });
   }
