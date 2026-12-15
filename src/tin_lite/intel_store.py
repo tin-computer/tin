@@ -54,8 +54,10 @@ __all__ = [
     "world_day",
 ]
 
-ITEM_RETENTION = timedelta(days=30)
-SNAPSHOT_RETENTION = timedelta(days=14)
+# A year of fetched items (every X post, feed entry and thread) and day snapshots, kept as a
+# corpus to look back on; stories are kept indefinitely.
+ITEM_RETENTION = timedelta(days=365)
+SNAPSHOT_RETENTION = timedelta(days=365)
 SNAPSHOT_FORMAT = "intel-snapshot/1"
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 
@@ -717,7 +719,7 @@ async def latest_world_status(conn) -> dict | None:
 
 
 async def prune(conn, *, now: datetime) -> None:
-    """Items older than 30 days and snapshots older than 14; stories are kept."""
+    """Items and snapshots older than a year; stories are kept."""
     await conn.execute(
         """DELETE FROM intel_items WHERE run_id IN (
                SELECT run_id FROM intel_fetches WHERE created_at < $1)""",

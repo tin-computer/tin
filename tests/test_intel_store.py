@@ -211,17 +211,24 @@ async def test_a_world_day_rewritten_after_the_client_started_still_counts(db):
 
 async def test_prune_removes_only_old_items_and_snapshots(db):
     host = await project(db)
-    old, new = await run(db, host, "intel.world"), await run(db, host, "intel.world")
-    for run_id in (old, new):
+    old, month, new = [await run(db, host, "intel.world") for _ in range(3)]
+    for run_id in (old, month, new):
         await fetch(db, run_id)
         await intel_store.put_items(db.pool, run_id=run_id, items=[item("https://a.example/1")])
         await intel_store.save_snapshot(db.pool, run_id=run_id, body=b"x")
     story_id, _ = await story(db, old, "kept")
     await db.pool.execute(
-        "UPDATE intel_fetches SET created_at = now() - interval '31 days' WHERE run_id = $1", old
+        "UPDATE intel_fetches SET created_at = now() - interval '200 days' WHERE run_id = $1", month
     )
     await db.pool.execute(
-        "UPDATE intel_snapshots SET created_at = now() - interval '15 days' WHERE run_id = $1", old
+        "UPDATE intel_snapshots SET created_at = now() - interval '200 days' WHERE run_id = $1",
+        month,
+    )
+    await db.pool.execute(
+        "UPDATE intel_fetches SET created_at = now() - interval '366 days' WHERE run_id = $1", old
+    )
+    await db.pool.execute(
+        "UPDATE intel_snapshots SET created_at = now() - interval '366 days' WHERE run_id = $1", old
     )
     from datetime import UTC, datetime
 
@@ -230,8 +237,8 @@ async def test_prune_removes_only_old_items_and_snapshots(db):
         r["run_id"]: r["n"]
         for r in await db.pool.fetch("SELECT run_id, count(*) n FROM intel_items GROUP BY 1")
     }
-    assert counts == {new: 1}
-    assert await db.pool.fetchval("SELECT count(*) FROM intel_snapshots") == 1
+    assert counts == {month: 1, new: 1}
+    assert await db.pool.fetchval("SELECT count(*) FROM intel_snapshots") == 2
     assert await db.pool.fetchval("SELECT count(*) FROM intel_stories WHERE id = $1", story_id) == 1
 
 
