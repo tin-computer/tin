@@ -117,6 +117,55 @@ class MeetingTasksActivities:
                 team[name] = member
         return team
 
+    async def _other_boards(self, member: str, team_id: UUID, day: date) -> tuple[list, dict]:
+        """On a team call, every other client's board the member can read: what the model reads
+        (name, short board, streams, team) and what filing needs (project, team, item ids)."""
+
+        work = self._work()
+        async with self.db.pool.acquire() as conn:
+            clients = await conn.fetch(
+                """SELECT c.project_id, c.name FROM work_clients c
+                   JOIN projects p ON p.id = c.project_id
+                   WHERE p.deleted_at IS NULL AND c.project_id <> $1
+                   ORDER BY c.position, c.name""",
+                team_id,
+            )
+            streams = await conn.fetch(
+                """SELECT project_id, stream, name FROM work_streams
+                   WHERE project_id = ANY($1::uuid[]) ORDER BY position, name""",
+                [row["project_id"] for row in clients],
+            )
+        shown, kept = [], {}
+        for row in clients:
+            try:
+                items = (
+                    await work.list(
+                        member, project_id=row["project_id"], assignee="anyone", state="all"
+                    )
+                )["items"]
+            except WorkError:
+                continue
+            async with self.db.pool.acquire() as conn:
+                team = await self._team(conn, row["project_id"], items)
+            shown.append(
+                {
+                    "name": row["name"],
+                    "board": meeting_tasks.other_board_view(meeting_tasks.board_view(items, day)),
+                    "streams": [
+                        {"name": s["name"], "id": s["stream"]}
+                        for s in streams
+                        if s["project_id"] == row["project_id"]
+                    ],
+                    "team": sorted(team),
+                }
+            )
+            kept[row["name"]] = {
+                "project": str(row["project_id"]),
+                "team": team,
+                "items": {i["number"]: [i["id"], i["version"]] for i in items},
+            }
+        return shown, kept
+
     @activity.defn(name="meeting_tasks_propose")
     async def propose(self, run_id: str) -> dict:
         """Read the call and the client's board, ask the model once, check its answer and keep
@@ -174,6 +223,12 @@ class MeetingTasksActivities:
         board = meeting_tasks.board_view(board_rows, day)
         streams = meeting_tasks.streams_view(streams_raw)
         names = [s["name"] for s in streams if s.get("name")]
+        # The team's own call can settle any client's work: it reads their boards too.
+        others, elsewhere = [], {}
+        if client_id == UUID(str(self.team_project_id)):
+            others, elsewhere = await self._other_boards(member, client_id, day)
+        owners = sorted(set(team).union(*(o["team"] for o in others)))
+        labels = list(dict.fromkeys([*names, *(s["name"] for o in others for s in o["streams"])]))
         request = ModelRequest(
             system=meeting_tasks.INSTRUCTIONS,
             messages=(
@@ -190,10 +245,11 @@ class MeetingTasksActivities:
                         streams=streams,
                         team=sorted(team),
                         brief=brief,
+                        others=others,
                     ),
                 ),
             ),
-            output_schema=meeting_tasks.schema(sorted(team), names),
+            output_schema=meeting_tasks.schema(owners, labels, [o["name"] for o in others]),
             output_schema_name="meeting_tasks",
             reasoning_effort=meeting_tasks.REASONING,
             max_output_tokens=meeting_tasks.MAX_OUTPUT_TOKENS,
@@ -201,18 +257,29 @@ class MeetingTasksActivities:
         await self._progress(run, "propose", 1, "Working out what the call means for the board")
         output = await self._ask(run, request)
         planned = meeting_tasks.plan(
-            output, meeting=meeting_text, day=day, board=board, streams=streams, team=sorted(team)
+            output,
+            meeting=meeting_text,
+            day=day,
+            board=board,
+            streams=streams,
+            team=sorted(team),
+            client=client_row["name"],
+            others=others,
         )
-        ids = {item["number"]: item["id"] for item in board_rows}
-        versions = {item["number"]: item["version"] for item in board_rows}
+        items = {item["number"]: [item["id"], item["version"]] for item in board_rows}
         for entry in [*planned["notes"], *planned["states"]]:
-            entry["id"], entry["version"] = ids.get(entry["number"]), versions.get(entry["number"])
+            held = elsewhere[entry["board"]]["items"] if entry.get("board") else items
+            entry["id"], entry["version"] = held.get(entry["number"], [None, None])
         return await self._keep(
             key,
             {
                 **base,
                 "client_project": str(client_id),
                 "team": team,
+                "boards": {
+                    name: {"project": held["project"], "team": held["team"]}
+                    for name, held in elsewhere.items()
+                },
                 "answered": output is not None,
                 "plan": planned,
             },
@@ -287,13 +354,20 @@ class MeetingTasksActivities:
         if planned:
             client_id = UUID(kept["client_project"])
             day = date.fromisoformat(kept["day"])
-            team = kept.get("team") or {}
+            boards = kept.get("boards") or {}
             for index, task in enumerate(planned.get("add", [])):
+                # A team call's task for another client goes on that client's board.
+                there = boards.get(task["board"]) if task.get("board") else None
+                if task.get("board") and there is None:
+                    failed.append({"what": task["title"], "why": "its board wasn't read"})
+                    continue
+                project = UUID(there["project"]) if there else client_id
+                team = (there["team"] if there else kept.get("team")) or {}
                 outcome = await self._once(
                     run,
                     f"add:{index}",
-                    lambda task=task, index=index: work.add(
-                        client_id,
+                    lambda task=task, index=index, project=project, team=team: work.add(
+                        project,
                         member,
                         via="tin",
                         client_id=meeting_tasks.CLIENT_ID,

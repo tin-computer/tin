@@ -11,20 +11,24 @@ folder with the most attendees, and one with nobody from a client (the team's ow
 huddles, prospects) goes to the default folder. Without that file every meeting goes to the
 default, `tin`.
 
-When several members record the same call, each recording arrives on its own. The first is
-filed and the others are kept as duplicates of it: same calendar event (iCal UID) on the same
-day, or, for calls without an invite such as huddles, started within minutes of each other and
-lasting about as long.
+When several members record the same call, each recording arrives on its own, within minutes of
+the first. The first is kept and the others as duplicates of it: same calendar event (iCal UID)
+on the same day, or, for calls without an invite such as huddles, started within minutes of each
+other and lasting about as long. A call is filed once SETTLE has passed since its first
+recording arrived, from its longest recording (one member may have joined late or left early),
+with the other recordings' notes and action items under it: two notetakers often catch
+different action items.
 
 Circleback signs each request: an HMAC-SHA256 of the body under the webhook step's secret, in
 `X-Signature`. Once the project's secret is stored (`tin-lite circleback secret`), Tin refuses
 any request without a valid signature. The webhook intake answers while the main process
-restarts for a deploy; a meeting it couldn't file is filed by the main process's sweep.
+restarts for a deploy; the main process's sweep files what it kept.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -54,6 +58,9 @@ MAX_BODY = 8_000_000
 RECEIVE_SECONDS = 20
 # How often the main process files meetings still waiting.
 SWEEP_SECONDS = 60
+# Every recording of one call arrives within a few minutes of the first (seen: under three); the
+# call is filed this long after its first recording arrived, so it is filed from all of them.
+SETTLE = timedelta(minutes=10)
 # Attempts before a meeting stops being retried; its error stays on the row.
 MAX_ATTEMPTS = 20
 # Two recordings without a calendar event are one call when they start this close together...
@@ -269,7 +276,24 @@ def _line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def render(found: Meeting, zone: ZoneInfo) -> str:
+def _action_items(items: tuple[dict[str, Any], ...]) -> list[str]:
+    out = []
+    for item in items:
+        done = "x" if str(item.get("status") or "").upper() == "DONE" else " "
+        title = _line(item.get("title")) or "Untitled"
+        assignee = item.get("assignee") if isinstance(item.get("assignee"), dict) else {}
+        who = _line(assignee.get("name") or assignee.get("email"))
+        out.append(f"- [{done}] {title}" + (f" ({who})" if who else ""))
+        description = _line(item.get("description"))
+        if description and description != title:
+            out.append(f"  {description}")
+    return out or ["None."]
+
+
+def render(found: Meeting, zone: ZoneInfo, others: tuple[Meeting, ...] = ()) -> str:
+    """The call's file: `found`, its longest recording, in full; the notes and action items of
+    any other recordings of it (`others`) under it, before the transcript."""
+
     day = found.started_at.astimezone(zone).date().isoformat()
     minutes = (found.duration_seconds + 30) // 60
     out = [
@@ -285,19 +309,21 @@ def render(found: Meeting, zone: ZoneInfo) -> str:
     if people:
         out.append(f"Attendees: {', '.join(people)}")
     out += ["", "## Summary", "", found.notes or "No notes from Circleback."]
-    out += ["", "## Action items", ""]
-    if found.action_items:
-        for item in found.action_items:
-            done = "x" if str(item.get("status") or "").upper() == "DONE" else " "
-            title = _line(item.get("title")) or "Untitled"
-            assignee = item.get("assignee") if isinstance(item.get("assignee"), dict) else {}
-            who = _line(assignee.get("name") or assignee.get("email"))
-            out.append(f"- [{done}] {title}" + (f" ({who})" if who else ""))
-            description = _line(item.get("description"))
-            if description and description != title:
-                out.append(f"  {description}")
-    else:
-        out.append("None.")
+    out += ["", "## Action items", "", *_action_items(found.action_items)]
+    if others:
+        out += [
+            "",
+            "## Other recordings of this call",
+            "",
+            "Someone else recorded this call too. Their notetaker's notes and action items "
+            "follow; the transcript below is the longer recording's.",
+        ]
+        for other in others:
+            minutes_other = (other.duration_seconds + 30) // 60
+            began = other.started_at.astimezone(zone).strftime("%H:%M")
+            out += ["", f"### {other.name} (from {began}, {minutes_other} min)", ""]
+            out += [other.notes or "No notes from Circleback.", "", "Action items:", ""]
+            out += _action_items(other.action_items)
     out += ["", "## Transcript", ""]
     if found.transcript:
         for part in found.transcript:
@@ -461,7 +487,8 @@ class Meetings:
             ):
                 return None
             nearby = await conn.fetch(
-                """SELECT id, started_at, duration_seconds, ical_uid FROM circleback_meetings
+                """SELECT id, started_at, duration_seconds, ical_uid, filed_at
+                   FROM circleback_meetings
                    WHERE project_id = $1 AND duplicate_of IS NULL
                      AND started_at BETWEEN $2 AND $3
                    ORDER BY received_at""",
@@ -469,14 +496,18 @@ class Meetings:
                 found.started_at - SAME_EVENT_WITHIN,
                 found.started_at + SAME_EVENT_WITHIN,
             )
-            original = next(
+            first = next(
                 (
-                    row["id"]
+                    row
                     for row in nearby
                     if same_call(found, row["started_at"], row["duration_seconds"], row["ical_uid"])
                 ),
                 None,
             )
+            original = first["id"] if first else None
+            # A second recording is kept until the call is filed, which reads it too; one that
+            # comes after keeps only its row.
+            keep = first is None or first["filed_at"] is None
             row_id = uuid4()
             await conn.execute(
                 """INSERT INTO circleback_meetings
@@ -490,7 +521,7 @@ class Meetings:
                 found.name,
                 found.started_at,
                 found.duration_seconds,
-                None if original else json.dumps(payload),
+                json.dumps(payload) if keep else None,
                 original,
             )
         return None if original else row_id
@@ -506,8 +537,13 @@ class Meetings:
         )
         if row is None or row["filed_at"] is not None or row["payload"] is None:
             return None
+        duplicates = await self.db.pool.fetch(
+            """SELECT payload FROM circleback_meetings
+               WHERE duplicate_of = $1 AND payload IS NOT NULL ORDER BY received_at""",
+            row_id,
+        )
         try:
-            path, folder = await self._write(row)
+            path, folder = await self._write(row, [d["payload"] for d in duplicates])
         except Exception as error:  # noqa: BLE001 - kept on the row; the sweep tries again
             reason = str(error)[:500] or type(error).__name__
             logger.warning("Circleback meeting not filed: %s", type(error).__name__)
@@ -518,17 +554,21 @@ class Meetings:
                 reason,
             )
             return None
-        await self.db.pool.execute(
-            """UPDATE circleback_meetings SET filed_at = now(), folder = $2, path = $3,
-                   payload = NULL, file_error = NULL, attempts = attempts + 1
-               WHERE id = $1""",
-            row_id,
-            folder,
-            path,
-        )
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """UPDATE circleback_meetings SET filed_at = now(), folder = $2, path = $3,
+                       payload = NULL, file_error = NULL, attempts = attempts + 1
+                   WHERE id = $1""",
+                row_id,
+                folder,
+                path,
+            )
+            await conn.execute(
+                "UPDATE circleback_meetings SET payload = NULL WHERE duplicate_of = $1", row_id
+            )
         return path
 
-    async def _write(self, row) -> tuple[str, str]:
+    async def _write(self, row, duplicates: list = ()) -> tuple[str, str]:
         from tin_lite.project_files import StaleProjectRevisionError
 
         if self.files is None:
@@ -540,8 +580,16 @@ class Meetings:
             project_id=project.id, clerk_user_id=row["created_by"]
         ):
             raise CirclebackError("the member who set up Circleback has left the project")
-        payload = row["payload"]
-        found = meeting(json.loads(payload) if isinstance(payload, str) else payload)
+        recordings = [
+            meeting(json.loads(raw) if isinstance(raw, str) else raw)
+            for raw in [row["payload"], *duplicates]
+        ]
+        # The longest recording is the call's; the first to arrive wins a tie.
+        found = max(recordings, key=lambda r: r.duration_seconds)
+        others = tuple(r for r in recordings if r is not found)
+        # Who came, as every recorder saw it (each address once), decides the folder.
+        people = {email: (name, email) for r in reversed(recordings) for name, email in r.attendees}
+        everyone = dataclasses.replace(found, attendees=tuple(people.values()))
         try:
             zone = ZoneInfo(project.timezone or "UTC")
         except Exception:  # noqa: BLE001
@@ -554,9 +602,11 @@ class Meetings:
                 if ROUTING_PATH in paths
                 else None
             )
-            folder = folder_for(found, rules)
+            folder = folder_for(everyone, rules)
             path = file_path(found, folder, zone)
-            changes = [{"operation": "upsert", "path": path, "content": render(found, zone)}]
+            changes = [
+                {"operation": "upsert", "path": path, "content": render(found, zone, others)}
+            ]
             if await work_log.ensure_log(
                 self.db, self.files, project, create=False, snapshot=(paths, revision)
             ):
@@ -595,13 +645,16 @@ class Meetings:
         raise CirclebackError("the project's files kept changing; filing again shortly")
 
     async def waiting(self, limit: int = 20) -> list[UUID]:
+        """Calls to file: their first recording came SETTLE ago or more, so the others have."""
+
         rows = await self.db.pool.fetch(
             """SELECT id FROM circleback_meetings
                WHERE filed_at IS NULL AND duplicate_of IS NULL AND payload IS NOT NULL
-                 AND attempts < $1
+                 AND attempts < $1 AND received_at <= now() - $3::interval
                ORDER BY received_at LIMIT $2""",
             MAX_ATTEMPTS,
             limit,
+            SETTLE,
         )
         return [row["id"] for row in rows]
 
@@ -611,23 +664,6 @@ def _meetings(runtime) -> Meetings:
     storage = getattr(runtime, "storage", None)
     files = StorageFiles(runtime.database, storage) if storage is not None else None
     return Meetings(runtime.database, cipher, files)
-
-
-# Filings under way after the webhook answered; held so they aren't collected early.
-_filing: set[asyncio.Task] = set()
-
-
-async def _file_quietly(service: Meetings, row_id: UUID) -> None:
-    try:
-        await service.file(row_id)
-    except Exception:  # noqa: BLE001 - the sweep tries again
-        logger.exception("Circleback filing failed")
-
-
-async def settled() -> None:
-    """Wait for filings under way (tests need to)."""
-
-    await asyncio.gather(*list(_filing), return_exceptions=True)
 
 
 async def _bounded_body(request: Request) -> bytes | None:
@@ -656,7 +692,8 @@ async def circleback_webhook(token: str, request: Request) -> Response:
             body = await _bounded_body(request)
             if body is None:
                 return Response(status_code=413)
-            row_id = await service.receive(token, body, request.headers.get("x-signature"))
+            # Kept only: the sweep files the call once its other recordings are in.
+            await service.receive(token, body, request.headers.get("x-signature"))
     except CirclebackError as refusal:
         reason = str(refusal)
         status = 404 if reason == "unknown address" else 401 if "signature" in reason else 400
@@ -664,16 +701,12 @@ async def circleback_webhook(token: str, request: Request) -> Response:
     except Exception:  # noqa: BLE001 - Circleback retries on anything but 2xx
         logger.exception("Circleback webhook failed")
         return Response(status_code=503)
-    if row_id is not None:
-        task = asyncio.create_task(_file_quietly(service, row_id), name="circleback-file")
-        _filing.add(task)
-        task.add_done_callback(_filing.discard)
     return Response(status_code=200)
 
 
 async def waiting_meetings_loop(runtime, settings=None) -> None:
-    """File meetings still waiting (kept while filing failed, or kept by the webhook intake
-    while this process restarted), then start the tasks of each call filed since."""
+    """File the calls whose recordings are all in (and those that failed to file before), then
+    start the tasks of each call filed since."""
 
     while True:
         await asyncio.sleep(SWEEP_SECONDS)

@@ -255,16 +255,30 @@ async def hook(collection_db, monkeypatch):
             content=body if isinstance(body, bytes) else json.dumps(body).encode(),
             headers=headers or {},
         )
-        await circleback.settled()
         return response
 
-    yield SimpleNamespace(db=db, project=project, files=files, service=service, post=post)
+    async def sweep():
+        """File what waits as the sweep would once SETTLE has passed."""
+
+        await db.pool.execute(
+            "UPDATE circleback_meetings SET received_at = received_at - $1::interval",
+            circleback.SETTLE,
+        )
+        for row_id in await service.waiting():
+            await service.file(row_id)
+
+    yield SimpleNamespace(
+        db=db, project=project, files=files, service=service, post=post, sweep=sweep
+    )
     await http.aclose()
 
 
 async def test_a_meeting_is_filed_once_with_a_log_line(hook):
     response = await hook.post(payload())
     assert response.status_code == 200
+    # Kept, and filed only once any other recordings of the call have had time to arrive.
+    assert not hook.files.commits and await hook.service.waiting() == []
+    await hook.sweep()
     path = "meetings/cruvo/2026-12-10-cruvo-weekly-ai-gorunurluk-482913.md"
     assert path in hook.files.files and len(hook.files.commits) == 1
     assert hook.files.commits[0]["actor"] == USER
@@ -276,6 +290,7 @@ async def test_a_meeting_is_filed_once_with_a_log_line(hook):
     assert row["path"] == path and row["folder"] == "cruvo" and row["payload"] is None
     # Circleback retries: the same meeting again is answered and not filed twice.
     assert (await hook.post(payload())).status_code == 200
+    await hook.sweep()
     assert len(hook.files.commits) == 1
 
 
@@ -284,12 +299,66 @@ async def test_a_second_recorder_of_the_same_call_is_kept_as_a_duplicate(hook):
     later = payload(id=482950, createdAt=(STARTED + timedelta(minutes=1)).isoformat())
     assert (await hook.post(later)).status_code == 200
     rows = await hook.db.pool.fetch("SELECT * FROM circleback_meetings ORDER BY received_at")
-    assert rows[1]["duplicate_of"] == rows[0]["id"] and rows[1]["payload"] is None
+    assert rows[1]["duplicate_of"] == rows[0]["id"] and rows[1]["payload"] is not None
+    await hook.sweep()
     assert len(hook.files.commits) == 1
+    kept = await hook.db.pool.fetch("SELECT payload FROM circleback_meetings")
+    assert all(row["payload"] is None for row in kept)
+    # A recording that comes after the call was filed keeps only its row.
+    late = payload(id=482990, createdAt=(STARTED + timedelta(minutes=2)).isoformat())
+    await hook.post(late)
+    assert await hook.db.pool.fetchval(
+        "SELECT payload IS NULL AND duplicate_of IS NOT NULL FROM circleback_meetings"
+        " WHERE meeting_id = '482990'"
+    )
     # Next week's call on the same invite is a new meeting.
     next_week = payload(id=483100, createdAt=(STARTED + timedelta(days=7)).isoformat())
     await hook.post(next_week)
+    await hook.sweep()
     assert len(hook.files.commits) == 2
+
+
+async def test_the_longest_recording_is_filed_with_the_others_action_items(hook):
+    # One recorder joined late: the first to arrive has the last 17 minutes of the call.
+    short = payload(
+        id="late-joiner",
+        createdAt=(STARTED + timedelta(minutes=14)).isoformat(),
+        duration=1029,
+        notes="Second half only.",
+        actionItems=[{"title": "Tell Cruvo about the backlink exchange", "status": "PENDING"}],
+        attendees=[{"name": "Emre", "email": "emre@tin.computer"}],
+    )
+    full = payload(
+        id="whole-call",
+        name="Daily check-in (full)",
+        duration=1569,
+        actionItems=[{"title": "Talk to Kaan about Unipile", "status": "PENDING"}],
+    )
+    await hook.post(short)
+    await hook.post(full)
+    await hook.sweep()
+    assert len(hook.files.commits) == 1
+    row = await hook.db.pool.fetchrow(
+        "SELECT * FROM circleback_meetings WHERE duplicate_of IS NULL"
+    )
+    # The file is the longer recording's, under the first one's row; the folder counts the
+    # people either recorder saw.
+    assert row["meeting_id"] == "late-joiner"
+    assert row["path"] == "meetings/cruvo/2026-12-10-daily-check-in-full-holecall.md"
+    text = hook.files.files[row["path"]]
+    assert text.startswith("# Daily check-in (full)\n") and "(26 min)" in text
+    assert "- [ ] Talk to Kaan about Unipile\n" in text
+    others = text.split("## Other recordings of this call", 1)[1].split("## Transcript", 1)[0]
+    assert "### Cruvo weekly: AI görünürlük (from 00:44, 17 min)" in others
+    assert "Second half only." in others
+    assert "- [ ] Tell Cruvo about the backlink exchange" in others
+
+
+async def test_a_call_with_one_recording_has_no_other_recordings_section(hook):
+    await hook.post(payload())
+    await hook.sweep()
+    (text,) = [v for k, v in hook.files.files.items() if k.startswith("meetings/cruvo/")]
+    assert "Other recordings" not in text
 
 
 async def test_unknown_addresses_and_bad_signatures_are_refused(hook):
@@ -300,6 +369,7 @@ async def test_unknown_addresses_and_bad_signatures_are_refused(hook):
     assert (await hook.post(body, headers={"X-Signature": sign("wrong", body)})).status_code == 401
     assert not hook.files.commits
     ok = await hook.post(body, headers={"X-Signature": sign("s3cret", body)})
+    await hook.sweep()
     assert ok.status_code == 200 and len(hook.files.commits) == 1
     assert (
         await hook.post(b"[1]", headers={"X-Signature": sign("s3cret", b"[1]")})
@@ -309,6 +379,7 @@ async def test_unknown_addresses_and_bad_signatures_are_refused(hook):
 async def test_a_meeting_that_cant_be_filed_waits_for_the_sweep(hook):
     hook.files.stale = 3
     await hook.post(payload())
+    await hook.sweep()
     row = await hook.db.pool.fetchrow("SELECT * FROM circleback_meetings")
     assert row["filed_at"] is None and "kept changing" in row["file_error"]
     assert await hook.service.waiting() == [row["id"]]
