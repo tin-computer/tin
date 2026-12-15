@@ -173,6 +173,18 @@ def domain_of(value: Any) -> str:
     return text
 
 
+LINKLIKE = re.compile(r"https?:|www\.|@|[a-z0-9-]\.[a-z]{2,}(?:/|\b)", re.I)
+
+
+def safe_name(value: Any, domain: str) -> str:
+    """The company's name as the email's subject and greeting carry it: model output read from
+    the visitor's site, so never a link, host or address (a page could plant one), else the
+    domain."""
+
+    name = _clean(value, 60)
+    return domain if not name or LINKLIKE.search(name) else name
+
+
 def key_of(company: str, domain: str) -> str:
     """The short name a slug starts with: the company's name in lowercase letters and digits."""
 
@@ -328,7 +340,7 @@ def check_triage(output: Any, *, domain: str) -> dict | None:
         "kind": _clean(output.get("kind"), 60),
         "reason": _clean(output.get("reason"), 300),
         "first_name": first[:1].upper() + first[1:] if first else "",
-        "company": _clean(output.get("company"), 80) or domain,
+        "company": safe_name(output.get("company"), domain),
         "decline_closing": _clean(output.get("decline_closing"), 200),
     }
     if verdict == "decline":

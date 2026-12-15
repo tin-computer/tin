@@ -34,6 +34,25 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 EMAIL = re.compile(r"[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}")
+GMAIL = {"gmail.com", "googlemail.com"}
+# The same address in SQL as `canonical` makes it, for the stored rows.
+CANONICAL_SQL = """CASE WHEN split_part(email, '@', 2) IN ('gmail.com', 'googlemail.com')
+    THEN replace(split_part(split_part(email, '@', 1), '+', 1), '.', '') || '@gmail.com'
+    ELSE split_part(split_part(email, '@', 1), '+', 1) || '@' || split_part(email, '@', 2) END"""
+# Runaway guard for one mail domain: far above the few requests a day the form gets.
+MAIL_DOMAIN_DAILY = 10
+
+
+def canonical(email: str) -> str:
+    """One address however it's written: no +tag, and Gmail's dots dropped."""
+
+    local, _, host = email.partition("@")
+    local = local.split("+", 1)[0]
+    if host in GMAIL:
+        return local.replace(".", "") + "@gmail.com"
+    return f"{local}@{host}"
+
+
 BODY_BYTES = 16_000
 START_ATTEMPTS = 5
 START_WITHIN = timedelta(days=2)
@@ -100,13 +119,23 @@ async def receive(db, settings, body: dict) -> dict:
         ):
             reason = f"More than {gr.DAILY_REQUESTS} requests today"
         elif await conn.fetchval(
-            """SELECT 1 FROM growth_reports
-               WHERE email = $1 AND status NOT IN ('skipped', 'failed')
-                 AND created_at > now() - make_interval(days => $2)""",
-            email,
+            f"""SELECT 1 FROM growth_reports
+               WHERE {CANONICAL_SQL} = $1 AND status NOT IN ('skipped', 'failed')
+                 AND created_at > now() - make_interval(days => $2)""",  # noqa: S608 - constant
+            canonical(email),
             gr.REPEAT_DAYS,
         ):
             reason = f"This address asked in the last {gr.REPEAT_DAYS} days"
+        elif (
+            await conn.fetchval(
+                """SELECT count(*) FROM growth_reports
+                   WHERE split_part(email, '@', 2) = $1 AND status <> 'skipped'
+                     AND created_at > now() - interval '1 day'""",
+                email.partition("@")[2],
+            )
+            >= MAIL_DOMAIN_DAILY
+        ):
+            reason = f"More than {MAIL_DOMAIN_DAILY} requests today from one mail domain"
         elif await conn.fetchval(
             """SELECT 1 FROM growth_reports
                WHERE domain = $1 AND status NOT IN ('skipped', 'failed')

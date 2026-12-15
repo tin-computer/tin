@@ -118,6 +118,31 @@ def test_a_plausible_but_unusable_triage_is_refused():
     assert gr.check_triage("report", domain=LEAD) is None
 
 
+def test_one_address_however_it_is_written():
+    assert api.canonical("j.ane.doe+growth@gmail.com") == "janedoe@gmail.com"
+    assert api.canonical("jane.doe@googlemail.com") == "janedoe@gmail.com"
+    assert api.canonical("jane.doe+x@acme.io") == "jane.doe@acme.io"
+
+
+async def test_one_mail_domain_has_a_daily_runaway_guard(collection_db, monkeypatch):
+    db = collection_db
+    team = await db.create_project(name="Tin Computer", state_repo_id="projects/" + uuid4().hex)
+    config = settings(team.id)
+    monkeypatch.setattr(api, "MAIL_DOMAIN_DAILY", 2)
+    for i in range(2):
+        kept = await api.receive(db, config, {"email": f"p{i}@mail.io", "site": f"s{i}.com"})
+        assert kept["status"] == "waiting"
+    third = await api.receive(db, config, {"email": "p9@mail.io", "site": "s9.com"})
+    assert third["status"] == "skipped" and "one mail domain" in third["reason"]
+
+
+def test_the_company_name_in_an_email_is_never_a_link():
+    for planted in ("Click evil.com now", "https://evil.com", "Acme @ evil", "www.evil"):
+        decided = gr.check_triage(triage_answer(company=planted), domain=LEAD)
+        assert decided["company"] == LEAD
+    assert gr.check_triage(triage_answer(company="Acme"), domain=LEAD)["company"] == "Acme"
+
+
 def test_a_decline_keeps_a_kind_line_and_never_a_link():
     decided = gr.check_triage(
         triage_answer(verdict="decline", decline_closing="See https://x.com"), domain=LEAD
@@ -648,14 +673,19 @@ async def test_repeats_and_bursts_are_kept_but_skipped(collection_db, monkeypatc
     assert (await ask("Jane@Acme.io", "acme.io"))["status"] == "waiting"
     again = await ask("jane@acme.io", "other.com")
     assert again["status"] == "skipped" and "This address" in again["reason"]
+    for alias in ("jane+report@acme.io", "JANE@acme.io"):
+        assert (await ask(alias, "third.com"))["status"] == "skipped"
+    assert (await ask("bob@acme.io", "fourth.com"))["status"] == "waiting"
+    await db.pool.execute("UPDATE growth_reports SET status='failed' WHERE email='bob@acme.io'")
     site = await ask("bob@acme.io", "https://www.acme.io/")
     assert site["status"] == "skipped" and "This site" in site["reason"]
     # A request that failed doesn't block the next one.
     await db.pool.execute("UPDATE growth_reports SET status='failed' WHERE email='jane@acme.io'")
     retried = await ask("jane@acme.io", "acme.io")
     assert retried["status"] == "waiting", retried
-    # Today so far: two failed and one waiting; every request that ran counts.
-    monkeypatch.setattr(gr, "DAILY_REQUESTS", 4)
+    # Every request that ran counts, failed ones too: room for exactly one more.
+    ran = await db.pool.fetchval("SELECT count(*) FROM growth_reports WHERE status <> 'skipped'")
+    monkeypatch.setattr(gr, "DAILY_REQUESTS", ran + 1)
     assert (await ask("c@c.com", "c.com"))["status"] == "waiting"
     burst = await ask("d@d.com", "d.com")
     assert burst["status"] == "skipped" and "requests today" in burst["reason"]
