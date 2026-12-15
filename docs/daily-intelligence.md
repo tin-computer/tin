@@ -136,8 +136,8 @@ rows, never from the brief.
 ## Stories and tags
 
 A story is one real-world event or development with the items that cover it. Its key stays
-the same when the story continues on another day. Stories are kept indefinitely; items for 30
-days and snapshots for 14.
+the same when the story continues on another day. Stories are kept indefinitely; items and
+snapshots for a year.
 
 - World tags: ai, tech, devtools, enterprise-software, security, outages, business,
   markets, m-and-a, funding, earnings, labor, policy, regulation, legal, elections,
