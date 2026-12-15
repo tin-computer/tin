@@ -137,10 +137,19 @@ async def test_one_mail_domain_has_a_daily_runaway_guard(collection_db, monkeypa
 
 
 def test_the_company_name_in_an_email_is_never_a_link():
-    for planted in ("Click evil.com now", "https://evil.com", "Acme @ evil", "www.evil"):
+    for planted in (
+        "Click evil.com now",
+        "https://evil.com",
+        "Acme @ evil",
+        "www.evil",
+        "evil．com",  # a full-width dot
+        "evil . com",
+        "<b>Acme</b>",
+    ):
         decided = gr.check_triage(triage_answer(company=planted), domain=LEAD)
         assert decided["company"] == LEAD
-    assert gr.check_triage(triage_answer(company="Acme"), domain=LEAD)["company"] == "Acme"
+    for fine in ("Acme", "Schülerhilfe", "Acme Inc.", "AT&T", "Monday (Work OS)"):
+        assert gr.check_triage(triage_answer(company=fine), domain=LEAD)["company"] == fine
 
 
 def test_a_decline_keeps_a_kind_line_and_never_a_link():

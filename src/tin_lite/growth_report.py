@@ -35,6 +35,7 @@ import html
 import re
 import secrets
 import string
+import unicodedata
 from typing import Any
 from urllib.parse import urlencode
 from uuid import UUID
@@ -173,16 +174,21 @@ def domain_of(value: Any) -> str:
     return text
 
 
-LINKLIKE = re.compile(r"https?:|www\.|@|[a-z0-9-]\.[a-z]{2,}(?:/|\b)", re.I)
+# A company's name as the email carries it: letters and digits in any script, spaces and a few
+# marks. A dot only at the end ("Acme Inc."), never between characters, where a mail client
+# would make a link of it.
+NAME = re.compile(r"[\w &'’+!,()-]+\.?")
+DOT_BETWEEN = re.compile(r"\w\s*[.。．｡]\s*\w")
 
 
 def safe_name(value: Any, domain: str) -> str:
-    """The company's name as the email's subject and greeting carry it: model output read from
-    the visitor's site, so never a link, host or address (a page could plant one), else the
-    domain."""
+    """The company's name for the email's subject and body: model output read from the
+    visitor's site, so held to an allowlist (a page could plant a link), else the domain."""
 
-    name = _clean(value, 60)
-    return domain if not name or LINKLIKE.search(name) else name
+    name = unicodedata.normalize("NFKC", _clean(value, 60))
+    if not NAME.fullmatch(name) or "_" in name or DOT_BETWEEN.search(name):
+        return domain
+    return name
 
 
 def key_of(company: str, domain: str) -> str:
