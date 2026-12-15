@@ -13,6 +13,7 @@ from tin_lite import (
     content_plan,
     content_plan_editorial,
     growth_plan,
+    growth_report,
     meeting_tasks,
     paid_ads,
     paid_ads_launch,
@@ -204,6 +205,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     # So does filing a call's tasks (meeting_tasks): without a key, a call's run files nothing.
     if meeting_tasks.ROUTE.provider in code_providers:
         model_routes += (meeting_tasks.ROUTE,)
+    # And Growth Channel Reports (growth_report): without a key, the run stops at triage.
+    if growth_report.ROUTE.provider in code_providers:
+        model_routes += (growth_report.ROUTE,)
     model_router = configured_model_router(
         settings, routes=model_routes, recorder=ModelUsageRecorder(database)
     )
@@ -485,6 +489,18 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         profiles=_member_profiles(settings),
         team_project_id=getattr(settings, "work_team_project_id", None),
     )
+    from tin_lite.growth_report_activities import GrowthReportActivities
+    from tin_lite.growth_report_activities import activities_of as growth_report_activities_of
+
+    # A homepage lead's Growth Channel Report: code reads five companies, Neon rates them.
+    growth_report_activities = GrowthReportActivities(
+        database=database,
+        storage=storage,
+        router=model_router,
+        integrations=integrations,
+        settings=settings,
+        delegate=Delegate(delegate_key) if delegate_key else None,
+    )
     # One class serves every RB2B step: a person's, and a company-only visit's.
     rb2b_activities = RB2BCompanyActivities(
         database=database,
@@ -633,6 +649,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         meeting_tasks_activities.propose,
         meeting_tasks_activities.file,
         meeting_tasks_activities.failure,
+        *growth_report_activities_of(growth_report_activities),
         crm_sync_activities.run,
         crm_sync_activities.publish,
         crm_sync_activities.failure,

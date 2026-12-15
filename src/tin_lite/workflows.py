@@ -25,6 +25,7 @@ from tin_lite.domain import (
     CREATIVE_CHARACTER_WORKFLOW_NAME,
     CRM_SYNC_WORKFLOW_NAME,
     EMAIL_CAMPAIGN_WORKFLOW_NAME,
+    GROWTH_REPORT_WORKFLOW_NAME,
     LINKEDIN_CAMPAIGN_WORKFLOW_NAME,
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
@@ -2462,6 +2463,82 @@ class MeetingTasksWorkflow:
             raise
 
 
+@workflow.defn(name=GROWTH_REPORT_WORKFLOW_NAME)
+class GrowthReportWorkflow:
+    """Make and email one Growth Channel Report (growth_report.py): triage, then the five
+    companies' evidence and the AI answers side by side, the scores, the page and the email.
+    History holds the request's run ID and counts; the lead, the evidence and the report stay in
+    Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(initial_interval=timedelta(seconds=30), maximum_attempts=3)
+        try:
+            triaged = await workflow.execute_activity(
+                "growth_report_triage",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=15),
+                heartbeat_timeout=timedelta(minutes=3),
+                retry_policy=policy,
+            )
+            verdict = (triaged or {}).get("verdict")
+            if verdict == "report":
+                answers = workflow.execute_activity(
+                    "ai_answers_measure",
+                    {"run_id": run_id, "stage": "growthreport"},
+                    start_to_close_timeout=timedelta(minutes=40),
+                    heartbeat_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(
+                        maximum_attempts=3, maximum_interval=timedelta(minutes=1)
+                    ),
+                )
+                collected = workflow.execute_activity(
+                    "growth_report_collect",
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=30),
+                    heartbeat_timeout=timedelta(minutes=3),
+                    retry_policy=policy,
+                )
+                outcomes = await asyncio.gather(answers, collected, return_exceptions=True)
+                if isinstance(outcomes[1], BaseException):
+                    raise outcomes[1]
+                # AI answers that never came only leave their row off the page.
+                await workflow.execute_activity(
+                    "growth_report_score",
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=15),
+                    heartbeat_timeout=timedelta(minutes=3),
+                    retry_policy=policy,
+                )
+                await workflow.execute_activity(
+                    "growth_report_build",
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=2),
+                    retry_policy=policy,
+                )
+            if verdict in {"report", "decline"}:
+                await workflow.execute_activity(
+                    "growth_report_send",
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=3),
+                    retry_policy=policy,
+                )
+            await workflow.execute_activity(
+                "growth_report_finish",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "growth_report_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=CRM_SYNC_WORKFLOW_NAME)
 class CrmSyncWorkflow:
     """Read the CRM lists crm/universes.yaml maps into People, then report counts. History
@@ -3003,6 +3080,7 @@ def registered_workflows() -> list[type]:
         IntelXListSeedWorkflow,
         PeopleRateWorkflow,
         MeetingTasksWorkflow,
+        GrowthReportWorkflow,
         CrmSyncWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
@@ -3059,6 +3137,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         "client.weekly_update": WeeklyUpdateWorkflow,
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
         MEETING_TASKS_WORKFLOW_NAME: MeetingTasksWorkflow,
+        GROWTH_REPORT_WORKFLOW_NAME: GrowthReportWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,

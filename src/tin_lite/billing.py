@@ -86,6 +86,9 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "people.rate": "tin-funded-people-rate-v1",
     # Tin pays the one model call that turns a team call into Work items on its own board.
     "meetings.tasks": "tin-funded-meeting-tasks-v1",
+    # Tin pays a Growth Channel Report for a homepage lead: Tin's own marketing, run on the
+    # team project, never a founder's.
+    "growth.channel_report": "tin-funded-growth-reports-v1",
     # Reading a project's own Attio lists into People buys no provider work and no model call.
     "people.crm_sync": "tin-connected-crm-sync-v1",
 }

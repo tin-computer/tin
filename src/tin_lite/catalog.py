@@ -18,6 +18,7 @@ from tin_lite import (
     crm_sync,
     growth_onboarding,
     growth_plan,
+    growth_report,
     intel_daily,
     intel_judge,
     intel_sources_seed,
@@ -562,8 +563,14 @@ class BuiltinWorkflow:
             definition["proposal_revision"] = AGENT_REVISION
         if self.key == x_draft.KEY:
             definition["x_draft_policy"] = dict(x_draft.POLICY)
-        if self.key in {linkedin_listening.LISTEN_KEY, linkedin_requests.KEY, meeting_tasks.KEY}:
-            # Tin starts these: when it publishes a post, or when requests are approved.
+        if self.key in {
+            linkedin_listening.LISTEN_KEY,
+            linkedin_requests.KEY,
+            meeting_tasks.KEY,
+            growth_report.KEY,
+        }:
+            # Tin starts these: when it publishes a post, when requests are approved, when it
+            # files a call, or when tin.computer's form asks for a report.
             definition["public_discovery"] = False
         if self.key == x_feedback.KEY:
             definition["public_discovery"] = False
@@ -2115,6 +2122,60 @@ BUILTIN_WORKFLOWS = (
         agent_only=True,
         input_schema=meeting_tasks.INPUT_SCHEMA,
         model_route=meeting_tasks.ROUTE,
+    ),
+    BuiltinWorkflow(
+        id=growth_report.WORKFLOW_ID,
+        key=growth_report.KEY,
+        title="Make a Growth Channel Report for a homepage lead",
+        description=(
+            "When a founder leaves their site and email on tin.computer, read their site and "
+            "decide whether a report fits: any company that sells something does, a hackathon, "
+            "event, placeholder site or large platform doesn't. If it fits, pick four "
+            "competitors their "
+            "buyers compare them with, read all five the same way (site, top search pages, "
+            "Meta, LinkedIn and Google ad libraries, YouTube, LinkedIn posts, news and web "
+            "searches), ask ChatGPT and Gemini eight buyer questions, rate every growth "
+            "channel from 0 to 3 side by side, and email them a private report page that marks "
+            "where competitors are ahead. Anyone else gets a short polite no. What Tin did is "
+            "written to growth-channel-reports/requests/ in Files. Tin starts it for each "
+            "request tin.computer sends."
+        ),
+        executor=growth_report.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("form", "surface", "A founder asks", "site and email on tin.computer"),
+                DiagramNode("triage", "step", "Read their site", "one model call, Gemini 4 Neon"),
+                DiagramNode("no", "receipt", "A polite no", "a hackathon, event or large platform"),
+                DiagramNode(
+                    "evidence",
+                    "step",
+                    "Read five companies the same way",
+                    "site, search pages, ad libraries, posts, news",
+                ),
+                DiagramNode(
+                    "answers", "step", "Ask ChatGPT and Gemini", "eight buyer questions each"
+                ),
+                DiagramNode("score", "step", "Rate every channel", "one model call, side by side"),
+                DiagramNode("page", "receipt", "The report page", "a private link on tin.computer"),
+                DiagramNode("email", "receipt", "The email", "from Emre, with the link"),
+            ),
+            edges=(
+                DiagramEdge("form", "triage"),
+                DiagramEdge("triage", "no", label="not a fit"),
+                DiagramEdge("triage", "evidence", label="a company"),
+                DiagramEdge("triage", "answers", label="a company"),
+                DiagramEdge("evidence", "score"),
+                DiagramEdge("answers", "score"),
+                DiagramEdge("score", "page"),
+                DiagramEdge("page", "email"),
+            ),
+        ),
+        schedule_modes=("on_demand",),
+        agent_only=True,
+        input_schema=growth_report.INPUT_SCHEMA,
+        model_route=growth_report.ROUTE,
     ),
     BuiltinWorkflow(
         id=crm_sync.WORKFLOW_ID,

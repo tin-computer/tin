@@ -679,6 +679,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "people.rate",
         # Tin starts it for each client call it files from Circleback.
         "meetings.tasks",
+        # Tin starts it for each Growth Channel Report request tin.computer sends.
+        "growth.channel_report",
         # Reads a project's mapped CRM lists into People once Attio is connected.
         "people.crm_sync",
         "project.task",

@@ -3358,6 +3358,34 @@ class IntegrationService:
         )
         return result
 
+    async def workspace_send_as(self, *, project_id: UUID) -> list[dict[str, Any]]:
+        """The addresses the project's Google Workspace account may send from: its own and its
+        "Send mail as" aliases, each with whether Gmail has verified it. Gmail rewrites a From
+        line it doesn't allow to the account's own address instead of refusing it, so a caller
+        that must send as an alias checks here first."""
+        connection = await self._workspace_connection(
+            project_id=project_id, capability="gmail.messages.send"
+        )
+        access_token = await self._google_access_token(connection)
+        response = await self._client.get(
+            "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        payload = _provider_json(response, provider="Gmail")
+        addresses = []
+        for entry in payload.get("sendAs") or []:
+            if not isinstance(entry, dict) or "@" not in str(entry.get("sendAsEmail") or ""):
+                continue
+            addresses.append(
+                {
+                    "email": str(entry["sendAsEmail"]).lower(),
+                    "primary": bool(entry.get("isPrimary")),
+                    "verified": bool(entry.get("isPrimary"))
+                    or entry.get("verificationStatus") == "accepted",
+                }
+            )
+        return addresses
+
     async def workspace_send_message(
         self,
         *,
@@ -3373,10 +3401,14 @@ class IntegrationService:
         thread_id: str | None = None,
         in_reply_to: str | None = None,
         sender: str | None = None,
+        html: str | None = None,
+        bcc: tuple[str, ...] = (),
+        reply_to: str | None = None,
     ) -> dict[str, str]:
         """Send one email from the project's Google Workspace account, once per execution key.
         `sender` is an operator-set From line for an address that account may send as (an
-        alias); Gmail itself refuses or rewrites one it doesn't allow."""
+        alias); Gmail itself refuses or rewrites one it doesn't allow. `html` adds an HTML
+        alternative to the plain text; `bcc` and `reply_to` are optional headers."""
         if not execution_key or len(execution_key) > 200:
             raise IntegrationError("Gmail send execution key is invalid")
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", recipient_email):
@@ -3385,6 +3417,11 @@ class IntegrationService:
             raise IntegrationError("Gmail subject or body is invalid")
         if thread_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread_id):
             raise IntegrationError("Gmail thread ID is invalid")
+        if html is not None and (not html.strip() or len(html) > 60_000):
+            raise IntegrationError("Gmail HTML body is invalid")
+        for address in (*bcc, *([reply_to] if reply_to else [])):
+            if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", address):
+                raise IntegrationError("Gmail bcc or reply-to is invalid")
         connection = await self._workspace_connection(
             project_id=project_id,
             capability="gmail.messages.send",
@@ -3403,6 +3440,9 @@ class IntegrationService:
             body=body.strip(),
             message_id=rfc_message_id,
             in_reply_to=in_reply_to,
+            html=html,
+            bcc=tuple(bcc),
+            reply_to=reply_to,
         )
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode().rstrip("=")
         request_value = {
@@ -3412,6 +3452,13 @@ class IntegrationService:
             "thread_id": thread_id,
             "rfc_message_id": rfc_message_id,
         }
+        # Added only when used, so earlier sends' fingerprints stay as they were.
+        if html is not None:
+            request_value["html_sha256"] = hashlib.sha256(html.encode()).hexdigest()
+        if bcc:
+            request_value["bcc"] = list(bcc)
+        if reply_to is not None:
+            request_value["reply_to"] = reply_to
         fingerprint = _sha256(_canonical_json(request_value))
         async with self._database.integration_call_lock(execution_key):
             existing = await self._database.get_integration_call_receipt(execution_key)

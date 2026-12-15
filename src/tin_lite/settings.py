@@ -79,6 +79,23 @@ class Settings(BaseSettings):
     # Computer) see the /work tab, in this project only, and only they can call the work API and
     # MCP tools. Unset, Work is off for everyone.
     work_team_project_id: UUID | None = Field(default=None, alias="TIN_LITE_WORK_TEAM_PROJECT_ID")
+    # Growth Channel Reports (growth_report.py): tin.computer posts each request to
+    # /webhooks/growth-report with this bearer secret, and Tin runs the report on the Work team
+    # project above, started as TIN_LITE_GROWTH_REPORT_MEMBER (a member's Clerk user ID). The
+    # team project's Google Workspace connection sends the email From TIN_LITE_GROWTH_REPORT_SENDER
+    # (an alias that account may send as; Tin checks Gmail's list first), with Reply-To and Bcc
+    # TIN_LITE_GROWTH_REPORT_BCC. Sending is off unless TIN_LITE_GROWTH_REPORT_SEND is true: off,
+    # a run builds the report and keeps the email it would have sent. Unset secret: the webhook
+    # refuses every request.
+    growth_report_secret: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_GROWTH_REPORT_SECRET"
+    )
+    growth_report_member: str | None = Field(default=None, alias="TIN_LITE_GROWTH_REPORT_MEMBER")
+    # "Name <address>": the address must be a verified Send mail as on the team's Gmail, and the
+    # email is signed with the name's first word. Unset: every email is held.
+    growth_report_sender: str | None = Field(default=None, alias="TIN_LITE_GROWTH_REPORT_SENDER")
+    growth_report_bcc: str = Field(default="emre@tin.computer", alias="TIN_LITE_GROWTH_REPORT_BCC")
+    growth_report_send: bool = Field(default=False, alias="TIN_LITE_GROWTH_REPORT_SEND")
     # Blog post outreach (blog_share.py): the project whose connections send a daily post's
     # pitches for every client. Its Google Workspace connection sends the emails, from
     # TIN_LITE_OUTREACH_SENDER (an address that account may send as, such as
