@@ -30,7 +30,6 @@ BOLD_WORDS = 8
 SENTENCE_WORDS = 25
 SENTENCE = re.compile(r"(?<=[.?])\s+(?=[A-Z0-9\"'])")
 LEAD_WORDS = {"who": 10, "did": 16, "company": 8}
-TOP_LEADS = 5
 JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 DASH = re.compile(r"[—–]|\s-\s|\s--\s")
 MARKUP = re.compile(r"\*\*|__|\[[^\]]+\]\([^)]+\)|https?://|<[^>]+>|`")
@@ -52,6 +51,18 @@ EXCLAIM = re.compile(r"!")
 QUEUED = re.compile(r"\bqueued?\b", re.I)
 UNFINISHED = re.compile(
     r"\b(?:scheduled|drafted|draft|planned|in review|will go live|coming soon|next week)\b", re.I
+)
+# Work done may say what the team wrote or planned in the week (outbound research, emails
+# written); what gets published still counts only once it is live.
+UNFINISHED_IN_WORK = re.compile(
+    r"\b(?:scheduled|in review|will go live|coming soon|next week)\b", re.I
+)
+# Something said to wait on the client: true only when slack.md shows the team asked them.
+CLIENT_REVIEW = re.compile(
+    r"\b(?:wait(?:s|ing)? (?:for|on)|awaiting|pending|ready for|sent for|with (?:you|them) for)\b"
+    r"[^.]{0,40}\b(?:review|approval|feedback|sign-?off|go-ahead)\b|"
+    r"\bfor (?:your|their|[\w&.-]+'s) (?:review|approval|feedback|sign-?off)\b",
+    re.I,
 )
 SIGNOFF = re.compile(r"\b(?:let us know|reach out|stay tuned|happy to|any questions)\b", re.I)
 PERCENT = re.compile(r"\b(\d[\d,]*)\s?%")
@@ -170,9 +181,20 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
             out.append(problem("fix", where, f"{what} '{match.group(0)}'", fix, text))
     for match in JARGON.finditer(text):
         out.append(problem("check", where, f"jargon '{match.group(0)}'", "the founder's words"))
-    for match in UNFINISHED.finditer(text):
+    unfinished = UNFINISHED_IN_WORK if field == "work_done" else UNFINISHED
+    for match in unfinished.finditer(text):
         out.append(
             problem("check", where, f"unfinished '{match.group(0)}'", "finished outcomes only")
+        )
+    for match in CLIENT_REVIEW.finditer(text):
+        out.append(
+            problem(
+                "check",
+                where,
+                f"waits on the client '{match.group(0)}'",
+                "only when slack.md shows the team asked them in the week; else say what was done",
+                text,
+            )
         )
     for match in RANK.finditer(text):
         out.append(
@@ -214,8 +236,6 @@ def check_leads(given: object, top: list[dict] | None) -> list[dict]:
         given = []
     if not isinstance(given, list):
         return [problem("fix", "leads", "not a list", "one entry per top_leads lead, or []")]
-    if len(given) > TOP_LEADS:
-        out.append(problem("fix", "leads", f"{len(given)} entries", f"at most {TOP_LEADS}"))
     ids = {str(lead.get("person_id")) for lead in top or [] if isinstance(lead, dict)}
     seen = set()
     for n, entry in enumerate(given, 1):

@@ -585,10 +585,19 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
     ]
     top = top_leads(leads)
-    # Asked, came back, visited, the strong-fit connection, then the hot single view; one Tom
+    # Asked, came back, visited, the strong-fit connection, then single views, hot first; one Tom
     # James; nobody unrated, no company-only guess and no good-fit connection on its own.
-    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8]
-    assert [t["signal"] for t in top] == ["asked", "viewed again", "visited", "connected", "viewed"]
+    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8, 9]
+    assert [t["signal"] for t in top] == [
+        "asked",
+        "viewed again",
+        "visited",
+        "connected",
+        "viewed",
+        "viewed",
+    ]
+    # Every warm lead of the week makes the table, not only the first five; count still cuts.
+    assert [t["lead"] for t in top_leads(leads, count=2)] == [3, 2]
     # A good fit who connected and also visited counts as the visit.
     both = top_leads([lead(1, "Wordsmith", {"accepted": 1, "visited": 1})])
     assert [t["signal"] for t in both] == ["visited"]
@@ -616,12 +625,12 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
     assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
     assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
     assert second["name"] == "Ali (Veli)"
-    assert any("outside the top ones" in n for n in notes)
+    assert any("outside the ranked ones" in n for n in notes)
 
     # A lead the writer skipped gets Tin's own words.
     rows, notes = wu.lead_rows(top, [], people_url=PEOPLE_URL)
     assert rows[0]["who"] == "Talent Partner" and rows[0]["did"] == "Viewed a profile"
-    assert any("2 of the top warm leads" in n for n in notes)
+    assert any("2 of the warm leads" in n for n in notes)
 
     text = wu.message(update)
     assert "## Warm leads" in text
@@ -679,6 +688,30 @@ def test_the_check_wants_short_sentences_and_only_the_ranked_leads(tmp_path):
         {"person": PERSON_A, "who": "Recruitment team", "did": "Asked for the report"}
     ]
     assert run_check(tmp_path, clean, {"top_leads": [top_lead(PERSON_A)]}).strip() == "Clean."
+
+
+def test_the_check_takes_written_outbound_work_and_every_lead_but_not_a_review_claim(tmp_path):
+    update = good_update()
+    # Outbound work written or planned in the week is work done; a draft is no highlight.
+    update["work_done"][0] = {"text": "Drafted three cold emails to heads of operations."}
+    update["work_done"][1] = {"text": "Planned the warm intros from the founders' networks."}
+    update["work_done"][2] = {"text": "Wrote the sequences, now waiting for the client's review."}
+    update["work_done"][3] = {"text": "Five posts were scheduled for next week."}
+    update["highlights"][0] = {
+        "text": "The customer story drafted for buyers is ready for your approval.",
+        "bold": "customer story",
+        "source": "x",
+    }
+    ids = [f"person-{n}" for n in range(8)]
+    update["leads"] = [{"person": i, "who": "Head of finance", "did": "Visited"} for i in ids]
+    out = run_check(tmp_path, update, {"top_leads": [top_lead(i) for i in ids]})
+    assert "work_done 1" not in out and "work_done 2" not in out
+    assert "work_done 3: waits on the client 'waiting for the client's review'" in out
+    assert "work_done 4: unfinished 'scheduled'" in out
+    assert "highlights 1: unfinished 'drafted'" in out
+    assert "highlights 1: waits on the client" in out
+    # Eight leads are fine: the table lists every warm lead of the week.
+    assert "leads:" not in out
 
 
 def test_only_the_name_links_and_only_to_people():
