@@ -9,13 +9,20 @@ Tin, waits for one teammate's approval in Decisions, and posts it:
   client with only one of the numbers gets one tile; with neither, no image;
 - at least five highlights when the week holds them, each a finished result with one key fact
   in bold, and lowlights at about one to three highlights (one, or two with six or more
-  highlights, or none), each a lesson about the market;
+  highlights, or none), each a lesson about the market. When the client's `company.md` has
+  section 13 (below), the highlights lead with progress on its bets, as the week's results
+  fall rather than one per bet; a quiet bet is left out, and a channel the list limits gets
+  one line at most;
 - in the message's thread, five to ten lines about the work the team did: hand work first,
-  then experiments, then systems. A report about the week (the visitor report, the traffic
-  snapshot, LinkedIn results) is never work done, and its runs are left out of the pack;
-- a second reply in the thread: a table of the week's top warm leads, at most five, one per
-  company. Name (linked to the person in People), company, who they are, what they did and
-  how well they fit. Code picks and orders them; the writer gives each its words.
+  then experiments, then systems. Outbound and other hand work counts once done in the week,
+  research, lists built and emails written included; what gets published counts only once it
+  is live. No line repeats a highlight, and none says something waits for the client's review
+  unless the week's Slack shows the team asked. A report about the week (the visitor report,
+  the traffic snapshot, LinkedIn results) is never work done, and its runs are left out of the
+  pack;
+- a second reply in the thread: a table of every warm lead of the week, one per company,
+  strongest first. Name (linked to the person in People), company, who they are, what they did
+  and how well they fit. Code picks and orders them; the writer gives each its words.
 
 The update names a lead's company, never the person; names appear only in the table.
 
@@ -77,7 +84,8 @@ Definitions:
   new connection), or who visited the site. People rated a poor fit (1 or 2) or not rated are
   left out; a visit only a company was identified for counts once per company, with names
   like "Tom James" and "Tom James Company" or "eposnow.com" and "Epos Now" read as one.
-- **Top warm leads**: the strongest thing each did this week decides the order: asked for
+- **The table's warm leads** (`top_leads`): every one of the week, up to Slack's 99 table
+  rows; the strongest thing each did this week decides the order: asked for
   something on the site (`web_tier` lead), viewed a profile more than once, visited,
   connected, viewed once. Someone whose strongest signal is a connection (most are accepted
   outbound requests) needs a strong fit (4) to make the table. Then intent (hot, warm, cold),
@@ -103,20 +111,22 @@ Tin Analytics (6), each optional, so a client with only some connected still run
 `codex_procedures/client.weekly_update_writer/`:
 
 - `PROMPT.md`: who reads it (the client's team, who were on the last two calls), the outcome
-  the client expects and the trend lead when it hasn't arrived, a benchmark table it never
-  shows, what counts as a highlight, lowlights as market lessons without a fix or a promise,
-  work done ranked labor, experiments, systems, finished outcomes only, the floors, and how
-  it reads. Calls and Slack pick and order the update and show what the team delivered; they
-  are never a source of a number, and the update never contradicts a count the team gave the
-  client there. Whose work it is: the client's commits and posts are theirs, one system is one
+  the client expects, `company.md` section 13's bets as the highlights' frame (without it, the
+  trend lead when the outcome hasn't arrived), a benchmark table it never shows, what counts
+  as a highlight, lowlights as market lessons without a fix or a promise, work done ranked
+  labor (outbound research and writing included), experiments, systems, finished work only,
+  the floors, and how it reads. Calls and Slack pick and order the update and show what the
+  team delivered; they are never a source of a number, and the update never contradicts a
+  count the team gave the client there. Whose work it is: the client's commits and posts are theirs, one system is one
   line. `company.md` section 7 binds every line.
 - `skills/weekly-update`: where the pack and files are, `call_service` examples and the JSON
   format.
 - `skills/ste-writing`: the same plain-writing skill as `content.blog_post`.
 - `skills/update-check`: `check_update.py` checks the header, counts and the lowlight ratio,
   lengths, bold only in highlights, bold or percentages on a change below its floor,
-  any number in bold in a line with a change below its floor, "queued" and unfinished words,
-  "by hand" and "manually", dashes, markup, mentions of calls and Tin's internals, ranks
+  any number in bold in a line with a change below its floor, "queued" and unfinished words
+  ("drafted" and "planned" only outside work done), a line that says something waits on the
+  client, "by hand" and "manually", dashes, markup, mentions of calls and Tin's internals, ranks
   from an average position ("top 10"), "organic", "first" without since when, sign-offs, and the slop list `content.blog_post` uses. The writer runs it, fixes what it
   reports and runs it again.
 
@@ -124,17 +134,31 @@ Tin Analytics (6), each optional, so a client with only some connected still run
 
 On the client's project, as a team member:
 
-1. Create the saved workflow (`create_project_workflow`, key `client.weekly_update`) with the
+1. Give the client's `company.md` a section 13 with Emre's OK, and keep it current after each
+   call. Whoever files the call proposes the changes; Tin never edits it:
+
+   ```markdown
+   ## 13. What we told them looks promising
+   Updated after each call, with Emre's OK. The weekly update leads with progress on these; a line marked "one line at most" gets no more.
+   - Cold email to heads of operations at freight companies (12-08). Watch: replies, meetings booked.
+   - Warm intros through the founders' networks (12-01). Watch: intros made, replies.
+   - Organic search: runs on autopilot (12-08). One line at most, unless it brings a target buyer.
+   ```
+
+   A few lines, one per area the team told the client looks promising (bets in the same area
+   share a line): the call's date and "Watch:", what shows it moving. Without the section the writer leads with the outcome and the trend
+   in visits and warm leads, as before.
+2. Create the saved workflow (`create_project_workflow`, key `client.weekly_update`) with the
    default schedule, Mondays 08:00 in the project's time zone. Check the project's time zone
    first: the week runs Monday 00:00 to Sunday 23:59 there.
-2. Point it at the client's main shared channel with Tin with `set_summary_destinations`:
+3. Point it at the client's main shared channel with Tin with `set_summary_destinations`:
    channels the project's own Slack connection can post to. Never a notifications channel,
    except on Tin's own project. Until the client's channel is ready, or when the project has no
    Slack, set the `team_channel` input to a channel ID in the Tin team's own Slack instead: the
    approved update posts there through the team project's Slack
    (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and only when the person who approved it is a member of
    that project. Like the destinations, it pins when a run starts.
-3. Optionally commit `reports/weekly-update/config.json`:
+4. Optionally commit `reports/weekly-update/config.json`:
 
    ```json
    {
@@ -155,7 +179,7 @@ On the client's project, as a team member:
    (a consent banner can load it only for those who accept) and PostHog counted more; no other
    number stands in. A field Tin can't read is named in the pack's README
    and its default used.
-4. For `slack.md`, list the client's channels in the team project's
+5. For `slack.md`, list the client's channels in the team project's
    `reports/weekly-update/slack.json` under the client's slug, and invite Tin's app to them.
    Only Slack Connect channels the client is in; Tin skips any other:
 
@@ -163,7 +187,7 @@ On the client's project, as a team member:
    {"team": {"U0...": "Ege Demir"}, "clients": {"cruvo": ["C0..."]}}
    ```
 
-5. Once the first update has posted, archive the client's weekly visitor journeys or traffic
+6. Once the first update has posted, archive the client's weekly visitor journeys or traffic
    snapshot workflow.
 
 To run one week again, start it with `week_of` set to any day of that week. The new run

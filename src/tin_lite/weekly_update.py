@@ -3,8 +3,8 @@
 Every Monday, for the Monday to Sunday that just ended, Tin writes one message for the client's
 main Slack channel: a header, one image with two 13-week charts (website visits and warm leads
 unless the client's config says otherwise), the week's highlights and at most two lowlights; and
-in its thread, the work the team did that week and a table of the week's top warm leads, each
-name linked to the person in People. It replaces the weekly visitor journeys and
+in its thread, the work the team did that week and a table of every warm lead of the week, one
+per company, each name linked to the person in People. It replaces the weekly visitor journeys and
 traffic reports the team used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
@@ -122,8 +122,6 @@ FLOORS: dict[str, int] = {
     "linkedin_impressions": 100,
 }
 PEOPLE_FLOOR = 20
-# The thread's table of warm leads: at most this many, ranked by code (weekly_update_pack).
-TOP_LEADS = 5
 
 
 def floor(metric: str) -> int:
@@ -148,15 +146,16 @@ DESCRIPTION = (
     "Every Monday, write the client's week for their main Slack channel: one image with two "
     "13-week charts (website visits and warm leads unless reports/weekly-update/config.json "
     "picks others), the week's highlights, at most two lowlights, and in a thread the work "
-    "the team did and the week's top five warm leads, each linked to People. Tin reads the "
-    "week first: Search Console, overall and in Google's AI Overviews and AI Mode, Tin "
-    "Analytics, PostHog's key events, People's warm leads, Google indexing requests, the site "
-    "repository's commits, the Work board, the log, Tin's runs, the client's calls in the week "
-    "and its Slack channels with the team. A writer agent finds the wins and writes the "
-    "update, reading more from the same connections when it needs to. Tin checks it and draws "
-    "the chart, then waits in Decisions: change update.md, chart.json or chart.png in "
-    "reports/weekly-update/<Monday>/ if you like, and approve to post them as they are to the "
-    "channels this saved workflow names. Unanswered for six days, nothing is posted."
+    "the team did and every warm lead of the week, one per company, each linked to People. "
+    "Tin reads the week first: Search Console, overall and in Google's AI Overviews and AI "
+    "Mode, Tin Analytics, PostHog's key events, People's warm leads, Google indexing "
+    "requests, the site repository's commits, the Work board, the log, Tin's runs, the "
+    "client's calls in the week and its Slack channels with the team. A writer agent finds "
+    "the wins and writes the update, reading more from the same connections when it needs to."
+    " Tin checks it and draws the chart, then waits in Decisions: change update.md, "
+    "chart.json or chart.png in reports/weekly-update/<Monday>/ if you like, and approve to "
+    "post them as they are to the channels this saved workflow names. Unanswered for six "
+    "days, nothing is posted."
 )
 REVIEW_REASON = "Posts in the client's Slack channel."
 REVIEW_SUMMARY = (
@@ -586,7 +585,7 @@ def lead_rows(
         if isinstance(entry, dict) and isinstance(entry.get("person"), str):
             words.setdefault(entry["person"].strip(), entry)
     rows, filled = [], 0
-    for lead in top[:TOP_LEADS]:
+    for lead in top[:MAX_TABLE_ROWS]:
         person = str(lead.get("person_id") or "")
         said = words.pop(person, {})
         who = _cell(said.get("who"), LEAD_LIMITS["who"])
@@ -609,9 +608,9 @@ def lead_rows(
         )
     notes = []
     if filled:
-        notes.append(f"Tin wrote who and what they did for {filled} of the top warm leads")
+        notes.append(f"Tin wrote who and what they did for {filled} of the warm leads")
     if words:
-        notes.append(f"{len(words)} warm leads the writer named outside the top ones left out")
+        notes.append(f"{len(words)} warm leads the writer named outside the ranked ones left out")
     return rows, notes
 
 
@@ -700,7 +699,8 @@ PEOPLE_LINK = re.compile(
 )
 # Slack refuses an empty table cell, so a missing value reads as a dash.
 EMPTY_CELL = "—"
-MAX_TABLE_ROWS = 20
+# Slack's table block takes at most 100 rows, the header row among them.
+MAX_TABLE_ROWS = 99
 BULLET = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
 DOUBLE_BOLD = re.compile(r"\*\*(.+?)\*\*")
 

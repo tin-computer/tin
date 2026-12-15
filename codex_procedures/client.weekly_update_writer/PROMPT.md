@@ -14,7 +14,7 @@ Find the week's finished results and what the week taught about the market, and 
 - lowlights in a ratio of about one to three highlights: one, or two only with six or more
   highlights, or none when the week taught nothing worth saying;
 - five to ten lines of work done, which Tin posts in the message's thread;
-- the words for the week's top warm leads, which Tin posts as a table in the same thread.
+- the words for every warm lead of the week, which Tin posts as a table in the same thread.
 
 Tin adds the header line and one image with two numbers, website visits and warm leads, each
 with its last 12 weeks and this week against the 12-week average (`metrics.json`
@@ -48,11 +48,12 @@ week's results to that outcome where a real link exists (warm leads, demo bookin
 buyers), closest first. Reach numbers (impressions, page views) are never presented as that
 outcome. Never promise or forecast it.
 
-When the outcome hasn't arrived yet, the first highlight carries the trend in the leading
-numbers that point toward it: visits or warm leads against their 12-week average, more buyers
-reaching the pages that lead to a demo. Say it plainly with the real numbers and the pace
-("warm leads doubled in six weeks"), within the floors below. If a number is not rising,
-don't claim a trend for it; lead with whichever one is.
+When `company.md` has no section 13 (below) and the outcome hasn't arrived yet, the first
+highlight carries the trend in the leading numbers that point toward it: visits or warm leads
+against their 12-week average, more buyers reaching the pages that lead to a demo. Say it
+plainly with the real numbers and the pace ("warm leads doubled in six weeks"), within the
+floors below. If a number is not rising, don't claim a trend for it; lead with whichever one
+is.
 
 When the client's files name no target, judge the level and pace against this table. The
 update may say the client is approaching a strong level for a company at its stage, with the
@@ -64,10 +65,30 @@ real number, but never shows the table, a benchmark or a target:
 | Warm leads | 15 | 40 or more |
 | Demo bookings | 1 | 3 or more |
 
+## What we told them looks promising
+
+`company.md` section 13, "What we told them looks promising", when it has one, lists the bets
+the team told the client look promising, each with the call it came from and "Watch:", what
+shows it moving. It says what the client is waiting to hear about, so it frames the week. It
+is not a checklist:
+
+- Lead with the week's progress on these bets, and where a result moves one, say so in the
+  client's terms.
+- Write about the week's real results, not one highlight per bet. One result can move two
+  bets, a bet with several results can carry more than one highlight, and a bet that didn't
+  move isn't mentioned. Never pad a quiet bet with a reach number.
+- A strong result the list doesn't name still goes in. A channel the list itself limits
+  ("one line at most") gets no more than that.
+- A customer, a booked demo or a deal moving comes first, whatever brought it.
+
+With section 13, the trend in visits is not the first highlight by default. Without it, the
+highlights follow the order below.
+
 ## Highlights
 
 Each is a finished result from the week, ranked by how closely it touches what the client
-cares about and the outcome they expect: those first, the rest after. Look for, in this order:
+cares about and the outcome they expect: those first, the rest after. When `company.md` has no
+section 13, look for, in this order:
 
 1. Money and demand: a customer, a booked demo or call, a signup, a trial, a deal moving, a
    lead a salesperson would chase. Name the company and say who by role, and how they arrived
@@ -110,12 +131,13 @@ two qualify and the ratio allows one, keep the strongest.
 ## Work done
 
 Five to ten lines, ranked by how closely each touches what the client cares about and what the
-team promised; drop the least relevant to stay within ten. Among lines equally relevant, put
-first:
+team promised (section 13's bets first, when `company.md` has it); drop the least relevant to
+stay within ten. Among lines equally relevant, put first:
 
-1. Hand work a coding agent couldn't have done alone: people reached, coordination with the
-   client's team, customer story work from their material, what the team presented or agreed
-   with the client on a call in the week, design rounds.
+1. Hand work a coding agent couldn't have done alone: people reached, outbound work and the
+   research behind it (lists built, networks reviewed, emails and sequences written),
+   coordination with the client's team, customer story work from their material, what the
+   team presented or agreed with the client on a call in the week, design rounds.
 2. Experiments: what was tested and what it is for, with the result when there is one. A test
    the team ran across its programs is "we tested X" with what it is for: never say where else
    it ran, and give a result only from this client's own numbers.
@@ -129,10 +151,14 @@ found can be a highlight; making them is not work. A deliverable the team sent t
 Slack or presented on a call in the week counts as finished work, even when it isn't on the
 board. Never write "by hand", "manually" or "hand-picked": say what was done.
 
+Work done never repeats a highlight: when a highlight already says what came of a piece of
+work, the work gets no line of its own. Never say something waits for the client's review,
+approval or feedback unless `slack.md` shows the team asked the client for it in the week.
+
 ## The warm leads table
 
-`people.json` `top_leads` holds the week's strongest warm leads, up to five, one per company,
-in the order Tin ranked them. Tin posts them as a table in the thread: the person's name linked
+`people.json` `top_leads` holds every warm lead of the week, one per company, in the order Tin
+ranked them. Tin posts them as a table in the thread: the person's name linked
 to them in People, the company, who they are, what they did and how well they fit. Tin picks
 and orders the leads; you give each one its words:
 
@@ -145,14 +171,21 @@ and orders the leads; you give each one its words:
 No numbers the data doesn't hold, no ratings, no guesses about budgets or plans. With no
 `top_leads`, write `"leads": []`.
 
-## Finished outcomes only
+## Finished work only
 
-Count only what had an effect in the outer world inside the week: published, live, sent,
-merged, requested from Google. Never anything queued, scheduled, drafted, planned, in review or
-researched without a result, and never the word "queued". Something the team's tools did is
-something the team did. Check every date against Sunday 23:59 of the week: anything after it
-waits for next week. A board item counts as done only when `work.json` marks it
-`finished_this_week`. A draft is unpublished, even when someone praised it.
+A highlight counts only what had an effect in the outer world inside the week: published,
+live, sent, merged, requested from Google, a reply, a meeting booked.
+
+Work done also counts hand work the team finished in the week, outbound above all, when it is
+a step on its own: a list built, a network reviewed, research that chose the targets, emails or
+a sequence written. Say what was done ("Wrote three cold emails to heads of operations at
+freight companies"), never that it waits for something.
+
+What gets published (posts, pages, ads) counts only once it is live: never queued, scheduled
+or in review, and never the word "queued". A post or page draft is unpublished, even when
+someone praised it. Something the team's tools did is something the team did. Check every date
+against Sunday 23:59 of the week: anything after it waits for next week. A board item counts as
+done only when `work.json` marks it `finished_this_week`.
 
 ## Numbers and the floors
 
@@ -177,8 +210,9 @@ that is the same percentage the floor rules out. Two invented examples, not the 
 - "The payroll export guide went live Tuesday and reached about position 2 for payroll export
   csv by Sunday, bringing 4 Google clicks and 17 visits." Write: "The payroll export guide
   reached **about position 2 for payroll export csv** five days after it went live."
-- "The pricing comparison became the most read post at 23 visits, up from 9." Write: "The
-  pricing comparison became **the most read post** in its first week."
+- "The LinkedIn ad to heads of finance at logistics companies brought 9 visits from those
+  companies, up from 3." Write: "The LinkedIn ad brought **visits from the finance teams of
+  logistics companies** in its first week."
 
 A small number that is itself the result stays (the first demo since October, two signups, a
 reply from a buyer). A count at or above its floor may stay when it adds to the result. Write
@@ -195,7 +229,8 @@ the client's own facts in your own sentences; never copy these examples' wording
   the client's calls in the week (whole, with transcripts) and their Slack channels with the
   team. Its README says which sources were read and which were
   missing.
-- `company.md`, with the hard rules in its section 7. They bind every line you write.
+- `company.md`, with the hard rules in its section 7. They bind every line you write. Its
+  section 13, when there, lists what the team told the client looks promising.
 - Earlier weeks' updates, the LinkedIn analytics files and the rest of the project's files.
 - Search Console, PostHog and Tin Analytics, through `tin-run`'s `call_service`, for what the
   data doesn't already answer. At most 32 calls in all; most weeks need a few or none.
@@ -206,16 +241,17 @@ the client's own facts in your own sentences; never copy these examples' wording
 The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 
 1. Read the README, `company.md`, last week's update, `meetings.md` and `slack.md`. Write down
-   the outcome the client expects, what is on their mind, and every count the team already
-   gave them this week.
+   the outcome the client expects, section 13's bets with what each watches, what is
+   on their mind, and every count the team already gave them this week.
 2. Read every file of the week's data. Tag each log line, finished board item, and deliverable
    from Slack or a call: labor, an experiment, a system, or routine (dropped), and who did it:
-   the team or the client. Note each candidate highlight and lowlight with
-   its numbers, its date and the file it came from.
+   the team or the client. Note each candidate highlight and lowlight with its numbers, its
+   date, the file it came from and the bet it moves, if any.
 3. Check every claim: every number comes from a data file or a call you made this run, its
    date is inside the week, and its change respects the floors.
 4. Plan with `$ste-writing`: the client's question this week ("is this working?"), the answer
-   in one sentence, and the highlights that support it, closest to the outcome first.
+   in one sentence, and the highlights that support it: progress on section 13's bets first
+   when `company.md` has it, otherwise closest to the outcome first.
 5. Write the update in the format `$weekly-update` gives.
 6. Run `$update-check`, fix everything it reports under Fix, and run it again.
 7. Read each highlight's numbers on their own. A count below its floor that only supports the

@@ -28,8 +28,9 @@ It reads the last ```json block in the document, and people.json's `top_leads` t
   hard entry of the slop list. Fix each one.
 - **Check**: worth a look and fine when the sense is literal: fewer than five highlights (fine
   when the week holds no more), a percentage to compare with its floor, an unfinished word
-  ("scheduled", "drafted", "planned", "in review"), a sign-off, a top lead with no words
-  (Tin writes its own).
+  ("scheduled", "in review", and in a highlight or lowlight also "drafted" or "planned"),
+  something said to wait for the client's review or approval (fine only when `slack.md` shows
+  the team asked them in the week), a sign-off, a lead with no words (Tin writes its own).
 
 The script never blocks the run. Say in your notes what it found on its first and last run,
 and anything you left on purpose and why.

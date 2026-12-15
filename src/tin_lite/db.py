@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import asyncpg
 
 from tin_lite import ads_currency, analytics, run_summaries
+from tin_lite.billing import SIGNED_IN_BILLING_STATE
 from tin_lite.domain import (
     PROJECT_TASK_WORKFLOW_NAME,
     ActivityEvent,
@@ -49,6 +50,7 @@ from tin_lite.domain import (
     result_line,
 )
 from tin_lite.projects import ProjectCreationConflictError
+from tin_lite.request_timing import watch_queries
 from tin_lite.rollouts import RolloutFile
 from tin_lite.usage_capture import borrowed_connection, effect_connection
 from tin_lite.workflow_order import WORKFLOW_DISPLAY_ORDER
@@ -229,7 +231,9 @@ class Database:
 
     async def connect(self) -> None:
         if self._pool is None:
-            self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=self._pool_max)
+            self._pool = await asyncpg.create_pool(
+                self._dsn, min_size=1, max_size=self._pool_max, init=watch_queries
+            )
 
     async def close(self) -> None:
         if self._pool is not None:
@@ -247,7 +251,9 @@ class Database:
         if self._pool is None or pool_max >= self._pool_max:
             return
         old = self._pool
-        self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=pool_max)
+        self._pool = await asyncpg.create_pool(
+            self._dsn, min_size=1, max_size=pool_max, init=watch_queries
+        )
         self._pool_max = pool_max
         task = asyncio.create_task(self._close_retired(old), name="retire-db-pool")
         self._retired.add(task)
@@ -322,27 +328,42 @@ class Database:
         return [_project(row) for row in rows]
 
     async def record_tin_user(self, clerk_user_id: str) -> bool:
-        """Upsert the Clerk identity; True only the first time it enters Tin Lite."""
-        inserted = await self.pool.fetchval(
-            """
-            INSERT INTO tin_users (clerk_user_id)
-            VALUES ($1)
-            ON CONFLICT (clerk_user_id) DO UPDATE
-            SET last_seen_at = now()
-            WHERE tin_users.last_seen_at < now() - interval '5 minutes'
-            RETURNING (xmax = 0) AS inserted
-            """,
-            clerk_user_id,
+        """Upsert the Clerk identity; True only the first time it enters Tin Lite.
+
+        Every signed-in request runs this, a dozen at once when a page loads. One read says
+        what is left to do; a person seen in the last five minutes with nothing owed to billing
+        costs that read alone. The upsert runs only when it would write: one that changes
+        nothing still locks the person's row, so a page's requests would queue on it.
+        """
+        billing = getattr(self, "billing", None)
+        columns = (
+            "EXISTS (SELECT 1 FROM tin_users WHERE clerk_user_id=$1"
+            " AND last_seen_at >= now() - interval '5 minutes') AS seen"
         )
-        await self.grant_welcome_credit(clerk_user_id)
+        if billing is not None:
+            columns += f", {SIGNED_IN_BILLING_STATE}"
+        state = await self.pool.fetchrow(f"SELECT {columns}", clerk_user_id)
+        inserted = False
+        if not state["seen"]:
+            inserted = await self.pool.fetchval(
+                """
+                INSERT INTO tin_users (clerk_user_id)
+                VALUES ($1)
+                ON CONFLICT (clerk_user_id) DO UPDATE
+                SET last_seen_at = now()
+                WHERE tin_users.last_seen_at < now() - interval '5 minutes'
+                RETURNING (xmax = 0) AS inserted
+                """,
+                clerk_user_id,
+            )
+        if billing is not None:
+            await billing.settle_signed_in(clerk_user_id, state)
         return bool(inserted)
 
     async def grant_welcome_credit(self, clerk_user_id: str) -> None:
         billing = getattr(self, "billing", None)
         if billing is not None:
-            await billing.grant_welcome_credit(clerk_user_id)
-            await billing.ensure_hosted_projects(clerk_user_id)
-            await billing.retry_promo_claims(clerk_user_id)
+            await billing.settle_signed_in(clerk_user_id)
 
     async def list_projects_for_user(self, clerk_user_id: str) -> list[Project]:
         # Both HTTP and MCP use this projection after first-project/invitation setup.
