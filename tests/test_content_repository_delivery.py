@@ -358,6 +358,10 @@ async def test_worker_recovery_keeps_immutable_checkpoint_before_delivery(
     recovered = await f.db.get_effect(f"{run.id}:procedure_artifact_persist")
     assert recovered.result["ephemeral_commit_sha"] == expected
     assert recovered.result["reconciled_from_ephemeral_branch"] is True
+    assert recovered.result["result_kind"] == "github.pull_request"
+    # The controller's report is gone; the checkpoint still names the pull request.
+    assert recovered.result["summary"] == "Content: reviewed article"
+    assert recovered.result["message"] == "The procedure result is ready."
     await f.activities.commit_codex_procedure_artifact(str(run.id))
     f.runtime.integrations.github_create_pull_request.assert_awaited_once()
 

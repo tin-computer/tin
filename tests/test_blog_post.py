@@ -794,3 +794,31 @@ def test_an_azure_static_web_apps_preview_posted_by_github_actions_is_picked_up(
         blog_announce.preview_url(texts)
         == "https://purple-desert-0945d8110-39.centralus.7.azurestaticapps.net"
     )
+
+
+def test_a_recovered_post_keeps_the_agents_notes_and_summary():
+    from tin_lite.procedures import RECOVERED_MESSAGE, recovered_pull_request_words
+
+    manifest = {"title": "AWS sign-in: offboarding", "notes": "Why today.\n\n## Where to share"}
+    assert recovered_pull_request_words(manifest) == (
+        "AWS sign-in: offboarding",
+        "Why today.\n\n## Where to share",
+    )
+    manifest["summary"] = "  AWS shipped it.\nTeams  lose sessions. "
+    assert recovered_pull_request_words(manifest)[0] == "AWS shipped it. Teams lose sessions."
+    assert recovered_pull_request_words({"title": "T", "notes": " "}) == ("T", RECOVERED_MESSAGE)
+
+
+def test_a_summary_that_only_repeats_the_title_is_left_out():
+    from tin_lite import blog_announce
+
+    body = blog_announce.message(
+        client_name="ZeroTB",
+        title="AWS sign-in: offboarding",
+        summary="AWS sign-in: offboarding",
+        pull_request_url="https://github.com/o/r/pull/1",
+        preview=None,
+        images=[],
+    )
+    sections = [block for block in body["blocks"] if block["type"] == "section"]
+    assert all("AWS sign-in" not in block["text"]["text"] for block in sections)

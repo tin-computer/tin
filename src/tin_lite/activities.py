@@ -111,6 +111,7 @@ from tin_lite.procedures import (
     load_pinned_codex_procedure,
     procedure_checkpoint_path,
     procedure_receipt_path,
+    recovered_pull_request_words,
     reference_path,
     settle_procedure_artifact,
     validate_procedure_artifact,
@@ -3272,47 +3273,36 @@ class TinActivities:
             api_attempt = await self._db.get_effect(attempt_key(run_id), conn=conn)
 
             repository_delivery = content_repository_delivery.adapts(run)
-            # A website.change run with the audit's changes is a repair, not a page delivery;
-            # one that adds Tin Analytics keeps its patch the same way.
-            technical_run = content_repository_delivery.repairs_site(
-                run
-            ) or content_repository_delivery.installs_analytics(run)
+            # Every result is read at its checkpoint commit, so the recovered result keeps the
+            # same sha a normal persist would: a pull request's merge, receipt and Slack note
+            # read its patch from it (blog_publish, blog_announce).
+            if run.ephemeral_branch != f"procedures/{run.id}/{run.generation}":
+                raise RuntimeError("procedure checkpoint does not belong to this generation")
+            recovered_revision = await self._storage.procedure_checkpoint_revision(
+                repo_id=project.state_repo_id,
+                branch=run.ephemeral_branch,
+            )
             if (
-                procedure.result_kind == PROJECT_ARTIFACT_RESULT
-                or technical_run
-                or repository_delivery
+                recovered_revision is None
+                and api_attempt is not None
+                and api_attempt.status == "completed"
+                and (api_attempt.result or {}).get("generation") == run.generation
+                and (api_attempt.result or {}).get("definition_commit_sha")
+                == run.definition_commit_sha
             ):
-                if run.ephemeral_branch != f"procedures/{run.id}/{run.generation}":
-                    raise RuntimeError("procedure checkpoint does not belong to this generation")
-                recovered_revision = await self._storage.procedure_checkpoint_revision(
+                recovered_revision = (api_attempt.result or {}).get("procedure_revision")
+            recovered = (
+                await self._storage.read_procedure_checkpoint(
                     repo_id=project.state_repo_id,
-                    branch=run.ephemeral_branch,
-                )
-                if (
-                    recovered_revision is None
-                    and api_attempt is not None
-                    and api_attempt.status == "completed"
-                    and (api_attempt.result or {}).get("generation") == run.generation
-                    and (api_attempt.result or {}).get("definition_commit_sha")
-                    == run.definition_commit_sha
-                ):
-                    recovered_revision = (api_attempt.result or {}).get("procedure_revision")
-                recovered = (
-                    await self._storage.read_procedure_checkpoint(
-                        repo_id=project.state_repo_id,
-                        revision=recovered_revision,
-                        path=checkpoint_path,
-                        binary=procedure.binary_output,
-                    )
-                    if recovered_revision is not None
-                    else None
-                )
-            else:
-                recovered = await self._storage.read_ephemeral_artifact_if_exists(
-                    repo_id=project.state_repo_id,
-                    branch=run.ephemeral_branch,
+                    revision=recovered_revision,
                     path=checkpoint_path,
+                    # A pull request's checkpoint carries its screenshots: the larger bound.
+                    binary=procedure.binary_output
+                    or procedure.result_kind != PROJECT_ARTIFACT_RESULT,
                 )
+                if recovered_revision is not None
+                else None
+            )
             if recovered is not None:
                 diagram_validation = {}
                 if procedure.result_kind == PROJECT_ARTIFACT_RESULT:
@@ -3335,11 +3325,16 @@ class TinActivities:
                                 procedure_run=run,
                             )
                         }
+                    summary = f"{workflow_definition.title} produced its result."
+                    message = "The procedure result is ready."
                 else:
                     manifest = validate_procedure_pull_request(recovered, spec=procedure)
                     if repository_delivery:
                         source = await content_repository_delivery.saved_source(self._db, run_id)
                         content_repository_delivery.validate_patch(manifest, source)
+                    # The agent's summary and notes come back on the controller's stdout, which
+                    # is gone; its checkpoint keeps the notes and the pull request's title.
+                    summary, message = recovered_pull_request_words(manifest)
                 if procedure.identity.enabled:
                     await self._reject_identity_leak(run_id=run_id, content=recovered)
                     await self._reject_card_leak(
@@ -3362,16 +3357,13 @@ class TinActivities:
                     result={
                         **({"dropped_assets": dropped_assets} if dropped_assets else {}),
                         "checkpoint_path": checkpoint_path,
-                        "summary": f"{workflow_definition.title} produced its result.",
-                        "message": "The procedure result is ready.",
+                        "summary": summary,
+                        "message": message,
                         "reconciled_from_ephemeral_branch": True,
                         **diagram_validation,
                         "sandbox_killed": False,
-                        **(
-                            {"ephemeral_commit_sha": recovered_revision}
-                            if technical_run or repository_delivery
-                            else {}
-                        ),
+                        "result_kind": procedure.result_kind,
+                        "ephemeral_commit_sha": recovered_revision,
                         **(
                             {
                                 "checkpoint": OutputCheckpoint.create(
