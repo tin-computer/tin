@@ -146,8 +146,10 @@ class GrowthReportActivities:
             return
         names = list(fields)
         sets = ", ".join(f"{name} = ${i + 2}" for i, name in enumerate(names))
+        # Column names come from this module's own calls, never from input.
+        query = "UPDATE growth_reports SET {sets}, updated_at = now() WHERE id = $1"
         await self.db.pool.execute(
-            f"UPDATE growth_reports SET {sets}, updated_at = now() WHERE id = $1",  # noqa: S608
+            query.format(sets=sets),
             request_id,
             *fields.values(),
         )

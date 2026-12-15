@@ -7163,6 +7163,10 @@ class Database:
             # Circleback meetings still waiting (their payloads) and the webhook token.
             "DELETE FROM circleback_meetings WHERE project_id = $1",
             "DELETE FROM circleback_hooks WHERE project_id = $1",
+            # Growth Channel Report requests (leads' addresses and their pages); logos cascade.
+            "DELETE FROM growth_report_logos WHERE report_id IN "
+            "(SELECT id FROM growth_reports WHERE project_id = $1)",
+            "DELETE FROM growth_reports WHERE project_id = $1",
             # RB2B's posts (visitors' names and companies) and the project's webhook token.
             "DELETE FROM rb2b_alerts WHERE project_id = $1",
             "DELETE FROM rb2b_slack_posts WHERE project_id = $1",
