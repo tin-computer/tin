@@ -7127,6 +7127,7 @@ class Database:
             # People records: other people's names and headlines, the timeline, members' notes
             # and who was forgotten. Children first; merged records point at others in the same
             # project.
+            "DELETE FROM linkedin_messages WHERE project_id = $1",
             "DELETE FROM linkedin_requests WHERE project_id = $1",
             "DELETE FROM linkedin_request_batches WHERE project_id = $1",
             "DELETE FROM linkedin_queue WHERE project_id = $1",
@@ -7607,6 +7608,10 @@ class Database:
             "outreach.linkedin_campaign": (
                 "linkedin_campaign_ready",
                 "Your LinkedIn campaign's numbers are in Files.",
+            ),
+            "social.linkedin_messages": (
+                "linkedin_messages_ready",
+                "Tin finished sending your LinkedIn messages.",
             ),
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),

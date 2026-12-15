@@ -32,11 +32,14 @@ async def stop_procedure(*, runtime, run_id, actor, workflow_key=None):
         }
     if run.executor == "social.x_draft":
         return await stop_x_draft(runtime=runtime, run=run, actor=actor)
+    if run.executor == "social.linkedin_messages":
+        return await stop_linkedin_messages(runtime=runtime, run=run, actor=actor)
     if run.executor not in {"codex.procedure", "workflow.code"}:
         from tin_lite.domain import SideEffectConflictError
 
         raise SideEffectConflictError(
-            "stop_procedure stops code workflows, Codex procedures and X drafts, not "
+            "stop_procedure stops code workflows, Codex procedures, X drafts and LinkedIn "
+            "messages, not "
             f"{run.executor} runs. Use that workflow's own stop action."
         )
     stopped = await runtime.database.stop_codex_procedure(
@@ -132,4 +135,64 @@ async def stop_x_draft(*, runtime, run, actor):
             if waiting
             else ""
         ),
+    }
+
+
+async def stop_linkedin_messages(*, runtime, run, actor):
+    """Stop a LinkedIn messages run: no message still waiting goes out.
+
+    A message LinkedIn may already have received stays as it is; one can't be recalled.
+    """
+    from tin_lite.domain import SideEffectConflictError
+    from tin_lite.linkedin_messages_store import lapse
+
+    db = runtime.database
+    async with db.pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow("SELECT * FROM workflow_runs WHERE id=$1 FOR UPDATE", run.id)
+        if row is None or row["executor"] != "social.linkedin_messages":
+            raise LookupError("run not found")
+        if row["status"] not in {"pending", "running", "stopped"}:
+            raise SideEffectConflictError("These LinkedIn messages have already finished.")
+        if row["status"] != "stopped":
+            await conn.execute(
+                "UPDATE workflow_runs SET status='stopped', finished_at=now() WHERE id=$1",
+                run.id,
+            )
+            await db.add_activity(
+                conn=conn,
+                run_id=run.id,
+                event_type="linkedin_messages_stopped",
+                details={"kind": "your_edits", "status": "stopped", "actor_clerk_user_id": actor},
+                summary="You stopped these LinkedIn messages. Nothing still waiting will go out.",
+                audience="product",
+                dedupe_key=f"linkedin-messages:{run.id}:stopped",
+            )
+        # The send step only takes a message that is still queued: once lapsed, none goes.
+        await lapse(conn, run.id)
+        counts = {
+            r["status"]: r["n"]
+            for r in await conn.fetch(
+                "SELECT status, count(*) AS n FROM linkedin_messages WHERE run_id=$1 "
+                "GROUP BY status",
+                run.id,
+            )
+        }
+    cancellation_pending = False
+    try:
+        async with asyncio.timeout(15):
+            await runtime.temporal.get_workflow_handle(row["temporal_workflow_id"]).cancel()
+    except RPCError as exc:
+        cancellation_pending = exc.status != RPCStatusCode.NOT_FOUND
+    except Exception:  # noqa: BLE001 — the run is already stopped; its next step refuses
+        cancellation_pending = True
+    sent = counts.get("sent", 0)
+    sending = counts.get("sending", 0) + counts.get("uncertain", 0)
+    notice = f"Stopped. {sent} message{'s' if sent != 1 else ''} had gone out"
+    notice += f"; {sending} may have reached LinkedIn." if sending else "."
+    notice += f" {counts.get('lapsed', 0)} waiting won't be sent."
+    return {
+        "id": str(run.id),
+        "status": "stopped",
+        "cancellation_pending": cancellation_pending,
+        "notice": notice,
     }

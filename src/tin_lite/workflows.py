@@ -33,6 +33,8 @@ from tin_lite.domain import (
     LINKEDIN_LISTEN_CHECKPOINTS,
     LINKEDIN_LISTEN_READ_ATTEMPTS,
     LINKEDIN_LISTEN_WORKFLOW_NAME,
+    LINKEDIN_MESSAGES_STEPS,
+    LINKEDIN_MESSAGES_WORKFLOW_NAME,
     LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME,
     LINKEDIN_REQUESTS_STEPS,
     LINKEDIN_REQUESTS_WORKFLOW_NAME,
@@ -2318,6 +2320,53 @@ class LinkedInRequestsWorkflow:
             raise
 
 
+@workflow.defn(name=LINKEDIN_MESSAGES_WORKFLOW_NAME)
+class LinkedInMessagesWorkflow:
+    """Send a member's message to each person they named, one at a time from the account's
+    saved session, and finish once nothing is left to send. Each step asks an activity what
+    comes next, so every decision about time is made from Postgres; history holds message IDs,
+    waits and outcomes, never names or the message's words."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        async def call(name, argument=run_id, *, minutes=5):
+            return await workflow.execute_activity(
+                name,
+                argument,
+                start_to_close_timeout=timedelta(minutes=minutes),
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=30),
+                    maximum_attempts=3,
+                    non_retryable_error_types=[
+                        "IntegrationAuthorizationError",
+                        "WorkflowInputError",
+                        "BillingError",
+                    ],
+                ),
+            )
+
+        try:
+            await call("linkedin_messages_prepare")
+            for _ in range(LINKEDIN_MESSAGES_STEPS):
+                step = await call("linkedin_messages_next")
+                if step["action"] == "done":
+                    break
+                if step["action"] == "wait":
+                    await workflow.sleep(timedelta(seconds=step["seconds"]))
+                elif step["action"] == "send":
+                    sent = await call(
+                        "linkedin_messages_send",
+                        {"run_id": run_id, "message_id": step["message_id"]},
+                        minutes=6,
+                    )
+                    if sent.get("outcome") == "wait":
+                        await workflow.sleep(timedelta(seconds=sent.get("wait") or 60))
+            await call("linkedin_messages_finish")
+        except BaseException as exc:
+            await call("linkedin_messages_failure", failure_input(run_id, exc))
+            raise
+
+
 @workflow.defn(name=PEOPLE_RATE_WORKFLOW_NAME)
 class PeopleRateWorkflow:
     """Rate everyone in People who did something and has no current rating, then list them.
@@ -2946,6 +2995,7 @@ def registered_workflows() -> list[type]:
         LinkedInInboxWorkflow,
         LinkedInRequestsWorkflow,
         LinkedInCampaignWorkflow,
+        LinkedInMessagesWorkflow,
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
         IntelDailyWorkflow,
@@ -3002,6 +3052,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         LINKEDIN_INBOX_WORKFLOW_NAME: LinkedInInboxWorkflow,
         LINKEDIN_REQUESTS_WORKFLOW_NAME: LinkedInRequestsWorkflow,
         LINKEDIN_CAMPAIGN_WORKFLOW_NAME: LinkedInCampaignWorkflow,
+        LINKEDIN_MESSAGES_WORKFLOW_NAME: LinkedInMessagesWorkflow,
         RB2B_VISITOR_WORKFLOW_NAME: RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,
         "intel.daily": IntelDailyWorkflow,

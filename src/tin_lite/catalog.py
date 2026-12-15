@@ -28,6 +28,7 @@ from tin_lite import (
     linkedin_feed_store,
     linkedin_inbox_store,
     linkedin_listening,
+    linkedin_messages_store,
     linkedin_posts,
     linkedin_profile_viewers,
     linkedin_requests,
@@ -2488,6 +2489,67 @@ BUILTIN_WORKFLOWS = (
         system=LINKEDIN_SYSTEM,
         agent_only=True,
         input_schema=linkedin_requests.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=connection_collection.PROVIDER,
+                capabilities=(connection_collection.CAPABILITY,),
+            ),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=linkedin_messages_store.WORKFLOW_ID,
+        key=linkedin_messages_store.KEY,
+        title="Send a LinkedIn message to people you name",
+        description=(
+            "Send one message from your LinkedIn to each of your connections you name by "
+            "profile link, with {first_name} filled in as LinkedIn shows it, one at a time "
+            "from your saved session: weekdays in your sending hours, a few minutes apart, up "
+            "to 20 a day, each only after a fresh check that you're connected. Anyone who "
+            "isn't a connection is skipped, and nobody gets the same words from you twice. "
+            "What happened to each person is in people/linkedin-messages/ in Files. Runs on "
+            "your LinkedIn, or on a teammate's you pick as the account."
+        ),
+        executor=linkedin_messages_store.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("named", "store", "People you name", "profile links, and one message"),
+                DiagramNode(
+                    "wait",
+                    "wait",
+                    "Wait for the next turn",
+                    "weekdays, in your hours, a few minutes apart",
+                ),
+                DiagramNode(
+                    "check",
+                    "step",
+                    "Check before sending",
+                    "skip anyone who isn't a connection",
+                ),
+                DiagramNode(
+                    "send", "surface", "Send one message", "from your session, first name filled"
+                ),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "What happened, in Files",
+                    "people/linkedin-messages/",
+                ),
+            ),
+            edges=(
+                DiagramEdge("named", "wait"),
+                DiagramEdge("wait", "check"),
+                DiagramEdge("check", "send", label="connected"),
+                DiagramEdge("send", "wait", label="next person"),
+                DiagramEdge("send", "files", label="nobody left"),
+            ),
+        ),
+        schedule_modes=("on_demand",),
+        system=LINKEDIN_SYSTEM,
+        # Sends from a member's LinkedIn: started by an agent over MCP, not from the catalog.
+        agent_only=True,
+        input_schema=linkedin_messages_store.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,

@@ -459,6 +459,7 @@ SESSION_EXECUTORS = frozenset(
         "social.linkedin_inbox",
         "social.linkedin_requests",
         "outreach.linkedin_campaign",
+        "social.linkedin_messages",
     }
 )
 
@@ -466,7 +467,8 @@ SESSION_EXECUTORS = frozenset(
 # Personal workflows that can read another member's connected LinkedIn, by their `account`
 # input. The others read only their starter's, whose People and requests they also write.
 # Profile viewers write their views, relationships and requests under the account they read.
-# A LinkedIn campaign queues requests on the account it names (linkedin_campaign).
+# A LinkedIn campaign queues requests on the account it names (linkedin_campaign), and
+# LinkedIn messages go from the account they name (linkedin_messages_store).
 ACCOUNT_EXECUTORS = frozenset(
     {
         KEY,
@@ -475,6 +477,7 @@ ACCOUNT_EXECUTORS = frozenset(
         "social.linkedin_inbox",
         "social.linkedin_profile_viewers",
         "outreach.linkedin_campaign",
+        "social.linkedin_messages",
     }
 )
 

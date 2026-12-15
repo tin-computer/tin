@@ -1,6 +1,6 @@
 """Trusted, fixed program. No agent or user-authored code runs in this image. It reads, and
-sends one connection request a member approved, with its note when it has one, to one fixed
-LinkedIn path."""
+sends one connection request a member approved, with its note when it has one, or one message
+a member asked for to one of their connections, each to one fixed LinkedIn path."""
 
 import asyncio
 import json
@@ -24,6 +24,8 @@ SECONDS = {
     "linkedin_reactions": 300,
     "linkedin_relationships": 300,
     "linkedin_invite": 120,
+    # One message to one connection, after a fresh read of their top card.
+    "linkedin_message": 120,
     "linkedin_viewers": 300,
     "linkedin_profile_ids": 300,
     # A read of up to ten pages of the member's connections, or of up to 20 of their profiles.
@@ -54,6 +56,7 @@ async def engagement(packet):
         read_messages,
     )
     from tin_lite.linkedin_invitations import read_relationships, send_invitation
+    from tin_lite.linkedin_messages import send_message
     from tin_lite.linkedin_viewers import read_profile_ids, read_viewers
 
     async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
@@ -124,6 +127,15 @@ async def engagement(packet):
                 client=client,
                 member=packet["member"],
                 note=packet.get("note"),
+            )
+        if packet["kind"] == "linkedin_message":
+            return await send_message(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                profile=packet["profile"],
+                message=packet["message"],
+                origin_token=packet["origin_token"],
             )
         if packet["kind"] == "linkedin_posts":
             return await read_posts(

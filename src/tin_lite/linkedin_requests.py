@@ -216,11 +216,11 @@ async def resume(conn, project_id: UUID, member: str) -> dict[str, Any]:
 # Pacing.
 
 
-def jitter(request_id: UUID | str) -> timedelta:
+def jitter(request_id: UUID | str, spread: int = JITTER_SECONDS) -> timedelta:
     """The extra wait one request draws, the same every time it is asked."""
 
     digest = hashlib.sha256(str(request_id).encode()).digest()
-    return timedelta(seconds=int.from_bytes(digest[:4], "big") % (JITTER_SECONDS + 1))
+    return timedelta(seconds=int.from_bytes(digest[:4], "big") % (spread + 1))
 
 
 def _at(day: date, minute: int, zone: ZoneInfo) -> datetime:
@@ -228,9 +228,11 @@ def _at(day: date, minute: int, zone: ZoneInfo) -> datetime:
     return moment.astimezone(UTC)
 
 
-def _caps(settings: dict, first: datetime | None, moment: datetime) -> tuple[int, int]:
+def _caps(
+    settings: dict, first: datetime | None, moment: datetime, *, ramp: bool = True
+) -> tuple[int, int]:
     daily, weekly = settings["daily_cap"], settings["weekly_cap"]
-    if first is None or moment - first < timedelta(days=7):
+    if ramp and (first is None or moment - first < timedelta(days=7)):
         return math.ceil(daily / 2), math.ceil(weekly / 2)
     return daily, weekly
 
@@ -242,14 +244,19 @@ def next_slot(
     request_id: UUID | str,
     *,
     first: datetime | None = None,
+    gap: timedelta = GAP,
+    spread: int = JITTER_SECONDS,
+    ramp: bool = True,
 ) -> datetime | None:
     """The earliest moment this request may be sent: after the gap since the member's last
-    request, inside a weekday window, under the caps. None past a few weeks of searching."""
+    request, inside a weekday window, under the caps. None past a few weeks of searching.
+    Messages pace themselves the same way with their own gap, spread and caps, and no halved
+    first week (`ramp`)."""
 
     zone = ZoneInfo(settings["timezone"])
     moment = now
     if attempts:
-        moment = max(moment, max(attempts) + GAP + jitter(request_id))
+        moment = max(moment, max(attempts) + gap + jitter(request_id, spread))
     paused_until = settings.get("paused_until")
     if paused_until and moment < paused_until:
         moment = paused_until
@@ -267,7 +274,7 @@ def next_slot(
         if moment < start:
             moment = start
             continue
-        daily, weekly = _caps(settings, first, moment)
+        daily, weekly = _caps(settings, first, moment, ramp=ramp)
         local_days = [a.astimezone(zone).date() for a in attempts]
         week = day.isocalendar()[:2]
         if sum(1 for d in local_days if d.isocalendar()[:2] == week) >= weekly:
