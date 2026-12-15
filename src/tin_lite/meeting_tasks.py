@@ -11,6 +11,11 @@ next to what the team already knows about that client:
 - its streams with their steps and circles, and what each stream is for,
 - the team members who can own work there.
 
+A team call (filed under the team's own folder, `tin`) often settles client work too, so it also
+reads every other client's board, compactly, and each task or change names the board it belongs
+on: work for Cruvo said on the daily call goes on Cruvo's board, checked against what Cruvo's
+board already holds.
+
 It answers with new tasks, changes to open ones, circles it thinks moved, and what it left out
 on purpose. Code then checks every answer before anything is written: each one must quote the
 call, name a real stream, member, item or circle, and not repeat an open item. New tasks and
@@ -66,6 +71,9 @@ BRIEF_CHARS = 6_000
 CLOSED_DAYS = 30
 DETAIL_READ = 700
 RESULT_READ = 300
+# Another client's board on a team call: enough to recognise the work, not to plan it.
+OTHER_DETAIL_READ = 250
+OTHER_RESULT_READ = 120
 ITEMS_PER_STEP = 20
 # What one call may file or change: runaway guards, far above a busy call.
 MAX_TASKS = 25
@@ -144,6 +152,32 @@ def board_view(items: list[dict], day: date) -> dict[str, list[dict]]:
     return {"open": open_items, "closed_recently": closed}
 
 
+def other_board_view(board: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    """Another client's board as a team call reads it (board_view's, shorter)."""
+
+    def short(item: dict, keys: tuple[str, ...], limit: int, field: str) -> dict:
+        row = {k: item[k] for k in keys if item.get(k) not in (None, "")}
+        if item.get(field):
+            row[field] = _cut(item[field], limit)
+        return row
+
+    return {
+        "open": [
+            short(
+                i,
+                ("number", "title", "stream", "state", "waiting_on", "assignee"),
+                OTHER_DETAIL_READ,
+                "detail",
+            )
+            for i in board.get("open", [])
+        ],
+        "closed_recently": [
+            short(i, ("number", "title", "state"), OTHER_RESULT_READ, "result")
+            for i in board.get("closed_recently", [])
+        ],
+    }
+
+
 def streams_view(streams: dict | None) -> list[dict]:
     """The client's streams from `Hub.streams_for`, compact: each step's circles, the first
     ITEMS_PER_STEP of a long step with counts for the rest."""
@@ -196,8 +230,11 @@ def model_input(
     streams: list[dict],
     team: list[str],
     brief: str | None,
+    others: list[dict] | None = None,
 ) -> str:
-    """Everything the model reads, as one message: the call last, after what it builds on."""
+    """Everything the model reads, as one message: the call last, after what it builds on.
+    `others`, on a team call: each other client's name, board (other_board_view), stream names
+    and team members."""
 
     parts = [
         f"Client: {client}",
@@ -210,8 +247,23 @@ def model_input(
         "## The client's Work board\n\n" + json.dumps(board, ensure_ascii=False, indent=1),
         "## The client's streams, steps and circles\n\n"
         + (json.dumps(streams, ensure_ascii=False, indent=1) if streams else "(no streams)"),
-        f"## The call: {meeting_path}\n\n" + _cut(meeting, MEETING_CHARS),
     ]
+    if others:
+        listed = [
+            {
+                "board": other["name"],
+                "team": other.get("team") or [],
+                "streams": [s["name"] for s in other.get("streams") or [] if s.get("name")],
+                **other["board"],
+            }
+            for other in others
+        ]
+        parts.append(
+            f"## The other clients' Work boards\n\nThis is {client}'s own team call, so it "
+            "can settle work for any client. Their boards, in short:\n\n"
+            + json.dumps(listed, ensure_ascii=False, indent=1)
+        )
+    parts.append(f"## The call: {meeting_path}\n\n" + _cut(meeting, MEETING_CHARS))
     return "\n\n".join(parts)
 
 
@@ -226,7 +278,16 @@ are green (done), yellow (in progress), red (blocked) or none (not started).
 
 You get the client's company.md, its last week of log, its board, its streams, and then the call:
 Circleback's or CraftNote's notes, action items and transcript. Decide what the board needs
-because of this call.
+because of this call. When two people recorded the call, the other recording's notes and action
+items are in the file too ("Other recordings of this call"): the same call, seen by a second
+notetaker; read both.
+
+A call can be the team's own (the client is the team itself). Then you also get the other
+clients' boards, in short, and work for one of those clients goes on that client's board, not the
+team's: give its name as `board` on the task or update, and check that board, not the team's,
+for what it already holds. Work for no particular client, or for several, stays on the team's
+board (`board` null). Transcripts mishear client names ("Kruvo" for Cruvo, "Database" for
+Databasin).
 
 Start from the notes' action items: they are usually right about what was agreed and who owes
 it. Check each against the transcript and the board, then file it, fold it into another task,
@@ -251,11 +312,14 @@ Tasks (`tasks`): work the team now owes because of the call.
   where things are, then "Done when ..." with the result that closes it. Plain words; no
   internal jargon the client's team wouldn't use; never a price, a credential or a password.
 - assignee: the team member who said they'd do it; else who leads that work on the call; else
-  the stream's owner; else null. Only names from the team list.
-- stream: the stream's name when the task clearly belongs to one, else null.
+  the stream's owner; else null. Only names from the team list (on another client's board, that
+  board's team).
+- stream: the stream's name when the task clearly belongs to one, else null (on another client's
+  board, one of its streams).
 - due_on: only when a date or deadline was said (YYYY-MM-DD), else null.
 
-Updates (`updates`): changes the call makes to the board's open items, by number.
+Updates (`updates`): changes the call makes to the board's open items, by number (with `board`
+when the item is on another client's board).
 - "note": the call adds something someone picking the item up must know (a decision, a new
   detail, a changed plan). Say it in one to three sentences.
 - "waiting": it is now blocked on someone; give waiting_on as for tasks.
@@ -281,8 +345,9 @@ Judge who committed to what from what was said. Write every field in English.
 """
 
 
-def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
-    """The answer's shape. Owners and streams are limited to the real ones."""
+def schema(team: list[str], streams: list[str], boards: list[str] | None = None) -> dict[str, Any]:
+    """The answer's shape. Owners and streams are limited to the real ones. With `boards` (the
+    other clients' names, on a team call), each task and update names its board."""
 
     def nullable(inner: dict) -> dict:
         return {"anyOf": [inner, {"type": "null"}]}
@@ -290,6 +355,8 @@ def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
     member = {"type": "string", "enum": team} if team else {"type": "string", "maxLength": 1}
     stream = {"type": "string", "enum": streams} if streams else {"type": "string", "maxLength": 1}
     quote = {"type": "string", "maxLength": EVIDENCE_CHARS}
+    board = {"board": nullable({"type": "string", "enum": boards})} if boards else {}
+    on_board = ["board"] if boards else []
     return {
         "type": "object",
         "additionalProperties": False,
@@ -309,8 +376,10 @@ def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
                         "waiting_on",
                         "due_on",
                         "evidence",
+                        *on_board,
                     ],
                     "properties": {
+                        **board,
                         "title": {"type": "string", "maxLength": TITLE_CHARS},
                         "detail": {"type": "string", "maxLength": DETAIL_CHARS},
                         "stream": nullable(stream),
@@ -327,8 +396,9 @@ def schema(team: list[str], streams: list[str]) -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["number", "change", "note", "waiting_on", "evidence"],
+                    "required": ["number", "change", "note", "waiting_on", "evidence", *on_board],
                     "properties": {
+                        **board,
                         "number": {"type": "integer"},
                         "change": {"type": "string", "enum": list(CHANGES)},
                         "note": {"type": "string", "maxLength": NOTE_CHARS},
@@ -469,9 +539,15 @@ def plan(
     board: dict[str, list[dict]],
     streams: list[dict],
     team: list[str],
+    client: str | None = None,
+    others: list[dict] | None = None,
 ) -> dict[str, list[dict]]:
     """The model's answer, checked: what to file, what to change, what to put to a person, and
-    what was left out and why. An answer that can't be used is an empty plan, never an error."""
+    what was left out and why. An answer that can't be used is an empty plan, never an error.
+
+    On a team call `others` holds the other clients' boards as the model read them (name,
+    board, streams, team); a task or update for one of them carries its `board`, and is checked
+    against that board, its streams and its team."""
 
     out: dict[str, list[dict]] = {
         "add": [],
@@ -484,14 +560,48 @@ def plan(
     if not isinstance(output, dict):
         return out
     quotes = Quotes(meeting)
-    open_items = {i["number"]: i for i in board.get("open", []) if isinstance(i.get("number"), int)}
-    names = {name.casefold(): name for name in team}
-    stream_names: dict[str, str] = {}
-    for s in streams:
-        if s.get("name"):
-            for label in (s.get("name"), s.get("id")):
-                if label:
-                    stream_names[str(label).casefold()] = s["name"]
+
+    def held(name: str | None, view: dict, members: list[str], listed: list[dict]) -> dict:
+        stream_names: dict[str, str] = {}
+        for s in listed:
+            if s.get("name"):
+                for label in (s.get("name"), s.get("id")):
+                    if label:
+                        stream_names[str(label).casefold()] = s["name"]
+        return {
+            "name": name,
+            "open": {
+                i["number"]: i for i in view.get("open", []) if isinstance(i.get("number"), int)
+            },
+            "closed": [i for i in view.get("closed_recently", []) if isinstance(i, dict)],
+            "team": {member.casefold(): member for member in members},
+            "streams": stream_names,
+        }
+
+    main = held(None, board, team, streams)
+    boards = {
+        str(other["name"]).casefold(): held(
+            other["name"],
+            other.get("board") or {},
+            other.get("team") or [],
+            other.get("streams") or [],
+        )
+        for other in others or []
+        if other.get("name")
+    }
+
+    def where(value: Any) -> dict | None:
+        """The board a task or update names: the call's own when it names none (or the call's
+        client), another client's by name, else None."""
+
+        label = str(value or "").strip().casefold()
+        if not label or (client and label == client.casefold()):
+            return main
+        return boards.get(label)
+
+    def on(target: dict) -> str:
+        return f"{target['name']}'s board" if target["name"] else "the board"
+
     keys = _stream_keys(streams)
 
     def drop(kind: str, what: Any, why: str) -> None:
@@ -507,25 +617,37 @@ def plan(
         if len(out["add"]) >= MAX_TASKS:
             drop("task", title, f"more than {MAX_TASKS} tasks from one call")
             continue
+        target = where(task.get("board"))
+        if target is None:
+            drop("task", title, f"no client board named {_line(task.get('board'), 60)}")
+            continue
         if not quotes.found(task.get("evidence")):
             drop("task", title, "its quote isn't in the call")
             continue
         same = next(
-            (n for n, i in open_items.items() if similar(title, i.get("title")) >= SAME_TITLE),
+            (
+                i.get("number")
+                for i in [*target["open"].values(), *target["closed"]]
+                if similar(title, i.get("title")) >= SAME_TITLE
+            ),
             None,
         )
         if same is not None:
-            drop("task", title, f"already on the board as #{same}")
+            drop("task", title, f"already on {on(target)} as #{same}")
             continue
-        if any(similar(title, kept["title"]) >= SAME_TITLE for kept in out["add"]):
+        if any(
+            kept.get("board") == target["name"] and similar(title, kept["title"]) >= SAME_TITLE
+            for kept in out["add"]
+        ):
             drop("task", title, "the same as another task from this call")
             continue
-        assignee = names.get(str(task.get("assignee") or "").casefold())
-        stream = stream_names.get(str(task.get("stream") or "").casefold())
+        assignee = target["team"].get(str(task.get("assignee") or "").casefold())
+        stream = target["streams"].get(str(task.get("stream") or "").casefold())
         waiting_on = _line(task.get("waiting_on"), WAITING_CHARS)
         state = "waiting" if task.get("state") == "waiting" and waiting_on else "open"
         out["add"].append(
             {
+                **({"board": target["name"]} if target["name"] else {}),
                 "title": title,
                 "detail": _text(task.get("detail"), DETAIL_CHARS) or "",
                 "stream": stream,
@@ -538,17 +660,20 @@ def plan(
         )
 
     updates = output.get("updates") if isinstance(output.get("updates"), list) else []
-    seen: set[tuple[int, str]] = set()
+    seen: set[tuple[str | None, int, str]] = set()
     for update in updates[: MAX_UPDATES * 2]:
         if not isinstance(update, dict):
             continue
         number, change = update.get("number"), update.get("change")
-        item = open_items.get(number) if isinstance(number, int) else None
+        target = where(update.get("board"))
+        item = (target or {}).get("open", {}).get(number) if isinstance(number, int) else None
         what = f"#{number}: {change}"
+        if target and target["name"]:
+            what = f"{target['name']} {what}"
         if item is None or change not in CHANGES:
             drop("update", what, "no such open item")
             continue
-        if (number, change) in seen:
+        if (target["name"], number, change) in seen:
             continue
         if len(seen) >= MAX_UPDATES:
             drop("update", what, f"more than {MAX_UPDATES} changes from one call")
@@ -556,10 +681,11 @@ def plan(
         if not quotes.found(update.get("evidence")):
             drop("update", what, "its quote isn't in the call")
             continue
-        seen.add((number, change))
+        seen.add((target["name"], number, change))
         note = _text(update.get("note"), NOTE_CHARS)
         waiting_on = _line(update.get("waiting_on"), WAITING_CHARS)
         entry = {
+            **({"board": target["name"]} if target["name"] else {}),
             "number": number,
             "title": item.get("title"),
             "note": note,
@@ -654,14 +780,29 @@ def report(
     if not available:
         lines.append("Tin couldn't read this call (no model was available), so it filed nothing.")
         return "\n".join(lines) + "\n"
-    lines += [f"## New tasks on {client}'s board", ""]
-    if filed:
-        for task in filed:
+
+    def ref(entry: dict) -> str:
+        number = f"#{entry['number']}"
+        return f"{entry['board']} {number}" if entry.get("board") else number
+
+    def listed(tasks: list[dict]) -> list[str]:
+        out = []
+        for task in tasks:
             owner = task.get("assignee") or "nobody yet"
             state = f", waiting on {task['waiting_on']}" if task.get("state") == "waiting" else ""
-            lines.append(f"- #{task['number']} {task['title']} ({owner}{state})")
+            out.append(f"- #{task['number']} {task['title']} ({owner}{state})")
+        return out
+
+    lines += [f"## New tasks on {client}'s board", ""]
+    own = [task for task in filed if not task.get("board")]
+    if own:
+        lines += listed(own)
     else:
         lines.append("None: nothing new was agreed that the board doesn't already hold.")
+    # A team call's tasks for other clients, under each client's name.
+    for name in dict.fromkeys(task["board"] for task in filed if task.get("board")):
+        lines += ["", f"## New tasks on {name}'s board", ""]
+        lines += listed([task for task in filed if task.get("board") == name])
     if changed:
         lines += ["", "## Changed", ""]
         for change in changed:
@@ -672,13 +813,13 @@ def report(
                 if change.get("state") == "open"
                 else "note added"
             )
-            lines.append(f"- #{change['number']} {change['title']}: {what}")
+            lines.append(f"- {ref(change)} {change['title']}: {what}")
     if confirm:
         lines += ["", "## For a person to confirm", ""]
         for entry in confirm:
             if entry["kind"] == "done":
                 note = entry.get("note") or ""
-                lines.append(f"- #{entry['number']} {entry['title']}: done? {note}".rstrip())
+                lines.append(f"- {ref(entry)} {entry['title']}: done? {note}".rstrip())
             else:
                 lines.append(
                     f"- {entry['stream']} / {entry.get('text') or entry['key']} "

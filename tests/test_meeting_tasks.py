@@ -211,6 +211,211 @@ def test_a_circle_already_at_that_status_or_unknown_is_not_proposed():
     assert {d["what"]: d["why"] for d in out["dropped"]}["AEO/SEO / r:nope"] == "no such circle"
 
 
+# A team call: client work goes on that client's board.
+
+TEAM_CALL = """# Daily check-in
+
+## Transcript
+
+Alp Atamer: For Databasin, I'll launch the cold email campaign in Instantly once Jake approves.
+Emre Sarbak: And Kruvo's FTE sequence went out this morning, so that one's finished.
+Ege Demir: I'll rewrite Tin's own pricing page this week.
+Emre Sarbak: Jake still hasn't sent the messages back, so Databasin's outreach waits on him.
+"""
+DATABASIN = {
+    "name": "Databasin",
+    "board": {
+        "open": [{"number": 21, "title": "Review Jake's LinkedIn network", "state": "doing"}],
+        "closed_recently": [],
+    },
+    "streams": [{"name": "Cold outreach", "id": "cold-outreach"}],
+    "team": ["Alp Atamer", "Ege Demir"],
+}
+CRUVO = {
+    "name": "Cruvo",
+    "board": {
+        "open": [],
+        "closed_recently": [
+            {
+                "number": 10,
+                "title": "Launch Cruvo's FTE email sequence in Instantly",
+                "state": "done",
+            }
+        ],
+    },
+    "streams": [],
+    "team": ["Alp Atamer", "Emre Sarbak"],
+}
+
+
+def team_task(title, evidence, board=None, **changes):
+    return {
+        "board": board,
+        "title": title,
+        "detail": "",
+        "stream": None,
+        "assignee": None,
+        "state": "open",
+        "waiting_on": None,
+        "due_on": None,
+        "evidence": evidence,
+        **changes,
+    }
+
+
+def team_checked(output):
+    return meeting_tasks.plan(
+        output,
+        meeting=TEAM_CALL,
+        day=DAY,
+        board={"open": [], "closed_recently": []},
+        streams=[],
+        team=["Ege Demir", "Emre Sarbak", "Alp Atamer"],
+        client="Tin Computer",
+        others=[DATABASIN, CRUVO],
+    )
+
+
+def test_a_team_call_files_client_work_on_the_clients_board():
+    out = team_checked(
+        {
+            "tasks": [
+                team_task(
+                    "Launch Databasin's cold email campaign in Instantly",
+                    "I'll launch the cold email campaign in Instantly once Jake approves",
+                    board="databasin",
+                    assignee="Alp Atamer",
+                    stream="cold-outreach",
+                ),
+                # Cruvo's board finished this already.
+                team_task(
+                    "Launch Cruvo's FTE email sequence",
+                    "Kruvo's FTE sequence went out this morning",
+                    board="Cruvo",
+                ),
+                team_task(
+                    "Rewrite Tin's pricing page",
+                    "I'll rewrite Tin's own pricing page this week",
+                    assignee="Ege Demir",
+                ),
+                team_task("Call Paloma", "I'll rewrite Tin's own pricing page", board="Paloma"),
+            ],
+            "updates": [
+                {
+                    "board": "Databasin",
+                    "number": 21,
+                    "change": "waiting",
+                    "note": "Jake owes the messages.",
+                    "waiting_on": "Jake: approve the messages",
+                    "evidence": "Jake still hasn't sent the messages back",
+                },
+                {
+                    # Not an item on the team's own board.
+                    "board": None,
+                    "number": 21,
+                    "change": "note",
+                    "note": "x",
+                    "waiting_on": None,
+                    "evidence": "Jake still hasn't sent the messages back",
+                },
+            ],
+            "circles": [],
+            "skipped": [],
+        }
+    )
+    added = {t["title"]: t for t in out["add"]}
+    databasin = added["Launch Databasin's cold email campaign in Instantly"]
+    assert databasin["board"] == "Databasin" and databasin["assignee"] == "Alp Atamer"
+    assert databasin["stream"] == "Cold outreach"
+    own = added["Rewrite Tin's pricing page"]
+    assert "board" not in own and own["assignee"] == "Ege Demir"
+    reasons = {d["what"]: d["why"] for d in out["dropped"]}
+    assert reasons["Launch Cruvo's FTE email sequence"] == "already on Cruvo's board as #10"
+    assert reasons["Call Paloma"] == "no client board named Paloma"
+    assert reasons["#21: note"] == "no such open item"
+    assert out["states"] == [
+        {
+            "board": "Databasin",
+            "number": 21,
+            "title": "Review Jake's LinkedIn network",
+            "note": "Jake owes the messages.",
+            "evidence": "Jake still hasn't sent the messages back",
+            "state": "waiting",
+            "waiting_on": "Jake: approve the messages",
+        }
+    ]
+    # An owner from another client's team only counts on that client's board.
+    wrong = team_checked(
+        {
+            "tasks": [
+                team_task(
+                    "Launch Databasin's cold email campaign in Instantly",
+                    "I'll launch the cold email campaign in Instantly once Jake approves",
+                    board="Databasin",
+                    assignee="Emre Sarbak",
+                )
+            ]
+        }
+    )
+    assert wrong["add"][0]["assignee"] is None
+
+
+def test_the_schema_and_input_name_the_other_boards_on_a_team_call():
+    schema = meeting_tasks.schema(TEAM, [], ["Databasin", "Cruvo"])
+    task = schema["properties"]["tasks"]["items"]
+    assert "board" in task["required"] and "Cruvo" in json.dumps(task["properties"]["board"])
+    assert "board" not in meeting_tasks.schema(TEAM, [])["properties"]["tasks"]["items"]["required"]
+    sent = meeting_tasks.model_input(
+        client="Tin Computer",
+        meeting_path="meetings/tin/x.md",
+        meeting=TEAM_CALL,
+        day=DAY,
+        company=None,
+        log=None,
+        board={"open": [], "closed_recently": []},
+        streams=[],
+        team=TEAM,
+        brief=None,
+        others=[DATABASIN, CRUVO],
+    )
+    assert (
+        "## The other clients' Work boards" in sent
+        and "Launch Cruvo's FTE email sequence in Instantly" in sent
+    )
+    assert sent.index("## The other clients' Work boards") < sent.index("## The call:")
+
+
+def test_the_report_lists_other_clients_tasks_under_their_names():
+    text = meeting_tasks.report(
+        client="Tin Computer",
+        meeting_path="meetings/tin/x.md",
+        day=DAY,
+        filed=[
+            {"title": "Own", "number": 70, "assignee": "Ege Demir"},
+            {"board": "Databasin", "title": "Theirs", "number": 22, "assignee": "Alp Atamer"},
+        ],
+        changed=[{"board": "Databasin", "number": 21, "title": "Review", "note": "x"}],
+        confirm=[],
+        dropped=[],
+        skipped=[],
+        failed=[],
+    )
+    assert "## New tasks on Tin Computer's board\n\n- #70 Own (Ege Demir)" in text
+    assert "## New tasks on Databasin's board\n\n- #22 Theirs (Alp Atamer)" in text
+    assert "- Databasin #21 Review: note added" in text
+
+
+def test_a_long_other_board_is_cut_short_for_the_model():
+    view = meeting_tasks.other_board_view(
+        {
+            "open": [{"number": 1, "title": "A", "detail": "x" * 2000, "state": "open"}],
+            "closed_recently": [{"number": 2, "title": "B", "state": "done", "result": "y" * 900}],
+        }
+    )
+    assert len(view["open"][0]["detail"]) < meeting_tasks.OTHER_DETAIL_READ + 20
+    assert len(view["closed_recently"][0]["result"]) < meeting_tasks.OTHER_RESULT_READ + 20
+
+
 def test_unknown_owners_and_streams_are_dropped_not_guessed_and_waiting_needs_whom():
     task = dict(answer()["tasks"][0], assignee="Kaan", stream="Paid", state="waiting")
     out = checked(answer(tasks=[task], updates=[], circles=[]))
@@ -544,6 +749,80 @@ async def test_a_call_for_a_folder_without_a_board_files_nothing(collection_db):
         "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
     )
     assert "no Work board" in summary
+
+
+async def test_a_team_call_run_writes_on_the_clients_board_and_its_own(collection_db):
+    b = await board(collection_db)
+    db = collection_db
+    team_path = "meetings/tin/2026-12-09-daily-check-in-abc.md"
+    b.storage.repo.edit({team_path: TEAM_CALL.encode()})
+    await db.pool.execute(
+        "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, 'tin', 'Tin Computer')",
+        b.team.id,
+    )
+    await db.pool.execute(
+        "UPDATE circleback_meetings SET folder = 'tin', path = $2 WHERE id = $1",
+        b.meeting,
+        team_path,
+    )
+    # A client the member can't open stays out of what the model reads.
+    hidden = await db.create_project(name="Hidden", state_repo_id="projects/" + uuid4().hex)
+    await db.pool.execute(
+        "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, 'hidden', 'Hidden')",
+        hidden.id,
+    )
+    output = {
+        "tasks": [
+            team_task(
+                "Write Cruvo's FTE report outline",
+                "Kruvo's FTE sequence went out this morning",
+                board="Cruvo",
+                assignee="Emre Sarbak",
+            ),
+            team_task(
+                "Rewrite Tin's pricing page",
+                "I'll rewrite Tin's own pricing page this week",
+                assignee="Ege Demir",
+            ),
+        ],
+        "updates": [
+            {
+                "board": "Cruvo",
+                "number": 2,
+                "change": "note",
+                "note": "Jake owes the messages.",
+                "waiting_on": None,
+                "evidence": "Jake still hasn't sent the messages back",
+            }
+        ],
+        "circles": [],
+        "skipped": [],
+    }
+    router = Router(output)
+    steps = activities(b, router)
+    run_id = await tasks_run(b)
+    assert (await steps.propose(run_id))["add"] == 2
+    request = router.requests[0]
+    sent = request.messages[0].content
+    assert "## The other clients' Work boards" in sent and "Get Search Console access" in sent
+    assert "Hidden" not in sent
+    assert request.output_schema["properties"]["tasks"]["items"]["properties"]["board"]
+    assert await steps.file(run_id) == {"filed": 2, "changed": 1, "failed": 0}
+
+    cruvo = {
+        i["title"]: i
+        for i in (await b.work.list(EGE, project_id=b.client.id, state="all", assignee="anyone"))[
+            "items"
+        ]
+    }
+    assert cruvo["Write Cruvo's FTE report outline"]["assignee"]["name"] == "Emre Sarbak"
+    note = (await b.work.history(UUID(cruvo["Get Search Console access"]["id"]), EGE))[-1]
+    assert note["note"].startswith(f"From the Dec 9 call ({team_path}): ")
+    own = (await b.work.list(EGE, project_id=b.team.id, state="all", assignee="anyone"))["items"]
+    assert [i["title"] for i in own] == ["Rewrite Tin's pricing page"]
+    report = b.storage.repo.trees[b.storage.repo.head][meeting_tasks.report_path(team_path)][1]
+    text = report.decode()
+    assert "## New tasks on Cruvo's board" in text and "- Cruvo #2 Get Search Console" in text
 
 
 # Starting the run when a call is filed.

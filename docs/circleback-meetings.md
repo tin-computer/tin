@@ -46,29 +46,35 @@ invite, so it stays in the meeting's own file. Meeting files are third-party wor
 call notes.
 
 The file is `meetings/<folder>/<date>-<slug>-<id>.md`, dated in the project's timezone, with a
-summary (Circleback's notes), action items as checkboxes and the transcript.
+summary (Circleback's notes), action items as checkboxes and the transcript. A call recorded by
+several members is filed from its longest recording, with each other recording's notes and
+action items under "Other recordings of this call", before the transcript.
 
 ## Several recorders, retries and restarts
 
 - Circleback retries a delivery up to nine times. The meeting ID is unique per project, so a
   retry is answered and not kept again.
-- When several members record one call, each recording arrives on its own. The first is filed;
-  later ones are kept as `duplicate_of` it and never filed: the same iCal UID within 12 hours
-  (a weekly call shares its UID across weeks), or, with no invite, a start within 10 minutes and
-  a length within 5 minutes or a quarter of the longer one. A per-project advisory lock keeps
-  two recordings arriving together from both being filed.
-- The endpoint keeps the payload and answers within `RECEIVE_SECONDS`; filing happens after, in
-  the background. A meeting that couldn't be filed (the webhook intake answered while the main
-  process restarted, files kept changing, the member left) is filed by the main process's sweep
-  (`waiting_meetings_loop`, every minute, up to `MAX_ATTEMPTS`).
-- The payload stays in Postgres only until the meeting is filed, then it is cleared; a
-  duplicate's is never kept.
+- When several members record one call, each recording arrives on its own, within minutes of
+  the first. The first is the call's row; later ones are kept as `duplicate_of` it: the same
+  iCal UID within 12 hours (a weekly call shares its UID across weeks), or, with no invite, a
+  start within 10 minutes and a length within 5 minutes or a quarter of the longer one. A
+  per-project advisory lock keeps two recordings arriving together from both being the call.
+- The endpoint keeps the payload and answers within `RECEIVE_SECONDS`. The main process's sweep
+  (`waiting_meetings_loop`, every minute) files a call once `SETTLE` (10 minutes) has passed
+  since its first recording arrived, so every recording is in: the longest is the file, a tie
+  going to the first, and the folder counts the attendees any recorder saw. One recorder often
+  joins late or leaves early, and each notetaker catches different action items. A call that
+  couldn't be filed (files kept changing, the member left) is tried again, up to
+  `MAX_ATTEMPTS`.
+- Every recording's payload stays in Postgres only until its call is filed, then it is cleared.
+  A recording that arrives after its call was filed keeps only its row.
 
 ## Tasks from a call
 
 Once a call is filed, the main process's sweep starts `meetings.tasks` for it (`start_tasks`,
 as the member who set up the address, within two days of filing). It runs only when the call's
-folder is a client on the [Work board](work.md) (`work_clients.slug`); a team call files nothing.
+folder is a client on the [Work board](work.md) (`work_clients.slug`). The team's own folder
+(`tin`) is the team project's slug, so team calls file on the team's board.
 
 - One Gemini 4 Neon call (route `meetings.tasks`, high reasoning) reads the call next to the
   client's `company.md`, its log from the week before the call up to the call's day, its board
@@ -77,17 +83,25 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`); a team ca
   project. It starts from Circleback's action items, which are usually right about what was
   agreed, and checks each against the transcript and the board. It answers in a fixed schema:
   tasks, changes to open items, circles, and what it left out and why.
+- A team call (its folder is the team project's own) often settles client work. So the model
+  also reads every other client's board the member can open, in short (open items with the
+  first 250 characters of their detail, titles of those closed in the last 30 days, the
+  client's streams and team). Each task and change names its `board`. Work for one client goes
+  on that client's board, checked against that board, its streams and its team; work for no
+  client or several stays on the team's. Circles are only proposed for the call's own board.
 - Code checks every answer before it reaches the board: each one quotes the call (most of its
   word triples are in the call's file: notes, action items or transcript), a task that matches
-  an open item's title is dropped as already there, owners and streams must be the ones it was
-  given, a waiting task must say on whom. An answer that can't be used files nothing; it never
+  the title of an open item, or one closed in the last 30 days, on its board is dropped as
+  already there, owners and streams must be the ones that board has, a waiting task must say on
+  whom. An answer that can't be used files nothing; it never
   fails the run.
 - Tin files new tasks (`source: meeting`, `meeting_on` the call's day, the quote and the call's
   path in the detail) and adds notes or waiting/open changes to open items, `via: tin`,
   `client_id: tin:meeting-tasks`. The board shows them as from "Tin (meeting)"; the member who
   set up the address is the recorded actor, since Work needs a team member. It never marks
   anything done or changes a circle: those go in "For a person to confirm" in
-  `<call>.tasks.md`, written next to the call with what was filed, changed and left out.
+  `<call>.tasks.md`, written next to the call with what was filed (under each board's name),
+  changed and left out.
 - Each write has its receipt and each task an idempotency key from the meeting, so retries
   file nothing twice; the model is bought once per run.
 - `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls
