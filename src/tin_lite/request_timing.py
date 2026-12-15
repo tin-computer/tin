@@ -1,10 +1,11 @@
 """Where an API request spent its time, for the browser's network panel and the service log.
 
-Every /api/ response carries `Server-Timing: db;dur=…;desc="N queries, M resets", app;dur=…`:
-Postgres time against the whole request, with the queries the code sent and the resets asyncpg
-sends as each pooled connection goes back (a round trip of its own). A request slower than
-SLOW_REQUEST_SECONDS also writes one log line with its route template (never its path, which
-holds ids), so slow endpoints can be found in production without a browser.
+Every signed-in /api/ response carries
+`Server-Timing: db;dur=…;desc="N queries, M resets", app;dur=…`: Postgres time against the
+request, with the queries the code sent and the resets asyncpg sends as each pooled connection
+goes back (a round trip of its own). A request slower than SLOW_REQUEST_SECONDS also writes one
+log line with its route template (never its path, which holds ids), so slow endpoints can be
+found in production without a browser.
 """
 
 from __future__ import annotations
@@ -82,10 +83,13 @@ class RequestTimingMiddleware:
                 status = message["status"]
                 # The last query's logger was scheduled with call_soon; let it run first.
                 await asyncio.sleep(0)
-                elapsed = time.perf_counter() - started
-                headers = list(message.get("headers", []))
-                headers.append((b"server-timing", server_timing(timing, elapsed)))
-                message = {**message, "headers": headers}
+                # Only a signed-in person sees the numbers (require_user sets tin_auth); a
+                # refused or anonymous request still has its slow-request line in the log.
+                if (scope.get("state") or {}).get("tin_auth") is not None:
+                    elapsed = time.perf_counter() - started
+                    headers = list(message.get("headers", []))
+                    headers.append((b"server-timing", server_timing(timing, elapsed)))
+                    message = {**message, "headers": headers}
             await send(message)
 
         try:

@@ -66,7 +66,7 @@ create their personal workspace later.
 The UI is packaged vanilla HTML/CSS/JavaScript served by FastAPI; there is no separate frontend
 deployment.
 
-Every `/api/` response carries a `Server-Timing` header: Postgres time with the number of queries
+Every signed-in `/api/` response carries a `Server-Timing` header: Postgres time with the number of queries
 and of pool resets (asyncpg resets each connection it takes back, a round trip of its own), and the
 request's total time. The browser's network panel shows it under Timing. A request slower than a
 second also logs one warning with its method, route template, status and those numbers, never the
