@@ -717,12 +717,14 @@ class GrowthReportActivities:
                 company=report["company"],
                 slug=report["slug"],
                 areas=gr.explore_areas(report),
+                signature=gr.signature_of(self.settings.growth_report_sender),
             )
             done_status = "sent"
         else:
             email = gr.decline_email(
                 company=decided.get("company") or request["domain"],
                 closing=decided.get("decline_closing") or "Wishing you and the team all the best.",
+                signature=gr.signature_of(self.settings.growth_report_sender),
             )
             done_status = "declined"
         sender = self.settings.growth_report_sender
@@ -731,6 +733,10 @@ class GrowthReportActivities:
         if not self.settings.growth_report_send:
             outcome.update(
                 status="held", reason="Sending is off here (TIN_LITE_GROWTH_REPORT_SEND)."
+            )
+        elif not sender:
+            outcome.update(
+                status="held", reason="No sender is set (TIN_LITE_GROWTH_REPORT_SENDER)."
             )
         else:
             outcome.update(await self._deliver(run, request, email, sender, bcc))

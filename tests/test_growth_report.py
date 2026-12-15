@@ -76,6 +76,12 @@ def score_answer(domains: list[str], **levels) -> dict:
     return {"cells": cells}
 
 
+def test_signature_follows_the_sender():
+    assert gr.signature_of("Ada Lovelace <ada@tin.computer>") == "Ada"
+    assert gr.signature_of("ada@tin.computer") == "The Tin team"
+    assert gr.signature_of(None) == "The Tin team"
+
+
 def test_domains_are_bare_hosts_or_nothing():
     assert gr.domain_of("https://www.Acme.io/pricing?x=1") == "acme.io"
     assert gr.domain_of("acme.io:443") == "acme.io"
@@ -261,17 +267,23 @@ def test_the_brand_color_skips_greys_and_darkens_light_colors():
 
 def test_the_emails_follow_the_readme_and_escape_what_they_quote():
     email = gr.report_email(
-        first_name="Jane", company="Acme <b>", slug="acme-abcdefghijkl", areas=["Webinars"]
+        first_name="Jane",
+        company="Acme <b>",
+        slug="acme-abcdefghijkl",
+        areas=["Webinars"],
+        signature="Ada",
     )
     assert email["subject"] == "Your Growth Channel Report for Acme <b>"
     assert email["text"].startswith("Hi Jane,")
-    assert "- Webinars" in email["text"] and email["text"].endswith("Emre")
+    assert "- Webinars" in email["text"] and email["text"].endswith("Ada")
     assert "https://tin.computer/report/acme-abcdefghijkl?utm_source=email" in email["text"]
     assert "#book" in email["text"]
     assert "Acme &lt;b&gt;" in email["html"] and "<li>Webinars</li>" in email["html"]
-    plain = gr.report_email(first_name="", company="Acme", slug="acme-abcdefghijkl", areas=[])
+    plain = gr.report_email(
+        first_name="", company="Acme", slug="acme-abcdefghijkl", areas=[], signature="Ada"
+    )
     assert plain["text"].startswith("Hi,") and "room to grow" not in plain["text"]
-    no = gr.decline_email(company="HackWeek", closing="Have a great hackathon.")
+    no = gr.decline_email(company="HackWeek", closing="Have a great hackathon.", signature="Ada")
     assert "for startups, so we will not be making one for HackWeek" in no["text"]
     assert "https://" not in no["text"]
 
@@ -401,7 +413,7 @@ class Router:
 
 
 class Gmail:
-    def __init__(self, aliases=("emre@tin.computer",)):
+    def __init__(self, aliases=("ada@tin.computer",)):
         self.aliases, self.sent = aliases, []
 
     async def workspace_send_as(self, *, project_id):
@@ -412,14 +424,20 @@ class Gmail:
         return {"id": "gmail-1"}
 
 
-def settings(team, *, send=True, secret="s3cret"):  # noqa: S107 - a fixture value
+def settings(
+    team,
+    *,
+    send=True,
+    secret="s3cret",  # noqa: S107 - a fixture value
+    sender="Ada Lovelace <ada@tin.computer>",
+):
     from pydantic import SecretStr
 
     return SimpleNamespace(
         work_team_project_id=team,
         growth_report_secret=SecretStr(secret),
         growth_report_member=MEMBER,
-        growth_report_sender="Emre Sarbak <emre@tin.computer>",
+        growth_report_sender=sender,
         growth_report_bcc="emre@tin.computer",
         growth_report_send=send,
         switchboard_public_url="https://app.example",
@@ -545,8 +563,9 @@ async def test_a_request_becomes_a_report_page_and_one_email(collection_db):
     assert len(gmail.sent) == 1
     sent = gmail.sent[0]
     assert sent["recipient_email"] == "jane@acme.io" and sent["bcc"] == ("emre@tin.computer",)
-    assert sent["sender"] == "Emre Sarbak <emre@tin.computer>"
-    assert sent["reply_to"] == "emre@tin.computer"
+    assert sent["sender"] == "Ada Lovelace <ada@tin.computer>"
+    assert sent["reply_to"] == "ada@tin.computer"
+    assert sent["body"].endswith("Ada")
     assert built["slug"] in sent["body"] and sent["body"].startswith("Hi Jane,")
     assert "- Webinars" in sent["body"]
 
@@ -645,7 +664,7 @@ async def test_an_unreadable_site_gets_no_email(collection_db):
     assert request["status"] == "skipped" and request["reason"] == "The site didn't load."
 
 
-async def test_the_email_is_held_until_gmail_can_send_as_emre(collection_db):
+async def test_the_email_is_held_until_gmail_can_send_as_the_sender(collection_db):
     b = await setup(collection_db, email="team@hackweek.dev", site="hackweek.dev")
     reader = Reader()
     reader.pages["https://hackweek.dev/"] = page("HackWeek", "hackweek.dev")
@@ -666,6 +685,18 @@ async def test_sending_off_holds_every_email(collection_db):
     await s.triage(b.run)
     assert await s.send(b.run) == {"status": "held"}
     assert gmail.sent == []
+
+
+async def test_no_sender_holds_every_email(collection_db):
+    b = await setup(collection_db, email="team@hackweek.dev", site="hackweek.dev", sender=None)
+    reader = Reader()
+    reader.pages["https://hackweek.dev/"] = page("HackWeek", "hackweek.dev")
+    gmail = Gmail()
+    s = steps(b, Router(triage_answer(verdict="decline")), reader=reader, gmail=gmail)
+    await s.triage(b.run)
+    assert await s.send(b.run) == {"status": "held"}
+    assert gmail.sent == []
+    assert "TIN_LITE_GROWTH_REPORT_SENDER" in (await row(b))["reason"]
 
 
 # ---- the form's guards -------------------------------------------------------------------------

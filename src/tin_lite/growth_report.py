@@ -687,7 +687,9 @@ def report_link(slug: str, *, book: bool = False) -> str:
     return f"{SITE_ORIGIN}/report/{slug}?{urlencode(UTM)}" + ("#book" if book else "")
 
 
-def report_email(*, first_name: str, company: str, slug: str, areas: list[str]) -> dict:
+def report_email(
+    *, first_name: str, company: str, slug: str, areas: list[str], signature: str
+) -> dict:
     """README's report email, word for word: subject, plain text and HTML."""
 
     hello = f"Hi {first_name}," if first_name else "Hi,"
@@ -710,7 +712,7 @@ def report_email(*, first_name: str, company: str, slug: str, areas: list[str]) 
             f"Here is the Growth Channel Report ({link}) {intro}",
             *(["\n".join(f"- {area}" for area in areas)] if areas else []),
             f"{pitch}book a 30-minute call ({book})?",
-            "Emre",
+            signature,
         ]
     )
     e = html.escape
@@ -723,7 +725,7 @@ def report_email(*, first_name: str, company: str, slug: str, areas: list[str]) 
             else "<div><br></div>"
         )
         + f'<div>{e(pitch)}<a href="{e(book)}">book a 30-minute call</a>?</div>'
-        "<div><br></div><div>Emre</div>"
+        + f"<div><br></div><div>{e(signature)}</div>"
     )
     return {
         "kind": "report",
@@ -733,16 +735,25 @@ def report_email(*, first_name: str, company: str, slug: str, areas: list[str]) 
     }
 
 
-def decline_email(*, company: str, closing: str) -> dict:
+def signature_of(sender: str | None) -> str:
+    """The sign-off: the first word of the sender's display name."""
+
+    from email.utils import parseaddr
+
+    name = parseaddr(sender or "")[0].split()
+    return name[0] if name else "The Tin team"
+
+
+def decline_email(*, company: str, closing: str, signature: str) -> dict:
     """README's decline email: short, with one kind line that fits them."""
 
     first = (
         f"Thank you for asking for a Growth Channel Report for {company}. We make these reports "
         f"for startups, so we will not be making one for {company}."
     )
-    text = "\n\n".join(["Hi,", first, closing, "Emre"])
+    text = "\n\n".join(["Hi,", first, closing, signature])
     e = html.escape
-    body = "<div><br></div>".join(f"<div>{e(p)}</div>" for p in ["Hi,", first, closing, "Emre"])
+    body = "<div><br></div>".join(f"<div>{e(p)}</div>" for p in ["Hi,", first, closing, signature])
     return {
         "kind": "decline",
         "subject": f"Your Growth Channel Report request for {company}",

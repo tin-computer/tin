@@ -2,7 +2,7 @@
 
 tin.computer's homepage form ("See how your competitors grow") takes a site and an email. Tin
 turns each request into a private report page, `tin.computer/report/<slug>`, that compares the
-company with four competitors on every growth channel, and emails it from Emre. A request a
+company with four competitors on every growth channel, and emails it from a teammate's address. A request a
 report doesn't fit (a hackathon or event, a placeholder site, a very large platform, a personal
 site) gets a short polite no. The workflow is `growth.channel_report`; it runs on the team
 project (`TIN_LITE_WORK_TEAM_PROJECT_ID`) and Tin pays for it.
@@ -38,10 +38,11 @@ project (`TIN_LITE_WORK_TEAM_PROJECT_ID`) and Tin pays for it.
    some found is at least 1.
 4. **The page.** A channel is marked Explore where a competitor is two levels ahead of the lead
    (four answers ahead on AI answers). Logos are served by Tin, raster only.
-5. **The email** from `TIN_LITE_GROWTH_REPORT_SENDER`, bcc `TIN_LITE_GROWTH_REPORT_BCC`, through
-   the team project's Google Workspace connection. Tin sends only when
-   `TIN_LITE_GROWTH_REPORT_SEND=true` and the connected Gmail lists the sender under Send mail
-   as, verified; otherwise the email is held and the request says why.
+5. **The email** from `TIN_LITE_GROWTH_REPORT_SENDER` (`Name <address>`, signed with the name's
+   first word), bcc `TIN_LITE_GROWTH_REPORT_BCC`, through the team project's Google Workspace
+   connection. Tin sends only when `TIN_LITE_GROWTH_REPORT_SEND=true`, a sender is set and the
+   connected Gmail lists it under Send mail as, verified; otherwise the email is held and the
+   request says why.
 6. What Tin did, with every cell's evidence, goes to
    `growth-channel-reports/requests/<day>-<name>-<id>.md` in the team project's Files.
 

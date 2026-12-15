@@ -91,9 +91,9 @@ class Settings(BaseSettings):
         default=None, alias="TIN_LITE_GROWTH_REPORT_SECRET"
     )
     growth_report_member: str | None = Field(default=None, alias="TIN_LITE_GROWTH_REPORT_MEMBER")
-    growth_report_sender: str = Field(
-        default="Emre Sarbak <emre@tin.computer>", alias="TIN_LITE_GROWTH_REPORT_SENDER"
-    )
+    # "Name <address>": the address must be a verified Send mail as on the team's Gmail, and the
+    # email is signed with the name's first word. Unset: every email is held.
+    growth_report_sender: str | None = Field(default=None, alias="TIN_LITE_GROWTH_REPORT_SENDER")
     growth_report_bcc: str = Field(default="emre@tin.computer", alias="TIN_LITE_GROWTH_REPORT_BCC")
     growth_report_send: bool = Field(default=False, alias="TIN_LITE_GROWTH_REPORT_SEND")
     # Blog post outreach (blog_share.py): the project whose connections send a daily post's
