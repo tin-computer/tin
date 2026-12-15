@@ -458,6 +458,10 @@ notes = result.get("message")
 if isinstance(notes, str) and notes.strip():
     # The agent's own account of the run, for the receipt in the project's files.
     manifest["notes"] = notes.strip()[:32000]
+summary = result.get("summary")
+if isinstance(summary, str) and summary.strip():
+    # Kept beside the patch so a result Tin recovers from its checkpoint keeps it too.
+    manifest["summary"] = summary.strip()[:1000]
 if output.get("repair_policy"):
     manifest.update({"outcome": result.get("outcome"), "reason": result.get("reason")})
 elif output.get("allow_no_change"):

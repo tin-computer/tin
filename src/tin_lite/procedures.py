@@ -2500,6 +2500,21 @@ def validate_procedure_pull_request(
     return value
 
 
+RECOVERED_MESSAGE = "The procedure result is ready."
+
+
+def recovered_pull_request_words(manifest: dict[str, Any]) -> tuple[str, str]:
+    """The summary and message of a pull-request result recovered from its checkpoint, when
+    the controller's report was lost: the agent's summary when the checkpoint has it, else the
+    pull request's title, and its notes as the message."""
+    summary = manifest.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        summary = manifest["title"]
+    notes = manifest.get("notes")
+    message = notes if isinstance(notes, str) and notes.strip() else ""
+    return " ".join(summary.split())[:1000], (message.strip() or RECOVERED_MESSAGE)[:32_000]
+
+
 def build_procedure_pull_request_receipt(
     *,
     workflow_title: str,

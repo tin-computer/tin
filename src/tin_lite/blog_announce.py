@@ -187,7 +187,7 @@ def message(
     lead = "Blog published: " if published else "Blog ready for review: "
     blocks: list[dict] = [intel_slack.header(intel_slack.cut(lead + title, TITLE_LIMIT))]
     summary = " ".join((summary or "").split())
-    if summary:
+    if summary and summary != title:
         # The agent's words, shown as written: nothing in them becomes a link.
         shown = intel_slack.cut(summary, intel_slack.SECTION_LIMIT)
         blocks.append(intel_slack.section(intel_slack.plain(shown)))
