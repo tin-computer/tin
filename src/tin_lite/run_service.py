@@ -134,6 +134,7 @@ async def start_workflow_run(
     _linkedin_requests: bool = False,
     _rb2b: bool = False,
     _meeting_tasks: bool = False,
+    _growth_report: bool = False,
     _x_feedback: bool = False,
 ) -> WorkflowRun:
     implementation = registered_workflow_implementations().get(workflow.executor)
@@ -212,6 +213,11 @@ async def start_workflow_run(
     if workflow.executor == "meetings.tasks" and not _meeting_tasks:
         # Tin starts it for each call it files from Circleback.
         raise WorkflowInputError("Tin files a call's tasks when it files the call itself.")
+    if workflow.executor == "growth.channel_report" and not _growth_report:
+        # tin.computer's form starts it, one run per request (growth_report_api.py).
+        raise WorkflowInputError(
+            "Tin makes a Growth Channel Report when tin.computer asks for one."
+        )
     if workflow.executor == "social.linkedin_requests":
         if not _linkedin_requests:
             # A LinkedIn read that finds people who fit, or choosing people in People, starts it

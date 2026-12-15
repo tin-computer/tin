@@ -7616,6 +7616,10 @@ class Database:
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),
             "meetings.tasks": ("meeting_tasks_ready", "Tin filed the tasks from a call."),
+            "growth.channel_report": (
+                "growth_report_ready",
+                "A homepage lead's Growth Channel Report is done.",
+            ),
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),

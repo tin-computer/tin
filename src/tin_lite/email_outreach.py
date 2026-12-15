@@ -262,8 +262,17 @@ def build_email_message(
     body: str,
     message_id: str,
     in_reply_to: str | None = None,
+    html: str | None = None,
+    bcc: tuple[str, ...] = (),
+    reply_to: str | None = None,
 ) -> EmailMessage:
+    """One message: plain text, with an HTML alternative when `html` is given. Bcc and
+    Reply-To are optional; Gmail drops the Bcc header from what recipients get."""
     _validate_single_line(sender_email, field="sender email")
+    for address in bcc:
+        _validate_single_line(address, field="bcc")
+    if reply_to is not None:
+        _validate_single_line(reply_to, field="reply-to")
     _validate_single_line(recipient_email, field="recipient email")
     _validate_single_line(recipient_name, field="recipient name")
     _validate_single_line(subject, field="subject")
@@ -278,7 +287,13 @@ def build_email_message(
     if in_reply_to is not None:
         message["In-Reply-To"] = in_reply_to
         message["References"] = in_reply_to
+    if bcc:
+        message["Bcc"] = ", ".join(bcc)
+    if reply_to is not None:
+        message["Reply-To"] = reply_to
     message.set_content(body)
+    if html is not None:
+        message.add_alternative(html, subtype="html")
     return message
 
 

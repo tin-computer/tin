@@ -16,6 +16,7 @@ from tin_lite.billing_api import router as billing_router
 from tin_lite.billing_recovery import billing_reconciliation_loop
 from tin_lite.circleback import router as circleback_router
 from tin_lite.console_jobs_api import router as console_jobs_router
+from tin_lite.growth_report_api import router as growth_report_router
 from tin_lite.mcp_oauth import install_shell_probe_hint
 from tin_lite.mcp_oauth import router as mcp_oauth_router
 from tin_lite.mcp_server import create_mcp_app
@@ -74,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session_cleanup_loop,
                 session_keepalive_loop,
             )
+            from tin_lite.growth_report_api import waiting_reports_loop
             from tin_lite.ops_watch import ops_watch_loop
             from tin_lite.rb2b_api import waiting_visits_loop
             from tin_lite.rb2b_slack import digest_loop
@@ -89,6 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "rb2b-digests": digest_loop(runtime, resolved_settings),
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
                 "circleback-waiting-meetings": waiting_meetings_loop(runtime, resolved_settings),
+                "growth-report-waiting": waiting_reports_loop(runtime, resolved_settings),
                 "ops-watch": ops_watch_loop(runtime, resolved_settings),
             }
             if runtime.database.billing is not None:
@@ -150,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(billing_router)
     app.include_router(sms_router)
     app.include_router(rb2b_router)
+    app.include_router(growth_report_router)
     app.include_router(circleback_router)
     app.include_router(search_indexing_router)
     app.include_router(console_jobs_router)
