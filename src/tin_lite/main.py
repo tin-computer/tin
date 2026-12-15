@@ -21,6 +21,7 @@ from tin_lite.mcp_oauth import router as mcp_oauth_router
 from tin_lite.mcp_server import create_mcp_app
 from tin_lite.mcp_server_card import install_server_card
 from tin_lite.rb2b_api import router as rb2b_router
+from tin_lite.request_timing import RequestTimingMiddleware
 from tin_lite.run_tools import create_run_tools_app
 from tin_lite.runtime import build_runtime
 from tin_lite.search_indexing_api import router as search_indexing_router
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mcp_server = mcp_server
     app.state.plugin_mcp_server = plugin_server
     app.state.run_tools_server = run_tools_server
+    app.add_middleware(RequestTimingMiddleware)
     app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
     app.include_router(router)
     app.include_router(mcp_oauth_router)

@@ -481,6 +481,10 @@ async def test_actual_app_routes_both_resources_without_shadowing_consent(monkey
         response = await client.get("/mcp/authorize", params={"client_id": "fixture"})
         assert response.status_code in {302, 307}
         assert response.headers["location"].startswith("https://clerk.tin.test/")
+        # Where an API answer's time went is shown to signed-in people only (request_timing).
+        refused = await client.get("/api/projects")
+        assert refused.status_code in {401, 403}
+        assert "server-timing" not in refused.headers
 
 
 async def test_public_lists_filter_private_workflows_and_do_not_return_admin_actions(fixture):

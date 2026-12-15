@@ -7009,7 +7009,20 @@ function renderFile() {
     return;
   }
   main.innerHTML = '<div class="viewer-loading">Loading project files…</div>';
-  if (state.fileLoadingKey === key) return;
+  loadProjectFile(route);
+}
+
+// A file asked for while its project loads waits for loadProject's own render: rendering
+// earlier would put the rail's empty counts over "Connecting to live state".
+function fileStillShown(route) {
+  return state.projectAccess === "ready" && state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision;
+}
+
+// A link to one file asks for it as the project starts loading, so the reader has it by the
+// time the project is ready. renderFile calls this too and finds the request already running.
+function loadProjectFile(route) {
+  const key = `${route.revision}:${route.path}`;
+  if (state.fileLoadingKey === key || state.fileCache.has(key) || state.fileError?.key === key) return;
   const context = currentProjectContext();
   state.fileLoadingKey = key;
   const extension = route.path.split(".").at(-1)?.toLowerCase();
@@ -7057,12 +7070,12 @@ function renderFile() {
       if (!isCurrentProjectContext(context)) return;
       state.fileCache.set(key, file);
       state.fileError = null;
-      if (state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision) render();
+      if (fileStillShown(route)) render();
     })
     .catch((error) => {
       if (!isCurrentProjectContext(context)) return;
       state.fileError = { key, error };
-      if (state.fileRoute?.path === route.path && state.fileRoute?.revision === route.revision) render();
+      if (fileStillShown(route)) render();
     })
     .finally(() => {
       if (isCurrentProjectContext(context) && state.fileLoadingKey === key) state.fileLoadingKey = null;
@@ -8404,6 +8417,8 @@ function upsertRun(run) {
   else state.runs.unshift(run);
 }
 
+const IDLE_POLL_MS = 15000;
+
 function schedulePolling({ immediate = false } = {}) {
   window.clearTimeout(state.pollTimer);
   state.pollTimer = null;
@@ -8411,7 +8426,9 @@ function schedulePolling({ immediate = false } = {}) {
   const active =
     state.runs.some((run) => RUNNING_STATES.has(run.status) || (run.status === "succeeded" && ["pending", "started"].includes(run.content_delivery?.status))) ||
     state.pendingReviewRunIds.size > 0;
-  state.pollTimer = window.setTimeout(pollRuns, immediate ? 0 : active ? 1800 : 5000);
+  // Idle, nothing changes on its own faster than a schedule fires, and every poll is eight
+  // requests; coming back to the tab polls at once (see visibilitychange).
+  state.pollTimer = window.setTimeout(pollRuns, immediate ? 0 : active ? 1800 : IDLE_POLL_MS);
 }
 
 function runFingerprint(run) {
@@ -8680,8 +8697,10 @@ async function loadProject(project, { announce = false, integrationReturn = null
     decisionLoadError = error;
     return [];
   });
+  if (state.view === "file" && state.fileRoute) loadProjectFile(state.fileRoute);
+  const billingRequest = BILLING_ENABLED ? api(`/api/projects/${projectId}/billing`).catch(() => null) : null;
   try {
-    const [workflows, projectWorkflows, systemSummary, runs, activity, decisions, integrations, websiteChanges] = await Promise.all([
+    const [workflows, projectWorkflows, systemSummary, runs, activity, decisions, integrations, websiteChanges, billing] = await Promise.all([
       api(`/api/workflows?project_id=${projectId}`),
       api(`/api/projects/${projectId}/workflows`),
       api(`/api/projects/${projectId}/system`),
@@ -8690,6 +8709,7 @@ async function loadProject(project, { announce = false, integrationReturn = null
       decisionsRequest,
       api(`/api/projects/${projectId}/integrations`),
       fetchWebsiteChanges(projectId),
+      billingRequest,
     ]);
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     const allRuns = await includeDecisionRuns(runs, decisions, project.id);
@@ -8706,7 +8726,16 @@ async function loadProject(project, { announce = false, integrationReturn = null
     state.films = websiteChanges.films;
     state.linkedInSlots = websiteChanges.slots;
     state.integrations = integrations;
-    await loadRunWorkflows(allRuns);
+    // The file reader shows no workflow names, so it opens without waiting for them. Every
+    // other view gets them before it renders, and a view opened meanwhile is rendered again.
+    const runWorkflows = loadRunWorkflows(allRuns);
+    if (state.view === "file") {
+      runWorkflows.then((found) => {
+        if (found && state.view !== "file" && state.projectAccess === "ready") render();
+      });
+    } else {
+      await runWorkflows;
+    }
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     state.activityHasMore = activity.length === 100;
     state.projectAccess = BROWSER_LOCK_ENABLED && !projectWorkflows.length && !allRuns.length ? "locked" : "ready";
@@ -8715,7 +8744,7 @@ async function loadProject(project, { announce = false, integrationReturn = null
     if (state.projectAccess === "locked" && integrationReturn?.projectId === project.id) {
       rememberConnectRequest(project.id, [...connectRequest(project.id), integrationReturn.provider]);
     }
-    state.billing = BILLING_ENABLED ? await api(`/api/projects/${projectId}/billing`).catch(() => null) : null;
+    state.billing = billing;
     if (generation !== state.projectGeneration || state.project?.id !== project.id) return false;
     renderProjectMenu();
     render();
@@ -9875,7 +9904,7 @@ document.addEventListener("visibilitychange", () => {
     state.pollTimer = null;
     stopLockPolling();
   } else {
-    schedulePolling({ immediate: state.view === "workflows" });
+    schedulePolling({ immediate: true });
     // Back from the terminal: show what the agent did while this tab was hidden.
     if (main.querySelector(".lock-page") && !lockProgress(state.lockSetup).ready) scheduleLockPolling({ immediate: true });
   }

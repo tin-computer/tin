@@ -66,6 +66,14 @@ create their personal workspace later.
 The UI is packaged vanilla HTML/CSS/JavaScript served by FastAPI; there is no separate frontend
 deployment.
 
+Every signed-in `/api/` response carries a `Server-Timing` header: Postgres time with the number of queries
+and of pool resets (asyncpg resets each connection it takes back, a round trip of its own), and the
+request's total time. The browser's network panel shows it under Timing. A request slower than a
+second also logs one warning with its method, route template, status and those numbers, never the
+path itself (`src/tin_lite/request_timing.py`). A signed-in request whose person was seen in the
+last five minutes and owes billing nothing costs one read before its handler runs
+(`Database.record_tin_user`).
+
 Start a run:
 
 ```bash
