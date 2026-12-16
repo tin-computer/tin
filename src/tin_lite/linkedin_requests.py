@@ -11,7 +11,8 @@ queued while a run still sends theirs joins it, behind what it already holds. A
 - at least 15 minutes after the member's last request, from any project, plus a wait of up to
   25 minutes that each request draws once;
 - under a daily and a weekly cap, halved in the member's first week of sending;
-- only after a fresh read shows the person neither connected nor already invited.
+- only after a fresh read shows the person neither connected nor already invited. That check
+  isn't a request: it counts toward neither cap nor the 15-minute gap, only a 2-minute wait.
 
 A request that may have gone out is never sent again. LinkedIn's warning, a signed-out session
 or a refusal pauses the member's sending until they resume; LinkedIn's weekly limit holds it
@@ -56,6 +57,9 @@ CHECK_DAYS = 21
 READ_EVERY = timedelta(hours=20)
 GAP = timedelta(minutes=15)
 JITTER_SECONDS = 25 * 60
+# After a check that found the person already connected or invited: no request went out, but
+# their profile was opened, so the next one waits a little.
+CHECK_GAP = timedelta(minutes=2)
 DEFAULTS = {
     "enabled": False,
     "consent_version": None,
@@ -247,16 +251,19 @@ def next_slot(
     gap: timedelta = GAP,
     spread: int = JITTER_SECONDS,
     ramp: bool = True,
+    checked: datetime | None = None,
 ) -> datetime | None:
     """The earliest moment this request may be sent: after the gap since the member's last
     request, inside a weekday window, under the caps. None past a few weeks of searching.
     Messages pace themselves the same way with their own gap, spread and caps, and no halved
-    first week (`ramp`)."""
+    first week (`ramp`). `checked` is the member's last check of any kind, sent or not."""
 
     zone = ZoneInfo(settings["timezone"])
     moment = now
     if attempts:
         moment = max(moment, max(attempts) + gap + jitter(request_id, spread))
+    if checked is not None:
+        moment = max(moment, checked + CHECK_GAP)
     paused_until = settings.get("paused_until")
     if paused_until and moment < paused_until:
         moment = paused_until
@@ -313,18 +320,33 @@ def projection(
 async def member_attempts(
     conn, member: str, now: datetime
 ) -> tuple[list[datetime], datetime | None]:
-    """The member's requests from every project over the last eight days, and their first."""
+    """The member's requests from every project over the last eight days, and their first.
+    Only requests Tin tried to send count: a check that found the person already connected,
+    invited or gone takes no place under the caps."""
 
     rows = await conn.fetch(
         """SELECT attempted_at FROM linkedin_requests
-           WHERE member = $1 AND attempted_at > $2 ORDER BY attempted_at""",
+           WHERE member = $1 AND attempted_at > $2 AND status = ANY($3::text[])
+           ORDER BY attempted_at""",
         member,
         now - timedelta(days=8),
+        list(ATTEMPTED),
     )
     first = await conn.fetchval(
-        "SELECT min(attempted_at) FROM linkedin_requests WHERE member = $1", member
+        """SELECT min(attempted_at) FROM linkedin_requests
+           WHERE member = $1 AND status = ANY($2::text[])""",
+        member,
+        list(ATTEMPTED),
     )
     return [row["attempted_at"] for row in rows], first
+
+
+async def last_check(conn, member: str) -> datetime | None:
+    """When Tin last opened a profile to send the member's request, sent or not."""
+
+    return await conn.fetchval(
+        "SELECT max(attempted_at) FROM linkedin_requests WHERE member = $1", member
+    )
 
 
 # Who gets asked. Nobody on a project hears from two of its members.
@@ -856,7 +878,8 @@ async def next_step(conn, run_id: UUID, now: datetime) -> dict:
         if not settings["on"] or settings["held"]:
             return {"action": "wait", "seconds": 6 * 3600}
         attempts, first = await member_attempts(conn, held["member"], now)
-        slot = next_slot(now, settings, attempts, queued["id"], first=first)
+        checked = await last_check(conn, held["member"])
+        slot = next_slot(now, settings, attempts, queued["id"], first=first, checked=checked)
         if slot is None:
             return {"action": "wait", "seconds": 6 * 3600}
         if slot <= now + timedelta(seconds=30):
@@ -907,7 +930,8 @@ async def reserve(conn, request_id: UUID, now: datetime) -> dict:
     if not settings["on"] or settings["held"]:
         return {"wait": 6 * 3600}
     attempts, first = await member_attempts(conn, request["member"], now)
-    slot = next_slot(now, settings, attempts, request_id, first=first)
+    checked = await last_check(conn, request["member"])
+    slot = next_slot(now, settings, attempts, request_id, first=first, checked=checked)
     if slot is None or slot > now + timedelta(seconds=60):
         return {"wait": _seconds((slot or now + timedelta(hours=6)) - now)}
     # Only a request still waiting goes: one cancelled meanwhile stays cancelled.
