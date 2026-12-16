@@ -1013,7 +1013,7 @@ window.TinPeople = (() => {
           <div class="person-panel-title"><h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
           ${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
           ${workLine(person) ? `<p class="person-panel-work">${escape(workLine(person))}</p>` : ""}
-          ${person.company_visit ? '<p class="person-panel-found">Found for a company visit</p>' : ""}
+          ${person.company_visit ? '<p class="person-panel-found">Found for a company visit, not the actual visitor</p>' : ""}
           ${person.email ? `<p class="person-panel-email">${escape(person.email)}</p>` : ""}
           ${profileUrl(person) ? `<a class="person-panel-linkedin" href="${escape(profileUrl(person))}" target="_blank" rel="noopener noreferrer">Open on LinkedIn${OUT}</a>` : ""}
         </header>

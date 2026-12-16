@@ -528,7 +528,7 @@ test("the panel names the way in, where they work, and a visit only their compan
     assert.equal(await page.locator("#people-tip").count(), 0);
     await omar.locator("td.is-icp").click();
     await panel.locator(".person-panel-found").waitFor();
-    assert.equal(await panel.locator(".person-panel-found").innerText(), "Found for a company visit");
+    assert.equal(await panel.locator(".person-panel-found").innerText(), "Found for a company visit, not the actual visitor");
     assert.equal(await panel.locator("h2 .people-company-mark").count(), 1);
     // In Tin's orange, and heavier than the lines around it.
     const found = await panel.locator(".person-panel-found").evaluate((node) => ({color: getComputedStyle(node).color, fontWeight: getComputedStyle(node).fontWeight}));

@@ -207,8 +207,8 @@ the same tag.
 - **Person panel:** `GET …/people/{person_id}` adds the timeline, `position`, `location` and
   `way_in`. The address keeps the person (`?person=`), so a reload opens them again.
   - Under the headline: position, company and location, leaving out what the headline already
-    says, and "Found for a company visit", in orange, for someone found at a company whose
-    visit RB2B matched only to the company (`visited` events with `source: rb2b_company` and
+    says, and "Found for a company visit, not the actual visitor", in orange, for someone found
+    at a company whose visit RB2B matched only to the company (`visited` events with `source: rb2b_company` and
     no visit of their own). The grid and the panel put a ? beside their name whose tip says the
     visit was the company's, not theirs.
   - **Way in:** the same 🤝 line the [RB2B Slack message](rb2b-webhook.md) uses, computed
