@@ -24,6 +24,8 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID, uuid4
 
+from tin_lite.domain import GROWTH_ONBOARDING_PLAN_WORKFLOW_NAME
+
 PERSON = "person"
 IDENTIFIER_KINDS = ("linkedin_member", "linkedin_slug", "email")
 EVENT_KINDS = (
@@ -920,10 +922,12 @@ REPLAY = re.compile(r"https://(?:us|eu)\.posthog\.com/project/\d{1,12}/replay/[0
 PAGE_URL = re.compile(r"https?://[^\s\"'<>]{1,490}")
 
 
-def visit_pages(detail: dict) -> list[dict]:
+def visit_pages(detail: dict, site: str = "") -> list[dict]:
     """A visit's pages in reading order, each {path, url, seconds}: from its `stops`, or, for a
-    visit kept before those, its paths on the landing page's site with no time. A url that isn't
-    a plain web address is left out (""); seconds is None when nothing measured the page."""
+    visit kept before those, its paths with no time, on the landing page's site or, for a company
+    visit that kept only a path, on the project's own `site` (an origin such as
+    https://www.example.com). A url that isn't a plain web address is left out (""); seconds is
+    None when nothing measured the page."""
 
     stops = detail.get("stops")
     if not isinstance(stops, list) or not stops:
@@ -932,9 +936,15 @@ def visit_pages(detail: dict) -> list[dict]:
         origin = (
             f"{parsed.scheme}://{parsed.netloc}"
             if parsed.scheme in ("http", "https") and parsed.netloc
+            else site
+            if landing.startswith("/")
             else ""
         )
         paths = detail.get("pages") if isinstance(detail.get("pages"), list) else []
+        if not paths:
+            # A visit from before pages were kept: where it stopped, or the one page it named.
+            stopped = detail.get("stopped_at")
+            paths = [stopped or (landing if landing.startswith("/") else parsed.path)]
         stops = [
             {"path": path, "url": origin + path if origin else "", "seconds": None}
             for path in paths
@@ -955,6 +965,31 @@ def visit_pages(detail: dict) -> list[dict]:
             }
         )
     return pages
+
+
+def _site_only(detail: dict) -> bool:
+    """A visit kept before pages had addresses that names its page as a path alone."""
+
+    page = detail.get("page")
+    return not detail.get("stops") and isinstance(page, str) and page.startswith("/")
+
+
+async def project_site(conn, project_id: UUID) -> str:
+    """The project's own site as an origin (https://www.example.com): the product address its
+    Start here plan was given, as RB2B's company visits check their page against. "" without one."""
+
+    url = await conn.fetchval(
+        """SELECT input->>'product_url' FROM workflow_runs
+           WHERE project_id = $1 AND executor = $2 AND input->>'product_url' <> ''
+           ORDER BY created_at DESC LIMIT 1""",
+        project_id,
+        GROWTH_ONBOARDING_PLAN_WORKFLOW_NAME,
+    )
+    text = (url or "").strip()
+    parsed = urllib.parse.urlsplit(text if "://" in text else f"https://{text}")
+    if not parsed.hostname or not re.fullmatch(r"[a-z0-9.-]{1,253}", parsed.hostname):
+        return ""
+    return f"{parsed.scheme if parsed.scheme in ('http', 'https') else 'https'}://{parsed.netloc}"
 
 
 def writer(key: str) -> str:
@@ -1252,6 +1287,14 @@ async def person(
         target,
     )
     runs = await _run_writers(conn, {str(row["run_id"]) for row in rows if row["run_id"]})
+    sites: list[str] = []
+
+    async def site() -> str:
+        # Read once, and only for a company visit that kept a path alone.
+        if not sites:
+            sites.append(await project_site(conn, project_id))
+        return sites[0]
+
     events = []
     for row in rows:
         detail = json.loads(row["detail"]) if isinstance(row["detail"], str) else row["detail"]
@@ -1269,7 +1312,7 @@ async def person(
             visit["replay_url"] = (
                 replay if isinstance(replay, str) and REPLAY.fullmatch(replay) else ""
             )
-            visit["pages"] = visit_pages(detail)
+            visit["pages"] = visit_pages(detail, await site() if _site_only(detail) else "")
         # A connection names its member in its key, even one copied in without a run.
         member = _event_member(detail.get("member") or row["key_member"], row["run_id"], runs)
         events.append(

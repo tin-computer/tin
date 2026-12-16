@@ -269,6 +269,29 @@ def test_visit_fields_reach_the_search_model_bounded_and_as_untrusted_data():
     assert "https://acme.test/a" in said and "https://ref.test/x" in said
 
 
+def test_a_company_visit_keeps_its_pages_on_the_site_and_its_recording():
+    found = rb2b.lead(company_payload(**{"Captured URL": "https://www.acme.test/pricing?x=1"}))
+    seen = {
+        "stops": [
+            {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": 42},
+            {"path": "/go", "url": "https://evil.test/go", "seconds": 3},
+        ],
+        "replay_url": "https://us.posthog.com/project/1/replay/s1",
+    }
+    detail = rb2b_company.visit_detail(found, "Acme", {"reason": "Fits."}, OWN, seen)
+    assert detail["page"] == "/pricing"
+    assert "not to this person" in detail["summary"]
+    # A page off the project's own site keeps its path and time but no link.
+    assert detail["stops"] == [
+        {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": 42},
+        {"path": "/go", "url": "", "seconds": 3},
+    ]
+    assert detail["replay_url"] == "https://us.posthog.com/project/1/replay/s1"
+    # Without PostHog's view, the visit is as before.
+    bare = rb2b_company.visit_detail(found, "Acme", {"reason": "Fits."}, OWN)
+    assert "stops" not in bare and "replay_url" not in bare
+
+
 # The message.
 
 

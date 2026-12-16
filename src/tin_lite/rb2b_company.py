@@ -765,10 +765,19 @@ def reviewed(output: Any, count: int, profiles: list[str]) -> list[dict] | None:
     return order
 
 
-def visit_detail(found: dict, company: str, judged: dict, own: set[str]) -> dict:
-    """The `visited` event of someone found at the company: the visit was the company's."""
+def visit_detail(
+    found: dict, company: str, judged: dict, own: set[str], seen: dict | None = None
+) -> dict:
+    """The `visited` event of someone found at the company: the visit was the company's.
+
+    `seen` is the visit as PostHog showed it (rb2b.visit, or rb2b.unmatched): its pages with
+    their time, each linked only when it is on the project's own site, and its recording."""
 
     page = page_path(found["url"], own)
+    stops = [
+        {**stop, "url": stop["url"] if page_path(stop.get("url"), own) else ""}
+        for stop in (seen or {}).get("stops") or []
+    ]
     return {
         "source": "rb2b_company",
         "summary": (
@@ -778,4 +787,6 @@ def visit_detail(found: dict, company: str, judged: dict, own: set[str]) -> dict
         "page": page,
         "came_from": came_from(found),
         "company_reason": judged["reason"],
+        **({"stops": stops} if stops else {}),
+        **({"replay_url": seen["replay_url"]} if seen and seen.get("replay_url") else {}),
     }

@@ -35,6 +35,17 @@ def test_a_visit_shows_its_pages_or_the_paths_it_kept_before():
     ]
     assert records.visit_pages({"pages": ["/pricing"]})[0]["url"] == ""
     assert records.visit_pages({}) == []
+    # A visit from before pages were kept: where it stopped.
+    assert records.visit_pages({"page": "https://acme.test/a?b=1", "stopped_at": "/b"}) == [
+        {"path": "/b", "url": "https://acme.test/b", "seconds": None}
+    ]
+    # A company visit kept only its path: linked on the project's own site.
+    company = {"source": "rb2b_company", "page": "/pricing"}
+    assert records._site_only(company)
+    assert records.visit_pages(company, "https://www.acme.test") == [
+        {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": None}
+    ]
+    assert records.visit_pages(company) == [{"path": "/pricing", "url": "", "seconds": None}]
 
 
 async def project(db) -> UUID:
