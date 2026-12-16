@@ -1125,8 +1125,46 @@ a.person-event:hover svg { color: var(--ink-secondary); }
 }
 
 .person-panel > header .person-panel-found {
-  color: var(--ink-muted);
+  color: var(--hot);
+  font: 600 13px/18px var(--sans);
+}
+
+/* Beside the name of someone found for a company's visit; its tip says the visit isn't theirs. */
+.people-company-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-left: 6px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--hot);
+  border-radius: 50%;
+  color: var(--hot);
+  font: 600 10px/1 var(--sans);
+  vertical-align: 2px;
+  cursor: help;
+}
+
+.people-table .people-name .people-company-mark { margin-left: 0; align-self: center; }
+
+.people-company-mark:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 1px;
+}
+
+.people-tip {
+  position: fixed;
+  z-index: 1000;
+  max-width: 260px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--well-dark);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+  color: var(--on-dark);
   font: 12px/16px var(--sans);
+  pointer-events: none;
+  white-space: normal;
 }
 
 .person-panel > header .person-panel-email {

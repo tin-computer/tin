@@ -151,7 +151,9 @@ RB2B often matches a visit's network to an organisation and to nobody in it. The
    order; a refused quote buys nothing and Delegate refunds a failed job. The people kept go
    into People (source `rb2b`) with a `visited` event (`source: rb2b_company`) saying the visit
    was matched to their company, not to them, their employer as their profile names it, and
-   the review's rating, written after the event so it is current.
+   the review's rating, written after the event so it is current. The event also keeps the
+   company's visit as PostHog shows it, read once per run as for a person's visit: each page
+   with its time (linked only when it is on the project's own site) and the recording.
 3. **Rate** (`rb2b_company_rate`): anyone the review couldn't rate, by the shared ICP rating.
 4. **Post** (`rb2b_company_notify`): the strong and good fits found there get one Slack post
    when the visit read a page that counts (below); the rest go in the digest.

@@ -133,7 +133,7 @@ export function visitorPeople() {
         intent: by("warm", "His company read the pricing page.", {definition: "strategy/ICP.md"}),
       },
       touch: {kind: "visited", at: "2026-10-19T15:00:00Z", company_visit: true},
-      events: [{kind: "visited", at: "2026-10-19T15:00:00Z", tier: "", summary: "Someone at Northwind Freight visited /pricing; the visit was matched to the company, not to this person", stopped_at: "", action: "", replay_url: "", post_url: "", yours: null}],
+      events: [{kind: "visited", at: "2026-10-19T15:00:00Z", tier: "", summary: "Someone at Northwind Freight visited /pricing; the visit was matched to the company, not to this person", stopped_at: "", action: "", pages: [{path: "/pricing", url: "https://clawmessenger.com/pricing", seconds: 37}, {path: "/customers", url: "https://clawmessenger.com/customers", seconds: 64}], replay_url: "https://us.posthog.com/project/1/replay/01a1449a-9164-7200-8316-c2fb0d9d1d7b", post_url: "", yours: null}],
     }),
     base({
       id: "p-ines", name: "Inês Costa", headline: "Product lead, Lumen", company: "Lumen", location: "Lisbon",

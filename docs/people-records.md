@@ -207,9 +207,10 @@ the same tag.
 - **Person panel:** `GET …/people/{person_id}` adds the timeline, `position`, `location` and
   `way_in`. The address keeps the person (`?person=`), so a reload opens them again.
   - Under the headline: position, company and location, leaving out what the headline already
-    says, and "Found for a company visit" for someone found at a company whose visit RB2B
-    matched only to the company (`visited` events with `source: rb2b_company` and no visit of
-    their own).
+    says, and "Found for a company visit", in orange, for someone found at a company whose
+    visit RB2B matched only to the company (`visited` events with `source: rb2b_company` and
+    no visit of their own). The grid and the panel put a ? beside their name whose tip says the
+    visit was the company's, not theirs.
   - **Way in:** the same 🤝 line the [RB2B Slack message](rb2b-webhook.md) uses, computed
     server-side with `warm_paths.known` and `line`: who on the team is connected to them, or
     knows someone at their company, by first name, "You" for the viewer, "Your team" without a
@@ -246,7 +247,8 @@ The menu shows People where the project is offered a workflow that finds people
 `list_people` returns `came_from` and takes the `from_ads` segment. The grid's Headline shows their last visit's summary, the panel
 shows their email, and a visit in the timeline lists the pages it read, each linking to the page
 on the site with the time spent on it, then a link to its PostHog recording and the suggested next
-step. RB2B visits kept before 2026-12-16 list their pages without times. MCP's `get_person` gives
+step. RB2B visits kept before 2026-12-16 list their pages without times; a company visit from
+then links its one page on the project's own site (the Start here plan's product address). MCP's `get_person` gives
 the pages (path and seconds) of a person's three newest visits only. Any project
 member can read, correct, annotate and forget the project's people; other users get 404.
 

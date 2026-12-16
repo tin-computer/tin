@@ -144,6 +144,45 @@ window.TinPeople = (() => {
     return "";
   }
 
+  // Beside the name of someone Tin found for a company's visit: the visit was the company's.
+  const COMPANY_VISIT_TIP = "Company-level visit: Tin found this contact at the company. The visit isn’t theirs.";
+  const companyMark = (person) => (person.company_visit
+    ? `<span class="people-company-mark" tabindex="0" role="img" aria-label="${escape(COMPANY_VISIT_TIP)}" data-people-tip="${escape(COMPANY_VISIT_TIP)}">?</span>`
+    : "");
+
+  // A floating tip for marks inside the grid's cells, which clip anything drawn past them.
+  let tip = null;
+  function showTip(target) {
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.className = "people-tip";
+      tip.id = "people-tip";
+      tip.setAttribute("role", "tooltip");
+    }
+    tip.textContent = target.dataset.peopleTip;
+    document.body.append(tip);
+    const box = target.getBoundingClientRect();
+    const left = box.left + box.width / 2 - tip.offsetWidth / 2;
+    tip.style.left = `${Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8, left))}px`;
+    const below = box.bottom + 6;
+    tip.style.top = `${below + tip.offsetHeight > innerHeight - 8 ? box.top - tip.offsetHeight - 6 : below}px`;
+    target.setAttribute("aria-describedby", "people-tip");
+  }
+  function hideTip() {
+    tip?.remove();
+  }
+  for (const [shown, hidden] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
+    document.addEventListener(shown, (event) => {
+      const target = event.target.closest?.("[data-people-tip]");
+      if (target) showTip(target);
+    });
+    document.addEventListener(hidden, (event) => {
+      const target = event.target.closest?.("[data-people-tip]");
+      if (target && !target.contains(event.relatedTarget)) hideTip();
+    });
+  }
+  document.addEventListener("scroll", hideTip, true);
+
   // The name opens their LinkedIn profile in a new tab; the rest of the row opens them here.
   function nameCell(person, relationship) {
     const name = escape(person.name || "Unnamed");
@@ -153,7 +192,7 @@ window.TinPeople = (() => {
       : `<span>${name}</span>`;
     const state = requestState(person, relationship);
     const customer = field(person, "customer")?.value === "yes";
-    return `<span class="people-name">${shown}${customer ? "<small>customer</small>" : ""}${state ? `<small class="people-state">${escape(state)}</small>` : ""}</span>`;
+    return `<span class="people-name">${shown}${companyMark(person)}${customer ? "<small>customer</small>" : ""}${state ? `<small class="people-state">${escape(state)}</small>` : ""}</span>`;
   }
 
   // A value a member set, rather than a run: no run replaces it.
@@ -971,7 +1010,7 @@ window.TinPeople = (() => {
     } else {
       const body = [fieldsHtml(person), notesHtml(person), timelineHtml(person)].join("");
       panel.innerHTML = `<header>
-          <div class="person-panel-title"><h2 id="person-panel-name">${escape(person.name || "Unnamed")}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
+          <div class="person-panel-title"><h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
           ${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
           ${workLine(person) ? `<p class="person-panel-work">${escape(workLine(person))}</p>` : ""}
           ${person.company_visit ? '<p class="person-panel-found">Found for a company visit</p>' : ""}

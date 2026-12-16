@@ -494,6 +494,8 @@ class RB2BCompanyActivities(RB2BActivities):
             found["at"] = (await self._visit(run))["received_at"]
         ids: list[UUID] = []
         own = await self._own(run)
+        # The company's visit as PostHog shows it: pages, time on each and the recording.
+        seen = await self._posthog_visit(run, found) if kept else None
         async with self.db.pool.acquire() as conn, conn.transaction():
             await records.ensure_fields(conn, run.project_id)
             for person in kept:
@@ -533,7 +535,7 @@ class RB2BCompanyActivities(RB2BActivities):
                     kind="visited",
                     event_key=f"rb2b-company:{run.input['visit_id']}:{record_id}",
                     occurred_at=found["at"],
-                    detail=rb2b_company.visit_detail(found, company["name"], company, own),
+                    detail=rb2b_company.visit_detail(found, company["name"], company, own, seen),
                     run_id=run.id,
                 )
                 rating = (ratings or {}).get(person["linkedin"])

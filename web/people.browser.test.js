@@ -412,7 +412,7 @@ test("Visitors opens first, with each person's company and intent, sorted hot fi
   try {
     const {page, context, errors} = await openApp(browser, base, {url: "/people"});
     await page.locator(".people-table").waitFor();
-    const names = () => page.locator(".people-table tbody td.is-name").allInnerTexts();
+    const names = () => page.locator(".people-table tbody td.is-name .people-name > :first-child").allInnerTexts();
     assert.deepEqual(
       await page.locator(".people-sections .workflow-section").allTextContents(),
       ["Visitors 2", "Hot 2", "All people 9", "ICP fit 5", "Not connected yet 3", "From ads 1"],
@@ -517,9 +517,29 @@ test("the panel names the way in, where they work, and a visit only their compan
     assert.equal(await panel.locator(".person-panel-found").count(), 0);
 
     // Beside the panel the grid is compact; another row opens from its ICP cell.
-    await page.getByRole("row", {name: "Omar Haddad"}).locator("td.is-icp").click();
+    // Someone found for their company's visit has a ? beside their name, saying the visit isn't theirs.
+    const omar = page.getByRole("row", {name: /Omar Haddad/});
+    const mark = omar.locator(".people-company-mark");
+    assert.equal(await page.locator("tbody .people-company-mark").count(), 1);
+    await mark.hover();
+    assert.equal(await page.locator("#people-tip").innerText(), "Company-level visit: Tin found this contact at the company. The visit isn’t theirs.");
+    assert.equal(await mark.getAttribute("aria-describedby"), "people-tip");
+    await page.mouse.move(0, 0);
+    assert.equal(await page.locator("#people-tip").count(), 0);
+    await omar.locator("td.is-icp").click();
     await panel.locator(".person-panel-found").waitFor();
     assert.equal(await panel.locator(".person-panel-found").innerText(), "Found for a company visit");
+    assert.equal(await panel.locator("h2 .people-company-mark").count(), 1);
+    // In Tin's orange, and heavier than the lines around it.
+    const found = await panel.locator(".person-panel-found").evaluate((node) => ({color: getComputedStyle(node).color, fontWeight: getComputedStyle(node).fontWeight}));
+    assert.equal(Number(found.fontWeight) >= 600, true);
+    assert.notEqual(found.color, await panel.locator(".person-panel-work").evaluate((node) => getComputedStyle(node).color));
+    if (process.env.TIN_PEOPLE_SCREENSHOTS) {
+      await page.screenshot({path: `${process.env.TIN_PEOPLE_SCREENSHOTS}/company-visit-panel.png`});
+      await mark.hover();
+      await page.screenshot({path: `${process.env.TIN_PEOPLE_SCREENSHOTS}/company-visit-tip.png`});
+      await page.mouse.move(0, 0);
+    }
     assert.equal(await panel.locator(".person-panel-work").innerText(), "Chicago, Illinois");
     // No path, no row.
     assert.equal(await field("Way in").count(), 0);
@@ -615,7 +635,7 @@ test("a list of ten thousand people stays paged and quick", {timeout: 120000}, a
     const {page, context, errors} = await openApp(browser, base, {url: "/people"});
     await page.locator(".people-table").waitFor();
     // Visitors still open first, ahead of the connections.
-    assert.deepEqual(await page.locator(".people-table tbody td.is-name").allInnerTexts(), ["Rosa Alvarez", "Omar Haddad"]);
+    assert.deepEqual(await page.locator(".people-table tbody td.is-name .people-name > :first-child").allInnerTexts(), ["Rosa Alvarez", "Omar Haddad"]);
     assert.equal(await page.getByRole("tab", {name: /^All people/}).textContent(), "All people 9");
     await page.getByRole("tab", {name: /^Connections/}).click();
     assert.equal(await page.getByRole("tab", {name: /^Connections/}).textContent(), "Connections 10,500");
