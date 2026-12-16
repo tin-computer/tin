@@ -1136,14 +1136,24 @@ a.person-event:hover svg { color: var(--ink-secondary); }
   width: 14px;
   height: 14px;
   margin-left: 6px;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--hot);
   border-radius: 50%;
   color: var(--hot);
-  font: 600 10px/1 var(--sans);
-  vertical-align: 2px;
+  vertical-align: -1px;
   cursor: help;
+}
+
+.people-company-mark svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.3px;
+}
+
+.people-company-mark .people-company-dot {
+  fill: currentColor;
+  stroke: none;
 }
 
 .people-table .people-name .people-company-mark { margin-left: 0; align-self: center; }

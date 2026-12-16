@@ -145,9 +145,11 @@ window.TinPeople = (() => {
   }
 
   // Beside the name of someone Tin found for a company's visit: the visit was the company's.
+  // Drawn, not typed, so the mark sits centred in its ring whatever the font.
+  const QUESTION = '<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.25" /><path d="M5.4 5.05a1.6 1.6 0 1 1 2.83 1.03c-.55.45-1.23.75-1.23 1.5v.35" /><circle class="people-company-dot" cx="7" cy="9.75" r=".8" /></svg>';
   const COMPANY_VISIT_TIP = "Company-level visit: Tin found this contact at the company. The visit isn’t theirs.";
   const companyMark = (person) => (person.company_visit
-    ? `<span class="people-company-mark" tabindex="0" role="img" aria-label="${escape(COMPANY_VISIT_TIP)}" data-people-tip="${escape(COMPANY_VISIT_TIP)}">?</span>`
+    ? `<span class="people-company-mark" tabindex="0" role="img" aria-label="${escape(COMPANY_VISIT_TIP)}" data-people-tip="${escape(COMPANY_VISIT_TIP)}">${QUESTION}</span>`
     : "");
 
   // A floating tip for marks inside the grid's cells, which clip anything drawn past them.
