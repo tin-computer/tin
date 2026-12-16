@@ -461,11 +461,67 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
         # Every page of the visit, in order, for the alert's meaningful-page check and line.
         "pages": list(dict.fromkeys(pages))[:PAGES_KEPT],
         "titles": {page: titles[page] for page in list(titles)[:PAGES_KEPT]},
+        # Each page in the order they read it, with its address and seconds on it, for People.
+        "stops": stops(events, found["url"]),
     }
 
 
 # Pages of a visit kept on its event: far more than a visit reads.
 PAGES_KEPT = 30
+
+
+def page_url(current: Any, path: str, landing: str | None) -> str:
+    """The page's address without its query or fragment (ad tags, click IDs): the browser's
+    own address where PostHog kept one, else the path on the landing page's site."""
+
+    for address, use_path in ((current, False), (landing, True)):
+        if not isinstance(address, str):
+            continue
+        parsed = urllib.parse.urlsplit(address.strip())
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            return urllib.parse.urlunsplit(
+                (parsed.scheme, parsed.netloc, path if use_path else parsed.path or "/", "", "")
+            )[:500]
+    return ""
+
+
+def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
+    """Each page of the session as they read it: path, address and seconds on the page.
+
+    PostHog's own measure comes first: the next page view, or the page leave, carries how long
+    the page before it was in view ($prev_pageview_duration). Without it, the time to the next
+    page view; for the last page, to the session's last event. A reload or a repeat view of the
+    same page in a row adds to one stop. None when nothing measured the page."""
+
+    views = [n for n, event in enumerate(events) if event[1] == "$pageview"]
+    found: list[dict[str, Any]] = []
+    for at, n in enumerate(views):
+        event = events[n]
+        path = event[2] or "/"
+        following = views[at + 1] if at + 1 < len(views) else None
+        upto = following + 1 if following is not None else len(events)
+        seconds: float | None = None
+        for later in events[n + 1 : upto]:
+            if later[1] in ("$pageview", "$pageleave") and (later[3] or "/") == path:
+                if isinstance(later[4], int | float) and later[4] >= 0:
+                    seconds = float(later[4])
+                    break
+        if seconds is None:
+            end = events[following][0] if following is not None else events[-1][0]
+            span = (_time(end) - _time(event[0])).total_seconds()
+            seconds = span if span > 0 else None
+        if found and found[-1]["path"] == path:
+            if seconds is not None:
+                found[-1]["seconds"] = (found[-1]["seconds"] or 0) + round(seconds)
+            continue
+        found.append(
+            {
+                "path": path[:200],
+                "url": page_url(event[10] if len(event) > 10 else None, path, landing),
+                "seconds": round(seconds) if seconds is not None else None,
+            }
+        )
+    return found[:PAGES_KEPT]
 
 
 def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -> dict[str, Any]:
@@ -489,6 +545,7 @@ def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -
         "first_touch": None,
         "pages": [path],
         "titles": {},
+        "stops": [{"path": path, "url": page_url(found["url"], path, None), "seconds": None}],
     }
 
 

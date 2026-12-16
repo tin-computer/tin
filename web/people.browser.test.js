@@ -385,10 +385,18 @@ test("someone a visitor journeys run named reads by their email, their visit and
     await panel.getByText("ana@fieldnotes.dev").waitFor();
     assert.equal(await panel.getByRole("link", {name: "Open on LinkedIn"}).count(), 0);
     assert.match(await panel.locator(".person-section").first().innerText(), /On the site\s*New user\s*visitors · oct 16[\s\S]*Stopped at \/scan\/connect/);
-    const visit = panel.locator("a.person-event", {hasText: "Visited: Signed up from the hackathon page"});
-    assert.equal(await visit.getAttribute("href"), "https://us.posthog.com/project/1/replay/01a1449a-9164-7200-8316-b1ea9c8c006a");
-    assert.equal(await visit.getAttribute("target"), "_blank");
+    await panel.locator(".person-event", {hasText: "Visited: Signed up from the hackathon page"}).waitFor();
+    // Each page she read opens on the site, with the time she spent on it, in reading order.
+    const pages = panel.locator(".person-visit li");
+    assert.deepEqual(await pages.locator("a").allTextContents(), ["/hackathon", "/pricing", "/scan/connect"]);
+    assert.deepEqual(await pages.locator("code").allTextContents(), ["48s", "1m 35s", "3m 32s"]);
+    assert.equal(await pages.nth(1).locator("a").getAttribute("href"), "https://clawmessenger.com/pricing");
+    assert.equal(await pages.nth(1).locator("a").getAttribute("target"), "_blank");
+    const replay = panel.getByRole("link", {name: "Watch the recording in PostHog"});
+    assert.equal(await replay.getAttribute("href"), "https://us.posthog.com/project/1/replay/01a1449a-9164-7200-8316-b1ea9c8c006a");
+    assert.equal(await replay.getAttribute("target"), "_blank");
     assert.equal(await panel.locator(".person-event-note").textContent(), "Suggested: Email her a two-line guide to connecting GitHub.");
+    if (process.env.TIN_PEOPLE_SCREENSHOTS) await panel.screenshot({path: `${process.env.TIN_PEOPLE_SCREENSHOTS}/visit-pages.png`});
     assert.equal(await panel.locator("footer code").textContent(), "added oct 16 by visitors");
     assert.deepEqual(errors, []);
     await context.close();

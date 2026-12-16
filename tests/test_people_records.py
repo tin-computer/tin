@@ -17,6 +17,26 @@ OTHER = "ACoAAC" + "y" * 30
 RUN = "run-" + "1" * 8
 
 
+def test_a_visit_shows_its_pages_or_the_paths_it_kept_before():
+    stops = [
+        {"path": "/pricing", "url": "https://acme.test/pricing", "seconds": 42},
+        {"path": "/demo/", "url": "javascript:alert(1)", "seconds": "a while"},
+        "not a stop",
+    ]
+    assert records.visit_pages({"stops": stops}) == [
+        {"path": "/pricing", "url": "https://acme.test/pricing", "seconds": 42},
+        {"path": "/demo/", "url": "", "seconds": None},
+    ]
+    # A visit kept before stops: its paths on the landing page's site, with no time.
+    older = {"page": "https://www.acme.test/pricing?gclid=x", "pages": ["/pricing", "/vs/"]}
+    assert records.visit_pages(older) == [
+        {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": None},
+        {"path": "/vs/", "url": "https://www.acme.test/vs/", "seconds": None},
+    ]
+    assert records.visit_pages({"pages": ["/pricing"]})[0]["url"] == ""
+    assert records.visit_pages({}) == []
+
+
 async def project(db) -> UUID:
     created = await db.create_project(name="Synthetic people", state_repo_id="p/" + uuid4().hex)
     async with db.pool.acquire() as conn:

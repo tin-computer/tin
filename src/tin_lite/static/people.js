@@ -853,6 +853,28 @@ window.TinPeople = (() => {
     return event.kind;
   }
 
+  // Seconds on a page as the visit summary words them: "10s", "1m 05s".
+  function stay(seconds) {
+    if (typeof seconds !== "number") return "";
+    return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  }
+
+  // A visit's pages in the order they read them, each opening the page, with the time on it, and
+  // the session's PostHog recording when there is one.
+  function visitHtml(event) {
+    const pages = (event.pages || []).map((page) => {
+      const path = escape(page.path);
+      const opened = page.url
+        ? `<a href="${escape(page.url)}" target="_blank" rel="noopener noreferrer">${path}${OUT}</a>`
+        : `<span>${path}</span>`;
+      return `<li>${opened}<code>${escape(stay(page.seconds))}</code></li>`;
+    }).join("");
+    const replay = event.replay_url
+      ? `<a class="person-visit-replay" href="${escape(event.replay_url)}" target="_blank" rel="noopener noreferrer">Watch the recording in PostHog${OUT}</a>`
+      : "";
+    return `<div class="person-visit">${pages ? `<ol>${pages}</ol>` : ""}${replay}</div>`;
+  }
+
   function timelineHtml(person) {
     if (!person.events) return view.personError ? "" : '<section class="person-section"><h3>Timeline</h3><p class="person-quiet">Loading…</p></section>';
     // A new connection says it once: its `connected` event at the same moment is the same fact.
@@ -860,12 +882,14 @@ window.TinPeople = (() => {
     if (!events.length) return "";
     const rows = events.map((event) => {
       const content = `<code>${escape(day(event.at))}</code><span>${escape(eventText(event))}</span>`;
-      // A visit opens its PostHog replay; the suggested next step reads under it.
-      const link = event.post_url || event.replay_url;
+      const visit = event.kind === "visited" && (event.pages?.length || event.replay_url);
+      // A visit lists its pages and links its PostHog recording under it; a post opens itself.
+      const link = visit ? "" : event.post_url || event.replay_url;
       const shown = link
         ? `<a class="person-event" href="${escape(link)}" target="_blank" rel="noopener noreferrer">${content}${OUT}</a>`
-        : `<div class="person-event">${content}</div>`;
-      return event.action ? `${shown}<p class="person-event-note">Suggested: ${escape(event.action)}</p>` : shown;
+        : `<div class="person-event${visit ? " has-visit" : ""}">${content}</div>`;
+      const pages = visit ? visitHtml(event) : "";
+      return `${shown}${pages}${event.action ? `<p class="person-event-note">Suggested: ${escape(event.action)}</p>` : ""}`;
     }).join("");
     return `<section class="person-section"><h3>Timeline <span>${events.length}</span></h3>${rows}</section>`;
   }
