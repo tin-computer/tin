@@ -73,7 +73,9 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    arrived (ad and keyword, search, AI assistant, social, referral, direct), other visits in
    90 days, how the person first arrived, and a replay link when there's a recording. It
    becomes a `visited` event (key `rb2b:<person>:<minute>`, the same the RB2B Slack reader
-   used), which keeps every page of the visit and its title for the post's page check, and the
+   used), which keeps every page of the visit and its title for the post's page check, each page
+   in reading order with its address (no query string) and seconds on it for People (PostHog's
+   `$prev_pageview_duration`, else the time to the next page view or the session's last event), and the
    person's "On the site", summary and "Came from". Without PostHog, or when it
    doesn't answer, the event says so; the visit is kept either way.
 4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 1 to 4, intent hot,

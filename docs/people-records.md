@@ -244,8 +244,10 @@ The menu shows People where the project is offered a workflow that finds people
 "On the site" field (and are in Visitors); once any visit's source is known the grid adds a sortable
 "Came from" column (descending reads ads first) and a "From ads" segment, and MCP's
 `list_people` returns `came_from` and takes the `from_ads` segment. The grid's Headline shows their last visit's summary, the panel
-shows their email, and a visit in the timeline opens its replay with the suggested next step under
-it. Any project
+shows their email, and a visit in the timeline lists the pages it read, each linking to the page
+on the site with the time spent on it, then a link to its PostHog recording and the suggested next
+step. RB2B visits kept before 2026-12-16 list their pages without times. MCP's `get_person` gives
+the pages (path and seconds) of a person's three newest visits only. Any project
 member can read, correct, annotate and forget the project's people; other users get 404.
 
 MCP gives a member's coding agent the same: `list_people` (segments including `visitors` and

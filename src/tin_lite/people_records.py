@@ -17,6 +17,7 @@ import html
 import json
 import math
 import re
+import urllib.parse
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -916,6 +917,44 @@ def rubric(definition: str | None) -> str:
 DEFINED_FIELDS = ("icp", "icp_fit", "intent")
 POST = re.compile(r"urn:li:(?:activity|ugcPost|share):[0-9]{1,30}")
 REPLAY = re.compile(r"https://(?:us|eu)\.posthog\.com/project/\d{1,12}/replay/[0-9A-Za-z-]{8,80}")
+PAGE_URL = re.compile(r"https?://[^\s\"'<>]{1,490}")
+
+
+def visit_pages(detail: dict) -> list[dict]:
+    """A visit's pages in reading order, each {path, url, seconds}: from its `stops`, or, for a
+    visit kept before those, its paths on the landing page's site with no time. A url that isn't
+    a plain web address is left out (""); seconds is None when nothing measured the page."""
+
+    stops = detail.get("stops")
+    if not isinstance(stops, list) or not stops:
+        landing = detail.get("page") if isinstance(detail.get("page"), str) else ""
+        parsed = urllib.parse.urlsplit(landing)
+        origin = (
+            f"{parsed.scheme}://{parsed.netloc}"
+            if parsed.scheme in ("http", "https") and parsed.netloc
+            else ""
+        )
+        paths = detail.get("pages") if isinstance(detail.get("pages"), list) else []
+        stops = [
+            {"path": path, "url": origin + path if origin else "", "seconds": None}
+            for path in paths
+            if isinstance(path, str) and path.startswith("/")
+        ]
+    pages = []
+    for stop in stops[:30]:
+        if not isinstance(stop, dict) or not isinstance(stop.get("path"), str):
+            continue
+        url, seconds = stop.get("url"), stop.get("seconds")
+        pages.append(
+            {
+                "path": stop["path"][:200],
+                "url": url if isinstance(url, str) and PAGE_URL.fullmatch(url) else "",
+                "seconds": seconds
+                if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds >= 0
+                else None,
+            }
+        )
+    return pages
 
 
 def writer(key: str) -> str:
@@ -1230,6 +1269,7 @@ async def person(
             visit["replay_url"] = (
                 replay if isinstance(replay, str) and REPLAY.fullmatch(replay) else ""
             )
+            visit["pages"] = visit_pages(detail)
         # A connection names its member in its key, even one copied in without a run.
         member = _event_member(detail.get("member") or row["key_member"], row["run_id"], runs)
         events.append(

@@ -205,6 +205,8 @@ class RB2BActivities:
                         # check and the alert's words read them, not only the last page.
                         "pages": the_visit.get("pages") or [],
                         "titles": the_visit.get("titles") or {},
+                        # The same pages in reading order, with addresses and seconds on each.
+                        "stops": the_visit.get("stops") or [],
                         "channel": the_visit["channel"],
                         **(
                             {"first_touch": the_visit["first_touch"]}

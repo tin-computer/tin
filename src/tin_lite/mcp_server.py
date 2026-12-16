@@ -736,6 +736,31 @@ FILE_PART_CHARS = 60_000
 # longer answer comes in parts the agent pages through with `next`.
 ANSWER_BUDGET = 20_000
 
+# Visits whose pages get_person shows, newest first: the timeline itself isn't paged, so a
+# frequent visitor's older visits keep their one-line summary only.
+VISIT_PAGES_SHOWN = 3
+
+
+def _visit_pages_in_budget(person: Any) -> Any:
+    """The person with pages on their newest visits only, as paths and seconds (the dashboard
+    links each page; an agent knows the site)."""
+
+    if not isinstance(person, dict) or not isinstance(person.get("events"), list):
+        return person
+    shown = 0
+    events = []
+    for event in person["events"]:
+        if isinstance(event, dict) and "pages" in event:
+            pages = event["pages"] if shown < VISIT_PAGES_SHOWN else []
+            shown += 1
+            event = {
+                **event,
+                "pages": [{"path": p["path"], "seconds": p["seconds"]} for p in pages],
+            }
+        events.append(event)
+    return {**person, "events": events}
+
+
 # list_people cuts these at PEOPLE_TEXT_CHARS; get_person returns them whole.
 PEOPLE_LONG_TEXT = ("headline", "fit_reason", "newest_note", "last_visit", "came_from_detail")
 PEOPLE_TEXT_CHARS = 300
@@ -1625,7 +1650,7 @@ def create_mcp_app(
         person = await people_result(
             people.get(parsed, _mcp_uuid(person_id, field="person_id"), viewer)
         )
-        return jsonable_encoder(person)
+        return jsonable_encoder(_visit_pages_in_budget(person))
 
     @server.tool()
     async def update_person(

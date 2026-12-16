@@ -1062,6 +1062,60 @@ a.person-event:hover span { text-decoration: underline; }
 
 a.person-event:hover svg { color: var(--ink-secondary); }
 
+/* A visit's pages, time on each and its recording, under the visit. */
+.person-event.has-visit { padding-bottom: 4px; }
+
+.person-visit {
+  padding: 0 0 9px 64px;
+  font: 12px/16px var(--sans);
+}
+
+.person-visit ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.person-visit li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.person-visit li > a,
+.person-visit li > span {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
+  font: 12px/16px var(--mono);
+}
+
+.person-visit li > code {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+  font: 11.5px/16px var(--mono);
+}
+
+.person-visit a {
+  color: var(--ink-secondary);
+  text-decoration: none;
+}
+
+.person-visit a:hover { color: var(--ink); text-decoration: underline; }
+
+.person-visit svg {
+  margin-left: 4px;
+  color: var(--ink-muted);
+  vertical-align: -1px;
+}
+
+.person-visit-replay {
+  display: inline-block;
+  margin-top: 6px;
+}
+
 /* What a visitor journeys run suggests after a visit, under the visit it belongs to. */
 .person-event-note {
   margin: -4px 0 0;

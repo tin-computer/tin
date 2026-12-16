@@ -164,6 +164,53 @@ def test_a_visit_from_posthog_reads_as_one_line():
     unmatched = rb2b.unmatched(found, 0, why="PostHog isn't connected")
     assert unmatched["summary"] == "On /pricing (PostHog isn't connected) · identified by RB2B"
     assert unmatched["channel"]["kind"] == "unknown"
+    assert unmatched["stops"] == [
+        {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": None}
+    ]
+
+
+def view(at, event, path, prev_path=None, prev_seconds=None, url=None):
+    return [at, event, path, prev_path, prev_seconds, None, None, None, None, None, url]
+
+
+def test_a_visit_keeps_each_page_with_its_address_and_time_on_it():
+    events = [
+        view(
+            "2026-11-20T08:52:00Z",
+            "$pageview",
+            "/pricing",
+            url="https://acme.test/pricing?gclid=x#a",
+        ),
+        view("2026-11-20T08:52:05Z", "$autocapture", "/pricing"),
+        # PostHog's own measure of the page before wins over the gap between page views.
+        view(
+            "2026-11-20T08:53:30Z",
+            "$pageview",
+            "/vs/snowflake/",
+            "/pricing",
+            41.6,
+            "https://acme.test/vs/snowflake/",
+        ),
+        # A reload adds to the same stop.
+        view("2026-11-20T08:54:00Z", "$pageview", "/vs/snowflake/", "/vs/snowflake/", 30),
+        view("2026-11-20T08:54:10Z", "$pageview", "/demo/"),
+        # No page leave for the last page: the session's last event ends it.
+        view("2026-11-20T08:55:25Z", "$autocapture", "/demo/"),
+    ]
+    assert rb2b.stops(events, "https://acme.test/pricing?utm_source=google") == [
+        {"path": "/pricing", "url": "https://acme.test/pricing", "seconds": 42},
+        {"path": "/vs/snowflake/", "url": "https://acme.test/vs/snowflake/", "seconds": 40},
+        {"path": "/demo/", "url": "https://acme.test/demo/", "seconds": 75},
+    ]
+    # A page leave measures the last page; one page view alone has no time.
+    leave = [*events[:1], view("2026-11-20T08:52:20Z", "$pageleave", "/pricing", "/pricing", 18)]
+    assert rb2b.stops(leave, None)[0]["seconds"] == 18
+    assert rb2b.stops(events[:1], None) == [
+        {"path": "/pricing", "url": "https://acme.test/pricing", "seconds": None}
+    ]
+    # An address that isn't a web page isn't linked.
+    odd = [view("2026-11-20T08:52:00Z", "$pageview", "/x", url="javascript:alert(1)")]
+    assert rb2b.stops(odd, None)[0]["url"] == ""
 
 
 # The webhook and the card.
@@ -480,3 +527,15 @@ async def test_a_visitor_the_founder_forgot_is_left_out(collection_db, monkeypat
         "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
     )
     assert "asked Tin to forget" in summary
+
+
+def test_get_person_shows_pages_of_the_newest_visits_only():
+    from tin_lite.mcp_server import VISIT_PAGES_SHOWN, _visit_pages_in_budget
+
+    page = {"path": "/pricing", "url": "https://acme.test/pricing", "seconds": 4}
+    visits = [{"kind": "visited", "pages": [page]} for _ in range(VISIT_PAGES_SHOWN + 2)]
+    person = {"id": "p", "events": [{"kind": "accepted"}, *visits]}
+    shown = _visit_pages_in_budget(person)["events"]
+    assert shown[0] == {"kind": "accepted"}
+    assert [len(event["pages"]) for event in shown[1:]] == [1] * VISIT_PAGES_SHOWN + [0, 0]
+    assert shown[1]["pages"] == [{"path": "/pricing", "seconds": 4}]

@@ -88,6 +88,11 @@ export function visitorPerson() {
       kind: "visited", at: "2026-10-15T13:20:00Z", tier: "new_user",
       summary: "Signed up from the hackathon page, picked a plan, stopped at Connect GitHub.",
       stopped_at: "/scan/connect", action: "Email her a two-line guide to connecting GitHub.",
+      pages: [
+        {path: "/hackathon", url: "https://clawmessenger.com/hackathon", seconds: 48},
+        {path: "/pricing", url: "https://clawmessenger.com/pricing", seconds: 95},
+        {path: "/scan/connect", url: "https://clawmessenger.com/scan/connect", seconds: 212},
+      ],
       replay_url: "https://us.posthog.com/project/1/replay/01a1449a-9164-7200-8316-b1ea9c8c006a",
       post_url: "", yours: null,
     }],
@@ -118,7 +123,7 @@ export function visitorPeople() {
         web_source: by("ad", "Google Ads, keyword “treasury reporting”"),
       },
       touch: {kind: "visited", at: "2026-10-20T08:40:00Z"},
-      events: [{kind: "visited", at: "2026-10-20T08:40:00Z", tier: "lead", summary: "Read pricing twice after an ad click.", stopped_at: "/pricing", action: "", replay_url: "", post_url: "", yours: null}],
+      events: [{kind: "visited", at: "2026-10-20T08:40:00Z", tier: "lead", summary: "Read pricing twice after an ad click.", stopped_at: "/pricing", action: "", pages: [{path: "/pricing", url: "https://clawmessenger.com/pricing", seconds: 74}], replay_url: "", post_url: "", yours: null}],
     }),
     base({
       id: "p-omar", name: "Omar Haddad", headline: "CFO at Northwind Freight", company: "Northwind Freight",
