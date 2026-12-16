@@ -522,6 +522,30 @@ async def test_queued_requests_go_one_at_a_time_and_acceptances_are_read(
         assert not await requests.reading_due(conn, f.project.id, USER, MONDAY + timedelta(days=22))
 
 
+async def test_someone_already_invited_takes_no_place_under_the_caps(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    batch, known = await read_and_queue(f, 1, 4)
+    clock = Clock(MONDAY)
+    monkeypatch.setattr(linkedin_requests_activities, "datetime", clock())
+    cloud = InviteCloud(f.db, outcomes={member(1): "invited", member(4): "invited"})
+    acts = sender(f, cloud)
+    run_id = await requests_run(f, batch)
+    await acts.prepare(run_id)
+    step = await acts.next(run_id)
+    assert (await acts.send({"run_id": run_id, "request_id": step["request_id"]}))[
+        "outcome"
+    ] == "invited"
+    # No request went out: the next waits a couple of minutes, not the 15-minute gap.
+    after = await acts.next(run_id)
+    assert after["action"] == "wait" and after["seconds"] <= 2 * 60
+    async with f.db.pool.acquire() as conn:
+        attempts, first = await requests.member_attempts(conn, USER, MONDAY)
+        assert attempts == [] and first is None
+    clock.now = MONDAY + timedelta(minutes=2)
+    monkeypatch.setattr(linkedin_requests_activities, "datetime", clock())
+    assert (await acts.next(run_id))["action"] == "send"
+
+
 async def test_linkedin_s_warning_pauses_sending_until_you_resume(collection_db, monkeypatch):
     f = await fixture(collection_db)
     batch, known = await read_and_queue(f, 1, 4)

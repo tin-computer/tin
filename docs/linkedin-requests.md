@@ -113,7 +113,13 @@ waits and outcomes. A request may go when, for the member across all their proje
   that each request draws once from its ID;
 - they're under the daily and weekly caps (15 and 60 by default, half in their first week of
   sending; the member can change them within 1–25 and 1–100);
+- at least 2 minutes have passed since their last check of any kind;
 - sending isn't paused.
+
+Only requests Tin tried to send count toward the caps, the 15-minute gap and the first week
+(`ATTEMPTED`). A check that finds the person already connected or invited, or not on LinkedIn,
+sends nothing, so it takes no place under the caps; the profile was still opened, so the next
+one waits 2 minutes (`CHECK_GAP`).
 
 `linkedin_requests_send` reserves the turn under a per-member lock, then sends in the LinkedIn
 sandbox under an effect receipt (`linkedin_request_v1`). The sandbox's `linkedin_invite` kind

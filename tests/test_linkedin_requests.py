@@ -276,6 +276,18 @@ def test_requests_are_never_together():
     assert requests.jitter(request) == requests.jitter(str(request))
 
 
+def test_a_check_that_sent_nothing_waits_only_a_couple_of_minutes():
+    request = uuid4()
+    first = MONDAY_10 - timedelta(days=30)
+    checked = MONDAY_10 - timedelta(minutes=1)
+    slot = requests.next_slot(MONDAY_10, LA, [], request, first=first, checked=checked)
+    assert slot == checked + requests.CHECK_GAP
+    # A real request before it still sets the gap.
+    sent = MONDAY_10 - timedelta(minutes=5)
+    slot = requests.next_slot(MONDAY_10, LA, [sent], request, first=first, checked=checked)
+    assert slot == sent + requests.GAP + requests.jitter(request)
+
+
 def test_the_caps_hold_and_the_first_week_is_half():
     request = uuid4()
     long_ago = MONDAY_10 - timedelta(days=30)
