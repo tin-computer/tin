@@ -209,7 +209,9 @@ def match_query(found: dict[str, Any]) -> str:
     host, path = page(found)
     at = found["at"]
     return f"""SELECT properties.$session_id, min(timestamp), any(properties.$geoip_city_name),
-                  any(person_id)
+                  any(person_id), any(properties.$ip), any(properties.$device_type),
+                  any(properties.$os), any(properties.$browser), any(properties.$screen_width),
+                  any(properties.$screen_height)
             FROM events
             WHERE event = '$pageview'
               AND timestamp >= {_ts(at + timedelta(seconds=WINDOW[0]))}
@@ -253,13 +255,84 @@ def replay_query(session_id: str) -> str:
             LIMIT 1"""
 
 
-def others_query(person_id: str, session_id: str) -> str:
-    return f"""SELECT count(DISTINCT properties.$session_id)
+def device(session: list[Any]) -> dict[str, Any]:
+    """What the matched session ran on, from match_query's row: its address, kind of device
+    (Mobile, Desktop, Tablet), system, browser and screen."""
+
+    def at(n: int) -> Any:
+        return session[n] if len(session) > n else None
+
+    return {
+        "ip": at(4) if isinstance(at(4), str) else None,
+        "type": at(5) if isinstance(at(5), str) else None,
+        "os": at(6) if isinstance(at(6), str) else None,
+        "browser": at(7) if isinstance(at(7), str) else None,
+        "screen": (at(8), at(9)),
+    }
+
+
+def _home_network(ip: str | None) -> str | None:
+    """The IPv6 /64 an address is on, as a LIKE pattern: one home or one phone's line. IPv4
+    addresses are shared by whole offices and carriers, so they never stand for a device."""
+
+    if not ip or ":" not in ip:
+        return None
+    parts = ip.split(":")
+    if "" in parts[:4] or len(parts) < 5:
+        return None
+    if not all(re.fullmatch(r"[0-9a-fA-F]{1,4}", part) for part in parts[:4]):
+        return None
+    return ":".join(parts[:4]) + ":%"
+
+
+def others_query(person_id: str, session_id: str, on: dict[str, Any] | None = None) -> str:
+    """The visitor's other visits in 90 days: under the same PostHog person, and, where the
+    visit came over IPv6, from the same device on the same network under another cookie (a
+    cleared browser, another of the site's hosts). The same device is the same system, browser
+    and screen size; another person's device in the same home rarely matches all three."""
+
+    same = f"person_id = {_q(person_id)}"
+    on = on or {}
+    network = _home_network(on.get("ip"))
+    width, height = on.get("screen") or (None, None)
+    if network and on.get("os") and on.get("browser") and _number(width) and _number(height):
+        same = f"""({same} OR (properties.$ip LIKE {_q(network)}
+                     AND properties.$os = {_q(on["os"])}
+                     AND properties.$browser = {_q(on["browser"])}
+                     AND properties.$screen_width = {_number(width)}
+                     AND properties.$screen_height = {_number(height)}))"""
+    return f"""SELECT properties.$session_id, min(timestamp), max(timestamp),
+                   groupArrayIf(properties.$pathname, event = '$pageview')
             FROM events
-            WHERE person_id = {_q(person_id)} AND event = '$pageview'
+            WHERE {same}
+              AND properties.$session_id IS NOT NULL
               AND properties.$session_id != {_q(session_id)}
               AND timestamp >= now() - INTERVAL 90 DAY
-            LIMIT 1"""
+            GROUP BY properties.$session_id
+            HAVING countIf(event = '$pageview') > 0
+            ORDER BY min(timestamp) DESC
+            LIMIT {OTHERS_READ}"""
+
+
+# Other visits read for the line: more than anyone's real return visits, fewer than a bot's.
+OTHERS_READ = 200
+
+
+def _number(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return int(value) if value > 0 else None
+
+
+def active_query(session_ids: list[str]) -> str:
+    """Seconds of activity in each of these visits' recordings."""
+
+    ids = ", ".join(_q(session_id) for session_id in session_ids)
+    return f"""SELECT session_id, sum(active_milliseconds)
+            FROM raw_session_replay_events
+            WHERE session_id IN ({ids})
+            GROUP BY session_id
+            LIMIT {OTHERS_READ}"""
 
 
 def first_touch_query(person_id: str) -> str:
@@ -440,20 +513,23 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
         title = event[11] if len(event) > 11 else None
         if isinstance(title, str) and title.strip() and (event[2] or "/") not in titles:
             titles[event[2] or "/"] = " ".join(title.split())[:200]
-    span = (_time(events[-1][0]) - _time(events[0][0])).total_seconds()
     how = channel(*first[5:11])
     trail = " → ".join(pages[:4]) + (" …" if len(pages) > 4 else "")
     bits = [f"{len(pages)} page{'s' if len(pages) != 1 else ''}"]
-    if span >= 5:
-        bits.append(_duration(span))
-    if info["other_sessions"]:
-        n = info["other_sessions"]
-        bits.append(f"{n} other visit{'s' if n != 1 else ''} in 90 days")
+    # Time they were active in the recording, not first to last event: a tab left open, or
+    # picked up hours later, would count its idle time. No recording, no time.
+    active = (info.get("active_ms") or 0) / 1000
+    if active >= 1:
+        bits.append(f"{_duration(active)} active")
     first_touch = info.get("first_touch")
     if first_touch and first_touch["kind"] != how["kind"]:
         bits.append(f"first came via {said(first_touch)}")
+    parts = [f"{said(how)} · read {trail} ({', '.join(bits)})"]
+    again = others_line(info.get("others") or [], info.get("device_type"))
+    if again:
+        parts.append(again)
     return {
-        "summary": f"{said(how)} · read {trail} ({', '.join(bits)}) · identified by RB2B"[:500],
+        "summary": " · ".join([*parts, "identified by RB2B"])[:500],
         "stopped_at": pages[-1] if pages else page(found)[1],
         "replay_url": replay_base + info["session_id"] if info["active_ms"] else "",
         "channel": how,
@@ -464,6 +540,59 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
         # Each page in the order they read it, with its address and seconds on it, for People.
         "stops": stops(events, found["url"]),
     }
+
+
+DEVICE_WORDS = {"mobile": "phone", "tablet": "tablet", "desktop": "computer"}
+
+
+def others_line(others: list[dict[str, Any]], device_type: Any = None) -> str:
+    """Their other visits as what they were: how many, from which device, the pages they
+    opened most and the time they were active, e.g. "8 other visits in 90 days from the same
+    phone: / ×8, /customers/ (1m 04s active in all)". Empty when there were none."""
+
+    if not others:
+        return ""
+    n = len(others)
+    word = DEVICE_WORDS.get(str(device_type or "").lower(), "device")
+    counts: dict[str, int] = {}
+    for other in others:
+        for path in dict.fromkeys(other.get("pages") or []):
+            counts[path or "/"] = counts.get(path or "/", 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = [f"{path} ×{times}" if times > 1 else path for path, times in ranked[:3]]
+    line = f"{n} other visit{'s' if n != 1 else ''} in 90 days from the same {word}"
+    if shown:
+        line += ": " + ", ".join(shown) + (" …" if len(ranked) > 3 else "")
+    recorded = [o["active_seconds"] for o in others if o.get("active_seconds") is not None]
+    if recorded:
+        total = _duration(sum(recorded))
+        line += (
+            f" ({total} active in all)"
+            if len(recorded) == n
+            else f" ({total} active in the {len(recorded)} recorded)"
+        )
+    return line
+
+
+def others_from(rows: list[list[Any]], active: dict[str, float]) -> list[dict[str, Any]]:
+    """others_query's rows, newest first, with each visit's active seconds where it has a
+    recording."""
+
+    found = []
+    for row in rows:
+        session_id = row[0] if row else None
+        if not isinstance(session_id, str):
+            continue
+        pages = row[3] if len(row) > 3 and isinstance(row[3], list) else []
+        found.append(
+            {
+                "session_id": session_id,
+                "at": str(row[1]) if len(row) > 1 else "",
+                "pages": [p if isinstance(p, str) and p else "/" for p in pages],
+                "active_seconds": active.get(session_id),
+            }
+        )
+    return found
 
 
 # Pages of a visit kept on its event: far more than a visit reads.

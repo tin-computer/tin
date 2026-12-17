@@ -257,17 +257,26 @@ class RB2BActivities:
             if session is None:
                 return rb2b.unmatched(found, len(rows))
             session_id, person_id = session[0], session[3]
+            on = rb2b.device(session)
             info = {
                 "session_id": session_id,
                 "events": await query("session", rb2b.session_query(session_id)),
                 "other_sessions": 0,
+                "others": [],
+                "device_type": on["type"],
                 "first_touch": None,
             }
             replay = await query("replay", rb2b.replay_query(session_id))
             info["active_ms"] = (replay[0][1] or 0) if replay else None
             if person_id:
-                others = await query("others", rb2b.others_query(person_id, session_id))
-                info["other_sessions"] = int(others[0][0] or 0) if others else 0
+                rows = await query("others", rb2b.others_query(person_id, session_id, on))
+                active: dict[str, float] = {}
+                ids = [row[0] for row in rows if row and isinstance(row[0], str)]
+                if ids:
+                    recorded = await query("others active", rb2b.active_query(ids))
+                    active = {row[0]: (row[1] or 0) / 1000 for row in recorded if row and row[0]}
+                info["others"] = rb2b.others_from(rows, active)
+                info["other_sessions"] = len(info["others"])
                 if info["other_sessions"]:
                     first = await query("first", rb2b.first_touch_query(person_id))
                     if first:

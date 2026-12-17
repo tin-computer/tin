@@ -153,11 +153,22 @@ def test_a_visit_from_posthog_reads_as_one_line():
         ],
         "active_ms": 30_000,
         "other_sessions": 2,
+        "others": [
+            {"session_id": "s2", "at": "", "pages": ["/", "/demo/"], "active_seconds": 12.0},
+            {"session_id": "s3", "at": "", "pages": ["/"], "active_seconds": 4.4},
+        ],
+        "device_type": "Mobile",
         "first_touch": {"kind": "organic", "label": "Google search", "detail": ""},
     }
     seen = rb2b.visit(found, info, "https://us.posthog.com/project/1/replay/")
     assert seen["summary"].startswith("Ad: Google Ads, keyword “data platform” · read /pricing")
-    assert "2 other visits in 90 days" in seen["summary"]
+    # Active time from the recording, not the 90 s between the first and last event.
+    assert "(2 pages, 30s active, first came via" in seen["summary"]
+    assert "1m 30s" not in seen["summary"]
+    assert (
+        " · 2 other visits in 90 days from the same phone: / ×2, /demo/ (16s active in all)"
+        " · identified by RB2B"
+    ) in seen["summary"]
     assert "first came via Organic search: Google" in seen["summary"]
     assert seen["replay_url"] == "https://us.posthog.com/project/1/replay/s1"
     assert seen["stopped_at"] == "/vs/snowflake/"
@@ -167,6 +178,89 @@ def test_a_visit_from_posthog_reads_as_one_line():
     assert unmatched["stops"] == [
         {"path": "/pricing", "url": "https://www.acme.test/pricing", "seconds": None}
     ]
+
+
+def test_a_visit_without_a_recording_shows_no_time():
+    found = rb2b.lead(payload())
+    events = [
+        ["2026-11-20T08:52:00Z", "$pageview", "/pricing", *[None] * 8],
+        # A tab left open: six minutes between events, no recording to say they were there.
+        ["2026-11-20T08:58:43Z", "$pageleave", "/pricing", *[None] * 8],
+    ]
+    for active_ms in (None, 0):
+        info = {"session_id": "s1", "events": events, "active_ms": active_ms, "others": []}
+        seen = rb2b.visit(found, info, "https://us.posthog.com/project/1/replay/")
+        assert "(1 page)" in seen["summary"]
+        assert "6m" not in seen["summary"] and "other visit" not in seen["summary"]
+
+
+def test_other_visits_read_as_what_they_were():
+    assert rb2b.others_line([], "Mobile") == ""
+    homepage = [
+        {"session_id": f"s{n}", "pages": ["/", "/"], "active_seconds": 5.0} for n in range(7)
+    ]
+    one = {"session_id": "s9", "pages": ["/customers/"], "active_seconds": None}
+    assert rb2b.others_line([*homepage, one], "Mobile") == (
+        "8 other visits in 90 days from the same phone: / ×7, /customers/"
+        " (35s active in the 7 recorded)"
+    )
+    assert rb2b.others_line(homepage[:1], "Desktop") == (
+        "1 other visit in 90 days from the same computer: / (5s active in all)"
+    )
+    many = [{"session_id": f"p{n}", "pages": [f"/p{n}/"]} for n in range(5)]
+    assert rb2b.others_line(many, None).endswith(": /p0/, /p1/, /p2/ …")
+    rows = [
+        ["s1", "2026-12-14T21:00:00Z", "2026-12-14T21:01:00Z", ["/", "/epic/"]],
+        [None],
+        ["s2", "x", "y", None],
+    ]
+    assert rb2b.others_from(rows, {"s1": 3.0}) == [
+        {
+            "session_id": "s1",
+            "at": "2026-12-14T21:00:00Z",
+            "pages": ["/", "/epic/"],
+            "active_seconds": 3.0,
+        },
+        {"session_id": "s2", "at": "x", "pages": [], "active_seconds": None},
+    ]
+
+
+def test_other_visits_follow_the_device_on_its_home_network_not_an_office_address():
+    session = [
+        "s1",
+        "2026-12-14T21:36:29Z",
+        "Asheville",
+        "p1",
+        "2600:1700:4f0c:3c60:a:b:c:d",
+        "Mobile",
+        "Android",
+        "Chrome",
+        360.0,
+        820.0,
+    ]
+    on = rb2b.device(session)
+    assert on == {
+        "ip": "2600:1700:4f0c:3c60:a:b:c:d",
+        "type": "Mobile",
+        "os": "Android",
+        "browser": "Chrome",
+        "screen": (360.0, 820.0),
+    }
+    query = rb2b.others_query("p1", "s1", on)
+    assert "person_id = 'p1' OR (properties.$ip LIKE '2600:1700:4f0c:3c60:%'" in query
+    assert "properties.$screen_width = 360" in query and "$screen_height = 820" in query
+    assert "properties.$session_id != 's1'" in query and query.rstrip().endswith("LIMIT 200")
+    # An IPv4 address, a shortened IPv6 one or a missing screen keeps it to the cookie.
+    for ip, screen in (
+        ("128.177.29.2", (360, 820)),
+        ("2600::1", (360, 820)),
+        ("2600:1700:4f0c:3c60:a:b:c:d", (None, 820)),
+    ):
+        narrow = rb2b.others_query("p1", "s1", {**on, "ip": ip, "screen": screen})
+        assert "$ip" not in narrow and "person_id = 'p1'" in narrow
+    # A row from before the match query read the device still works.
+    assert rb2b.device(session[:4])["ip"] is None
+    assert "IN ('a', 'b\\'c')" in rb2b.active_query(["a", "b'c"])
 
 
 def view(at, event, path, prev_path=None, prev_seconds=None, url=None):
