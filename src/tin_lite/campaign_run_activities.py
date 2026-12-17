@@ -83,9 +83,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             return None
         request = ModelRequest(
             system=system,
-            messages=(
-                ModelMessage(role=MessageRole.USER, content=people_rating_text(payload)),
-            ),
+            messages=(ModelMessage(role=MessageRole.USER, content=people_rating_text(payload)),),
             output_schema=schema,
             output_schema_name=name,
             max_output_tokens=cr.MAX_OUTPUT_TOKENS,
@@ -228,7 +226,9 @@ class CampaignsActivities(LinkedInInboxActivities):
                 for i in planned["ended"]
             ]
             pace = await cr.pace(conn, run.project_id, sender, now)
-            room = cr.share_of(await requests.room(conn, run.project_id, sender, now), pace["share"])
+            room = cr.share_of(
+                await requests.room(conn, run.project_id, sender, now), pace["share"]
+            )
             mutual = await _mutuals(
                 conn, run.project_id, sender, [i["record_id"] for i in planned["requests"]]
             )
@@ -377,9 +377,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             text = draft
             if item["campaign"].get("personalize"):
                 async with self.db.pool.acquire() as conn:
-                    thread = await campaigns.thread(
-                        conn, run.project_id, sender, item["record_id"]
-                    )
+                    thread = await campaigns.thread(conn, run.project_id, sender, item["record_id"])
                 output = await self._ask(
                     run,
                     f"{run.id}:{self.prefix}:write:{item['enrollment_id']}:{item['due']['step']}",
@@ -452,8 +450,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             return [dict(row) for row in rows]
 
         name = (
-            "(SELECT value_text FROM record_values v WHERE v.record_id = r.id "
-            "AND v.field = 'name')"
+            "(SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'name')"
         )
         enrolled = await conn.fetch(
             f"""SELECT COALESCE({name}, 'Someone') AS name, k.name AS campaign, e.reason

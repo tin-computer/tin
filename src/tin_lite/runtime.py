@@ -10,8 +10,8 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from tin_lite import (
-    campaign_run,
     ai_visibility_run,
+    campaign_run,
     content_plan,
     content_plan_editorial,
     growth_plan,
@@ -34,6 +34,7 @@ from tin_lite.activity_lanes import (
 )
 from tin_lite.agent_api_relay import GeminiAgentRelay
 from tin_lite.awesome_submit_activities import AwesomeSubmitActivities
+from tin_lite.campaign_run_activities import CampaignsActivities
 from tin_lite.catalog import sync_builtin_workflows
 from tin_lite.character_design import MODEL_ROUTE as CHARACTER_MODEL_ROUTE
 from tin_lite.character_design import CharacterDesigner
@@ -50,7 +51,6 @@ from tin_lite.integrations import IntegrationService
 from tin_lite.keyword_plan import POLICY as KEYWORD_POLICY
 from tin_lite.keyword_plan import ROUTE_KEY as KEYWORD_ROUTE_KEY
 from tin_lite.keyword_plan_activities import KeywordPlanActivities
-from tin_lite.campaign_run_activities import CampaignsActivities
 from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
 from tin_lite.linkedin_connections_activities import LinkedInConnectionsActivities
 from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
