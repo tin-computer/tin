@@ -9,13 +9,14 @@ id is that workflow's campaign id, so the requests it queued already point here.
 keeps it going and enrolls who it queues (`adopt`); its name can change here, the rest is
 changed on its saved workflow.
 
-A campaign made here keeps its people and its sequence. Sending its steps is the campaign
-run's work.
+A campaign made here keeps its people and its sequence. Its sender's daily run
+(`outreach.campaigns`, campaign_run.py) sends the steps: `next_step` says what a lead is due.
 """
 
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -41,6 +42,10 @@ SENT = ("sent", "accepted", "not_pending")
 COUNTED = ("replied", "handed_over", "closed")
 STATES = ("queued", "sent", "followed_up", "replied")
 PEOPLE_PAGE = 200
+# A request that reached nobody and never will: the lead can't get the campaign's first step.
+DEAD_REQUEST = ("unknown_person", "refused")
+# Messages LinkedIn wouldn't deliver to a lead before the campaign lets them go.
+FAILED_MESSAGES = 2
 
 
 class CampaignError(ValueError):
@@ -226,6 +231,33 @@ async def set_status(conn, project_id: UUID, campaign_id: UUID, status: str) -> 
                    WHERE campaign_id = $1 AND ended_at IS NULL""",
                 campaign_id,
             )
+        if status != "active":
+            # Paused or deleted: what waits in the sender's line doesn't go. A paused
+            # campaign's leads are due again once it resumes.
+            await conn.execute(
+                """UPDATE linkedin_messages SET status = 'not_sent', settled_at = now()
+                   WHERE campaign_id = $1 AND status = 'queued'""",
+                campaign_id,
+            )
+            await conn.execute(
+                """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
+                   FROM linkedin_request_batches b
+                   WHERE b.id = q.batch_id AND b.campaign_id = $1 AND q.status = 'queued'""",
+                campaign_id,
+            )
+
+
+async def set_personalize(conn, project_id: UUID, campaign_id: UUID, personalize: bool) -> None:
+    """Whether Tin adapts each message's saved words to the person, or sends them as saved
+    with the variables filled."""
+
+    await conn.execute(
+        "UPDATE campaigns SET personalize = $3, updated_at = now() "
+        "WHERE project_id = $1 AND id = $2 AND tag IS NULL",
+        project_id,
+        campaign_id,
+        personalize,
+    )
 
 
 async def steps(conn, campaign: dict[str, Any]) -> list[dict[str, Any]]:
@@ -323,6 +355,8 @@ _PEOPLE = f"""
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, e.reason, e.enrolled_by_kind,
         q.status AS request_status, q.queued_at, q.sent_at, q.settled_at, q.note,
+        k.sender, k.name AS campaign_name, k.status AS campaign_status,
+        msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
         r.lead_status, r.close_reason,
@@ -355,12 +389,20 @@ _PEOPLE = f"""
           AND q.status NOT IN ('proposed', 'declined')
         ORDER BY q.queued_at DESC NULLS LAST, q.id LIMIT 1) q ON true
     LEFT JOIN LATERAL (
+        SELECT array_agg(COALESCE(m.sent_at, m.attempted_at, m.created_at) ORDER BY m.step)
+                   FILTER (WHERE m.status IN ('sent', 'uncertain')) AS message_times,
+               count(*) FILTER (WHERE m.status IN ('queued', 'sending')) AS messages_waiting,
+               count(*) FILTER (WHERE m.status IN ('refused', 'not_connected', 'unknown_person',
+                                                   'no_name')) AS messages_failed
+        FROM linkedin_messages m WHERE m.enrollment_id = e.id) msgs ON true
+    LEFT JOIN LATERAL (
         SELECT msg.created_at, msg.body, c.conversation_id, c.url
         FROM linkedin_inbox_conversations c
         JOIN linkedin_inbox_messages msg ON msg.project_id = c.project_id
          AND msg.member = c.member AND msg.conversation_id = c.conversation_id
-        WHERE q.sent_at IS NOT NULL AND msg.direction = 'inbound'
-          AND msg.created_at > q.sent_at
+        WHERE COALESCE(q.sent_at, msgs.message_times[1]) IS NOT NULL
+          AND msg.direction = 'inbound'
+          AND msg.created_at > COALESCE(q.sent_at, msgs.message_times[1])
           AND (q.note IS NULL
                OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
@@ -370,13 +412,84 @@ _PEOPLE = f"""
 
 
 def state_of(row: dict[str, Any]) -> tuple[str, Any]:
-    """Where a lead stands in its campaign, and since when."""
+    """Where a lead stands in its campaign, and since when: queued, sent (the request went
+    out, or the first message to someone already connected), followed up (a later message
+    went) or replied."""
+
+    steps = step_dates(row)
+    for state in reversed(STATES):
+        if steps.get(state) is not None:
+            return state, steps[state]
+    return "queued", row["enrolled_at"]
+
+
+def step_dates(row: dict[str, Any]) -> dict[str, Any]:
+    """When the lead reached each state, for the ones they reached."""
+
+    times = list(row.get("message_times") or [])
+    requested = row.get("request_status") in SENT and row.get("sent_at") is not None
+    sent = row["sent_at"] if requested else (times[0] if times else None)
+    later = times if requested else times[1:]
+    return {
+        "queued": row.get("queued_at") or row["enrolled_at"],
+        "sent": sent,
+        "followed_up": later[0] if later else None,
+        "replied": row.get("replied_at"),
+    }
+
+
+def connected(row: dict[str, Any]) -> bool:
+    """Whether the campaign's sender is connected to the lead, as far as Tin knows."""
+
+    return row.get("relationship") == "connected" or row.get("request_status") in (
+        "accepted",
+        "connected",
+    )
+
+
+def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """What a lead in a campaign is due, from its saved steps and what already went:
+
+    - {"action": "request"}: the connection request, with the first step's note;
+    - {"action": "message", "step": n, "kind", "body"}: their nth message, n from 1;
+    - {"action": "wait", "why", "until"}: nothing yet (a request waits for its answer, a step
+      for its day, a message is on its way);
+    - {"action": "none", "why"}: nothing more (they replied, the sequence is done, or
+      LinkedIn won't take the step: `undeliverable`).
+
+    A lead the sender is already connected to skips the connection request. Messages count by
+    how many the lead has had, so a sequence saved again doesn't send anyone a step twice."""
 
     if row.get("replied_at") is not None:
-        return "replied", row["replied_at"]
-    if row.get("request_status") in SENT:
-        return "sent", row["sent_at"]
-    return "queued", row.get("queued_at") or row["enrolled_at"]
+        return {"action": "none", "why": "replied"}
+    if (row.get("messages_failed") or 0) >= FAILED_MESSAGES:
+        return {"action": "none", "why": "undeliverable"}
+    messages = [step for step in steps if step["kind"] != "connection_request"]
+    asks = bool(steps) and steps[0]["kind"] == "connection_request"
+    status = row.get("request_status")
+    if not connected(row):
+        if not asks:
+            return {"action": "none", "why": "not_connected"}
+        if status in (None, "lapsed", "not_sent"):
+            return {"action": "request", "note": steps[0]["body"]}
+        if status in DEAD_REQUEST:
+            return {"action": "none", "why": "undeliverable"}
+        if status == "not_pending":
+            return {"action": "none", "why": "not_accepted"}
+        return {"action": "wait", "why": "request", "until": None}
+    if row.get("messages_waiting"):
+        return {"action": "wait", "why": "sending", "until": None}
+    times = list(row.get("message_times") or [])
+    if len(times) >= len(messages):
+        return {"action": "none", "why": "done"}
+    step = messages[len(times)]
+    accepted = row.get("settled_at") if status in ("accepted", "connected") else None
+    since = times[-1] if times else (accepted or row["enrolled_at"])
+    # The sequence's first step goes when the lead joins; every other waits its days.
+    due = since + timedelta(days=step["delay_days"] or 0)
+    if now < due:
+        return {"action": "wait", "why": "delay", "until": due}
+    return {"action": "message", "step": len(times) + 1, "kind": step["kind"], "body": step["body"]}
 
 
 def _person_row(row) -> dict[str, Any]:
@@ -485,6 +598,9 @@ async def enroll(
         raise CampaignError(
             "conflict", f"{campaign['name']} takes everyone tagged {campaign['tag']}. Tag them."
         )
+    saved = await steps(conn, campaign)
+    # A campaign that opens with a message can only write to the sender's connections.
+    connections_only = bool(saved) and saved[0]["kind"] != "connection_request"
     outcome: dict[str, str] = {}
     async with conn.transaction():
         for record_id in dict.fromkeys(record_ids):
@@ -499,9 +615,12 @@ async def enroll(
                        EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
                                AND i.kind IN ('linkedin_member', 'linkedin_slug')) AS linkedin,
                        (SELECT e.campaign_id FROM campaign_enrollments e
-                        WHERE e.record_id = r.id AND e.ended_at IS NULL) AS campaign_id
+                        WHERE e.record_id = r.id AND e.ended_at IS NULL) AS campaign_id,
+                       EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
+                               AND x.member = $2 AND x.state = 'connected') AS connected
                    FROM records r WHERE r.id = $1 FOR UPDATE""",
                 target,
+                campaign["sender"],
             )
             if row["campaign_id"] == campaign_id:
                 outcome[str(record_id)] = "already"
@@ -513,6 +632,8 @@ async def enroll(
                 outcome[str(record_id)] = "a customer"
             elif not row["linkedin"]:
                 outcome[str(record_id)] = "no LinkedIn profile"
+            elif connections_only and not row["connected"]:
+                outcome[str(record_id)] = "not a connection of the sender"
             else:
                 await _end(conn, project_id, [target], "moved")
                 await conn.execute(
@@ -532,18 +653,23 @@ async def enroll(
 
 
 async def _end(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> list[dict]:
-    """End these leads' open enrollments, and take a campaign's request that hasn't gone out
-    yet off its sender's line, so nothing more goes to them."""
+    """End these leads' open enrollments, and take a campaign's request or message that hasn't
+    gone out yet off its sender's line, so nothing more goes to them."""
 
     ended = await conn.fetch(
         """UPDATE campaign_enrollments e SET ended_at = now(), end_reason = $3
            WHERE e.project_id = $1 AND e.record_id = ANY($2::uuid[]) AND e.ended_at IS NULL
-           RETURNING e.record_id, e.campaign_id""",
+           RETURNING e.id, e.record_id, e.campaign_id""",
         project_id,
         record_ids,
         reason,
     )
     for row in ended:
+        await conn.execute(
+            """UPDATE linkedin_messages SET status = 'not_sent', settled_at = now()
+               WHERE enrollment_id = $1 AND status = 'queued'""",
+            row["id"],
+        )
         await conn.execute(
             """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
                FROM linkedin_request_batches b, records m

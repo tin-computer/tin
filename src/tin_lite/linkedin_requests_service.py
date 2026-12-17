@@ -256,6 +256,38 @@ class ConnectionRequests:
             )
         return await self._hand_over(project_id, member, batch)
 
+    async def sequence(
+        self,
+        project_id: UUID,
+        member: str,
+        *,
+        campaign_id: UUID,
+        people: list[UUID],
+        notes: dict[UUID, str | None],
+        request_id: UUID,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Queue a campaign's connection requests (outreach.campaigns) to these enrolled leads
+        on its sender's LinkedIn and hand them to the sender's sending run, under a tag
+        campaign's rules (`campaign`): the sender's own switch decides, and if the run can't
+        start nobody stays queued."""
+
+        if not people or not await self._may_queue(project_id, member):
+            return {"queued": 0}
+        async with self.db.pool.acquire() as conn:
+            batch = await requests.sequence_batch(
+                conn,
+                project_id,
+                member,
+                campaign_id=campaign_id,
+                people=people,
+                notes=notes,
+                request_id=request_id,
+                now=datetime.now(UTC),
+                limit=limit,
+            )
+        return await self._hand_over(project_id, member, batch)
+
     async def _may_queue(self, project_id: UUID, member: str) -> bool:
         """Whether Tin may queue requests on the member's LinkedIn without their own choice in
         People: their sending is on, or they never set it and their reading runs in the cloud

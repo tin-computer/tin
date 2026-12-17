@@ -26,6 +26,7 @@ engagers): about once a day, for three weeks after each request went out.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -191,12 +192,59 @@ async def set_sending(
         values["start_minute"],
         values["end_minute"],
     )
+    if limits and any(values[key] != current[key] for key in ("daily_cap", "weekly_cap")):
+        await sending_event(
+            conn,
+            member,
+            "cap_changed",
+            project_id=project_id,
+            detail={"daily_cap": values["daily_cap"], "weekly_cap": values["weekly_cap"]},
+        )
     return await sending(conn, project_id, member)
+
+
+SENDING_EVENTS = ("limit_hit", "warning", "paused", "resumed", "cap_changed", "target_changed")
+
+
+async def sending_event(
+    conn, member: str, kind: str, *, project_id: UUID | None = None, detail: dict | None = None
+) -> None:
+    """Keep what happened to the member's sending (`linkedin_sending` holds only the current
+    pause), so a run can count limits hit and warnings by week."""
+
+    await conn.execute(
+        """INSERT INTO linkedin_sending_events (project_id, member, kind, detail)
+           VALUES ($1, $2, $3, $4::jsonb)""",
+        project_id,
+        member,
+        kind,
+        json.dumps(detail or {}),
+    )
+
+
+async def sending_events(conn, member: str, since: datetime) -> list[dict[str, Any]]:
+    rows = await conn.fetch(
+        "SELECT kind, at, detail FROM linkedin_sending_events WHERE member = $1 AND at >= $2 "
+        "ORDER BY at",
+        member,
+        since,
+    )
+    return [dict(row) for row in rows]
 
 
 async def pause(conn, member: str, reason: str, *, until: datetime | None = None) -> None:
     """Hold the member's sending on every project: until they resume, or until `until`."""
 
+    # LinkedIn's weekly limit holds sending until a time; its warnings (a checkpoint, a refusal,
+    # "slow down") until the member resumes; a signed-out session is neither.
+    kind = (
+        "limit_hit"
+        if reason == "limit"
+        else "warning"
+        if reason in ("challenge", "access_denied", "rate_limited", "refused")
+        else "paused"
+    )
+    await sending_event(conn, member, kind, detail={"reason": reason[:60]})
     await conn.execute(
         """UPDATE linkedin_sending SET paused_reason = $2, paused_at = now(), paused_until = $3,
                updated_at = now()
@@ -208,6 +256,7 @@ async def pause(conn, member: str, reason: str, *, until: datetime | None = None
 
 
 async def resume(conn, project_id: UUID, member: str) -> dict[str, Any]:
+    await sending_event(conn, member, "resumed", project_id=project_id)
     await conn.execute(
         """UPDATE linkedin_sending SET paused_reason = NULL, paused_at = NULL,
                paused_until = NULL, updated_at = now()
@@ -611,6 +660,67 @@ async def campaign_batch(
         )
 
 
+async def room(conn, project_id: UUID, member: str, now: datetime) -> int:
+    """How many more requests fit in the member's line today: their daily cap (halved in
+    their first week) less what already waits."""
+
+    settings = await sending(conn, project_id, member)
+    _attempts, first = await member_attempts(conn, member, now)
+    daily, _weekly = _caps(settings, first, now)
+    waiting_now = await conn.fetchval(
+        "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
+        "AND status IN ('queued', 'sending')",
+        project_id,
+        member,
+    )
+    return max(min(daily - waiting_now, MAX_PICKED), 0)
+
+
+async def sequence_batch(
+    conn,
+    project_id: UUID,
+    member: str,
+    *,
+    campaign_id: UUID,
+    people: list[UUID],
+    notes: dict[UUID, str | None],
+    request_id: UUID,
+    now: datetime,
+    limit: int | None = None,
+) -> dict | None:
+    """Queue the first step of a campaign made in Campaigns (outreach.campaigns): a connection
+    request from its sender to these enrolled leads, in the order given, each with their own
+    note, in a batch of the campaign's behind what the member already queued. As for a tag
+    campaign's top-up, only what fits a day of the member's sending (less with `limit`), and
+    anyone the member can't ask now is left out. None when nobody is queued. The same request
+    ID repeats the same batch. The caller checks the member's sending is on."""
+
+    async with conn.transaction():
+        await _asks_lock(conn, project_id)
+        repeated = await _repeated(conn, project_id, member, request_id)
+        if repeated is not None:
+            return repeated
+        space = await room(conn, project_id, member, now)
+        if limit is not None:
+            space = min(space, limit)
+        if space <= 0 or not people:
+            return None
+        targets = await pickable(conn, project_id, member, only=people)
+        chosen = [person for person in people if person in targets][:space]
+        if not chosen:
+            return None
+        return await _new_batch(
+            conn,
+            project_id,
+            member,
+            chosen,
+            targets,
+            request_id=request_id,
+            campaign_id=campaign_id,
+            notes=notes,
+        )
+
+
 async def latest(conn, project_id: UUID, member: str, person_id: UUID) -> dict | None:
     """The member's newest request to this person that is waiting, went out or may have gone
     out: its ID and status, or None."""
@@ -660,10 +770,11 @@ async def _new_batch(
     campaign_id: UUID | None = None,
     tag: str | None = None,
     note: str | None = None,
+    notes: dict[UUID, str | None] | None = None,
 ) -> dict:
     """A batch of the member's, approved at once, with a queued request to each person. A
     campaign's batch records the campaign and the tag it asked, and its requests carry the
-    campaign's note."""
+    campaign's note: one for all (`note`), or each person's own (`notes`)."""
 
     batch_id = uuid4()
     decided_at = await conn.fetchval(
@@ -681,6 +792,8 @@ async def _new_batch(
     # Requests go in the order they were queued: here, the order chosen.
     for offset, record_id in enumerate(chosen):
         queued_at = decided_at + timedelta(milliseconds=offset)
+        if notes is not None:
+            note = notes.get(record_id)
         # Someone proposed in an older batch, from when members approved in Decisions, moves over.
         moved = await conn.fetchval(
             """UPDATE linkedin_requests q SET batch_id = $3, record_id = $4,

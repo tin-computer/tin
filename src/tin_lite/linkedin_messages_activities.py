@@ -126,7 +126,12 @@ class LinkedInMessagesActivities:
     @activity.defn(name="linkedin_messages_send")
     async def send(self, control: dict) -> dict:
         run = await self._active(control["run_id"])
-        row_id = UUID(control["message_id"])
+        return await self.send_row(run, UUID(control["message_id"]))
+
+    async def send_row(self, run, row_id: UUID) -> dict:
+        """Send one of the run's messages when its turn has come. A campaign's run
+        (outreach.campaigns) sends its rows through here too: each carries its own words."""
+
         row = await self.db.pool.fetchrow("SELECT * FROM linkedin_messages WHERE id = $1", row_id)
         if row is None or row["run_id"] != run.id:
             return {"outcome": "skip", "skip": True}
@@ -217,7 +222,8 @@ class LinkedInMessagesActivities:
                     packet={
                         "kind": "linkedin_message",
                         "profile": row["profile"],
-                        "message": run.input["message"],
+                        # A campaign's message carries the words written for this person.
+                        "message": row["body"] or run.input["message"],
                         "origin_token": store.origin_token(row["id"]),
                         "actor": actor,
                     },
