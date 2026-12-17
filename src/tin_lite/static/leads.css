@@ -957,3 +957,46 @@
 .lead-via span {
   color: var(--ink);
 }
+
+.lead-meter {
+  display: inline-block;
+  width: 44px;
+  height: 4px;
+  margin-right: 8px;
+  border-radius: 2px;
+  background: rgba(var(--ink-rgb), 0.12);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.lead-meter i {
+  display: block;
+  height: 100%;
+  background: var(--ink-secondary);
+}
+
+.lead-engagement h3 code {
+  margin-left: 8px;
+  color: var(--ink-secondary);
+  font: 400 12px/16px var(--mono);
+}
+
+.lead-engagement dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.lead-engagement dt {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.lead-engagement dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}

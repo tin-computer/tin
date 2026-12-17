@@ -140,12 +140,13 @@ class CampaignsActivities(LinkedInInboxActivities):
         return list((receipt.result or {}).get("items") or []) if receipt else []
 
     @activity.defn(name="campaigns_prepare")
-    async def campaigns_prepare(self, run_id: str) -> None:
+    async def campaigns_prepare(self, run_id: str) -> dict:
         run = await self._active(run_id)
         # The account's saved session: a run that can't reach it stops here.
         await self._session(run)
         await self.db.mark_run_running(run.id)
         await self._progress(run.id, "enroll", 0, STEPS, "Choosing who joins which campaign")
+        return {"project_id": str(run.project_id)}
 
     @activity.defn(name="campaigns_enroll")
     async def campaigns_enroll(self, run_id: str) -> dict:

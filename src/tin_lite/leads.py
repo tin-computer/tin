@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp, record_degrees
+from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
 from tin_lite import people_records as records
 from tin_lite.people_service import PeopleError, first_names
 
@@ -56,6 +56,7 @@ SORTS = {
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
     # The closest anyone on the team is to them.
     "degree": record_degrees.CLOSEST,
+    "engagement": "eng.value_number",
 }
 ASCENDING = ("name", "title", "company", "source", "campaign", "location", "status", "degree")
 
@@ -67,6 +68,7 @@ _FROM = """
     LEFT JOIN record_values comp ON comp.record_id = r.id AND comp.field = 'company'
     LEFT JOIN record_values loc ON loc.record_id = r.id AND loc.field = 'location'
     LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+    LEFT JOIN record_values eng ON eng.record_id = r.id AND eng.field = 'engagement'
     LEFT JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL
     LEFT JOIN campaigns k ON k.id = e.campaign_id
     WHERE r.project_id = $1 AND r.type = 'person' AND r.merged_into IS NULL"""
@@ -141,6 +143,11 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             "WHERE v.project_id = r.project_id AND v.kind = 'visited' "
             "AND COALESCE(m.merged_into, m.id) = r.id)"
         )
+    engagement_min = filters.get("engagement_min")
+    if engagement_min is not None:
+        if type(engagement_min) is not int or not 0 <= engagement_min <= 100:
+            raise PeopleError(422, "Engagement goes from 0 to 100.")
+        clauses.append(f"eng.value_number >= {arg(engagement_min)}")
     degree = filters.get("degree")
     if degree is not None:
         if type(degree) is not int or degree not in (1, 2, 3):
@@ -193,6 +200,7 @@ async def page(
                 head.value_text AS headline, comp.value_text AS company,
                 loc.value_text AS location, fit.value_number AS fit, fit.reason AS fit_reason,
                 fit.set_by_kind AS fit_set_by_kind,
+                eng.value_number AS engagement, eng.reason AS engagement_reason,
                 e.campaign_id, k.name AS campaign, k.sender, k.tag AS campaign_tag,
                 count(*) OVER () AS total
             {_FROM}{where}
@@ -409,6 +417,12 @@ class Leads:
                     "fit": int(lead["fit"]) if lead["fit"] is not None else None,
                     "fit_reason": lead["fit_reason"] or "",
                     "fit_by_member": lead["fit_set_by_kind"] == "member",
+                    # 0 to 100, from their site visits and what they did on LinkedIn; the
+                    # reason lists its parts.
+                    "engagement": (
+                        int(lead["engagement"]) if lead["engagement"] is not None else None
+                    ),
+                    "engagement_reason": lead["engagement_reason"] or "",
                     "added_at": lead["created_at"],
                     "source": source_label(lead["source"]),
                     "engaged_at": lead["last_engaged_at"],
@@ -475,12 +489,21 @@ class Leads:
                 saved = await campaigns.steps(conn, campaign)
             listed = await campaigns.listed(conn, project.id)
             degrees = await record_degrees.for_record(conn, project.id, target)
+            seen = await posthog_visits.events_of(conn, project.id, target)
             mutual = None
             if campaign:
                 mutual = await record_degrees.mutual_name(
                     conn, project.id, target, campaign["sender"]
                 )
         members = {c["sender"] for c in listed} | {degree["member"] for degree in degrees}
+        engagement = None
+        if seen:
+            buying = (
+                await posthog_visits.buying_pages(self.storage, project)
+                if self.storage is not None
+                else visit_engagement.BUYING_PAGES
+            )
+            engagement = visit_engagement.engagement(seen, buying=buying)
         if row["status_set_by_kind"] == "member":
             members.add(row["status_set_by"])
         names = await self._names(viewer, members)
@@ -500,6 +523,18 @@ class Leads:
             "status_note": row["status_note"],
             "status_by": by,
             "status_at": row["status_set_at"],
+            # Their attention as code counts it: the score, its parts, and the numbers behind
+            # it. None for someone Tin never saw do anything.
+            "engagement": (
+                {
+                    "score": engagement["score"],
+                    "reason": engagement["reason"],
+                    "parts": engagement["parts"],
+                    **engagement["numbers"],
+                }
+                if engagement
+                else None
+            ),
             # Each teammate's degree with them, closest first: "2nd · via Mark and 11 others".
             "degrees": [
                 {

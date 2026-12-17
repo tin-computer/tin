@@ -437,3 +437,46 @@ async def test_a_lead_shows_how_close_the_team_is_and_who_they_know_in_common(co
         assert [(d["degree"], d["via"]) for d in card["degrees"]] == [
             (2, "2nd · via Mark Metzgar and 11 others")
         ]
+
+
+async def test_a_lead_shows_engagement_from_their_visits(collection_db):
+    from tin_lite import posthog_visits
+
+    f = await fixture(collection_db)
+    keen, quiet = await lead(f, 1, fit=2), await lead(f, 2, fit=4)
+    now = datetime.now(UTC)
+    async with f.db.pool.acquire() as conn:
+        for n in range(2):
+            await records.add_event(
+                conn,
+                f.project.id,
+                keen,
+                kind="visited",
+                event_key=f"posthog:session-{n}",
+                occurred_at=now - timedelta(days=n + 1),
+                detail={
+                    "source": "posthog",
+                    "session_id": f"session-{n}",
+                    "active_seconds": 80,
+                    "open_seconds": 300,
+                    "stops": [
+                        {"path": "/pricing", "seconds": 60, "scroll": 95},
+                        {"path": "/blog/a", "seconds": 20, "scroll": 30},
+                    ],
+                },
+            )
+        await posthog_visits.score(conn, f.project.id, keen)
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        listed = (await http.get(base, params={"sort": "engagement"})).json()
+        assert names(listed) == ["Person 1", "Person 2"]
+        first = listed["leads"][0]
+        assert first["engagement"] > 0 and first["engagement_reason"].startswith("active ")
+        assert listed["leads"][1]["engagement"] is None
+        assert names((await http.get(base, params={"engagement_min": 10})).json()) == ["Person 1"]
+        assert (await http.get(base, params={"engagement_min": 101})).status_code == 422
+        shown = (await http.get(f"{base}/{keen}")).json()["engagement"]
+        assert shown["score"] == first["engagement"] and shown["visits"] == 2
+        assert shown["active_seconds"] == 160 and shown["buying_pages"] == ["/pricing"]
+        assert (shown["pages_read_to_end"], shown["pages_read"]) == (1, 2)
+        assert (await http.get(f"{base}/{quiet}")).json()["engagement"] is None

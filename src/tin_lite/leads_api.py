@@ -103,6 +103,7 @@ async def list_leads(
     engaged: bool = False,
     visited: bool = False,
     degree: int | None = None,
+    engagement_min: int | None = None,
     sort: str | None = None,
     descending: bool | None = None,
     group: str | None = None,
@@ -119,6 +120,7 @@ async def list_leads(
         "engaged": engaged,
         "visited": visited,
         "degree": degree,
+        "engagement_min": engagement_min,
     }
     return await _answer(
         _leads(request).list(

@@ -2047,7 +2047,8 @@ class CampaignsWorkflow:
     """A sender's campaigns, once a day: enroll leads, queue the connection requests due (the
     sender's own sending run sends them), read who accepted and who replied, hand over or
     close whoever replied, write the messages due and send them one at a time, then write the
-    numbers. Each send step asks an activity what comes next, so every decision about time is
+    numbers. Before placing anyone it reads the leads' site visits again. Each send step asks
+    an activity what comes next, so every decision about time is
     made from Postgres. History holds counts, message IDs, waits and Tin's own sentences;
     names, reasons and words stay in Postgres and Files."""
 
@@ -2074,7 +2075,8 @@ class CampaignsWorkflow:
             )
 
         try:
-            await call("campaigns_prepare")
+            prepared = await call("campaigns_prepare")
+            await self._engagement(prepared["project_id"])
             enrolled = await call("campaigns_enroll", minutes=8)
             queued = await call("campaigns_top_up")
             accepted = await call("campaigns_accepted", minutes=8)
@@ -2117,6 +2119,22 @@ class CampaignsWorkflow:
         except BaseException as exc:
             await call("campaigns_failure", failure_input(run_id, exc))
             raise
+
+    async def _engagement(self, project_id: str) -> None:
+        """Read the project's open leads' site visits again, so whoever came back since
+        yesterday is placed with today's engagement. It is one try: a PostHog that is away
+        or not connected never holds the day's sending."""
+
+        try:
+            await workflow.execute_activity(
+                "people_engagement_refresh",
+                {"project_id": project_id},
+                start_to_close_timeout=timedelta(minutes=10),
+                heartbeat_timeout=timedelta(minutes=2),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError:
+            pass
 
     async def _replies(self, call, run_id: str) -> str | None:
         """Read the inbox for the campaigns' replies; the reason a read stopped, if one did."""

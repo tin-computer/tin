@@ -37,7 +37,7 @@ still loads everyone; Leads does not.
 
 - Filters: `status` (open by default, or `all`), `query` over name, title and company,
   `campaign` (an id, `none` or `any`), `fit_min`, `source`, `tag`, `engaged`, `visited`,
-  `degree` (1, 2 or 3).
+  `degree` (1, 2 or 3), `engagement_min` (0 to 100).
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
   columns. `group=company` keeps a company's people together.
 - Pages by `limit` and `offset`; every order ends on the record's id, so pages don't overlap.
@@ -51,6 +51,14 @@ the rows of the page it returns.
 Each lead carries its `degree` and `via` ("2nd · via Mark Metzgar and 11 others") from
 [`record_degrees`](people-records.md): the campaign sender's when the lead is in a campaign and
 Tin read it, else the closest anyone on the team is. The card lists every teammate's.
+
+`engagement` is People's stored 0 to 100 score with its parts as the reason
+([People records](people-records.md#engagement)); the card adds the numbers behind it (active
+time, page open, buying pages, pages read to the end), worked out from the kept visits when
+the pane opens. A sender's daily campaigns run reads the project's open leads' visits in
+PostHog again before it places anyone (`people_engagement_refresh`, one try, never holding
+the run). A project with no campaigns run gets new visit numbers only when RB2B names a
+visitor.
 
 `PATCH …/leads` changes many leads at once (their status or their campaign) and answers what
 happened to each. `GET …/leads/{person_id}` is the lead's card for the panel.

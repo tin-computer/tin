@@ -27,6 +27,7 @@ window.TinLeads = (() => {
     { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
     { key: "source", label: "Source", sort: "source", on: true },
     { key: "campaign", label: "Campaign", sort: "campaign", on: true },
+    { key: "engagement", label: "Engagement", sort: "engagement", on: false },
     { key: "location", label: "Location", sort: "location", on: false },
     { key: "via", label: "Connection", sort: "degree", on: false },
     { key: "visit", label: "Last visit", on: false },
@@ -351,6 +352,10 @@ window.TinLeads = (() => {
       return `<span class="lead-mono" title="${escape([lead.engaged, day(lead.engaged_at)].filter(Boolean).join(" · "))}">${escape(ago(lead.engaged_at))}</span>`;
     }
     if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
+    if (column.key === "engagement") {
+      if (lead.engagement == null) return "";
+      return `<span class="lead-meter" title="${escape(lead.engagement_reason)}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
+    }
     if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
     if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
     if (column.key === "visit") return lead.last_visit ? `<span class="lead-mono" title="${lead.visits} visit${lead.visits === 1 ? "" : "s"}">${escape(day(lead.last_visit))}</span>` : "";
@@ -575,6 +580,29 @@ window.TinLeads = (() => {
     return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
   }
 
+  function seconds(value) {
+    const total = Math.round(value || 0);
+    if (total < 60) return `${total} s`;
+    const minutes = Math.floor(total / 60);
+    return total % 60 ? `${minutes} min ${total % 60} s` : `${minutes} min`;
+  }
+
+  // What they did on the site, as code counted it. Left out for someone with no visits.
+  function engagementHtml(found) {
+    if (!found || !found.visits) return "";
+    const buying = found.buying_pages || [];
+    const facts = [
+      ["Active time", seconds(found.active_seconds)],
+      ["Page open", seconds(found.open_seconds)],
+      ["Buying pages", buying.length ? buying.join(", ") : "None"],
+      ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
+    ];
+    return `<section class="person-section lead-engagement">
+        <h3>Engagement<code title="${escape(found.reason)}">${found.score}</code></h3>
+        <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
+      </section>`;
+  }
+
   function paneHtml() {
     const card = pane.card;
     if (!card) return `<section class="person-section lead-pane">${pane.error ? `<p class="leads-quiet">${escape(pane.error)}</p>` : '<p class="leads-quiet">Loading…</p>'}</section>`;
@@ -592,6 +620,7 @@ window.TinLeads = (() => {
         ${card.status_note ? `<p class="leads-quiet">${escape(card.status_note)}</p>` : ""}
         ${(card.degrees || []).map((degree) => `<p class="lead-via"><span>${escape(degree.member === "you" ? "You" : degree.member)}</span>${escape(degree.via)}</p>`).join("")}
       </section>
+      ${engagementHtml(card.engagement)}
       <section class="person-section lead-campaign">
         <h3>Campaign${campaign?.in_it ? senderChip(campaign.sender) : ""}</h3>
         ${card.status === "open" ? campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, "Campaign") : ""}

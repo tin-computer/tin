@@ -1670,6 +1670,7 @@ def create_mcp_app(
         tag: str | None = None,
         engaged: bool = False,
         degree: int | None = None,
+        engagement_min: int | None = None,
         sort: str | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -1680,9 +1681,10 @@ def create_mcp_app(
         `status` may be handed_over, closed or all. Filter by `query` (name, title or
         company), `campaign` (an id from list_campaigns, "none" or "any"), `fit_min`,
         `source`, `tag`, `engaged` (did something Tin saw) or `degree` (1, 2 or 3: how close
-        the nearest teammate is on LinkedIn; `via` names who they know in common). Best fit
-        first, then whoever engaged last; `sort` may be name, company, fit, added, engaged,
-        source, campaign or degree.
+        the nearest teammate is on LinkedIn; `via` names who they know in common) or
+        `engagement_min` (0 to 100, from their site visits and what they did on LinkedIn).
+        Best fit first, then whoever engaged last; `sort` may be name, company, fit, added,
+        engaged, engagement, source, campaign or degree.
         `next` is the offset of the next page. get_person reads one lead in full."""
         parsed, viewer, service = await leads_service(project_id, "list_leads")
         listed = await people_result(
@@ -1698,6 +1700,7 @@ def create_mcp_app(
                     "tag": tag,
                     "engaged": engaged,
                     "degree": degree,
+                    "engagement_min": engagement_min,
                 },
                 sort=sort,
                 limit=max(1, min(int(limit), 200)),
@@ -1706,8 +1709,8 @@ def create_mcp_app(
         )
         keep = (
             "id", "name", "title", "company", "status", "close_reason", "fit", "fit_reason",
-            "source", "added_at", "engaged_at", "engaged", "visits", "degree", "via", "campaign_id",
-            "campaign", "sender", "profile_url",
+            "source", "added_at", "engaged_at", "engaged", "visits", "engagement", "degree",
+            "via", "campaign_id", "campaign", "sender", "profile_url",
         )  # fmt: skip
         rows = _in_budget(
             [

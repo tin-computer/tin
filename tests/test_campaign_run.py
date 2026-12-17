@@ -692,11 +692,18 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
     from tin_lite.workflows import CampaignsWorkflow
 
     calls = []
-    message_id = str(uuid4())
+    message_id, project_id = str(uuid4()), str(uuid4())
 
     @activity.defn(name="campaigns_prepare")
     async def prepare(run_id):
         calls.append("prepare")
+        return {"project_id": project_id}
+
+    @activity.defn(name="people_engagement_refresh")
+    async def refresh(control):
+        calls.append(("engagement", control))
+        # PostHog is away: the day's sending goes on.
+        raise RuntimeError("PostHog didn't answer")
 
     @activity.defn(name="campaigns_enroll")
     async def enroll(run_id):
@@ -769,6 +776,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
             workflows=[CampaignsWorkflow],
             activities=[
                 prepare,
+                refresh,
                 enroll,
                 top_up,
                 accepted,
@@ -790,6 +798,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
     await Replayer(workflows=[CampaignsWorkflow]).replay_workflow(history)
     assert calls == [
         "prepare",
+        ("engagement", {"project_id": project_id}),
         "enroll",
         "top_up",
         "accepted",
