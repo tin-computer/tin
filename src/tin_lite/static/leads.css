@@ -1000,3 +1000,125 @@
   line-height: 18px;
   overflow-wrap: anywhere;
 }
+
+/* The list's last cell: what Tin knows beyond the columns, and taking a lead out of their
+   campaign, which shows when the row is hovered or holds the focus. */
+.leads-table th.is-detail { width: 104px; }
+.leads-table th.is-company_size { width: 112px; }
+.leads-table th.is-industry { width: 12%; }
+
+.lead-detail {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Each mark keeps its own lane down the list, whether or not a row has it. */
+.lead-detail > span:empty {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+}
+
+.lead-icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgb(var(--ink-rgb) / 14%);
+  border-radius: 4px;
+  color: var(--ink-secondary);
+}
+
+.lead-icon svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.1px;
+}
+
+.lead-remove { opacity: 0; }
+
+.leads-table tbody tr:hover .lead-remove,
+.leads-table tbody tr:focus-within .lead-remove,
+.lead-remove:focus-visible { opacity: 1; }
+
+@media (hover: none) {
+  .lead-remove { opacity: 1; }
+}
+
+/* Why a lead is closed, asked in one line where it is closed. */
+.lead-close-form {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.leads-bulk .lead-close-form { flex: 1 1 280px; }
+
+.lead-close-form input {
+  min-width: 0;
+  height: 28px;
+  flex: 1 1 160px;
+  padding: 0 10px;
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border-strong);
+  border-radius: 4px;
+  color: var(--ink);
+  font: 400 13px/16px var(--sans);
+}
+
+/* A lead's panel: their LinkedIn and degree beside the name, then the header's lead lines. */
+.lead-title-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+
+.person-panel > header p.lead-via {
+  margin: 0;
+  color: var(--ink-secondary);
+  font: 400 12px/16px var(--mono);
+}
+
+.person-panel > header .lead-status-line { margin-top: 6px; }
+
+.person-panel > header .lead-close-form { margin-top: 2px; }
+
+.person-panel > header p.lead-status-note { color: var(--ink); }
+
+/* Their visits as a section of their own: the pages sit under the visit's line, not under a
+   timeline's date column. */
+.person-visits .person-visit { padding-left: 0; }
+
+.person-visits .person-event:not(:first-of-type) { margin-top: 4px; }
+
+/* A campaign's row menu in the list. The grid lets an open menu hang over its edge. */
+.campaigns-table th.is-more { width: 52px; }
+
+.campaign-icon.is-dots svg {
+  width: 14px;
+  height: 4px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.campaigns-view .leads-grid.has-menu { overflow: visible; }
+
+.campaigns-table .campaign-rename input { width: auto; min-width: 0; flex: 1 1 120px; }
+
+@container view (max-width: 720px) {
+  .campaigns-view .leads-grid.has-menu { overflow-x: auto; }
+}
+
+.campaigns-table td.is-more { overflow: visible; text-align: right; }
