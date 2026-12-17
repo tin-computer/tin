@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID, uuid4
 
+from tin_lite import record_degrees
 from tin_lite.domain import GROWTH_ONBOARDING_PLAN_WORKFLOW_NAME
 
 PERSON = "person"
@@ -337,6 +338,8 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         survivor,
     )
     await conn.execute("DELETE FROM record_relationships WHERE record_id = ANY($1::uuid[])", others)
+    # And each member's degree: the closer one, then the newer read.
+    await record_degrees.merge(conn, survivor, others)
     await conn.execute(
         "UPDATE record_notes SET record_id = $2 WHERE record_id = ANY($1::uuid[])", others, survivor
     )
@@ -705,10 +708,16 @@ async def set_relationship(
     set_by: str,
     reason: str = "",
     keep_pending: bool = False,
+    degree: int | None = None,
+    degree_source: str = "profile_read",
 ) -> bool:
     """Record what a run read, or what a request made, of a member's relationship with a person;
     returns whether it changed. A reaction's degree can't show an invitation, so a read with
-    `keep_pending` leaves a pending request as it is."""
+    `keep_pending` leaves a pending request as it is.
+
+    The member's degree with the person follows (`record_degrees`): `connected` is a 1st
+    degree, from `degree_source`. Any other state ends a 1st degree, and a read that saw
+    LinkedIn's badge passes the `degree` it showed (2 or 3)."""
 
     if state not in RELATIONSHIPS:
         raise RecordError("invalid_value")
@@ -717,6 +726,14 @@ async def set_relationship(
     target = await current(conn, project_id, record_id)
     if target is None:
         raise RecordError("record_gone")
+    if state == "connected":
+        await record_degrees.set_degree(conn, project_id, target, member, 1, source=degree_source)
+    elif degree in (2, 3):
+        await record_degrees.set_degree(
+            conn, project_id, target, member, degree, source=degree_source
+        )
+    else:
+        await record_degrees.not_connected(conn, target, member)
     return bool(
         await conn.fetchval(
             """INSERT INTO record_relationships (project_id, record_id, member, state, reason,
@@ -902,6 +919,7 @@ async def forget(conn, project_id: UUID, record_id: UUID) -> bool:
         await conn.execute(
             "DELETE FROM record_relationships WHERE record_id = ANY($1::uuid[])", ids
         )
+        await record_degrees.forget(conn, ids)
         await conn.execute("DELETE FROM record_values WHERE record_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM record_identifiers WHERE record_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM records WHERE id = ANY($1::uuid[])", ids)
@@ -1021,6 +1039,7 @@ WRITERS = {
     "social.linkedin_profile_viewers": "profile viewers",
     "social.linkedin_connections": "connections",
     "social.linkedin_requests": "requests",
+    "connections.collect": "connection collection",
     "product.visitor_journeys": "visitors",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
@@ -1606,6 +1625,7 @@ async def add_person(
             "connected",
             set_by=IMPORT_WRITER,
             reason="In your LinkedIn connections, from your list",
+            degree_source="linkedin_connections",
         )
     if tags:
         await add_tags(conn, project_id, [target], tags, member=member)

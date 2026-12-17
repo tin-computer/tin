@@ -12,7 +12,7 @@ from test_rb2b import rb2b_fixture
 from test_rb2b_slack import Slack, settings, visitor_run
 
 from tin_lite import people_records as records
-from tin_lite import warm_paths
+from tin_lite import people_service, warm_paths
 from tin_lite.connection_collection import CollectionError
 from tin_lite.people_records import Value
 from tin_lite.rb2b_activities import RB2BActivities
@@ -228,6 +228,19 @@ async def test_a_second_degree_search_finds_the_mutual_connections_once(collecti
     steps.integrations = SimpleNamespace(slack=slack)
     await run_through(f, steps, run_id)
     assert (await warm_of(f, run_id))["second"]["mutual_count"] == 4
+    # The card is kept on the person, and People's way in reads the same from there.
+    visitor = (await records.people(f.db.pool, f.project.id))[0]["id"]
+    kept = await f.db.pool.fetchrow(
+        "SELECT member, degree, mutual_count, source FROM record_degrees WHERE record_id = $1",
+        visitor,
+    )
+    assert dict(kept) == {
+        "member": "member-1", "degree": 2, "mutual_count": 4, "source": "rb2b_warm",
+    }  # fmt: skip
+    async with f.db.pool.acquire() as conn:
+        assert await people_service._second_degree(conn, f.project.id, visitor) == {
+            "member": "member-1", "mutual_count": 4, "mutual_names": ["Mira Chen"],
+        }  # fmt: skip
     # The search is the existing network search, for the visitor's name.
     assert cloud.calls[0]["kind"] == "search" and cloud.calls[0]["keywords"] == "Jane Doe"
     # A retried step doesn't search again.

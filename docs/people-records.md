@@ -96,6 +96,39 @@ A merge keeps the survivor's row for each member, else the newest. The `linkedin
 field from before is no longer written or read; migration 071 moved each run's value to the
 member who started the run.
 
+## Degree and who they know in common
+
+`record_degrees` holds how far each member is from a person on LinkedIn: one row per person and
+member with the degree (1, 2 or 3), the count of mutual connections and up to ten of them by
+name (with their profile link when the read gave one and their record when they are in People).
+`record_degrees.set_degree` is the only writer, and nothing reads LinkedIn for it: each row
+comes from a read that already saw the degree.
+
+| Source | Written by | What it says |
+| --- | --- | --- |
+| `connections_collect` | `connections.collect`, when it publishes | 2nd degree: the friend whose connections listed the person, then the names on their card |
+| `rb2b_warm` | an RB2B run's warm-path search | 2nd degree: the found card's count and names |
+| `linkedin_connections` | the connections export, and a person added from a connections list | 1st degree |
+| `request_accepted` | an accepted connection request | 1st degree |
+| `profile_read` | a reaction's or profile view's badge, a profile lookup, a request LinkedIn answered "already connected" | the degree it showed |
+| `tag` | migration 120 and `record_degrees.from_tags`, once | the degree a hand-written tag named |
+
+- A 1st degree mirrors `record_relationships`: `people_records.set_relationship` writes it with
+  every `connected`, and removes it when a later read says the member is no longer connected.
+- The newest read wins and an older one changes nothing. A read of the same degree that brings
+  no count or no names keeps what an earlier read found; a changed degree drops them.
+- A merge keeps, per member, the closer degree and then the newer read. Forgetting a person
+  drops their rows and their name from other people's mutual connections.
+- `connections.collect` writes each person it found to People with a name, headline and
+  location, up to `RECORDED_PEOPLE` (1,000) a run, those with the most mutual connections
+  first. They have no events, so nothing rates them. A collection that fails to reach People
+  still delivers its files.
+- Reads: `for_records` gives a page of people their degree and "via" (the campaign sender's
+  row when one is given, else the closest across members), `for_record` every member's,
+  `mutual_name` the first mutual connection of a sender and a lead, and `closest_sql` the SQL
+  to filter or sort by. A teammate is named first, then a customer: "2nd · via Mark Metzgar
+  and 11 others".
+
 ## Notes
 
 `record_notes` holds what members write about a person: up to 2,000 characters each, with the
@@ -217,8 +250,8 @@ the same tag.
   - **Way in:** the same 🤝 line the [RB2B Slack message](rb2b-webhook.md) uses, computed
     server-side with `warm_paths.known` and `line`: who on the team is connected to them, or
     knows someone at their company, by first name, "You" for the viewer, "Your team" without a
-    name. A second-degree path a past RB2B run of this project found (its `{run_id}:rb2b:warm`
-    receipt) shows when there's no direct connection. It reads People and receipts only, never
+    name. A second-degree path kept on the person (`record_degrees`, else a past RB2B
+    run's `{run_id}:rb2b:warm` receipt) shows when there's no direct connection. It reads People and receipts only, never
     LinkedIn, and only this project's members and runs. No path, no row.
   - From 1240px wide the grid narrows beside the panel; below that the panel floats over the grid,
     so opening someone moves nothing, and on a phone it fills the screen.
