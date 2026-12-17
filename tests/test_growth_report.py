@@ -278,6 +278,10 @@ def test_the_emails_follow_the_readme_and_escape_what_they_quote():
     assert "- Webinars" in email["text"] and email["text"].endswith("Ada")
     assert "https://tin.computer/report/acme-abcdefghijkl?utm_source=email" in email["text"]
     assert "#book" in email["text"]
+    # Says who we are and that there is no software to run: a lead who read only the
+    # report and the site's platform page once asked whether we sell a platform.
+    assert "Tin Computer is an AI marketing agency for B2B startups." in email["text"]
+    assert "You don’t need to learn or run any software" in email["text"]
     assert "Acme &lt;b&gt;" in email["html"] and "<li>Webinars</li>" in email["html"]
     plain = gr.report_email(
         first_name="", company="Acme", slug="acme-abcdefghijkl", areas=[], signature="Ada"
