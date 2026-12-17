@@ -119,6 +119,9 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "web_source": ("choice", "Came from", WEB_SOURCES),
     # Numbers on file for a good or strong lead (lead_phones), comma-separated.
     "phone": ("text", "Phone", None),
+    # How much attention they are paying now, 0 to 100, worked out in code from their visits
+    # and what they did on LinkedIn (visit_engagement); its reason lists the parts.
+    "engagement": ("number", "Engagement", None),
 }
 SET_BY = ("run", "member")
 TEXT_LIMIT = 2000
@@ -897,6 +900,7 @@ async def forget(conn, project_id: UUID, record_id: UUID) -> bool:
             ],
         )
         await conn.execute("DELETE FROM record_events WHERE record_id = ANY($1::uuid[])", ids)
+        await conn.execute("DELETE FROM record_posthog WHERE record_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM record_notes WHERE record_id = ANY($1::uuid[])", ids)
         await conn.execute("DELETE FROM record_tags WHERE record_id = ANY($1::uuid[])", ids)
         await conn.execute(
@@ -1022,6 +1026,7 @@ WRITERS = {
     "social.linkedin_connections": "connections",
     "social.linkedin_requests": "requests",
     "product.visitor_journeys": "visitors",
+    "people.engagement": "Tin",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
 VIEW_FIELDS = ("icp", "icp_fit", "intent", "customer", "web_tier", "web_summary", "web_source")
@@ -1076,6 +1081,7 @@ def visit_pages(detail: dict, site: str = "") -> list[dict]:
         if not isinstance(stop, dict) or not isinstance(stop.get("path"), str):
             continue
         url, seconds = stop.get("url"), stop.get("seconds")
+        scroll = stop.get("scroll")
         pages.append(
             {
                 "path": stop["path"][:200],
@@ -1083,9 +1089,38 @@ def visit_pages(detail: dict, site: str = "") -> list[dict]:
                 "seconds": seconds
                 if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds >= 0
                 else None,
+                # How far down the page they went, as a percentage, where PostHog measured it.
+                **(
+                    {"scroll": scroll}
+                    if isinstance(scroll, int) and not isinstance(scroll, bool) and 0 <= scroll <= 100
+                    else {}
+                ),
             }
         )
     return pages
+
+
+def visit_numbers(detail: dict) -> dict[str, Any]:
+    """A visit's numbers for the view: `open_seconds` and `active_seconds` (None when nothing
+    measured them), `location` ("Nashville, Tennessee, United States") and `device`
+    ("Desktop · Chrome"); empty strings where PostHog had none."""
+
+    def seconds(key: str) -> int | None:
+        value = detail.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+            return None
+        return int(value)
+
+    def words(*keys: str) -> list[str]:
+        found = [detail.get(key) for key in keys]
+        return [" ".join(x.split())[:100] for x in found if isinstance(x, str) and x.strip()]
+
+    return {
+        "open_seconds": seconds("open_seconds"),
+        "active_seconds": seconds("active_seconds"),
+        "location": ", ".join(dict.fromkeys(words("city", "region", "country"))),
+        "device": " · ".join(words("device", "browser")),
+    }
 
 
 def _site_only(detail: dict) -> bool:
@@ -1451,6 +1486,7 @@ async def person(
                 replay if isinstance(replay, str) and REPLAY.fullmatch(replay) else ""
             )
             visit["pages"] = visit_pages(detail, await site() if _site_only(detail) else "")
+            visit.update(visit_numbers(detail))
         # A connection names its member in its key, even one copied in without a run.
         member = _event_member(detail.get("member") or row["key_member"], row["run_id"], runs)
         events.append(
