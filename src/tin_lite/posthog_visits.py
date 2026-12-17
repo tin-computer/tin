@@ -615,7 +615,7 @@ PROJECTS_PER_SWEEP = 3
 POSTHOG = "analytics.posthog"
 
 
-async def stale_projects(db, now: datetime, limit: int = PROJECTS_PER_SWEEP * 4) -> list[UUID]:
+async def stale_projects(db, now: datetime, limit: int = 200) -> list[UUID]:
     """Projects with an open lead Tin has PostHog ids for whose visits weren't read in
     REFRESH_EVERY, the longest unread first."""
 

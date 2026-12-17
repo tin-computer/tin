@@ -55,6 +55,8 @@ LINKEDIN_REQUESTS_STEPS = 1500
 LINKEDIN_MESSAGES_STEPS = 2000
 # Messages one campaigns run sends: a runaway guard above a day of an account's messages.
 CAMPAIGNS_SEND_STEPS = 200
+# The longest a campaigns run waits for one message's turn, in seconds; a longer wait ends it.
+CAMPAIGNS_LONGEST_WAIT = 3 * 3600
 # When Tin reads a post it published, in hours after posting; see linkedin_listening.py.
 LINKEDIN_LISTEN_CHECKPOINTS = (("1h", 1), ("4h", 4), ("24h", 24), ("72h", 72))
 # A reading LinkedIn doesn't answer after this many attempts is skipped, not failed.

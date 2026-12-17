@@ -156,7 +156,14 @@ class CampaignsActivities(LinkedInInboxActivities):
             if not every:
                 return counts
             counts["campaigns"] = len(every)
-            room = await cr.enroll_room(conn, run.project_id, sender, every)
+            room = await cr.enroll_room(
+                conn,
+                run.project_id,
+                sender,
+                every,
+                await cr.enrolled(conn, run.project_id, sender),
+                datetime.now(UTC),
+            )
             # A campaign that takes a People tag gets its tag's next people, an even share
             # of the room each so one long tag doesn't keep the others waiting.
             tagged = [campaign for campaign in every if campaign["tag"]]
@@ -275,11 +282,11 @@ class CampaignsActivities(LinkedInInboxActivities):
             (target, why), by = (decided, "model") if decided else (cr.code_target(signals), "code")
             async with self.db.pool.acquire() as conn:
                 await cr.keep_target(conn, run.project_id, sender, target, why, by, signals)
-        pace = cr.pace_of(target, why, signals)
         async with self.db.pool.acquire() as conn:
-            room = cr.share_of(
-                await requests.room(conn, run.project_id, sender, now), pace["share"]
+            pace = cr.pace_of(
+                target, why, signals, await requests.room(conn, run.project_id, sender, now)
             )
+            room = pace["room"]
             mutual = await _mutuals(
                 conn, run.project_id, sender, [i["record_id"] for i in planned["requests"]]
             )
@@ -378,7 +385,8 @@ class CampaignsActivities(LinkedInInboxActivities):
             output = await self._ask(
                 run,
                 f"{run.id}:{self.prefix}:reply:{row['enrollment_id']}",
-                "campaigns:reply",
+                # One usage step per call: a run's second call under the same step is refused.
+                f"campaigns:reply:{row['enrollment_id']}",
                 system=cr.REPLY_INSTRUCTIONS,
                 payload=cr.reply_input(row, thread),
                 schema=cr.REPLY_SCHEMA,
@@ -413,7 +421,12 @@ class CampaignsActivities(LinkedInInboxActivities):
             )
         counts = {"drafted": 0, "held": 0, "skipped": 0, "adapted": 0}
         skipped: list[dict] = []
-        position = 0
+        async with self.db.pool.acquire() as conn:
+            # A retry goes on after what its first try lined up.
+            position = await conn.fetchval(
+                "SELECT COALESCE(max(position) + 1, 0) FROM linkedin_messages WHERE run_id = $1",
+                run.id,
+            )
         for item in planned["messages"]:
             if counts["drafted"] >= room:
                 break
@@ -433,7 +446,7 @@ class CampaignsActivities(LinkedInInboxActivities):
                 output = await self._ask(
                     run,
                     f"{run.id}:{self.prefix}:write:{item['enrollment_id']}:{item['due']['step']}",
-                    "campaigns:write",
+                    f"campaigns:write:{item['enrollment_id']}:{item['due']['step']}",
                     system=cr.PERSONALIZE_INSTRUCTIONS,
                     payload=cr.personalize_input(item, draft, thread, facts),
                     schema=cr.PERSONALIZE_SCHEMA,
@@ -581,6 +594,9 @@ class CampaignsActivities(LinkedInInboxActivities):
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=self.key)
                         zone = ZoneInfo(await requests.founder_timezone(conn, run.project_id))
+                        # What a run that ended early left lined up is not sent later
+                        # under old words: tomorrow's run writes it again.
+                        await messages.lapse(conn, run.id)
                         notes["sent"] = await conn.fetchval(
                             "SELECT count(*) FROM linkedin_messages "
                             "WHERE run_id = $1 AND status = 'sent'",

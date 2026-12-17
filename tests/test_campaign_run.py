@@ -8,6 +8,7 @@ Real migrations and SQL in a disposable database; LinkedIn and the model are syn
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -646,11 +647,15 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
     cid = await campaign(f, "Founders", [REQUEST, AFTER])
     await join(f, cid, *people)
     async with f.db.pool.acquire() as conn:
+        cap = (await requests.sending(conn, f.project.id, USER))["weekly_cap"]
         full = await requests.room(conn, f.project.id, USER, clock.now)
         await requests.sending_event(conn, USER, "limit_hit", project_id=f.project.id)
     acts = work(f, Cloud(f.db))
     answer = await acts.campaigns_top_up(await a_run(f))
-    assert answer["queued"] == full // 2 and "weekly limit" in answer["slow"]
+    # A day queues its fifth of the week's target, which is half the cap now.
+    half = math.ceil(cap / 2)
+    assert answer["queued"] == min(full, math.ceil(half / 5), len(people))
+    assert "weekly limit" in answer["slow"]
     changed = await f.db.pool.fetch(
         "SELECT detail FROM linkedin_sending_events WHERE member = $1 AND kind = 'target_changed'",
         USER,
@@ -910,7 +915,8 @@ async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
     answer = await acts.campaigns_top_up(await a_run(f))
     asked = router.of("campaign_week_target")[0]
     assert asked["ceiling"] == cap and asked["last_target"] is None
-    assert answer["queued"] == cr.share_of(full, 0.25) and answer["slow"].startswith("Many")
+    assert answer["queued"] == min(full, math.ceil((cap // 4) / 5), 10)
+    assert answer["slow"].startswith("Many")
     kept = json.loads(
         await f.db.pool.fetchval(
             "SELECT detail FROM linkedin_sending_events WHERE kind = 'target_changed'"

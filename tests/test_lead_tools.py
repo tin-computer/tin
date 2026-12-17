@@ -320,12 +320,12 @@ async def test_a_request_the_move_takes_back_doesnt_stand_in_the_way(collection_
     async with f.db.pool.acquire() as conn:
         moved = await campaigns.enroll(conn, f.project.id, second, [one], by_kind="member", by=USER)
         assert moved == {str(one): "enrolled"}
-        # Back in the first, whose request is declined now: they can be asked again.
+        # Back in the first, whose request was taken back: they can be asked again.
         back = await campaigns.enroll(conn, f.project.id, first, [one], by_kind="member", by=USER)
         assert back == {str(one): "enrolled"}
     assert (
         await f.db.pool.fetchval("SELECT status FROM linkedin_requests WHERE record_id = $1", one)
-        == "declined"
+        == "not_sent"
     )
     # Once the request went out, another campaign can't ask them again; their own can keep them.
     await f.db.pool.execute(
@@ -748,3 +748,21 @@ async def test_rb2b_fills_company_staff_and_industry_and_a_members_value_stays(c
     assert "company_revenue" not in fields
     for key in ("company_staff", "company_revenue", "industry", "company_owner"):
         assert key in records.FIELDS
+
+
+async def test_pausing_a_campaign_takes_its_waiting_requests_back_without_a_no(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one = await lead(f, 1)
+    async with f.db.pool.acquire() as conn:
+        cid = await campaigns.create(conn, f.project.id, name="First", sender=USER, member=USER)
+        await campaigns.save_steps(conn, f.project.id, cid, REQUEST, member=USER)
+        await campaigns.enroll(conn, f.project.id, cid, [one], by_kind="member", by=USER)
+    assert await queue_request(f, cid, one)
+    async with f.db.pool.acquire() as conn:
+        await campaigns.set_status(conn, f.project.id, cid, "paused")
+    # `declined` is the member's own no to a person, which keeps them out of the line for good.
+    assert (
+        await f.db.pool.fetchval("SELECT status FROM linkedin_requests WHERE record_id = $1", one)
+        == "not_sent"
+    )

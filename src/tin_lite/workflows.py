@@ -22,6 +22,7 @@ from tin_lite.codex_execution import (
 from tin_lite.domain import (
     AI_VISIBILITY_WORKFLOW_NAME,
     AWESOME_SUBMIT_WORKFLOW_NAME,
+    CAMPAIGNS_LONGEST_WAIT,
     CAMPAIGNS_SEND_STEPS,
     CODEX_PROCEDURE_EXECUTOR,
     CREATIVE_CHARACTER_WORKFLOW_NAME,
@@ -2008,7 +2009,9 @@ class LinkedInCampaignWorkflow:
 
         try:
             prepared = await call("linkedin_campaign_prepare")
-            if isinstance(prepared, dict) and prepared.get("rows"):
+            # The marker, not the answer alone, picks the row walk: a worker of the release
+            # before this one may take a task of a run this release started.
+            if workflow.patched("linkedin-campaign-rows") and isinstance(prepared, dict):
                 await self._rows(call, run_id, prepared)
                 return
             queued = await call("linkedin_campaign_top_up")
@@ -2044,7 +2047,7 @@ class LinkedInCampaignWorkflow:
             "slow": queued.get("slow"),
             "accepted": accepted.get("accepted", 0),
         }
-        unread = await self._replies(call, run_id, "campaigns")
+        unread = await self._replies(call, run_id, "campaigns", whole=True)
         if unread:
             notes["inbox_unread"] = unread
         replies = await call("campaigns_replies", minutes=20)
@@ -2067,7 +2070,12 @@ class LinkedInCampaignWorkflow:
                     minutes=6,
                 )
                 if sent.get("outcome") == "wait":
-                    await workflow.sleep(timedelta(seconds=sent.get("wait") or 60))
+                    wait = sent.get("wait") or 60
+                    if wait > CAMPAIGNS_LONGEST_WAIT:
+                        # Hours away (the session is out, LinkedIn is down): the run ends and
+                        # tomorrow's writes what is left, or the sender gets no run for days.
+                        break
+                    await workflow.sleep(timedelta(seconds=wait))
                 elif sent.get("outcome") == "paused":
                     break
         await call("campaigns_publish", {"run_id": run_id, "notes": notes})
@@ -2088,8 +2096,12 @@ class LinkedInCampaignWorkflow:
         except ActivityError:
             pass
 
-    async def _replies(self, call, run_id: str, prefix: str) -> str | None:
-        """Read the inbox for the campaigns' replies; the reason a read stopped, if one did."""
+    async def _replies(self, call, run_id: str, prefix: str, *, whole: bool = False) -> str | None:
+        """Read the inbox for the campaigns' replies; the reason a read stopped, if one did.
+        With `whole`, an inbox with more to read than a run's reads is unread too, so no
+        follow-up goes to someone whose thread wasn't reached."""
+
+        left = "more to read than one run reads" if whole else None
 
         for index in range(self.conversation_reads):
             read = await call(
@@ -2101,12 +2113,17 @@ class LinkedInCampaignWorkflow:
                 return read.get("reason") or read["outcome"]
             if not read["more"]:
                 break
+        else:
+            if left:
+                return left
         for index in range(self.message_reads):
             read = await call(f"{prefix}_messages", {"run_id": run_id, "read": index}, minutes=8)
             if read["outcome"] != "read":
                 return read.get("reason") or read["outcome"]
             if not read["more"]:
                 break
+        else:
+            return left
         return None
 
 

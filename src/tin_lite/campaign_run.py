@@ -92,6 +92,8 @@ SEND_WAIT = timedelta(hours=3)
 SLOW_DAYS = 7
 # How far back LinkedIn's limits and warnings are counted for the week's target.
 TROUBLE_DAYS = 28
+# A week's target is spread over its working days.
+WORKDAYS = 5
 # A campaign with nobody left to write to and nothing new for this long is finished.
 FINISH_DAYS = 14
 SLOW_SHARE = 0.5
@@ -151,6 +153,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
     week = now - timedelta(days=SLOW_DAYS)
     row = await conn.fetchrow(
         """SELECT count(*) FILTER (WHERE status = 'sent') AS pending,
+               count(*) FILTER (WHERE status IN ('queued', 'sending')) AS waiting,
                count(*) FILTER (WHERE sent_at >= $3) AS week,
                count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
                                 AND status IN ('sent', 'accepted', 'not_pending')) AS asked,
@@ -176,6 +179,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         "daily_cap": int(settings["daily_cap"]),
         "sent_last_7_days": row["week"],
         "pending": row["pending"],
+        "waiting": row["waiting"],
         "asked": row["asked"],
         "accepted": row["accepted"],
         "limits_hit_last_7_days": sum(
@@ -190,12 +194,13 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         "target": target if isinstance(target, int) and not isinstance(target, bool) else None,
         "target_why": detail.get("why") if isinstance(detail.get("why"), str) else None,
         "target_at": last["at"] if last else None,
+        "target_cap": detail.get("cap") if isinstance(detail.get("cap"), int) else None,
     }
 
 
 def target_due(found: dict[str, Any], now: datetime) -> bool:
     """Whether the week's target is decided again: there is none, it is a week old, LinkedIn
-    limited or warned the sender since, or the sender's ceiling fell under it."""
+    limited or warned the sender since, or the sender changed their weekly cap."""
 
     if found["target"] is None or found["target_at"] is None:
         return True
@@ -203,7 +208,8 @@ def target_due(found: dict[str, Any], now: datetime) -> bool:
         return True
     if found["trouble_at"] is not None and found["trouble_at"] > found["target_at"]:
         return True
-    return found["target"] > found["weekly_cap"]
+    # The member moved their own cap: the target follows it at once.
+    return found["target_cap"] != found["weekly_cap"]
 
 
 def ceiling(found: dict[str, Any]) -> int:
@@ -312,6 +318,7 @@ async def keep_target(
         project_id=project_id,
         detail={
             "target": target,
+            "cap": cap,
             "before": found["target"],
             "share": round(target / cap, 3) if cap else 0.0,
             "why": why,
@@ -320,37 +327,49 @@ async def keep_target(
     )
 
 
-def pace_of(target: int, why: str | None, found: dict[str, Any]) -> dict[str, Any]:
-    """How much of a day's requests the campaigns queue under the week's target, and why when
-    it is less than all of it."""
+def pace_of(target: int, why: str | None, found: dict[str, Any], room: int) -> dict[str, Any]:
+    """How many requests the campaigns queue today under the week's target: no more than the
+    day's room in the sender's line, a working day's fifth of the target, and what is left of
+    the target after the last seven days' requests and the ones already waiting. `why` says
+    the reason when the target is under the sender's cap."""
 
-    cap = found["weekly_cap"]
-    share = min(target / cap, 1.0) if cap else 0.0
-    return {"share": share, "why": why if share < 1.0 else None, "target": target}
+    left = target - found["sent_last_7_days"] - found["waiting"]
+    today = max(min(room, math.ceil(target / WORKDAYS), left), 0)
+    return {"room": today, "why": why if target < found["weekly_cap"] else None, "target": target}
 
 
 # ---- enrollment --------------------------------------------------------------------------------
 
 
-async def enroll_room(conn, project_id: UUID, sender: str, found: list[dict]) -> int:
+async def enroll_room(
+    conn,
+    project_id: UUID,
+    sender: str,
+    found: list[dict],
+    people: list[dict[str, Any]],
+    now: datetime,
+) -> int:
     """How many leads a run may still enroll: the sender's requests for the days ahead, less
-    the leads already waiting for their first step."""
+    the leads whose request is still to go (due one Tin can write, or one waiting in the
+    sender's line). A lead who is done, connected already, waiting on LinkedIn or due a note
+    Tin can't fill takes no room, or the room would only ever shrink."""
 
     settings = await requests.sending(conn, project_id, sender)
-    waiting = await conn.fetchval(
-        """SELECT count(*) FROM campaign_enrollments e
-           WHERE e.campaign_id = ANY($1::uuid[]) AND e.ended_at IS NULL
-             AND NOT EXISTS (
-                 SELECT 1 FROM linkedin_requests q
-                 JOIN linkedin_request_batches b ON b.id = q.batch_id
-                 JOIN records m ON m.id = q.record_id
-                 WHERE b.campaign_id = e.campaign_id
-                   AND COALESCE(m.merged_into, m.id) = e.record_id
-                   AND q.status IN ('sent', 'accepted', 'not_pending', 'uncertain'))
-             AND NOT EXISTS (SELECT 1 FROM linkedin_messages m WHERE m.enrollment_id = e.id
-                             AND m.status IN ('sent', 'uncertain'))""",
-        [c["id"] for c in found],
-    )
+    by_id = {campaign["id"]: campaign for campaign in found}
+    waiting = 0
+    for row in people:
+        campaign = by_id.get(row["campaign_id"])
+        if campaign is None or row.get("lead_status") != "open":
+            continue
+        if row.get("request_status") in ("queued", "sending"):
+            waiting += 1
+            continue
+        due = campaigns.next_step(campaign["steps"], row, now)
+        if due["action"] == "request":
+            # Any mutual stands in: placement already holds a campaign that names one to leads
+            # who have one.
+            _note, why = note_for({**row, "due": due}, "a mutual")
+            waiting += not why
     return max(min(settings["daily_cap"] * ENROLL_AHEAD_DAYS - waiting, ENROLL_READ), 0)
 
 
@@ -1075,14 +1094,15 @@ async def finish_done(
     now: datetime,
 ) -> int:
     """Mark the sender's campaigns that have run their course `finished`: someone was in it,
-    nobody in it is due or waiting for anything, nothing went out or came in for FINISH_DAYS,
-    and (for a campaign that takes a tag) its tag has nobody left to ask. A member's Resume
-    starts it again. Returns how many."""
+    nobody in it is due or waiting for anything, and nothing went out or came in for
+    FINISH_DAYS. A campaign that takes a People tag never finishes on its own. A member's
+    Resume starts it again. Returns how many."""
 
     quiet = now - timedelta(days=FINISH_DAYS)
     done = 0
     for campaign in found:
-        if campaign["updated_at"] > quiet:
+        if campaign["tag"] or campaign["updated_at"] > quiet:
+            # People can be given a tag any day: a campaign that takes one keeps waiting.
             continue
         rows = [row for row in people if row["campaign_id"] == campaign["id"]]
         if any(
@@ -1103,8 +1123,6 @@ async def finish_done(
             (at for at in (last["moved"], last["wrote"], last["asked"]) if at), default=None
         )
         if not last["people"] or latest is None or latest > quiet:
-            continue
-        if campaign["tag"] and await tag_people(conn, project_id, sender, campaign, 1):
             continue
         done += bool(
             await conn.fetchval(
@@ -1234,7 +1252,7 @@ def sentence(notes: dict[str, Any]) -> str:
     ]
     line = ", ".join(parts) + "."
     if notes.get("slow"):
-        line += f" Requests are at half pace: {notes['slow']}."
+        line += f" Fewer requests this week: {notes['slow']}."
     if notes.get("refused"):
         line += f" {notes['refused']}"
     if notes.get("inbox_unread"):
@@ -1346,7 +1364,3 @@ def summary(
 
 def reply_since(anchor: datetime) -> datetime:
     return (anchor if anchor.tzinfo else anchor.replace(tzinfo=UTC)) - timedelta(days=REPLY_DAYS)
-
-
-def share_of(room: int, share: float) -> int:
-    return math.ceil(room * share) if room > 0 else 0

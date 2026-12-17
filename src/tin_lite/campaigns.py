@@ -237,8 +237,10 @@ async def set_status(conn, project_id: UUID, campaign_id: UUID, status: str) -> 
                    WHERE campaign_id = $1 AND status = 'queued'""",
                 campaign_id,
             )
+            # `not_sent`, not `declined`: a member's own "no" keeps a person out of their
+            # line for good, and nobody said no here.
             await conn.execute(
-                """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
+                """UPDATE linkedin_requests q SET status = 'not_sent', settled_at = now()
                    FROM linkedin_request_batches b
                    WHERE b.id = q.batch_id AND b.campaign_id = $1 AND q.status = 'queued'""",
                 campaign_id,
@@ -755,7 +757,7 @@ async def _end(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> l
             row["id"],
         )
         await conn.execute(
-            """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
+            """UPDATE linkedin_requests q SET status = $4, settled_at = now()
                FROM linkedin_request_batches b, records m
                WHERE b.id = q.batch_id AND m.id = q.record_id AND b.campaign_id = $2
                  AND q.project_id = $1 AND COALESCE(m.merged_into, m.id) = $3
@@ -763,6 +765,8 @@ async def _end(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> l
             project_id,
             row["campaign_id"],
             row["record_id"],
+            # Only a member taking the lead out is their "no" to asking this person.
+            "declined" if reason == "removed_by_member" else "not_sent",
         )
     return [dict(row) for row in ended]
 
