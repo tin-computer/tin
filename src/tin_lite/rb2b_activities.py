@@ -225,12 +225,17 @@ class RB2BActivities:
                     run_id=run.id,
                 )
                 if the_visit.get("session_id"):
-                    # A refresh may have kept this session before RB2B named them: the visit
-                    # RB2B named is the one that stays.
+                    # A refresh may have kept this session before RB2B named them: once RB2B's
+                    # visit holds the session, it is the one that stays.
                     await conn.execute(
-                        "DELETE FROM record_events WHERE project_id = $1 AND event_key = $2",
+                        """DELETE FROM record_events WHERE project_id = $1 AND event_key = $2
+                           AND EXISTS (SELECT 1 FROM record_events k
+                                       WHERE k.project_id = $1 AND k.event_key = $3
+                                         AND k.detail->>'session_id' = $4)""",
                         run.project_id,
                         posthog_visits.event_key(the_visit["session_id"]),
+                        rb2b.event_key(run.project_id, ids, found["at"]),
+                        the_visit["session_id"],
                     )
                 if seen:
                     await posthog_visits.keep_ids(conn, run.project_id, record_id, *seen)
