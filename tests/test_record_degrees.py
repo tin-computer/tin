@@ -243,9 +243,10 @@ async def test_a_merge_keeps_the_closer_degree_and_forgetting_drops_them(publica
         assert await conn.fetchval("SELECT count(*) FROM record_degrees WHERE record_id = $1",
                                    older) == 0  # fmt: skip
         assert (await row(conn, watcher, JAKE))["mutuals"] == []
+        # Mark's own 1st degree and the watcher's row are all that is left.
         assert await conn.fetchval(
             "SELECT count(*) FROM record_degrees WHERE project_id = $1", project_id
-        ) == 1  # fmt: skip
+        ) == 2  # fmt: skip
 
 
 async def test_hand_written_degree_tags_become_rows(publication_db):

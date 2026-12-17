@@ -57,7 +57,8 @@ def found_people(pages) -> list[dict]:
                 for field in ("name", "headline", "location"):
                     person[field] = card.get(field) or person.get(field) or ""
             person["mutual_count"] = max(person["mutual_count"], card.get("mutual_count") or 0)
-            if source.get("friend_name"):
+            # The whole-network view has no friend: its cards alone name who connects them.
+            if source.get("friend_url") and source.get("friend_name"):
                 person["friends"].append(
                     {"name": source["friend_name"], "profile_url": source.get("friend_url")}
                 )
