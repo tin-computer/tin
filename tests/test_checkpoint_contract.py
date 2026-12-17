@@ -46,6 +46,7 @@ from tin_lite.procedures import PinnedCodexProcedure
 from tin_lite.rollouts import RolloutCapture, RolloutFile
 from tin_lite.system_wiki import SystemWikiRef
 from tin_lite.workflows import (
+    AIVisibilityWorkflow,
     AwesomeSubmitWorkflow,
     CharacterDesignWorkflow,
     CodeWorkflow,
@@ -552,6 +553,7 @@ def test_workflow_registry_is_explicit_and_narrow() -> None:
         PeopleRateWorkflow,
         MeetingTasksWorkflow,
         GrowthReportWorkflow,
+        AIVisibilityWorkflow,
         CrmSyncWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
@@ -603,6 +605,7 @@ def test_workflow_registry_is_explicit_and_narrow() -> None:
         "people.rate": PeopleRateWorkflow,
         "meetings.tasks": MeetingTasksWorkflow,
         "growth.channel_report": GrowthReportWorkflow,
+        "organic.ai_visibility": AIVisibilityWorkflow,
         "people.crm_sync": CrmSyncWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,

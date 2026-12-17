@@ -10,6 +10,7 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from tin_lite import (
+    ai_visibility_run,
     content_plan,
     content_plan_editorial,
     growth_plan,
@@ -208,6 +209,19 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     # And Growth Channel Reports (growth_report): without a key, the run stops at triage.
     if growth_report.ROUTE.provider in code_providers:
         model_routes += (growth_report.ROUTE,)
+    # The AI Visibility panel asks four engines on their own providers' keys; an engine whose
+    # provider has none answers nothing that week (ai_visibility_run_activities).
+    panel_providers = code_providers | {
+        provider
+        for provider, key in (
+            (ProviderName.ANTHROPIC, getattr(settings, "anthropic_api_key", None)),
+            (ProviderName.OPENROUTER, getattr(settings, "openrouter_api_key", None)),
+        )
+        if key is not None
+    }
+    model_routes += tuple(
+        route for route in ai_visibility_run.ALL_ROUTES if route.provider in panel_providers
+    )
     model_router = configured_model_router(
         settings, routes=model_routes, recorder=ModelUsageRecorder(database)
     )
@@ -489,6 +503,13 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         profiles=_member_profiles(settings),
         team_project_id=getattr(settings, "work_team_project_id", None),
     )
+    from tin_lite.ai_visibility_run_activities import AIVisibilityRunActivities
+    from tin_lite.ai_visibility_run_activities import activities_of as ai_visibility_activities_of
+
+    # The AI Visibility panel's model engines and its judge (organic.ai_visibility).
+    ai_visibility_activities = AIVisibilityRunActivities(
+        database=database, storage=storage, router=model_router
+    )
     from tin_lite.growth_report_activities import GrowthReportActivities
     from tin_lite.growth_report_activities import activities_of as growth_report_activities_of
 
@@ -650,6 +671,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         meeting_tasks_activities.file,
         meeting_tasks_activities.failure,
         *growth_report_activities_of(growth_report_activities),
+        *ai_visibility_activities_of(ai_visibility_activities),
         crm_sync_activities.run,
         crm_sync_activities.publish,
         crm_sync_activities.failure,

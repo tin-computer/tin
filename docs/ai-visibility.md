@@ -46,22 +46,60 @@ that names the project or one that only checks citations.
   `1/2` tag when only one of two answers reached it. Selecting a cell opens that engine's answers
   under the row.
 
+## Measuring a week
+
+`organic.ai_visibility` (`src/tin_lite/ai_visibility_run.py`) measures a week and stores it. It
+reads the panel from the project's Files at `ai-visibility/panel.json`: the brand and its domain,
+the market (US, GB, CA or AU), a description the judge reads, other domains that count as the
+project, section titles, the groups kept out of the score, and up to 40 questions. Planning fields
+in the file (type, weight, notes) are ignored. A missing or unusable panel fails the run with what
+to fix.
+
+A run pins the panel at the project's head and asks every question twice on nine engines, all
+`web`:
+
+- the ChatGPT and Gemini apps, Google AI Mode, AI Overviews and Perplexity, through DataForSEO's
+  AI answers (`ai_answers.py`, with `detail` on to keep whole answers, their sources with titles,
+  the pages read and the engine's queries);
+- GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Argon and Kimi K3.1 Pro (through OpenRouter), each with
+  its provider's web search and the panel's country as the searcher's location.
+
+A worker makes at most five model calls at once, shared with rating people. Each answer is bought
+once under its own receipt; an answer that failed or never came back stays failed and is left off
+the week (the cell shows fewer answers), and an engine whose provider has no key that day answers
+nothing. Then one Gemini 4 Neon call per question reads all of that question's answers and returns,
+for each, whether it names or cites the project, whether it recommends it, the passage that names
+it and the brands recommended instead. Answers the call leaves out or returns unusably are asked
+once more; what is still uncovered is matched by the project's name and domains, which can show it
+as mentioned, never as recommended.
+
+The week is stored like an imported one (below), and a short summary with the score, the change
+from the week before and each engine's answered, no-answer and failed counts goes to
+`ai-visibility/runs/<week>.md` in Files. A week too large for the store has its read pages and
+then its longest answers trimmed rather than being refused.
+
+On a weekly schedule (Mondays by default) a run measures only when the latest stored week is at
+least `every_weeks` weeks old (1 to 6, two by default). Between those it writes a short
+`ai-visibility/runs/<day>-skipped.md` note and buys nothing. A run started by hand always
+measures. Tin pays for these runs (`tin-funded-ai-visibility-v1`), so only members of the Tin
+team project (`TIN_LITE_WORK_TEAM_PROJECT_ID`) can start one or have their saved schedule start
+one. It is agent only and stays out of the public catalog.
+
 ## Storing a week
 
-Reports are produced outside Tin for now and an operator imports each week:
+Weeks can also be produced outside Tin and imported by an operator:
 
 ```bash
 uv run tin-lite import-ai-visibility --project-id <project uuid> --file week.json
 ```
 
 The command validates the report (version 1, see `src/tin_lite/ai_visibility.py`) and stores it in
-`ai_visibility_weeks`, keyed by project and the week's Monday. Importing the same week again
-replaces it. The page and its API read only that table:
+`ai_visibility_weeks`, keyed by project and the week's Monday. Importing or measuring the same
+week again replaces it. The page and its API read only that table:
 
 - `GET /api/projects/{id}/ai-visibility?week=YYYY-MM-DD` returns one week (any day in it, the latest
   when left out), with its score and every stored week's totals;
 - `GET /api/projects/{id}/ai-visibility/answers?week=…&question=…&engine=…` returns one cell's
   answers.
 
-Both require project membership. Nothing here runs on a schedule, calls a provider or charges
-credits.
+Both require project membership.

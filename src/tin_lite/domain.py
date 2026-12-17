@@ -45,6 +45,7 @@ RB2B_VISITOR_WORKFLOW_NAME = "people.rb2b_visitor"
 PEOPLE_RATE_WORKFLOW_NAME = "people.rate"
 MEETING_TASKS_WORKFLOW_NAME = "meetings.tasks"
 GROWTH_REPORT_WORKFLOW_NAME = "growth.channel_report"
+AI_VISIBILITY_WORKFLOW_NAME = "organic.ai_visibility"
 CRM_SYNC_WORKFLOW_NAME = "people.crm_sync"
 # A sending run's steps (send, wait, read who accepted): a runaway guard far above a batch
 # sent over days and read for three weeks.

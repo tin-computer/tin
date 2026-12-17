@@ -20,6 +20,7 @@ from tin_lite.codex_execution import (
     execute_project_codex,
 )
 from tin_lite.domain import (
+    AI_VISIBILITY_WORKFLOW_NAME,
     AWESOME_SUBMIT_WORKFLOW_NAME,
     CODEX_PROCEDURE_EXECUTOR,
     CREATIVE_CHARACTER_WORKFLOW_NAME,
@@ -2539,6 +2540,93 @@ class GrowthReportWorkflow:
             raise
 
 
+# Engines asked through model routes, and takes, in organic.ai_visibility (ai_visibility_run.py).
+# Kept here as plain names: workflow code doesn't import activity modules.
+AI_VISIBILITY_ROUTE_ENGINES = ("sol_web", "opus_web", "argon_web", "kimi_web")
+AI_VISIBILITY_TAKES = 2
+
+
+@workflow.defn(name=AI_VISIBILITY_WORKFLOW_NAME)
+class AIVisibilityWorkflow:
+    """Measure the project's AI Visibility panel (ai_visibility_run.py): pin the panel, ask it
+    on the DataForSEO engines and the model engines side by side, judge each question, store the
+    week. History holds the run ID, engine keys, takes and counts; questions, answers and
+    verdicts stay on receipts in Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(initial_interval=timedelta(seconds=30), maximum_attempts=3)
+        try:
+            prepared = await workflow.execute_activity(
+                "ai_visibility_prepare",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=30),
+                    maximum_attempts=3,
+                    non_retryable_error_types=["WorkflowInputError"],
+                ),
+            )
+            if (prepared or {}).get("verdict") == "measure":
+
+                async def apps() -> None:
+                    # The takes one after the other: each holds a few connections while its
+                    # live engines answer. A take that never finishes leaves its answers off.
+                    for take in range(1, AI_VISIBILITY_TAKES + 1):
+                        try:
+                            await workflow.execute_activity(
+                                "ai_answers_measure",
+                                {"run_id": run_id, "stage": f"aivis_t{take}"},
+                                start_to_close_timeout=timedelta(minutes=75),
+                                heartbeat_timeout=timedelta(minutes=2),
+                                retry_policy=RetryPolicy(
+                                    maximum_attempts=3, maximum_interval=timedelta(minutes=1)
+                                ),
+                            )
+                        except ActivityError:
+                            workflow.logger.warning(
+                                "AI answers take needs attention",
+                                extra={"run_id": run_id, "take": take},
+                            )
+
+                asks = [
+                    workflow.execute_activity(
+                        "ai_visibility_ask",
+                        {"run_id": run_id, "engine": engine, "take": take},
+                        # The worker asks a few at a time across all of them.
+                        start_to_close_timeout=timedelta(hours=4),
+                        heartbeat_timeout=timedelta(minutes=3),
+                        retry_policy=policy,
+                    )
+                    for take in range(1, AI_VISIBILITY_TAKES + 1)
+                    for engine in AI_VISIBILITY_ROUTE_ENGINES
+                ]
+                # An engine that never finished only leaves its answers off the week.
+                await asyncio.gather(apps(), *asks, return_exceptions=True)
+                await workflow.execute_activity(
+                    "ai_visibility_judge",
+                    run_id,
+                    start_to_close_timeout=timedelta(hours=2),
+                    heartbeat_timeout=timedelta(minutes=3),
+                    retry_policy=policy,
+                )
+            await workflow.execute_activity(
+                "ai_visibility_publish",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=10),
+                heartbeat_timeout=timedelta(minutes=3),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "ai_visibility_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=CRM_SYNC_WORKFLOW_NAME)
 class CrmSyncWorkflow:
     """Read the CRM lists crm/universes.yaml maps into People, then report counts. History
@@ -3081,6 +3169,7 @@ def registered_workflows() -> list[type]:
         PeopleRateWorkflow,
         MeetingTasksWorkflow,
         GrowthReportWorkflow,
+        AIVisibilityWorkflow,
         CrmSyncWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
@@ -3138,6 +3227,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
         MEETING_TASKS_WORKFLOW_NAME: MeetingTasksWorkflow,
         GROWTH_REPORT_WORKFLOW_NAME: GrowthReportWorkflow,
+        AI_VISIBILITY_WORKFLOW_NAME: AIVisibilityWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,

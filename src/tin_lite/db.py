@@ -7624,6 +7624,10 @@ class Database:
                 "growth_report_ready",
                 "A homepage lead's Growth Channel Report is done.",
             ),
+            "organic.ai_visibility": (
+                "ai_visibility_ready",
+                "This week's AI Visibility is on the AI Visibility page.",
+            ),
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),
