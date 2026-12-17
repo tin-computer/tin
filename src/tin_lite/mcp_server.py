@@ -1808,11 +1808,20 @@ def create_mcp_app(
 
     @server.tool()
     async def update_campaign(
-        project_id: str, campaign_id: str, name: str | None = None, status: str | None = None
+        project_id: str,
+        campaign_id: str,
+        name: str | None = None,
+        status: str | None = None,
+        personalize: bool | None = None,
     ) -> dict[str, Any]:
         """Rename a campaign, or set its `status`: paused, active, or archived to delete it
-        (its people leave it; what it sent stays on their timelines). A campaign that runs
-        from a People tag is paused and resumed from its saved workflow instead."""
+        (its people leave it; what it sent stays on their timelines). Pausing also takes what
+        waits in the sender's line back out. `personalize` says whether Tin adapts each
+        message's saved words to the person (true, the default) or sends them as saved with
+        the variables filled. An active campaign sends only while its sender has a daily
+        "Run your LinkedIn campaigns" workflow (outreach.campaigns, `account` = the sender);
+        `daily_run` in the answer says whether there is one. A campaign that runs from a
+        People tag is paused and resumed from its saved workflow instead."""
         parsed, viewer, service = await leads_service(project_id, "update_campaign")
         if status is not None and status not in ("active", "paused", "archived"):
             raise ToolError("invalid: status is active, paused or archived.")
@@ -1823,6 +1832,7 @@ def create_mcp_app(
                 viewer,
                 name=name,
                 status=status,
+                personalize=personalize,
             )
         )
         if found is None:

@@ -9,7 +9,7 @@ status and campaign on top (`card`). Campaigns are in `campaigns`.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -449,8 +449,11 @@ class Leads:
             campaign = thread = None
             if enrolled:
                 campaign = await campaigns.get(conn, project.id, enrolled["campaign_id"])
+            sent, saved = [], []
             if campaign:
                 thread = await campaigns.thread(conn, project.id, campaign["sender"], target)
+                sent = await campaigns.sent_messages(conn, enrolled["enrollment_id"])
+                saved = await campaigns.steps(conn, campaign)
             listed = await campaigns.listed(conn, project.id)
         members = {c["sender"] for c in listed}
         if row["status_set_by_kind"] == "member":
@@ -506,6 +509,46 @@ class Leads:
                         "what": "",
                     }  # fmt: skip
                 )
+            # A campaign message the inbox read hasn't caught up with yet still shows.
+            seen = {" ".join(message["body"].split()) for message in thread or []}
+            for message in sent:
+                if " ".join(message["body"].split()) not in seen:
+                    messages.append(
+                        {
+                            "by": sender,
+                            "at": message["at"],
+                            "body": message["body"],
+                            "ours": True,
+                            "what": "may have gone" if message["status"] == "uncertain" else "",
+                        }
+                    )
+            messages.sort(key=lambda message: message["at"])
+            if enrolled["ended_at"] is None and campaign["status"] == "active":
+                due = campaigns.next_step(saved, enrolled, datetime.now(UTC))
+                if due["action"] == "message" or (
+                    due["action"] == "wait" and due["why"] == "delay"
+                ):
+                    step = [s for s in saved if s["kind"] != "connection_request"][
+                        len(enrolled.get("message_times") or [])
+                    ]
+                    body, _missing = campaigns.fill(
+                        step["body"],
+                        {
+                            "first_name": campaigns.first_name(enrolled["name"]),
+                            "company": enrolled["company"] or "",
+                            "title": enrolled["position"] or "",
+                        },
+                    )
+                    messages.append(
+                        {
+                            "by": sender,
+                            "at": due.get("until"),
+                            "body": body,
+                            "ours": True,
+                            "planned": True,
+                            "what": "planned",
+                        }
+                    )
             card["campaign"] = {
                 "id": campaign["id"],
                 "name": campaign["name"],
@@ -643,6 +686,9 @@ class Leads:
                 raise PeopleError(404, "This campaign is no longer here.")
             people = await campaigns.people(conn, project.id, campaign_id)
             sequence = await campaigns.steps(conn, found)
+            daily = (
+                None if found["tag"] else await campaigns.run_of(conn, project.id, found["sender"])
+            )
         names = await self._names(viewer, {found["sender"]})
         rows = [
             {
@@ -676,6 +722,17 @@ class Leads:
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
             "steps": sequence,
+            "personalize": bool(found["personalize"]),
+            # The saved workflow that sends this campaign's steps each day, if there is one.
+            "daily_run": (
+                {
+                    "status": daily["status"],
+                    "scheduled": daily["scheduled"],
+                    "next_run_at": daily["next_run_at"],
+                }
+                if daily
+                else None
+            ),
             "variables": list(campaigns.VARIABLES),
             "leads": rows[: campaigns.PEOPLE_PAGE * 10],
             "replies": [row for row in rows if row["replied_at"]],
@@ -707,8 +764,10 @@ class Leads:
         *,
         name: Any = None,
         status: str | None = None,
+        personalize: bool | None = None,
     ) -> dict[str, Any] | None:
-        """Rename, pause, resume or archive (the screen's Delete). Archived answers None."""
+        """Rename, pause, resume or archive (the screen's Delete), or say whether Tin adapts
+        each message to the person. Archived answers None."""
 
         project = await self._project(project_id, viewer)
         try:
@@ -717,6 +776,8 @@ class Leads:
                     raise PeopleError(404, "This campaign is no longer here.")
                 if name is not None:
                     await campaigns.rename(conn, project.id, campaign_id, name)
+                if personalize is not None:
+                    await campaigns.set_personalize(conn, project.id, campaign_id, personalize)
                 if status is not None:
                     await campaigns.set_status(conn, project.id, campaign_id, status)
         except campaigns.CampaignError as error:
@@ -785,18 +846,16 @@ class Leads:
 def _steps(enrolled: dict[str, Any]) -> list[dict[str, Any]]:
     """The pane's four steps with their dates: a filled dot once it happened."""
 
-    queued = enrolled.get("queued_at") or enrolled["enrolled_at"]
-    sent = enrolled["sent_at"] if enrolled.get("request_status") in campaigns.SENT else None
+    dates = campaigns.step_dates(enrolled)
+    labels = {
+        "queued": "Queued",
+        "sent": "Sent",
+        "followed_up": "Followed up",
+        "replied": "Replied",
+    }
     return [
-        {"key": "queued", "label": "Queued", "at": queued, "done": True},
-        {"key": "sent", "label": "Sent", "at": sent, "done": sent is not None},
-        {"key": "followed_up", "label": "Followed up", "at": None, "done": False},
-        {
-            "key": "replied",
-            "label": "Replied",
-            "at": enrolled.get("replied_at"),
-            "done": enrolled.get("replied_at") is not None,
-        },
+        {"key": key, "label": labels[key], "at": dates[key], "done": dates[key] is not None}
+        for key in campaigns.STATES
     ]
 
 

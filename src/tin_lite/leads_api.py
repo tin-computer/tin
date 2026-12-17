@@ -51,6 +51,7 @@ class CampaignChange(BaseModel):
 
     name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "paused"] | None = None
+    personalize: bool | None = None
 
 
 class Sequence(BaseModel):
@@ -198,7 +199,12 @@ async def change_campaign(
 ):
     return await _answer(
         _leads(request).update_campaign(
-            project_id, campaign_id, user.clerk_user_id, name=change.name, status=change.status
+            project_id,
+            campaign_id,
+            user.clerk_user_id,
+            name=change.name,
+            status=change.status,
+            personalize=change.personalize,
         )
     )
 

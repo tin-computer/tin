@@ -556,6 +556,36 @@ async def thread(
     return [dict(row) for row in reversed(rows)]
 
 
+async def sent_messages(conn, enrollment_id: UUID) -> list[dict[str, Any]]:
+    """The campaign's messages to one lead that went or may have gone, oldest first, with
+    the words: the pane shows them even before the sender's inbox is read again."""
+
+    rows = await conn.fetch(
+        """SELECT step, step_kind, body, status, COALESCE(sent_at, attempted_at) AS at
+           FROM linkedin_messages
+           WHERE enrollment_id = $1 AND status IN ('sent', 'uncertain') ORDER BY step""",
+        enrollment_id,
+    )
+    return [dict(row) for row in rows]
+
+
+async def run_of(conn, project_id: UUID, sender: str) -> dict[str, Any] | None:
+    """The saved workflow that runs the sender's campaigns each day (`outreach.campaigns` on
+    their account), if the project has one: its status and when it runs next."""
+
+    row = await conn.fetchrow(
+        """SELECT pw.id, pw.status, pw.next_run_at, pw.schedule IS NOT NULL AS scheduled
+           FROM project_workflows pw JOIN workflows w ON w.id = pw.workflow_id
+           WHERE pw.project_id = $1 AND w.executor = 'outreach.campaigns'
+             AND pw.status <> 'archived'
+             AND COALESCE(NULLIF(pw.inputs->>'account', ''), pw.created_by_clerk_user_id) = $2
+           ORDER BY (pw.status = 'active') DESC, pw.created_at DESC LIMIT 1""",
+        project_id,
+        sender,
+    )
+    return dict(row) if row else None
+
+
 def numbers(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """A campaign's line: how many of its people it reached (a request or first message went
     out), and of those who accepted and who replied. Accepted is none for a campaign that

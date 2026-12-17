@@ -83,7 +83,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             return None
         request = ModelRequest(
             system=system,
-            messages=(ModelMessage(role=MessageRole.USER, content=people_rating_text(payload)),),
+            messages=(ModelMessage(role=MessageRole.USER, content=_json(payload)),),
             output_schema=schema,
             output_schema_name=name,
             max_output_tokens=cr.MAX_OUTPUT_TOKENS,
@@ -610,7 +610,7 @@ class CampaignsActivities(LinkedInInboxActivities):
         await self._failure(argument)
 
 
-def people_rating_text(payload: dict) -> str:
+def _json(payload: dict) -> str:
     """What the model reads, as JSON."""
 
     import json
