@@ -413,6 +413,7 @@ class E2BRuntime:
         run_id: str,
         profile: SandboxProfile | None = None,
         code_only: bool = False,
+        following: bool = False,
     ) -> str:
         template = self.template_for(profile)
         open_egress = profile is not None and profile.open_egress
@@ -424,7 +425,10 @@ class E2BRuntime:
             and (open_egress or (not code_only and not self._egress_allow_hosts))
         ):
             raise RuntimeError("isolated sandbox profile requires an explicit egress fence")
-        existing = await self._find(execution_key, template=template)
+        # A follower takes the run's own sandbox whatever template it was made from: a deploy
+        # can move the template alias while the procedure runs on (prod 2026-12-10, a blog post
+        # refused its own sandbox eight times and failed).
+        existing = await self._find(execution_key, template=None if following else template)
         if existing is not None:
             return existing
         timeout = profile.timeout_seconds if profile is not None else self._timeout_seconds

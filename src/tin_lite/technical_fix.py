@@ -280,8 +280,12 @@ def validate_manifest(manifest, prepared):
         raise ValueError("The technical result does not match its pinned repository.")
     files = manifest["files"]
     if manifest.get("outcome") == "no_change":
-        if files or manifest.get("reason") != "no_safe_patch":
+        if files:
             raise ValueError("No-change results cannot contain changes or claim a repair.")
+        # A no-change result changes nothing, so the only honest reason is no_safe_patch. Take
+        # it as that when the agent misplaces or leaves out the reason (prod 2026-12-11: a run
+        # put "reason: no_safe_patch" in its message and failed after doing the work).
+        manifest["reason"] = "no_safe_patch"
         return
     batch_rules.validate(manifest, prepared, None)
 

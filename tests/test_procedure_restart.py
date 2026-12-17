@@ -452,6 +452,8 @@ async def test_the_activity_prepares_again_to_follow_a_live_attempt(publication_
     with pytest.raises(ReachedPreparation):
         await persist_in_activity(activities, run)
     activities._sandboxes.create.assert_awaited_once()
+    # It asks for the run's own sandbox, whatever template a deploy has moved to since.
+    assert activities._sandboxes.create.await_args.kwargs["following"] is True
     events = await publication_db.pool.fetch(
         "SELECT event_type FROM activity_events WHERE run_id=$1", run.id
     )
