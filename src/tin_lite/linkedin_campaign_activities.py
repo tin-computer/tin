@@ -69,6 +69,7 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
             campaign_id=self._campaign(run),
             tag=self._tag(run),
             note=(run.input or {}).get("note") or None,
+            per_day=(run.input or {}).get("per_day") or None,
             request_id=uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.id}"),
         )
         return {"queued": answer["queued"], "refused": answer.get("refused")}

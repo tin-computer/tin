@@ -566,12 +566,15 @@ async def campaign_batch(
     note: str | None,
     request_id: UUID,
     now: datetime,
+    per_day: int | None = None,
 ) -> dict | None:
     """Top up a LinkedIn campaign (outreach.linkedin_campaign): queue requests from the member
     to the people with this tag, best ICP fit first, in a batch of their own behind what the
     member already queued, with the campaign's note. Only a day of sending at a time: the
     member's daily cap less the requests already waiting in their line, so one campaign never
-    holds the line for weeks ahead of their reads and People picks. As for a visitor alert's
+    holds the line for weeks ahead of their reads and People picks. With `per_day`, the
+    campaign keeps at most that many of its own requests waiting, leaving the rest of the day
+    to the member's other campaigns. As for a visitor alert's
     (`ask`), anyone the member can't ask now, or took out of their line before, is left out
     rather than refused; None when nobody is left or the line is full. The same request ID
     repeats the same batch. The caller checks the member's sending is on."""
@@ -591,6 +594,17 @@ async def campaign_batch(
             member,
         )
         room = min(daily - waiting_now, MAX_PICKED)
+        if per_day is not None:
+            own_waiting = await conn.fetchval(
+                "SELECT count(*) FROM linkedin_requests q "
+                "JOIN linkedin_request_batches b ON b.id = q.batch_id "
+                "WHERE q.project_id = $1 AND q.member = $2 AND b.campaign_id = $3 "
+                "AND q.status IN ('queued', 'sending')",
+                project_id,
+                member,
+                campaign_id,
+            )
+            room = min(room, per_day - own_waiting)
         if room <= 0:
             return None
         candidates, targets = await _campaign_people(conn, project_id, member, tag)

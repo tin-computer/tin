@@ -68,7 +68,7 @@ async def sending_on(f, daily_cap: int = 4) -> None:
         )
 
 
-async def top_up(f, campaign: UUID, *, now=MONDAY, note=NOTE, request_id=None):
+async def top_up(f, campaign: UUID, *, now=MONDAY, note=NOTE, request_id=None, per_day=None):
     async with f.db.pool.acquire() as conn:
         return await requests.campaign_batch(
             conn,
@@ -79,6 +79,7 @@ async def top_up(f, campaign: UUID, *, now=MONDAY, note=NOTE, request_id=None):
             note=note,
             request_id=request_id or uuid4(),
             now=now,
+            per_day=per_day,
         )
 
 
@@ -1001,3 +1002,23 @@ async def test_an_inbox_linkedin_refuses_leaves_replies_as_they_were(collection_
         "url": None,
         "label": None,
     }
+
+
+async def test_a_campaign_with_a_daily_share_leaves_the_rest_of_the_day_to_another(
+    collection_db,
+):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=20)
+    for index in range(1, 9):
+        await tagged(f, index, fit=4)
+    first, second = uuid4(), uuid4()
+    # Past the member's first week, so the full daily cap applies.
+    later = MONDAY + timedelta(days=14)
+
+    batch = await top_up(f, first, now=later, per_day=3)
+    assert batch["queued"] == 3
+    # Its own three still wait: nothing more until they go.
+    assert await top_up(f, first, now=later, per_day=3) is None
+    # The other campaign still finds room in the member's day.
+    other = await top_up(f, second, now=later, per_day=3)
+    assert other is not None and other["queued"] == 3

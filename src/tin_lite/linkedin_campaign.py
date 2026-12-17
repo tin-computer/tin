@@ -5,7 +5,8 @@ campaign's numbers by day.
 teammate whose LinkedIn is connected, else it is its starter's. Each run:
 
 1. tops up the member's line with requests to the tag's people, best ICP fit first, a day of
-   their sending at a time (`linkedin_requests.campaign_batch`), with the campaign's note. The
+   their sending at a time, or the campaign's `per_day` share of it when set
+   (`linkedin_requests.campaign_batch`), with the campaign's note. The
    member's own `social.linkedin_requests` run sends them, paced and capped like every request;
 2. reads who accepted, about once a day, the same read the member's other LinkedIn reads share
    (`read_accepted`);
@@ -44,6 +45,8 @@ KEY = LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 WORKFLOW_ID = UUID("a13c94f6-7399-489b-ae43-69e5ad126df8")
 FOLDER = "people/linkedin-campaigns"
 REPORT_LIMIT = 2_000_000
+# A campaign's own daily share can't exceed the member's highest daily cap.
+PER_DAY_LIMIT = 25
 # People listed in the report, newest request first: a runaway guard well above a campaign's
 # months of sending.
 PEOPLE_LISTED = 5_000
@@ -71,6 +74,17 @@ INPUT_SCHEMA: dict[str, Any] = {
             "maxLength": NOTE_LIMIT,
             "title": "Note with the request (optional)",
             "description": f"Up to {NOTE_LIMIT} characters, sent with every request.",
+        },
+        "per_day": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": PER_DAY_LIMIT,
+            "title": "Requests a day (optional)",
+            "description": (
+                "At most this many of the campaign's requests wait to go out at once, so it "
+                "sends about this many a day and leaves the rest of the member's daily cap to "
+                "their other campaigns. Left out, it fills the member's whole day."
+            ),
         },
         "account": ACCOUNT_FIELD,
     },

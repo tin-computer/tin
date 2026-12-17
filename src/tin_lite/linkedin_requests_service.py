@@ -234,6 +234,7 @@ class ConnectionRequests:
         tag: str,
         note: str | None,
         request_id: UUID,
+        per_day: int | None = None,
     ) -> dict[str, Any]:
         """Top up a LinkedIn campaign (outreach.linkedin_campaign) on the member's LinkedIn and
         hand the batch to their sending run, under the same rules as a visitor alert's: nothing
@@ -253,6 +254,7 @@ class ConnectionRequests:
                 note=note,
                 request_id=request_id,
                 now=datetime.now(UTC),
+                per_day=per_day,
             )
         return await self._hand_over(project_id, member, batch)
 
