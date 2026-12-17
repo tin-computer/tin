@@ -95,6 +95,8 @@ puts leads in a campaign (`campaign` with a `reason`) or takes them out (`"none"
 - Sending a campaign made here: one daily run per sender that walks that sender's campaigns
   and shares the day's room between them, sends each lead's next step, and reads the thread
   right before a follow-up so a reply stops it the same day.
-- Visit numbers from PostHog and an engagement column.
+- An engagement column and the pane's visit numbers. The numbers are kept and the score is
+  written to People's `engagement` field ([People records](people-records.md#engagement));
+  the list and the pane don't show them yet, and no workflow calls the daily refresh.
 - Degree and mutual connections for people the team isn't connected to.
 - A daily agent that enrolls leads and reads replies.

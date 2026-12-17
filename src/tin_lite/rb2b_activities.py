@@ -180,8 +180,7 @@ class RB2BActivities:
         found = rb2b.lead(_payload(row))
         if found["at"] is None:
             found["at"] = row["received_at"]
-        reader = await self._posthog(run.project_id, run.id)
-        the_visit = await self._posthog_visit(run, found, reader)
+        the_visit = await self._posthog_visit(run, found)
         seen = the_visit.pop("posthog_ids", None)
         async with self.db.pool.acquire() as conn:
             ids = rb2b.identifiers(found)
@@ -252,14 +251,14 @@ class RB2BActivities:
                 if error.code != "record_gone":
                     raise
                 return
-        await self._engagement(run, record_id, reader, the_visit.get("session_id"))
+        await self._engagement(run, record_id, the_visit.get("session_id"))
 
-    async def _engagement(self, run, record_id, reader, session_id: str | None) -> None:
+    async def _engagement(self, run, record_id, session_id: str | None) -> None:
         """Every other visit of the person from PostHog, each one event, then their
         `engagement` from all of it. Nothing here fails the visit already kept."""
 
         try:
-            query, base, _ = reader
+            query, base, _ = await self._posthog(run.project_id, run.id)
             if query is not None:
 
                 async def visits(name: str, hogql: str) -> list:
@@ -312,8 +311,8 @@ class RB2BActivities:
         host = str(config.get("api_host") or "").rstrip("/")
         return query, f"{host}/project/{config['selected_project_id']}/replay/", ""
 
-    async def _posthog_visit(self, run, found, reader=None) -> dict:
-        query, base, why = reader or await self._posthog(run.project_id, run.id)
+    async def _posthog_visit(self, run, found) -> dict:
+        query, base, why = await self._posthog(run.project_id, run.id)
         if query is None or not found["url"]:
             return rb2b.unmatched(found, 0, why=why or "PostHog isn't connected")
 
