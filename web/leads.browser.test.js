@@ -88,8 +88,8 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.match(titles[0], /^3 website visits · last Dec 14/);
     assert.equal(titles[1], "Has a verified email");
     assert.equal(await page.locator('tr[data-person="p-ana"] .lead-icon').count(), 1);
-    // Only a lead in a campaign made here can be taken out from the row, and the action shows on hover.
-    assert.equal(await page.locator("[data-row-remove]").count(), 1);
+    // A lead in a campaign can be taken out from the row, and the action shows on hover.
+    assert.equal(await page.locator("[data-row-remove]").count(), 2);
     assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "0");
     await maya.hover();
     assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "1");
@@ -192,9 +192,9 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const dots = await page.locator(".campaigns-table .campaign-dot").evaluateAll(nodes => nodes.map(node => [node.className, node.getAttribute("title")]));
     assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"]]);
 
-    // A tag campaign is renamed only; a finished one resumes.
+    // A campaign that takes a tag has the same menu; a finished one resumes.
     await page.locator(`[data-menu="campaign:${C3}"]`).click();
-    assert.deepEqual((await page.locator(".campaigns-table .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename"]);
+    assert.deepEqual((await page.locator(".campaigns-table .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Pause", "Delete"]);
     await page.locator(`[data-menu="campaign:${C2}"]`).click();
     assert.deepEqual((await page.locator(".campaigns-table .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Resume", "Delete"]);
     const menu = await page.locator(".campaigns-table .leads-menu").boundingBox();

@@ -182,8 +182,8 @@ window.TinCampaigns = (() => {
     const next = campaign.status === "active" ? "paused" : "active";
     return `<div class="leads-menu is-right" role="menu" aria-label="${escape(campaign.name)}">
       ${item("Rename", `data-rename="${id}"`)}
-      ${campaign.tag ? "" : item(next === "paused" ? "Pause" : "Resume", `data-status="${next}" data-id="${id}"`)}
-      ${campaign.tag ? "" : item("Delete", `data-delete="${id}"`, true)}
+      ${item(next === "paused" ? "Pause" : "Resume", `data-status="${next}" data-id="${id}"`)}
+      ${item("Delete", `data-delete="${id}"`, true)}
     </div>`;
   }
 
@@ -371,18 +371,18 @@ window.TinCampaigns = (() => {
   }
 
   function noticeHtml(campaign) {
-    if (campaign.tag) {
-      return `<p class="campaign-notice">This campaign asks everyone tagged “${escape(campaign.tag)}” in People to connect, a day’s worth at a time. Its tag picks its people and its saved workflow in System holds its note and its schedule.</p>`;
-    }
+    const tagged = campaign.tag
+      ? ` It also takes everyone tagged “${escape(campaign.tag)}” in People, best fit first.`
+      : "";
     const run = campaign.daily_run;
     if (!run) {
-      return `<p class="campaign-notice">Nothing goes out yet. ${escape(campaign.sender)}’s campaigns are sent by a daily run on their LinkedIn: in System, add “Run your LinkedIn campaigns” with ${escape(campaign.sender)} as the account and a daily schedule.</p>`;
+      return `<p class="campaign-notice">Nothing goes out yet. ${escape(campaign.sender)}’s campaigns are sent by a daily run on their LinkedIn: in System, add “Run your LinkedIn campaigns” with ${escape(campaign.sender)} as the account and a daily schedule.${tagged}</p>`;
     }
     if (run.status !== "active" || !run.scheduled) {
-      return `<p class="campaign-notice">Nothing goes out for now: ${escape(campaign.sender)}’s “Run your LinkedIn campaigns” workflow in System ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}.</p>`;
+      return `<p class="campaign-notice">Nothing goes out for now: ${escape(campaign.sender)}’s “Run your LinkedIn campaigns” workflow in System ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}.${tagged}</p>`;
     }
     if (campaign.status !== "active") return "";
-    return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.</p>`;
+    return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.${tagged}</p>`;
   }
 
   const text = (a, b) => (a || "").localeCompare(b || "", undefined, { sensitivity: "base", numeric: true });
@@ -412,7 +412,7 @@ window.TinCampaigns = (() => {
 
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
-      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
+      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
     }
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
@@ -441,7 +441,7 @@ window.TinCampaigns = (() => {
   }
 
   function stepHtml(step, index, campaign) {
-    const locked = Boolean(campaign.tag);
+    const locked = false;
     const request = step.kind === "connection_request";
     const filled = view.preview?.steps?.[index];
     const variables = view.menu === `variable:${index}`
@@ -465,7 +465,7 @@ window.TinCampaigns = (() => {
 
   function sequenceHtml(campaign) {
     const steps = view.draft || [];
-    const locked = Boolean(campaign.tag);
+    const locked = false;
     const people = view.preview?.people || campaign.leads.filter((lead) => lead.in_it).slice(0, 50);
     const can = [];
     if (!steps.length) can.push(["connection_request", "Connection request"]);

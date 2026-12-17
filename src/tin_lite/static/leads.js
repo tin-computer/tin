@@ -131,7 +131,7 @@ window.TinLeads = (() => {
     const mine = campaigns.find((item) => item.id === current);
     // A tag campaign takes its tag's people: a lead can stay in one or leave it, not join it.
     const options = campaigns
-      .filter((item) => item.id === current || (!item.tag && item.status !== "finished"))
+      .filter((item) => item.id === current || item.status !== "finished")
       .map((item) => `<option value="${escape(item.id)}" ${item.id === current ? "selected" : ""}>${escape(item.name)}</option>`)
       .join("");
     return `<span class="leads-select ${mine ? "" : "is-empty"}"><select ${attribute} aria-label="${escape(label)}">
@@ -414,7 +414,7 @@ window.TinLeads = (() => {
     const visits = lead.visits ? `${lead.visits} website visit${lead.visits === 1 ? "" : "s"}${lead.last_visit ? ` · last ${day(lead.last_visit)}` : ""}` : "";
     const globe = visits ? `<span class="lead-icon" role="img" aria-label="${escape(visits)}" title="${escape(visits)}">${GLOBE}</span>` : empty;
     const mail = lead.has_email ? `<span class="lead-icon" role="img" aria-label="Has a verified email" title="Has a verified email">${MAIL}</span>` : empty;
-    const remove = lead.campaign_id && !lead.campaign_tag
+    const remove = lead.campaign_id
       ? `<button class="campaign-icon lead-remove" type="button" data-row-remove="${escape(lead.id)}" data-stop aria-label="Remove ${escape(lead.name || "this lead")} from ${escape(lead.campaign || "the campaign")}" title="Remove from campaign">${REMOVE}</button>`
       : empty;
     return `<span class="lead-detail">${globe}${mail}${remove}</span>`;
@@ -440,7 +440,7 @@ window.TinLeads = (() => {
       <strong>${count} selected</strong>
       <span class="leads-select"><select data-bulk-status aria-label="Set status" ${view.saving ? "disabled" : ""}><option value="">Set status…</option>${STATUS_CHOICES.map(([key, label]) => `<option value="${key}" ${closing && key === `closed:${closing.reason}` ? "selected" : ""}>${label}</option>`).join("")}</select>${CHEVRON}</span>
       ${closing ? closeFormHtml(closing, `Close ${count} lead${count === 1 ? "" : "s"}`, view.saving) : ""}
-      <span class="leads-select"><select data-bulk-campaign aria-label="Set campaign" ${view.saving ? "disabled" : ""}><option value="">Set campaign…</option><option value="none">No campaign</option>${view.campaigns.filter((item) => !item.tag).map((item) => `<option value="${escape(item.id)}">${escape(item.name)}</option>`).join("")}</select>${CHEVRON}</span>
+      <span class="leads-select"><select data-bulk-campaign aria-label="Set campaign" ${view.saving ? "disabled" : ""}><option value="">Set campaign…</option><option value="none">No campaign</option>${view.campaigns.filter((item) => item.status !== "finished").map((item) => `<option value="${escape(item.id)}">${escape(item.name)}</option>`).join("")}</select>${CHEVRON}</span>
       <button class="leads-text-button" type="button" data-bulk-clear>Clear</button>
     </div>`;
   }

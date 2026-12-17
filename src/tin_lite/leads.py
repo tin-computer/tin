@@ -798,9 +798,7 @@ class Leads:
                 [person["record_id"] for person in people],
                 senders={person["record_id"]: found["sender"] for person in people},
             )
-            daily = (
-                None if found["tag"] else await campaigns.run_of(conn, project.id, found["sender"])
-            )
+            daily = await campaigns.run_of(conn, project.id, found["sender"])
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
