@@ -39,6 +39,11 @@ EVENT_KINDS = (
     "connected",
     "starred",
     "new_connection",
+    # A lead's status changed (set_lead_status), a campaign message went out to them, and
+    # they wrote back.
+    "status_changed",
+    "messaged",
+    "replied",
 )
 # What a person did that shows interest in a member: reacting to or commenting on their posts,
 # viewing their profile. Tin proposes connection requests to people with any of these.
@@ -60,6 +65,12 @@ INTENTS = ("hot", "warm", "cold")
 HOT_DAYS = 7
 WARM_DAYS = 30
 ACTIVE = (*SOCIAL, "visited")
+# What counts as the person engaging, for a lead's "last engaged": what they did themselves.
+# A request or message to them, an imported connection's date and a visit that was only their
+# company's (COMPANY_VISIT) don't.
+ENGAGED = (*SOCIAL, "visited", "accepted", "replied")
+LEAD_STATUSES = ("open", "handed_over", "closed")
+CLOSE_REASONS = ("not_a_fit", "dont_contact", "lost", "excluded_company")
 # Who added people through Tin's MCP (`add_people`): a list a member brought, such as people to
 # ask to connect. Their values are written as this writer, never as a member's own.
 ADD_SOURCE = "people.added"
@@ -338,6 +349,33 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         survivor,
     )
     await conn.execute("DELETE FROM record_tags WHERE record_id = ANY($1::uuid[])", others)
+    # When the person last engaged is the latest of both records'.
+    await conn.execute(
+        """UPDATE records s SET last_engaged_at = o.last_engaged_at,
+               last_engaged_kind = o.last_engaged_kind
+           FROM (SELECT last_engaged_at, last_engaged_kind FROM records
+                 WHERE id = ANY($1::uuid[]) AND last_engaged_at IS NOT NULL
+                 ORDER BY last_engaged_at DESC LIMIT 1) o
+           WHERE s.id = $2
+             AND (s.last_engaged_at IS NULL OR s.last_engaged_at < o.last_engaged_at)""",
+        others,
+        survivor,
+    )
+    # A lead is in one campaign at a time: the survivor keeps its own, and the other record's
+    # open campaign ends as merged. Past campaigns move over.
+    await conn.execute(
+        """UPDATE campaign_enrollments e SET ended_at = now(), end_reason = 'merged'
+           WHERE e.record_id = ANY($1::uuid[]) AND e.ended_at IS NULL
+             AND EXISTS (SELECT 1 FROM campaign_enrollments s
+                         WHERE s.record_id = $2 AND s.ended_at IS NULL)""",
+        others,
+        survivor,
+    )
+    await conn.execute(
+        "UPDATE campaign_enrollments SET record_id = $2 WHERE record_id = ANY($1::uuid[])",
+        others,
+        survivor,
+    )
 
 
 def _typed(spec: tuple[str, tuple[str, ...] | None], value) -> tuple[str | None, float | None]:
@@ -580,7 +618,78 @@ async def add_event(
         json.dumps(detail or {}),
         run_id,
     )
+    if inserted and kind in ENGAGED and (detail or {}).get("source") != COMPANY_VISIT:
+        await conn.execute(
+            """UPDATE records SET last_engaged_at = $2, last_engaged_kind = $3
+               WHERE id = $1 AND (last_engaged_at IS NULL OR last_engaged_at < $2)""",
+            target,
+            occurred_at or datetime.now(UTC),
+            kind,
+        )
     return bool(inserted)
+
+
+async def set_lead_status(
+    conn,
+    project_id: UUID,
+    record_id: UUID,
+    status: str,
+    *,
+    set_by_kind: str,
+    set_by: str,
+    close_reason: str | None = None,
+    note: str = "",
+) -> bool:
+    """Open, hand over or close a lead; False when nothing changed. Unlike a field's value, the
+    last write wins: Tin hands over a lead a member reopened, and a member reopens one Tin
+    closed. A closed lead says why; each change is also on the timeline."""
+
+    if status not in LEAD_STATUSES or set_by_kind not in SET_BY or not set_by:
+        raise RecordError("invalid_status")
+    if (status == "closed") != (close_reason is not None) or (
+        close_reason is not None and close_reason not in CLOSE_REASONS
+    ):
+        raise RecordError("invalid_close_reason")
+    target = await current(conn, project_id, record_id)
+    if target is None:
+        raise RecordError("record_gone")
+    note = " ".join((note or "").split())[:REASON_LIMIT]
+    changed = await conn.fetchval(
+        """UPDATE records SET lead_status = $2, close_reason = $3, status_note = $4,
+               status_set_by_kind = $5, status_set_by = $6, status_set_at = now(),
+               updated_at = now()
+           WHERE id = $1 AND (lead_status, close_reason, status_note)
+                 IS DISTINCT FROM ($2, $3::text, $4)
+           RETURNING status_set_at""",
+        target,
+        status,
+        close_reason,
+        note,
+        set_by_kind,
+        set_by[:200],
+    )
+    if changed is None:
+        return False
+    await conn.execute(
+        """INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at,
+               detail, run_id)
+           VALUES ($1, $2, $3, 'status_changed', $4, $5, $6::jsonb, $7)""",
+        uuid4(),
+        project_id,
+        target,
+        f"status:{target}:{changed.isoformat()}",
+        changed,
+        json.dumps(
+            {
+                "status": status,
+                "close_reason": close_reason,
+                "note": note,
+                **({"member": set_by} if set_by_kind == "member" else {}),
+            }
+        ),
+        UUID(set_by) if set_by_kind == "run" else None,
+    )
+    return True
 
 
 # Each member's LinkedIn relationship with a person.
@@ -814,7 +923,9 @@ async def people(
 
     rows = await conn.fetch(
         """WITH chosen AS (
-               SELECT r.id, r.source, r.created_at, r.updated_at,
+               SELECT r.id, r.source, r.created_at, r.updated_at, r.lead_status,
+                   r.close_reason, r.status_note, r.status_set_by_kind, r.status_set_by,
+                   r.status_set_at,
                    (EXISTS (SELECT 1 FROM record_events e
                             WHERE e.record_id = r.id AND e.kind <> 'connected')
                     OR EXISTS (SELECT 1 FROM record_values v
@@ -834,7 +945,9 @@ async def people(
                SELECT m.id, m.merged_into FROM records m
                WHERE m.project_id = $1 AND m.merged_into IN (SELECT id FROM chosen)
            )
-           SELECT c.id, c.source, c.created_at, c.updated_at, i.identifiers, v.fields, k.events,
+           SELECT c.id, c.source, c.created_at, c.updated_at, c.lead_status, c.close_reason,
+               c.status_note, c.status_set_by_kind, c.status_set_by, c.status_set_at,
+               i.identifiers, v.fields, k.events,
                (SELECT array_agg(t.tag ORDER BY t.tag) FROM record_tags t
                 WHERE t.record_id = c.id) AS tags
            FROM chosen c
@@ -880,6 +993,14 @@ async def people(
                 "source": row["source"],
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
+                "lead": {
+                    "status": row["lead_status"],
+                    "close_reason": row["close_reason"],
+                    "note": row["status_note"],
+                    "set_by_kind": row["status_set_by_kind"],
+                    "set_by": row["status_set_by"],
+                    "at": row["status_set_at"],
+                },
             }
         )
     return result
@@ -1147,6 +1268,9 @@ async def directory(
         project_id,
         only,
     ):
+        if row["kind"] == "status_changed":
+            # A member or Tin changing the lead's status isn't something the person did.
+            continue
         at = _when(row)
         # How warm intent still is counts from when they did it, as the rater sees it: a
         # reaction without its own time dates from when Tin saw it, never the post's date.
@@ -1239,6 +1363,20 @@ async def directory(
                 "invited_at": invited.get(person["id"]),
                 "added": {"at": person["created_at"], "by": writer(person["source"])},
                 "imported": imported,
+                # Open, handed over or closed (with why), and who set it: "Tin" for a run.
+                "lead": {
+                    "status": person["lead"]["status"],
+                    "close_reason": person["lead"]["close_reason"],
+                    "note": person["lead"]["note"],
+                    "at": person["lead"]["at"],
+                    "by": (
+                        None
+                        if not person["lead"]["set_by"]
+                        else _member(person["lead"]["set_by"], viewer)
+                        if person["lead"]["set_by_kind"] == "member"
+                        else "Tin"
+                    ),
+                },
                 # A member's labels on them, such as the outreach group they were added in.
                 "tags": person.get("tags", []),
                 # The newest note for the grid, and every note's words for search.
@@ -1331,6 +1469,16 @@ async def person(
                 ),
                 "post_url": (
                     f"https://www.linkedin.com/feed/update/{post}/" if POST.fullmatch(post) else ""
+                ),
+                # A lead's status change: what it became, and why it was closed.
+                **(
+                    {
+                        "status": detail.get("status"),
+                        "close_reason": detail.get("close_reason"),
+                        "note": detail.get("note") or "",
+                    }
+                    if row["kind"] == "status_changed"
+                    else {}
                 ),
                 # Whose post or profile: the member whose LinkedIn the run read.
                 "yours": started_by == viewer if started_by else None,

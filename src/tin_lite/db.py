@@ -7152,6 +7152,10 @@ class Database:
             # Model call logs: full prompts, with people's details in them.
             "DELETE FROM model_call_logs WHERE project_id = $1",
             "DELETE FROM record_events WHERE project_id = $1",
+            "DELETE FROM campaign_enrollments WHERE project_id = $1",
+            "DELETE FROM campaign_steps WHERE campaign_id IN "
+            "(SELECT id FROM campaigns WHERE project_id = $1)",
+            "DELETE FROM campaigns WHERE project_id = $1",
             "DELETE FROM record_notes WHERE project_id = $1",
             "DELETE FROM record_tags WHERE project_id = $1",
             "DELETE FROM record_relationships WHERE project_id = $1",

@@ -6,6 +6,9 @@ in [the People view](#the-people-view). Custom fields, saved segments, a commit 
 copies (`pull_records`, `commit_record_changes`) come later.
 `src/tin_lite/people_records.py` is the only writer.
 
+Every person is also a lead with a status, and can be in a campaign: see
+[Leads and Campaigns](leads-campaigns.md).
+
 ## Tables
 
 | Table | Holds |
@@ -14,7 +17,7 @@ copies (`pull_records`, `commit_record_changes`) come later.
 | `record_identifiers` | How a record is recognized: a LinkedIn member ID or profile slug, or an email, unique per project |
 | `record_fields` | Field definitions: built-in today, custom later without a migration |
 | `record_values` | One current value per record and field, with its lineage |
-| `record_events` | The timeline: `reacted`, `commented`, `viewed`, `invited`, `accepted`, `withdrawn`, `visited` |
+| `record_events` | The timeline: `reacted`, `commented`, `viewed`, `invited`, `accepted`, `withdrawn`, `visited`, and a lead's `status_changed` |
 | `record_suppressions` | A hash of each identifier of a person the founder asked Tin to forget |
 
 ## Recognizing a person

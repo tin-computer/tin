@@ -8,6 +8,8 @@
 window.TinPeople = (() => {
   const PAGE = 50;
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  // Why a lead was closed, as the timeline words it.
+  const CLOSED_FOR = { not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
   const RELATIONSHIP = { connected: "Connected", pending: "Pending", none: "Not connected" };
   // LinkedIn's names for its reactions.
   const REACTIONS = {
@@ -389,6 +391,8 @@ window.TinPeople = (() => {
   }
 
   function renderBody() {
+    // A panel opened from Leads or Campaigns has no People list behind it.
+    if (view.panelOnly) return;
     const body = view.main.querySelector(".people-body");
     if (!body) return;
     hideHover();
@@ -671,10 +675,12 @@ window.TinPeople = (() => {
     setPersonParam(null);
     renderPanel();
     syncSelection();
+    view.onClose?.(id);
     if (restoreFocus) view.main.querySelector(`tr[data-person="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
   function syncSelection() {
+    if (view.panelOnly) return view.onSelect?.(view.openId);
     view.main.querySelectorAll("tbody tr[data-person]").forEach((tr) => tr.classList.toggle("is-selected", tr.dataset.person === view.openId));
   }
 
@@ -891,6 +897,13 @@ window.TinPeople = (() => {
     if (event.kind === "new_connection") return who && who !== "you" ? `Became ${possessive(who)} new connection on LinkedIn` : "Became your new connection on LinkedIn";
     if (event.kind === "starred") return event.repository ? `Starred ${event.repository} on GitHub` : "Starred on GitHub";
     if (event.kind === "visited") return event.summary ? `Visited: ${event.summary}` : "Visited the site";
+    if (event.kind === "status_changed") {
+      const reason = CLOSED_FOR[event.close_reason];
+      const status = event.status === "closed" ? `Closed${reason ? `: ${reason}` : ""}` : event.status === "handed_over" ? "Handed over" : "Reopened";
+      return event.note ? `${status}. ${event.note}` : status;
+    }
+    if (event.kind === "messaged") return who && who !== "you" ? `${who[0].toUpperCase()}${who.slice(1)} sent a message` : "Message sent";
+    if (event.kind === "replied") return who && who !== "you" ? `Replied to ${who}` : "Replied";
     return event.kind;
   }
 
@@ -1010,7 +1023,8 @@ window.TinPeople = (() => {
       panel.innerHTML = `<header><div class="person-panel-title"><h2 id="person-panel-name">${view.personError ? "Not found" : "Loading…"}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
         ${view.personError ? `<p>${escape(view.personError)}</p>` : ""}</header>`;
     } else {
-      const body = [fieldsHtml(person), notesHtml(person), timelineHtml(person)].join("");
+      // Leads and Campaigns put the lead's status and campaign above People's own sections.
+      const body = [view.extra?.(person) || "", fieldsHtml(person), notesHtml(person), timelineHtml(person)].join("");
       panel.innerHTML = `<header>
           <div class="person-panel-title"><h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
           ${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
@@ -1025,6 +1039,7 @@ window.TinPeople = (() => {
       if (scroller) scroller.scrollTop = scroll;
     }
     bindPanel(panel, person);
+    if (person) view.bindExtra?.(panel, person);
   }
 
   function bindPanel(panel, person) {
@@ -1171,6 +1186,7 @@ window.TinPeople = (() => {
     }));
     if (done) current.toast?.(done);
     if (!person.requestable) current.picked.delete(person.id);
+    current.onChange?.(person);
     if (!current.active) return true;
     renderBody();
     syncSelection();
@@ -1252,6 +1268,7 @@ window.TinPeople = (() => {
     current.people = (current.people || []).filter((item) => item.id !== person.id);
     current.picked.delete(person.id);
     current.toast?.(`Forgot ${person.name || "this person"}.`);
+    current.onForget?.(person.id);
     if (!current.active) return;
     closePerson({ restoreFocus: false });
     renderBody();
@@ -1265,7 +1282,31 @@ window.TinPeople = (() => {
     document.body.classList.remove("has-person-panel");
   }
 
+  // One person's panel without the People list behind it, for Leads and Campaigns. `extra`
+  // returns what the host shows above People's own sections and `bindExtra` wires it; the
+  // host hears of changes through onChange, onForget, onSelect and onClose.
+  function openPanel(options, id, { focus = true } = {}) {
+    if (!view?.panelOnly || view.projectId !== options.projectId || view.main !== options.main) {
+      close();
+      view = {
+        people: null, picked: new Set(), openId: null, person: null, personError: null,
+        confirming: false, forgetting: false, forgetError: null, ...personState(),
+      };
+    }
+    Object.assign(view, options, { panelOnly: true, active: true });
+    return openPerson(id, { focus });
+  }
+
+  // The host's own part of the open panel changed.
+  function refreshPanel() {
+    if (view?.panelOnly && view.active && view.openId) renderPanel();
+  }
+
+  function openId() {
+    return view?.panelOnly && view.active ? view.openId : null;
+  }
+
   window.addEventListener("scroll", hideHover, { passive: true });
 
-  return { mount, close };
+  return { mount, close, openPanel, refreshPanel, closePanel: () => view?.panelOnly && closePerson(), openId };
 })();

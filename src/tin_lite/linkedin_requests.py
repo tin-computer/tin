@@ -516,7 +516,7 @@ async def ask(
 async def _campaign_people(
     conn, project_id: UUID, member: str, tag: str
 ) -> tuple[list[UUID], dict[UUID, dict[str, str | None]]]:
-    """The people with this tag the member hasn't taken out of their line, best ICP fit
+    """The open leads with this tag the member hasn't taken out of their line, best ICP fit
     first, then by their `tier NN` tag (tier 01 first, untiered last), and those of them the
     member can ask now (`pickable`)."""
 
@@ -529,6 +529,7 @@ async def _campaign_people(
                WHERE t.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
                  AND t.tag ~* '^tier *:? *[0-9]{1,4}$') tier ON true
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
+             AND r.lead_status = 'open'
              AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
                          WHERE t.project_id = $1 AND t.tag = $3
                            AND COALESCE(m.merged_into, m.id) = r.id)

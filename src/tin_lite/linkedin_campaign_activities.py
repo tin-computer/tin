@@ -18,10 +18,10 @@ from zoneinfo import ZoneInfo
 
 from temporalio import activity
 
+from tin_lite import campaigns, run_summaries
 from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
-from tin_lite import run_summaries
 from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_inbox_activities import LinkedInInboxActivities
 from tin_lite.organic_audit_publication import publish_artifacts
@@ -71,6 +71,15 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
             note=(run.input or {}).get("note") or None,
             request_id=uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.id}"),
         )
+        # The Campaigns view lists this campaign and who it asked.
+        async with self.db.pool.acquire() as conn:
+            await campaigns.adopt(
+                conn,
+                run.project_id,
+                self._campaign(run),
+                tag=self._tag(run),
+                member=account_of(run),
+            )
         return {"queued": answer["queued"], "refused": answer.get("refused")}
 
     @activity.defn(name="linkedin_campaign_accepted")

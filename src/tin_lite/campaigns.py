@@ -1,0 +1,614 @@
+"""Campaigns: one sender, a saved sequence of steps and the leads enrolled in it.
+
+A lead is in one campaign at a time (`campaign_enrollments`, one open row per person). Where a
+lead stands (queued, sent, replied) is never stored: it is read from the campaign's connection
+requests and the sender's inbox each time, so it can't drift from what went out.
+
+A campaign with a `tag` is one `outreach.linkedin_campaign` still runs from a People tag: its
+id is that workflow's campaign id, so the requests it queued already point here. Its daily run
+keeps it going and enrolls who it queues (`adopt`); its name can change here, the rest is
+changed on its saved workflow.
+
+A campaign made here keeps its people and its sequence. Sending its steps is the campaign
+run's work.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from uuid import UUID, uuid4
+
+from tin_lite.linkedin_invitations import NOTE_LIMIT
+from tin_lite.linkedin_messages import MESSAGE_LIMIT
+
+NAME_LENGTH = 80
+STATUSES = ("active", "paused", "finished", "archived")
+STEP_KINDS = ("connection_request", "message_after_accept", "follow_up")
+STEP_NAMES = {
+    "connection_request": "Connection request",
+    "message_after_accept": "Message after accept",
+    "follow_up": "Follow-up",
+}
+MAX_STEPS = 10
+MAX_DELAY_DAYS = 90
+# What a message may name. `{mutual_name}` is a mutual connection of the sender and the lead.
+VARIABLES = ("first_name", "company", "title", "mutual_name")
+_VARIABLE = re.compile(r"\{([^{}\n]{0,40})\}")
+# A request that went out, whatever came of it.
+SENT = ("sent", "accepted", "not_pending")
+# Enrollments a campaign's People and numbers count: who is in it, and who left by answering.
+COUNTED = ("replied", "handed_over", "closed")
+STATES = ("queued", "sent", "followed_up", "replied")
+PEOPLE_PAGE = 200
+
+
+class CampaignError(ValueError):
+    """A change Tin refuses, with the sentence a member reads."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def clean_name(value: Any) -> str:
+    name = " ".join(str(value or "").split())
+    if not 0 < len(name) <= NAME_LENGTH:
+        raise CampaignError("invalid", f"Name the campaign in 1 to {NAME_LENGTH} characters.")
+    return name
+
+
+def checked_steps(steps: Any) -> list[dict[str, Any]]:
+    """A sequence as it is saved: each step's kind, wait and words, checked. The first step has
+    no wait (it goes out when the lead joins); a connection request can only come first."""
+
+    if not isinstance(steps, list) or len(steps) > MAX_STEPS:
+        raise CampaignError("invalid", f"A sequence has up to {MAX_STEPS} steps.")
+    checked = []
+    for index, step in enumerate(steps):
+        number = index + 1
+        if not isinstance(step, dict) or step.get("kind") not in STEP_KINDS:
+            raise CampaignError("invalid", f"Step {number} isn't a kind of step Tin sends.")
+        kind = step["kind"]
+        body = str(step.get("body") or "").strip()
+        if kind == "connection_request":
+            if index:
+                raise CampaignError("invalid", "A connection request can only be the first step.")
+            if len(body) > NOTE_LIMIT:
+                raise CampaignError(
+                    "invalid", f"A connection request's note is up to {NOTE_LIMIT} characters."
+                )
+        else:
+            if not body:
+                raise CampaignError("invalid", f"Step {number} needs a message.")
+            if len(body) > MESSAGE_LIMIT:
+                raise CampaignError(
+                    "invalid", f"Step {number}'s message is up to {MESSAGE_LIMIT:,} characters."
+                )
+        unknown = sorted({name for name in _VARIABLE.findall(body) if name not in VARIABLES})
+        if unknown:
+            known = ", ".join("{" + name + "}" for name in VARIABLES)
+            raise CampaignError(
+                "invalid",
+                f"Step {number} names {{{unknown[0]}}}, which Tin can't fill. Use {known}.",
+            )
+        delay = None
+        if index:
+            delay = step.get("delay_days")
+            lowest = 1 if kind == "follow_up" else 0
+            if type(delay) is not int or not lowest <= delay <= MAX_DELAY_DAYS:
+                raise CampaignError(
+                    "invalid", f"Step {number} waits {lowest} to {MAX_DELAY_DAYS} days."
+                )
+        checked.append(
+            {
+                "kind": kind,
+                "delay_days": delay,
+                # A follow-up is only for someone who hasn't written back.
+                "only_if_no_reply": kind == "follow_up",
+                "body": body,
+            }
+        )
+    return checked
+
+
+def fill(body: str, lead: dict[str, Any]) -> tuple[str, list[str]]:
+    """A step's words for one lead, and the variables Tin has nothing for (left as written)."""
+
+    missing: list[str] = []
+
+    def value(match: re.Match) -> str:
+        name = match.group(1)
+        found = str(lead.get(name) or "").strip()
+        if name in VARIABLES and found:
+            return found
+        if name in VARIABLES and name not in missing:
+            missing.append(name)
+        return match.group(0)
+
+    return _VARIABLE.sub(value, body), missing
+
+
+def first_name(name: str | None) -> str:
+    parts = (name or "").split()
+    return parts[0] if parts else ""
+
+
+async def create(conn, project_id: UUID, *, name: str, sender: str, member: str) -> UUID:
+    name = clean_name(name)
+    if await conn.fetchval(
+        "SELECT 1 FROM campaigns WHERE project_id = $1 AND lower(name) = lower($2) "
+        "AND status <> 'archived'",
+        project_id,
+        name,
+    ):
+        raise CampaignError("conflict", f"There's already a campaign named {name}.")
+    campaign_id = uuid4()
+    # Paused until it has steps and a member resumes it.
+    await conn.execute(
+        """INSERT INTO campaigns (id, project_id, name, sender, status, created_by)
+           VALUES ($1, $2, $3, $4, 'paused', $5)""",
+        campaign_id,
+        project_id,
+        name,
+        sender,
+        member,
+    )
+    return campaign_id
+
+
+async def get(conn, project_id: UUID, campaign_id: UUID) -> dict[str, Any] | None:
+    row = await conn.fetchrow(
+        "SELECT * FROM campaigns WHERE project_id = $1 AND id = $2 AND status <> 'archived'",
+        project_id,
+        campaign_id,
+    )
+    return dict(row) if row else None
+
+
+async def listed(conn, project_id: UUID) -> list[dict[str, Any]]:
+    rows = await conn.fetch(
+        "SELECT * FROM campaigns WHERE project_id = $1 AND status <> 'archived' "
+        "ORDER BY created_at DESC, id",
+        project_id,
+    )
+    return [dict(row) for row in rows]
+
+
+async def rename(conn, project_id: UUID, campaign_id: UUID, name: str) -> None:
+    name = clean_name(name)
+    if await conn.fetchval(
+        "SELECT 1 FROM campaigns WHERE project_id = $1 AND lower(name) = lower($2) "
+        "AND status <> 'archived' AND id <> $3",
+        project_id,
+        name,
+        campaign_id,
+    ):
+        raise CampaignError("conflict", f"There's already a campaign named {name}.")
+    await conn.execute(
+        "UPDATE campaigns SET name = $3, updated_at = now() WHERE project_id = $1 AND id = $2",
+        project_id,
+        campaign_id,
+        name,
+    )
+
+
+async def set_status(conn, project_id: UUID, campaign_id: UUID, status: str) -> None:
+    """Pause, resume or archive a campaign made here. Archiving keeps its history and lets its
+    leads go: they read "No campaign" again."""
+
+    if status not in ("active", "paused", "archived"):
+        raise CampaignError("invalid", "A campaign is active, paused or deleted.")
+    async with conn.transaction():
+        campaign = await conn.fetchrow(
+            "SELECT * FROM campaigns WHERE project_id = $1 AND id = $2 FOR UPDATE",
+            project_id,
+            campaign_id,
+        )
+        if campaign is None or campaign["status"] == "archived":
+            raise CampaignError("not_found", "This campaign is no longer here.")
+        if campaign["tag"]:
+            raise CampaignError(
+                "conflict",
+                "This campaign runs from its saved workflow in System. Pause or archive it there.",
+            )
+        if status == "active" and not campaign["sequence_version"]:
+            raise CampaignError("conflict", "Add a step to the sequence before starting it.")
+        await conn.execute(
+            "UPDATE campaigns SET status = $2, updated_at = now() WHERE id = $1",
+            campaign_id,
+            status,
+        )
+        if status == "archived":
+            await conn.execute(
+                """UPDATE campaign_enrollments SET ended_at = now(),
+                       end_reason = 'campaign_deleted'
+                   WHERE campaign_id = $1 AND ended_at IS NULL""",
+                campaign_id,
+            )
+
+
+async def steps(conn, campaign: dict[str, Any]) -> list[dict[str, Any]]:
+    """The campaign's saved sequence. A tag campaign's is what its workflow sends: one
+    connection request, with the note of its newest batch."""
+
+    if campaign["tag"]:
+        note = await conn.fetchval(
+            """SELECT q.note FROM linkedin_requests q
+               JOIN linkedin_request_batches b ON b.id = q.batch_id
+               WHERE b.campaign_id = $1 ORDER BY q.created_at DESC LIMIT 1""",
+            campaign["id"],
+        )
+        return [
+            {
+                "position": 1,
+                "kind": "connection_request",
+                "delay_days": None,
+                "only_if_no_reply": False,
+                "body": note or "",
+            }
+        ]
+    rows = await conn.fetch(
+        """SELECT position, kind, delay_days, only_if_no_reply, body FROM campaign_steps
+           WHERE campaign_id = $1 AND version = $2 ORDER BY position""",
+        campaign["id"],
+        campaign["sequence_version"],
+    )
+    return [dict(row) for row in rows]
+
+
+async def save_steps(
+    conn, project_id: UUID, campaign_id: UUID, steps: Any, *, member: str
+) -> list[dict[str, Any]]:
+    """Save the whole sequence as a new version. Earlier versions stay, so what people already
+    got is still on record."""
+
+    checked = checked_steps(steps)
+    async with conn.transaction():
+        campaign = await conn.fetchrow(
+            "SELECT * FROM campaigns WHERE project_id = $1 AND id = $2 FOR UPDATE",
+            project_id,
+            campaign_id,
+        )
+        if campaign is None or campaign["status"] == "archived":
+            raise CampaignError("not_found", "This campaign is no longer here.")
+        if campaign["tag"]:
+            raise CampaignError(
+                "conflict",
+                "This campaign's request and note are set on its saved workflow in System.",
+            )
+        version = campaign["sequence_version"] + 1
+        for position, step in enumerate(checked, start=1):
+            await conn.execute(
+                """INSERT INTO campaign_steps (campaign_id, version, position, kind, delay_days,
+                       only_if_no_reply, body, saved_by)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""",
+                campaign_id,
+                version,
+                position,
+                step["kind"],
+                step["delay_days"],
+                step["only_if_no_reply"],
+                step["body"],
+                member,
+            )
+        # A campaign with no steps left can't keep running.
+        await conn.execute(
+            """UPDATE campaigns SET sequence_version = $2, updated_at = now(),
+                   status = CASE WHEN $3 AND status = 'active' THEN 'paused' ELSE status END
+               WHERE id = $1""",
+            campaign_id,
+            version,
+            not checked,
+        )
+    return [{"position": index, **step} for index, step in enumerate(checked, start=1)]
+
+
+# One-to-one threads of the sender with the enrolled person: a participant is the person by
+# LinkedIn profile ID or slug.
+_THREAD_OF = """
+    c.project_id = e.project_id AND c.member = k.sender AND NOT c.group_chat
+    AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(c.participants) p
+        JOIN record_identifiers i ON i.project_id = c.project_id
+         AND ((i.kind = 'linkedin_member' AND i.value = p->>'member')
+           OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p->>'slug')))
+        JOIN records x ON x.id = i.record_id
+        WHERE COALESCE(x.merged_into, x.id) = e.record_id)"""
+
+# Each enrollment with its person, the campaign's request to them and their first reply: the
+# first message they wrote the sender after the request went out. LinkedIn shows an accepted
+# request's note in the thread as the person's own message, so that one doesn't count.
+_PEOPLE = f"""
+    SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
+        e.end_reason, e.reason, e.enrolled_by_kind,
+        q.status AS request_status, q.queued_at, q.sent_at, q.settled_at, q.note,
+        reply.created_at AS replied_at, reply.body AS reply_body,
+        reply.conversation_id AS reply_thread, reply.url AS reply_url,
+        r.lead_status, r.close_reason,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'name')
+            AS name,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'company')
+            AS company,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'position')
+            AS position,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'headline')
+            AS headline,
+        (SELECT value_number FROM record_values v WHERE v.record_id = r.id
+            AND v.field = 'icp_fit') AS fit,
+        (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
+            AND i.kind = 'linkedin_slug') AS slug,
+        (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
+            AND i.kind = 'linkedin_member') AS linkedin_member,
+        (SELECT x.state FROM record_relationships x WHERE x.record_id = r.id
+            AND x.member = k.sender) AS relationship
+    FROM campaign_enrollments e
+    JOIN campaigns k ON k.id = e.campaign_id
+    JOIN records r ON r.id = e.record_id
+    LEFT JOIN LATERAL (
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        FROM linkedin_requests q
+        JOIN linkedin_request_batches b ON b.id = q.batch_id
+        JOIN records m ON m.id = q.record_id
+        WHERE b.campaign_id = e.campaign_id AND q.project_id = e.project_id
+          AND COALESCE(m.merged_into, m.id) = e.record_id
+          AND q.status NOT IN ('proposed', 'declined')
+        ORDER BY q.queued_at DESC NULLS LAST, q.id LIMIT 1) q ON true
+    LEFT JOIN LATERAL (
+        SELECT msg.created_at, msg.body, c.conversation_id, c.url
+        FROM linkedin_inbox_conversations c
+        JOIN linkedin_inbox_messages msg ON msg.project_id = c.project_id
+         AND msg.member = c.member AND msg.conversation_id = c.conversation_id
+        WHERE q.sent_at IS NOT NULL AND msg.direction = 'inbound'
+          AND msg.created_at > q.sent_at
+          AND (q.note IS NULL
+               OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
+                  <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
+          AND {_THREAD_OF}
+        ORDER BY msg.created_at LIMIT 1) reply ON true
+    WHERE k.project_id = $1"""  # noqa: S608 - constant SQL
+
+
+def state_of(row: dict[str, Any]) -> tuple[str, Any]:
+    """Where a lead stands in its campaign, and since when."""
+
+    if row.get("replied_at") is not None:
+        return "replied", row["replied_at"]
+    if row.get("request_status") in SENT:
+        return "sent", row["sent_at"]
+    return "queued", row.get("queued_at") or row["enrolled_at"]
+
+
+def _person_row(row) -> dict[str, Any]:
+    found = dict(row)
+    found["state"], found["state_at"] = state_of(found)
+    return found
+
+
+async def people(conn, project_id: UUID, campaign_id: UUID) -> list[dict[str, Any]]:
+    """Everyone the campaign counts: who is in it now, and who left it by answering. Newest
+    first."""
+
+    rows = await conn.fetch(
+        _PEOPLE  # noqa: S608 - constant SQL
+        + """ AND e.campaign_id = $2
+              AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[]))
+            ORDER BY e.enrolled_at DESC, e.id""",
+        project_id,
+        campaign_id,
+        list(COUNTED),
+    )
+    return [_person_row(row) for row in rows]
+
+
+async def of_lead(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] | None:
+    """The lead's campaign for their pane: the one they're in, else the last one they were
+    in, so whoever answers a reply sees who sent."""
+
+    row = await conn.fetchrow(
+        _PEOPLE  # noqa: S608 - constant SQL
+        + """ AND e.record_id = $2 AND k.status <> 'archived'
+            ORDER BY (e.ended_at IS NULL) DESC, e.enrolled_at DESC LIMIT 1""",
+        project_id,
+        record_id,
+    )
+    return _person_row(row) if row else None
+
+
+async def thread(
+    conn, project_id: UUID, sender: str, record_id: UUID, *, limit: int = 30
+) -> list[dict[str, Any]]:
+    """What the sender and the lead wrote each other, as Tin last read the sender's inbox:
+    oldest first."""
+
+    rows = await conn.fetch(
+        """SELECT msg.created_at, msg.direction, msg.body, c.url
+           FROM linkedin_inbox_conversations c
+           JOIN linkedin_inbox_messages msg ON msg.project_id = c.project_id
+            AND msg.member = c.member AND msg.conversation_id = c.conversation_id
+           WHERE c.project_id = $1 AND c.member = $2 AND NOT c.group_chat
+             AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(c.participants) p
+                 JOIN record_identifiers i ON i.project_id = c.project_id
+                  AND ((i.kind = 'linkedin_member' AND i.value = p->>'member')
+                    OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p->>'slug')))
+                 JOIN records x ON x.id = i.record_id
+                 WHERE COALESCE(x.merged_into, x.id) = $3)
+           ORDER BY msg.created_at DESC LIMIT $4""",
+        project_id,
+        sender,
+        record_id,
+        limit,
+    )
+    return [dict(row) for row in reversed(rows)]
+
+
+def numbers(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """A campaign's line: how many of its people it reached (a request or first message went
+    out), and of those who accepted and who replied. Accepted is none for a campaign that
+    sent no connection request."""
+
+    reached = [row for row in rows if row["state"] != "queued"]
+    requested = [row for row in reached if row.get("request_status") in SENT]
+    accepted = sum(1 for row in requested if row["request_status"] == "accepted")
+    replied = sum(1 for row in reached if row["state"] == "replied")
+    return {
+        "people": len(rows),
+        "reached": len(reached),
+        "accepted": accepted if requested else None,
+        "accepted_rate": round(accepted / len(requested), 3) if requested else None,
+        "replied": replied,
+        "replied_rate": round(replied / len(reached), 3) if reached else None,
+    }
+
+
+async def enroll(
+    conn,
+    project_id: UUID,
+    campaign_id: UUID,
+    record_ids: list[UUID],
+    *,
+    by_kind: str,
+    by: str,
+    reason: str = "",
+) -> dict[str, str]:
+    """Put leads in a campaign, each out of the one they were in. Returns what happened to
+    each: "enrolled", "already" or why not. A closed lead, a customer, a forgotten person and
+    a tag campaign (which takes its tag's people) are refused."""
+
+    from tin_lite import people_records as records
+
+    campaign = await get(conn, project_id, campaign_id)
+    if campaign is None:
+        raise CampaignError("not_found", "This campaign is no longer here.")
+    if campaign["tag"]:
+        raise CampaignError(
+            "conflict", f"{campaign['name']} takes everyone tagged {campaign['tag']}. Tag them."
+        )
+    outcome: dict[str, str] = {}
+    async with conn.transaction():
+        for record_id in dict.fromkeys(record_ids):
+            target = await records.current(conn, project_id, record_id)
+            if target is None:
+                outcome[str(record_id)] = "not in People"
+                continue
+            row = await conn.fetchrow(
+                """SELECT r.lead_status,
+                       EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
+                               AND v.field = 'customer' AND v.value_text = 'yes') AS customer,
+                       EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
+                               AND i.kind IN ('linkedin_member', 'linkedin_slug')) AS linkedin,
+                       (SELECT e.campaign_id FROM campaign_enrollments e
+                        WHERE e.record_id = r.id AND e.ended_at IS NULL) AS campaign_id
+                   FROM records r WHERE r.id = $1 FOR UPDATE""",
+                target,
+            )
+            if row["campaign_id"] == campaign_id:
+                outcome[str(record_id)] = "already"
+            elif row["lead_status"] != "open":
+                outcome[str(record_id)] = (
+                    "closed" if row["lead_status"] == "closed" else "handed over"
+                )
+            elif row["customer"]:
+                outcome[str(record_id)] = "a customer"
+            elif not row["linkedin"]:
+                outcome[str(record_id)] = "no LinkedIn profile"
+            else:
+                await _end(conn, project_id, [target], "moved")
+                await conn.execute(
+                    """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
+                           enrolled_by_kind, enrolled_by, reason)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                    uuid4(),
+                    project_id,
+                    target,
+                    campaign_id,
+                    by_kind,
+                    by[:200],
+                    " ".join(reason.split())[:500],
+                )
+                outcome[str(record_id)] = "enrolled"
+    return outcome
+
+
+async def _end(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> list[dict]:
+    """End these leads' open enrollments, and take a campaign's request that hasn't gone out
+    yet off its sender's line, so nothing more goes to them."""
+
+    ended = await conn.fetch(
+        """UPDATE campaign_enrollments e SET ended_at = now(), end_reason = $3
+           WHERE e.project_id = $1 AND e.record_id = ANY($2::uuid[]) AND e.ended_at IS NULL
+           RETURNING e.record_id, e.campaign_id""",
+        project_id,
+        record_ids,
+        reason,
+    )
+    for row in ended:
+        await conn.execute(
+            """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
+               FROM linkedin_request_batches b, records m
+               WHERE b.id = q.batch_id AND m.id = q.record_id AND b.campaign_id = $2
+                 AND q.project_id = $1 AND COALESCE(m.merged_into, m.id) = $3
+                 AND q.status = 'queued'""",
+            project_id,
+            row["campaign_id"],
+            row["record_id"],
+        )
+    return [dict(row) for row in ended]
+
+
+async def leave(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> int:
+    """Take leads out of whatever campaign they're in: `removed_by_member` when a member chose
+    "No campaign" (Tin never enrolls them again on its own), `closed` or `handed_over` when
+    their status changed."""
+
+    from tin_lite import people_records as records
+
+    async with conn.transaction():
+        targets = [
+            target
+            for record_id in dict.fromkeys(record_ids)
+            if (target := await records.current(conn, project_id, record_id)) is not None
+        ]
+        return len(await _end(conn, project_id, targets, reason)) if targets else 0
+
+
+async def adopt(conn, project_id: UUID, campaign_id: UUID, *, tag: str, member: str) -> None:
+    """Keep a tag campaign's row and enrollments in step with what its run queued: the row is
+    made on its first run, and everyone it asked is enrolled unless they're in another
+    campaign or a member took them out of this one."""
+
+    await conn.execute(
+        """INSERT INTO campaigns (id, project_id, name, sender, status, tag, created_by)
+           SELECT $1::uuid, $2::uuid,
+               left($3::text, 76) || CASE WHEN EXISTS (
+                   SELECT 1 FROM campaigns c WHERE c.project_id = $2::uuid
+                     AND lower(c.name) = lower($3::text) AND c.status <> 'archived')
+                   THEN ' ' || left($1::uuid::text, 3) ELSE '' END,
+               $4::text, 'active', $3::text, $4::text
+           ON CONFLICT DO NOTHING""",
+        campaign_id,
+        project_id,
+        tag,
+        member,
+    )
+    await conn.execute(
+        """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
+               enrolled_by_kind, enrolled_by, reason, enrolled_at)
+           SELECT DISTINCT ON (COALESCE(m.merged_into, m.id))
+               gen_random_uuid(), q.project_id, COALESCE(m.merged_into, m.id), $2::uuid, 'run',
+               $2::uuid::text, 'Has the campaign''s tag', COALESCE(q.queued_at, q.created_at)
+           FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           JOIN records m ON m.id = q.record_id
+           WHERE q.project_id = $1 AND b.campaign_id = $2::uuid
+             AND q.status NOT IN ('proposed', 'declined')
+             AND EXISTS (SELECT 1 FROM campaigns c WHERE c.id = $2::uuid)
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+                             WHERE e.record_id = COALESCE(m.merged_into, m.id)
+                               AND (e.ended_at IS NULL OR e.campaign_id = $2::uuid))
+           ORDER BY COALESCE(m.merged_into, m.id), COALESCE(q.queued_at, q.created_at) DESC
+           ON CONFLICT DO NOTHING""",
+        project_id,
+        campaign_id,
+    )

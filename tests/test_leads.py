@@ -1,0 +1,406 @@
+"""Leads and Campaigns: the list read in SQL, a lead's status, and campaigns with their people.
+
+Real migrations and SQL in a disposable database; no LinkedIn.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from test_connection_collection import USER
+from test_connection_collection import collection_db as collection_db
+from test_linkedin_campaign import MONDAY, NOTE, TAG, sending_on, tagged, top_up
+from test_linkedin_engagers import fixture
+from test_linkedin_per_member import TEAMMATE, add_teammate
+
+from tin_lite import campaigns
+from tin_lite import people_records as records
+from tin_lite.auth import AuthContext, require_user
+from tin_lite.leads_api import router
+from tin_lite.people_records import Value
+
+pytestmark = pytest.mark.asyncio
+
+
+def client(f, user=USER):
+    app = FastAPI()
+    app.include_router(router)
+    app.state.runtime = SimpleNamespace(database=f.db, storage=f.storage)
+    app.dependency_overrides[require_user] = lambda: AuthContext(
+        clerk_user_id=user,
+        token_type="session_token",  # noqa: S106
+    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://tin.test")
+
+
+async def lead(f, index: int, *, fit=None, name=None, company=None, tag=None, **more):
+    record_id = await tagged(f, index, fit=fit, tag=tag)
+    values = [Value("name", name or f"Person {index}")]
+    if company:
+        values.append(Value("company", company))
+    values += [Value(field, value) for field, value in more.items()]
+    async with f.db.pool.acquire() as conn:
+        await records.set_values(
+            conn, f.project.id, record_id, values, set_by_kind="run", set_by="test"
+        )
+    return record_id
+
+
+async def event(f, record_id, kind, *, days=1, detail=None):
+    async with f.db.pool.acquire() as conn:
+        await records.add_event(
+            conn,
+            f.project.id,
+            record_id,
+            kind=kind,
+            event_key=f"{kind}:{record_id}:{days}",
+            detail=detail or {},
+            occurred_at=datetime.now(UTC) - timedelta(days=days),
+        )
+
+
+def names(listed):
+    return [row["name"] for row in listed["leads"]]
+
+
+async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db):
+    f = await fixture(collection_db)
+    await lead(f, 1, fit=2, company="Acme")
+    two = await lead(f, 2, fit=4, company="Beta")
+    three = await lead(f, 3, fit=4, company="Acme")
+    await lead(f, 4)
+    await event(f, two, "reacted", days=5)
+    await event(f, three, "commented", days=1)
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        listed = (await http.get(base)).json()
+        assert names(listed) == ["Person 3", "Person 2", "Person 1", "Person 4"]
+        assert listed["total"] == 4 and listed["next"] is None
+        first = listed["leads"][0]
+        assert first["fit"] == 4 and first["status"] == "open"
+        assert first["engaged"].startswith("Commented on") and first["engaged_at"]
+        assert first["profile_url"] == "https://www.linkedin.com/in/person-3"
+        assert first["source"] and first["campaign"] is None
+
+        # Pages don't overlap, and the total is the same on each.
+        page = (await http.get(base, params={"limit": 2})).json()
+        rest = (await http.get(base, params={"limit": 2, "offset": page["next"]})).json()
+        assert names(page) + names(rest) == names(listed) and rest["total"] == 4
+        beyond = (await http.get(base, params={"offset": 40})).json()
+        assert beyond["leads"] == [] and beyond["total"] == 4
+
+        found = (await http.get(base, params={"query": "acme"})).json()
+        assert names(found) == ["Person 3", "Person 1"]
+        assert names((await http.get(base, params={"fit_min": 3})).json()) == [
+            "Person 3",
+            "Person 2",
+        ]
+        assert (
+            names((await http.get(base, params={"engaged": "true", "sort": "engaged"})).json())[0]
+            == "Person 3"
+        )
+        by_name = (await http.get(base, params={"sort": "name", "descending": "true"})).json()
+        assert names(by_name)[0] == "Person 4"
+        grouped = (await http.get(base, params={"group": "company"})).json()
+        assert [row["company"] for row in grouped["leads"]] == ["Acme", "Acme", "Beta", ""]
+        assert (await http.get(base, params={"sort": "nope"})).status_code == 422
+        assert (await http.get(base, params={"campaign": "nope"})).status_code == 422
+
+
+async def test_a_company_visit_is_not_the_lead_s_own_engagement(collection_db):
+    f = await fixture(collection_db)
+    one = await lead(f, 1)
+    await event(f, one, "visited", detail={"source": records.COMPANY_VISIT})
+    async with client(f) as http:
+        row = (await http.get(f"/api/projects/{f.project.id}/leads")).json()["leads"][0]
+    assert row["engaged_at"] is None and row["visits"] == 0
+
+
+async def test_a_member_closes_hands_over_and_reopens_leads(collection_db):
+    f = await fixture(collection_db)
+    one, two = await lead(f, 1, fit=4), await lead(f, 2, fit=3)
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        # Closing says why.
+        refused = await http.patch(base, json={"people": [str(one)], "status": "closed"})
+        assert refused.status_code == 422
+        closed = await http.patch(
+            base,
+            json={"people": [str(one)], "status": "closed", "close_reason": "not_a_fit"},
+        )
+        assert closed.json()["results"] == {str(one): "closed"}
+        handed = await http.patch(base, json={"people": [str(two)], "status": "handed_over"})
+        assert handed.status_code == 200
+        assert (await http.get(base)).json()["leads"] == []
+        everyone = (await http.get(base, params={"status": "all", "sort": "status"})).json()
+        assert [(r["name"], r["status"], r["close_reason"]) for r in everyone["leads"]] == [
+            ("Person 2", "handed_over", None),
+            ("Person 1", "closed", "not_a_fit"),
+        ]
+        card = (await http.get(f"{base}/{one}")).json()
+        assert card["status"] == "closed" and card["status_by"] == "you"
+        await http.patch(base, json={"people": [str(one)], "status": "open"})
+        assert names((await http.get(base)).json()) == ["Person 1"]
+    kinds = await f.db.pool.fetch(
+        "SELECT detail->>'status' AS status FROM record_events WHERE record_id = $1 "
+        "AND kind = 'status_changed' ORDER BY recorded_at",
+        one,
+    )
+    assert [row["status"] for row in kinds] == ["closed", "open"]
+    # A status change is not the person doing something.
+    row = await f.db.pool.fetchrow("SELECT last_engaged_at FROM records WHERE id = $1", one)
+    assert row["last_engaged_at"] is None
+
+
+async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
+    f = await fixture(collection_db)
+    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=3)
+    customer = await lead(f, 3, customer="yes")
+    base = f"/api/projects/{f.project.id}"
+    steps = [
+        {"kind": "connection_request", "body": "Hi {first_name}, glad to connect."},
+        {"kind": "message_after_accept", "delay_days": 1, "body": "How is {company} hiring?"},
+        {"kind": "follow_up", "delay_days": 5, "body": "Still open to a chat, {first_name}?"},
+    ]
+    async with client(f) as http:
+        empty = (await http.get(f"{base}/campaigns")).json()
+        assert empty["campaigns"] == [] and [s["id"] for s in empty["senders"]] == [USER]
+        made = await http.post(f"{base}/campaigns", json={"name": " Founders  Q1 ", "sender": USER})
+        assert made.status_code == 200, made.text
+        campaign = made.json()
+        assert campaign["name"] == "Founders Q1" and campaign["status"] == "paused"
+        cid = campaign["id"]
+        again = await http.post(f"{base}/campaigns", json={"name": "founders q1", "sender": USER})
+        assert again.status_code == 409
+        stranger = await http.post(f"{base}/campaigns", json={"name": "Other", "sender": "nobody"})
+        assert stranger.status_code == 422
+        # It can't run without a sequence.
+        early = await http.patch(f"{base}/campaigns/{cid}", json={"status": "active"})
+        assert early.status_code in (409, 422)
+        bad = await http.put(
+            f"{base}/campaigns/{cid}/sequence",
+            json={"steps": [{"kind": "follow_up", "body": "Hi {nickname}"}]},
+        )
+        assert bad.status_code == 422 and "nickname" in bad.json()["detail"]
+        saved = await http.put(f"{base}/campaigns/{cid}/sequence", json={"steps": steps})
+        assert saved.status_code == 200, saved.text
+        assert [s["kind"] for s in saved.json()["steps"]] == [s["kind"] for s in steps]
+        assert saved.json()["steps"][2]["only_if_no_reply"] is True
+
+        enrolled = await http.post(
+            f"{base}/campaigns/{cid}/people",
+            json={"people": [str(one), str(two), str(customer), str(uuid4())]},
+        )
+        results = enrolled.json()["results"]
+        assert results[str(one)] == results[str(two)] == "enrolled"
+        assert results[str(customer)] == "a customer"
+        assert "not in People" in results.values()
+
+        preview = await http.post(
+            f"{base}/campaigns/{cid}/sequence/preview",
+            json={"steps": steps, "person": str(one)},
+        )
+        filled = preview.json()
+        assert filled["person"]["name"] == "Person 1"
+        assert filled["steps"][0]["body"] == "Hi Person, glad to connect."
+        assert filled["steps"][1]["body"] == "How is Acme hiring?"
+        other = await http.post(
+            f"{base}/campaigns/{cid}/sequence/preview",
+            json={"steps": steps, "person": str(two)},
+        )
+        assert other.json()["steps"][1]["missing"] == ["company"]
+
+        detail = (await http.get(f"{base}/campaigns/{cid}")).json()
+        assert detail["people"] == 2 and detail["reached"] == 0
+        listed = (await http.get(f"{base}/leads", params={"campaign": cid})).json()
+        assert sorted(names(listed)) == ["Person 1", "Person 2"]
+        assert listed["leads"][0]["campaign"] == "Founders Q1"
+        assert names((await http.get(f"{base}/leads", params={"campaign": "none"})).json()) == [
+            "Person 3"
+        ]
+        card = (await http.get(f"{base}/leads/{one}")).json()
+        assert card["campaign"]["name"] == "Founders Q1" and card["campaign"]["in_it"] is True
+        assert [s["done"] for s in card["campaign"]["steps"]] == [True, False, False, False]
+
+        # Handing a lead over takes them out of their campaign; so does "none".
+        await http.patch(f"{base}/leads", json={"people": [str(one)], "status": "handed_over"})
+        await http.patch(f"{base}/leads", json={"people": [str(two)], "campaign": "none"})
+        after = (await http.get(f"{base}/campaigns/{cid}")).json()
+        # The handed-over lead still counts for the campaign; the removed one doesn't.
+        assert [p["name"] for p in after["leads"]] == ["Person 1"]
+        assert after["leads"][0]["in_it"] is False
+
+        renamed = await http.patch(f"{base}/campaigns/{cid}", json={"name": "Founders Q2"})
+        assert renamed.json()["name"] == "Founders Q2"
+        assert (await http.delete(f"{base}/campaigns/{cid}")).status_code == 200
+        assert (await http.get(f"{base}/campaigns")).json()["campaigns"] == []
+        assert (await http.get(f"{base}/campaigns/{cid}")).status_code == 404
+        # Its people are free for another campaign.
+        freed = (await http.get(f"{base}/leads", params={"status": "all"})).json()
+        assert {row["campaign"] for row in freed["leads"]} == {None}
+
+
+async def test_a_tag_campaign_shows_as_a_campaign_with_who_it_asked(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one = await lead(f, 1, fit=4, tag=TAG)
+    two = await lead(f, 2, fit=3, tag=TAG)
+    shut = await lead(f, 3, fit=4, tag=TAG)
+    async with f.db.pool.acquire() as conn:
+        await records.set_lead_status(
+            conn, f.project.id, shut, "closed", set_by_kind="member", set_by=USER,
+            close_reason="dont_contact",
+        )  # fmt: skip
+    cid = uuid4()
+    batch = await top_up(f, cid)
+    asked = await f.db.pool.fetch(
+        "SELECT record_id FROM linkedin_requests WHERE batch_id = $1", batch["batch_id"]
+    )
+    # A closed lead is never asked.
+    assert {row["record_id"] for row in asked} == {one, two}
+    async with f.db.pool.acquire() as conn:
+        await campaigns.adopt(conn, f.project.id, cid, tag=TAG, member=USER)
+        await campaigns.adopt(conn, f.project.id, cid, tag=TAG, member=USER)
+    # The first request went out; the second is still in line.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'accepted', sent_at = $2, settled_at = $2 "
+        "WHERE record_id = $1",
+        one,
+        MONDAY + timedelta(hours=1),
+    )
+    base = f"/api/projects/{f.project.id}"
+    async with client(f) as http:
+        listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
+        assert [(c["name"], c["tag"], c["status"]) for c in listed] == [(TAG, TAG, "active")]
+        assert (listed[0]["people"], listed[0]["reached"], listed[0]["accepted"]) == (2, 1, 1)
+        detail = (await http.get(f"{base}/campaigns/{cid}")).json()
+        assert {p["name"]: p["state"] for p in detail["leads"]} == {
+            "Person 1": "sent",
+            "Person 2": "queued",
+        }
+        assert detail["steps"][0]["kind"] == "connection_request"
+        assert detail["steps"][0]["body"] == NOTE
+        # Its tag decides who is in it, and its run its words.
+        refused = await http.post(f"{base}/campaigns/{cid}/people", json={"people": [str(shut)]})
+        assert refused.status_code == 409
+        assert (
+            await http.put(f"{base}/campaigns/{cid}/sequence", json={"steps": []})
+        ).status_code == 409
+        # Taking the waiting lead out takes their request off the line.
+        await http.patch(f"{base}/leads", json={"people": [str(two)], "campaign": "none"})
+    status = await f.db.pool.fetchval(
+        "SELECT status FROM linkedin_requests WHERE record_id = $1", two
+    )
+    assert status == "declined"
+    async with f.db.pool.acquire() as conn:
+        await campaigns.adopt(conn, f.project.id, cid, tag=TAG, member=USER)
+    assert (
+        await f.db.pool.fetchval(
+            "SELECT count(*) FROM campaign_enrollments WHERE record_id = $1 AND ended_at IS NULL",
+            two,
+        )
+        == 0
+    )
+
+
+async def test_a_teammate_reads_the_same_leads_and_an_outsider_none(collection_db):
+    f = await fixture(collection_db)
+    await add_teammate(f)
+    await lead(f, 1)
+    base = f"/api/projects/{f.project.id}"
+    async with client(f, TEAMMATE) as http:
+        assert names((await http.get(f"{base}/leads")).json()) == ["Person 1"]
+        assert len((await http.get(f"{base}/campaigns")).json()["senders"]) == 2
+    async with client(f, "user_outsider") as http:
+        assert (await http.get(f"{base}/leads")).status_code == 404
+        assert (await http.get(f"{base}/campaigns")).status_code == 404
+
+
+async def test_an_agent_runs_leads_and_campaigns_over_mcp(collection_db, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from test_people_view import mcp, structured
+
+    from tin_lite.mcp_server import ANSWER_BUDGET
+
+    f = await fixture(collection_db)
+    one = await lead(f, 1, fit=4, company="Acme")
+    for index in range(2, 60):
+        await lead(f, index, fit=2, company="Long company name " * 8)
+    server = mcp(f, monkeypatch)
+    project = str(f.project.id)
+
+    listed = structured(await server.call_tool("list_leads", {"project_id": project}))
+    assert listed["total"] == 59 and listed["leads"][0]["name"] == "Person 1"
+    assert listed["next"] == len(listed["leads"])
+    assert len(str(listed)) < ANSWER_BUDGET * 1.2
+    made = structured(
+        await server.call_tool(
+            "create_campaign",
+            {
+                "project_id": project,
+                "name": "Founders",
+                "sender": USER,
+                "steps": [{"kind": "connection_request", "body": "Hi {first_name}"}],
+            },
+        )
+    )
+    assert made["status"] == "paused" and made["steps"][0]["body"] == "Hi {first_name}"
+    changed = structured(
+        await server.call_tool(
+            "update_leads",
+            {
+                "project_id": project,
+                "person_ids": [str(one)],
+                "campaign": made["id"],
+                "reason": "Commented on a post about hiring",
+            },
+        )
+    )
+    assert changed["results"] == {str(one): "enrolled"}
+    found = structured(
+        await server.call_tool("get_campaign", {"project_id": project, "campaign_id": made["id"]})
+    )
+    assert [p["name"] for p in found["leads"]] == ["Person 1"] and found["next"] is None
+    assert "replies" not in found
+    saved = structured(
+        await server.call_tool(
+            "update_sequence",
+            {
+                "project_id": project,
+                "campaign_id": made["id"],
+                "steps": [
+                    {"kind": "connection_request", "body": ""},
+                    {"kind": "follow_up", "delay_days": 4, "body": "Still interested?"},
+                ],
+            },
+        )
+    )
+    assert [s["kind"] for s in saved["steps"]] == ["connection_request", "follow_up"]
+    with pytest.raises(ToolError, match="invalid"):
+        await server.call_tool(
+            "update_leads", {"project_id": project, "person_ids": [str(one)], "status": "closed"}
+        )
+    await server.call_tool(
+        "update_leads",
+        {
+            "project_id": project,
+            "person_ids": [str(one)],
+            "status": "closed",
+            "close_reason": "dont_contact",
+            "note": "Asked not to be contacted",
+        },
+    )
+    campaigns_now = structured(await server.call_tool("list_campaigns", {"project_id": project}))
+    assert campaigns_now["campaigns"][0]["people"] == 1
+    gone = structured(
+        await server.call_tool(
+            "update_campaign",
+            {"project_id": project, "campaign_id": made["id"], "status": "archived"},
+        )
+    )
+    assert gone == {"archived": True}

@@ -1640,6 +1640,217 @@ def create_mcp_app(
         parsed, viewer, service = await people_service(project_id, "connection_request_results")
         return await people_result(service.request_results(parsed, viewer, tag))
 
+    async def leads_service(project_id: str, tool_name: str):
+        from tin_lite.leads import Leads
+
+        token = await caller()
+        parsed = _mcp_uuid(project_id, field="project_id")
+        await require_project(parsed, token, tool_name=tool_name)
+        return parsed, token.subject, Leads(runtime().database, runtime().storage, auth)
+
+    def _in_budget(rows: list[dict[str, Any]], room: int = ANSWER_BUDGET) -> list[dict[str, Any]]:
+        shown: list[dict[str, Any]] = []
+        used = 0
+        for row in rows:
+            size = len(json.dumps(row, ensure_ascii=False, default=str))
+            if shown and used + size > room:
+                break
+            shown.append(row)
+            used += size
+        return shown
+
+    @server.tool()
+    async def list_leads(
+        project_id: str,
+        status: str = "open",
+        query: str | None = None,
+        campaign: str | None = None,
+        fit_min: int | None = None,
+        source: str | None = None,
+        tag: str | None = None,
+        engaged: bool = False,
+        sort: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """List the project's leads: everyone in People, with each one's status (open,
+        handed_over or closed with close_reason), ICP fit (1 to 4), what they last did and
+        when, where they came from, and the campaign they are in. Open leads by default;
+        `status` may be handed_over, closed or all. Filter by `query` (name, title or
+        company), `campaign` (an id from list_campaigns, "none" or "any"), `fit_min`,
+        `source`, `tag`, or `engaged` (did something Tin saw). Best fit first, then whoever
+        engaged last; `sort` may be name, company, fit, added, engaged, source or campaign.
+        `next` is the offset of the next page. get_person reads one lead in full."""
+        parsed, viewer, service = await leads_service(project_id, "list_leads")
+        listed = await people_result(
+            service.list(
+                parsed,
+                viewer,
+                filters={
+                    "status": status,
+                    "query": query or "",
+                    "campaign": campaign,
+                    "fit_min": fit_min,
+                    "source": source,
+                    "tag": tag,
+                    "engaged": engaged,
+                },
+                sort=sort,
+                limit=max(1, min(int(limit), 200)),
+                offset=max(0, int(offset)),
+            )
+        )
+        keep = (
+            "id", "name", "title", "company", "status", "close_reason", "fit", "fit_reason",
+            "source", "added_at", "engaged_at", "engaged", "visits", "degree", "campaign_id",
+            "campaign", "sender", "profile_url",
+        )  # fmt: skip
+        rows = _in_budget(
+            [
+                {key: lead[key] for key in keep if lead[key] not in (None, "", 0)}
+                for lead in listed["leads"]
+            ]
+        )
+        end = listed["offset"] + len(rows)
+        return jsonable_encoder(
+            {
+                "leads": rows,
+                "total": listed["total"],
+                "offset": listed["offset"],
+                "next": end if end < listed["total"] else None,
+            }
+        )
+
+    @server.tool()
+    async def update_leads(
+        project_id: str,
+        person_ids: list[str],
+        status: str | None = None,
+        close_reason: str | None = None,
+        note: str | None = None,
+        campaign: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Change leads (up to 1,000 at a time). `status`: handed_over when a person on the
+        team takes the conversation, closed with `close_reason` (not_a_fit, dont_contact,
+        lost or excluded_company), or open to reopen; `note` says why in a sentence. Handing
+        over or closing takes the lead out of their campaign, and nothing more goes to them.
+        `campaign`: an id from list_campaigns to put them in it, with `reason` saying why
+        they belong (a lead is in one campaign at a time), or "none" to take them out.
+        Returns what happened to each person: a lead who is closed, handed over, a customer
+        or has no LinkedIn profile isn't added to a campaign, and the answer says which."""
+        parsed, viewer, service = await leads_service(project_id, "update_leads")
+        ids = [_mcp_uuid(item, field="person_ids") for item in person_ids]
+        return await people_result(
+            service.change(
+                parsed,
+                viewer,
+                ids,
+                status=status,
+                close_reason=close_reason,
+                note=note or "",
+                campaign=campaign,
+                reason=reason or "",
+            )
+        )
+
+    @server.tool()
+    async def list_campaigns(project_id: str) -> dict[str, Any]:
+        """List the project's LinkedIn campaigns: each one's name, status, the teammate whose
+        LinkedIn sends it, how many people it holds and reached, and the share who accepted
+        and replied. `tag` is set on a campaign that runs from a People tag
+        (outreach.linkedin_campaign): its tag picks its people. `senders` are the teammates
+        a new campaign can send from."""
+        parsed, viewer, service = await leads_service(project_id, "list_campaigns")
+        return jsonable_encoder(await people_result(service.campaigns(parsed, viewer)))
+
+    @server.tool()
+    async def get_campaign(
+        project_id: str, campaign_id: str, offset: int = 0, replies_only: bool = False
+    ) -> dict[str, Any]:
+        """Read one campaign: its numbers, its sequence (each step's kind, wait in days and
+        words) and its people with where each stands (queued, sent, replied), their reply and
+        the LinkedIn thread. `replies_only` lists just the people who wrote back. `next` is
+        the offset of the next page of people."""
+        parsed, viewer, service = await leads_service(project_id, "get_campaign")
+        found = await people_result(
+            service.campaign(parsed, _mcp_uuid(campaign_id, field="campaign_id"), viewer)
+        )
+        people = found.pop("replies") if replies_only else found.pop("leads")
+        found.pop("leads", None)
+        found.pop("replies", None)
+        offset = max(0, int(offset))
+        rows = _in_budget(
+            [
+                {k: v for k, v in person.items() if v not in (None, "")}
+                for person in people[offset:]
+            ],
+            ANSWER_BUDGET - 4_000,
+        )
+        end = offset + len(rows)
+        found.update(leads=rows, offset=offset, next=end if end < len(people) else None)
+        return jsonable_encoder(found)
+
+    @server.tool()
+    async def create_campaign(
+        project_id: str, name: str, sender: str, steps: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        """Make a LinkedIn campaign, paused: `sender` is the id of the teammate whose LinkedIn
+        sends it (from list_campaigns' senders). `steps` is its sequence, as update_sequence
+        takes it. Add people with update_leads. Making a campaign sends nothing."""
+        parsed, viewer, service = await leads_service(project_id, "create_campaign")
+        found = await people_result(
+            service.create_campaign(parsed, viewer, name=name, sender=sender, steps=steps)
+        )
+        found.pop("leads", None)
+        found.pop("replies", None)
+        return jsonable_encoder(found)
+
+    @server.tool()
+    async def update_campaign(
+        project_id: str, campaign_id: str, name: str | None = None, status: str | None = None
+    ) -> dict[str, Any]:
+        """Rename a campaign, or set its `status`: paused, active, or archived to delete it
+        (its people leave it; what it sent stays on their timelines). A campaign that runs
+        from a People tag is paused and resumed from its saved workflow instead."""
+        parsed, viewer, service = await leads_service(project_id, "update_campaign")
+        if status is not None and status not in ("active", "paused", "archived"):
+            raise ToolError("invalid: status is active, paused or archived.")
+        found = await people_result(
+            service.update_campaign(
+                parsed,
+                _mcp_uuid(campaign_id, field="campaign_id"),
+                viewer,
+                name=name,
+                status=status,
+            )
+        )
+        if found is None:
+            return {"archived": True}
+        found.pop("leads", None)
+        found.pop("replies", None)
+        return jsonable_encoder(found)
+
+    @server.tool()
+    async def update_sequence(
+        project_id: str, campaign_id: str, steps: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Replace a campaign's sequence. Each step is {kind, delay_days, body}: kind is
+        connection_request (first step only; body is an optional note of up to 300
+        characters), message_after_accept or follow_up (sent only to someone who hasn't
+        replied). The first step has no delay_days; later ones wait that many days after
+        the step before. Words may use {first_name}, {company}, {title} and {mutual_name}.
+        People already in the campaign get the new words from their next step on."""
+        parsed, viewer, service = await leads_service(project_id, "update_sequence")
+        found = await people_result(
+            service.save_sequence(
+                parsed, _mcp_uuid(campaign_id, field="campaign_id"), viewer, steps
+            )
+        )
+        found.pop("leads", None)
+        found.pop("replies", None)
+        return jsonable_encoder(found)
+
     @server.tool()
     async def get_person(project_id: str, person_id: str) -> dict[str, Any]:
         """Read one person: their fields with who set each and why, their company, position
