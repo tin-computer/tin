@@ -1,0 +1,259 @@
+// Packaged dashboard with synthetic APIs. No live credentials or projects.
+// Leads and Campaigns (Paper "Leads + Campaigns · round 2", boards 1 to 7): a row's detail icons
+// and its "Remove from campaign", closing with a reason, a lead's pane in its order, a
+// campaign's row menu, sorted people and replies, and the sequence previewed for the next lead.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { chromium } from "playwright";
+import { openApp, serveApp, syntheticPeople, visitorPerson } from "./app-fixture.js";
+
+const C1 = "11111111-1111-1111-1111-111111111111";
+const C2 = "22222222-2222-2222-2222-222222222222";
+const C3 = "33333333-3333-3333-3333-333333333333";
+
+const lead = (id, name, more = {}) => ({
+  id, name, title: "Founder", company: "Paywise", location: "", company_size: "", industry: "", profile_url: `https://www.linkedin.com/in/${id}`,
+  has_email: false, status: "open", close_reason: null, status_note: "", fit: 4, fit_reason: "", fit_by_member: false,
+  engagement: null, engagement_reason: "", added_at: "2026-10-15T09:00:00Z", source: "Post engagers", engaged_at: null, engaged: "",
+  visits: 0, last_visit: null, degree: null, via: "", degree_of: null, connected_to: [], campaign_id: null, campaign: null, campaign_tag: false, sender: null,
+  ...more,
+});
+
+const campaigns = () => [
+  {id: C1, name: "Mutual Intros", sender: "Jake", status: "active", tag: null},
+  {id: C3, name: "Tagged founders", sender: "Jake", status: "active", tag: "founders"},
+];
+
+const json = (route, body, status = 200) => route.fulfill({status, contentType: "application/json", body: JSON.stringify(body)});
+
+async function open(view) {
+  const {server, base} = await serveApp({engagers: true, people: [...syntheticPeople(), visitorPerson()]});
+  const browser = await chromium.launch({headless: true});
+  const {page, context, errors} = await openApp(browser, base, {url: "/system"});
+  await page.locator(".system-header h1").waitFor();
+  return {
+    page, errors,
+    go: () => page.locator(`.nav-item[data-view="${view}"]`).click(),
+    done: async () => {
+      await context.close();
+      await browser.close();
+      server.close();
+    },
+  };
+}
+
+test("Leads: detail icons, removing from a campaign, closing with a reason, and the lead's pane", {timeout: 120000}, async () => {
+  const app = await open("leads");
+  const {page} = app;
+  const writes = [];
+  const rows = [
+    lead("p-maya", "Maya Lindqvist", {campaign_id: C1, campaign: "Mutual Intros", sender: "Jake", visits: 3, last_visit: "2026-12-14T10:00:00Z", has_email: true, degree: 2, via: "2nd · via Mark Metzgar and 11 others", degree_of: "Jake", status_note: ""}),
+    lead("p-ana", "Ana Souza", {profile_url: "", visits: 1, last_visit: "2026-10-15T13:20:00Z"}),
+    lead("p-sofia", "Sofia Marchetti", {campaign_id: C3, campaign: "Tagged founders", campaign_tag: true, sender: "Jake"}),
+  ];
+  const card = {
+    id: "p-ana", status: "open", close_reason: null, status_note: "", status_by: null, status_at: null, source: "Website visitors",
+    visit_sources: [{at: "2026-10-15T13:20:00Z", source: "Google search"}],
+    engagement: {score: 62, reason: "active 3m", parts: {}, visits: 1, active_seconds: 192, open_seconds: 700, buying_pages: ["/pricing"], pages_read_to_end: 2, pages_read: 3},
+    degrees: [{member: "Jake", degree: 2, via: "2nd · via Mark Metzgar", mutuals: []}],
+    campaigns: campaigns(),
+    campaign: {
+      id: C1, name: "Mutual Intros", sender: "Jake", in_it: true, ended: null, why: "", state: "sent", tag: false, thread_url: null,
+      steps: [
+        {key: "queued", label: "Queued", at: "2026-12-08T09:00:00Z", done: true, planned: false},
+        {key: "sent", label: "Sent", at: "2026-12-09T09:00:00Z", done: true, planned: false},
+        {key: "followed_up", label: "Followed up", at: "2026-12-17T09:00:00Z", done: false, planned: true},
+        {key: "replied", label: "Replied", at: null, done: false, planned: false},
+      ],
+      messages: [{by: "Jake", at: "2026-12-17T09:00:00Z", body: "Thanks for connecting, Ana.", ours: true, planned: true, what: "planned"}],
+    },
+  };
+  await page.route(url => /\/api\/projects\/[^/]+\/leads(\/|$)/.test(url.pathname), async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === "PATCH") {
+      const body = request.postDataJSON();
+      writes.push(body);
+      return json(route, {results: Object.fromEntries(body.people.map(id => [id, body.campaign ? "no campaign" : body.status === "closed" ? "closed" : "open"]))});
+    }
+    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
+    return json(route, card);
+  });
+  try {
+    await app.go();
+    await page.locator(".leads-table tbody tr").first().waitFor();
+    const maya = page.locator('tr[data-person="p-maya"]');
+    const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
+    assert.equal(titles.length, 2);
+    assert.match(titles[0], /^3 website visits · last Dec 14/);
+    assert.equal(titles[1], "Has a verified email");
+    assert.equal(await page.locator('tr[data-person="p-ana"] .lead-icon').count(), 1);
+    // Only a lead in a campaign made here can be taken out from the row, and the action shows on hover.
+    assert.equal(await page.locator("[data-row-remove]").count(), 1);
+    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "0");
+    await maya.hover();
+    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "1");
+    const reread = page.waitForResponse(response => response.request().method() === "GET" && response.url().includes("/leads?"));
+    await maya.locator("[data-row-remove]").click();
+    await reread;
+    assert.deepEqual(writes.pop(), {people: ["p-maya"], campaign: "none"});
+    assert.equal(await page.locator("#person-panel").count(), 0);
+
+    await page.locator('[data-menu="columns"]').click();
+    const columns = await page.locator(".leads-menu.is-columns .leads-check span").allTextContents();
+    assert.ok(["Degree", "Company size", "Industry"].every(name => columns.includes(name)), columns.join(", "));
+    assert.ok(!columns.includes("Connection"));
+    await page.locator('[data-column="company_size"]').check();
+    await page.locator('.leads-table th.is-company_size [data-sort="company_size"]').waitFor();
+    await page.locator("h1").click();
+
+    // Closing several asks why, once, and sends the line as the status note.
+    await page.locator('[data-pick-lead="p-maya"]').check();
+    assert.ok((await page.locator("[data-bulk-status] option").allTextContents()).includes("Closed: excluded company"));
+    await page.locator("[data-bulk-status]").selectOption("closed:excluded_company");
+    await page.locator(".leads-bulk [data-close-note]").fill("  A competitor of ours ");
+    await page.locator(".leads-bulk [data-close-form] button[type=submit]").click();
+    await page.waitForFunction(() => !document.querySelector(".leads-bulk"));
+    assert.deepEqual(writes.pop(), {people: ["p-maya"], status: "closed", close_reason: "excluded_company", note: "A competitor of ours"});
+
+    // The pane: status in the header, then Fit, Engagement, Visits, Campaign, Messages, and People's own.
+    await page.locator('tr[data-person="p-ana"] .lead-clip').first().click();
+    await page.locator("#person-panel .lead-campaign").waitFor();
+    await page.locator("#person-panel .person-visits").waitFor();
+    assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
+    assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
+    assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
+    const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
+    assert.deepEqual(sections.slice(0, 6), ["Fit", "Engagement", "Visits", "Campaign", "Messages", "Fields"]);
+    assert.ok(sections.includes("Timeline"));
+    const visits = page.locator("#person-panel .person-visits");
+    assert.match(await visits.textContent(), /Google search/);
+    assert.match(await visits.textContent(), /\/pricing/);
+    assert.equal(await visits.locator(".person-visit-replay").count(), 1);
+    // The timeline keeps the visit as one line; its pages are in Visits alone.
+    assert.equal(await page.locator("#person-panel .person-visit").count(), 1);
+    const steps = await page.locator("#person-panel .lead-steps li").evaluateAll(nodes => nodes.map(node => [node.className.trim(), node.querySelector("code").textContent]));
+    assert.deepEqual(steps, [["is-done", "Dec 8"], ["is-done", "Dec 9"], ["is-planned", "Dec 17"], ["", ""]]);
+    assert.equal(await page.locator("#person-panel .lead-message.is-planned").count(), 1);
+
+    await page.locator("#person-panel [data-lead-status]").selectOption("closed:lost");
+    await page.locator("#person-panel > header [data-close-note]").fill("Went with someone else");
+    const closed = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/leads"));
+    await page.locator("#person-panel > header [data-close-form] button[type=submit]").click();
+    await closed;
+    await page.waitForFunction(() => !document.querySelector("#person-panel [data-close-form]"));
+    assert.deepEqual(writes.pop(), {people: ["p-ana"], status: "closed", close_reason: "lost", note: "Went with someone else"});
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.done();
+  }
+});
+
+test("Campaigns: a row's menu, sorted people and replies, real degrees and the sequence's preview", {timeout: 120000}, async () => {
+  const app = await open("campaigns");
+  const {page} = app;
+  const writes = [];
+  const row = (id, name, status, tag = null) => ({id, name, status, sender: "Jake", sender_id: "member", tag, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
+  let list = [row(C1, "Mutual Intros", "active"), row(C2, "Carlyle outreach", "finished"), row(C3, "Tagged founders", "active", "founders")];
+  const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 3, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
+  const people = [
+    person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
+    person("p-daniel", "Daniel Okafor", {degree: 1, via: "1st", fit: 4, state: "replied", state_at: "2026-12-14T09:00:00Z", reply: "Happy to talk.", replied_at: "2026-12-14T09:00:00Z"}),
+    person("p-maya", "Maya Lindqvist", {degree: 3, via: "3rd", degree_of: "Mira", state: "replied", state_at: "2026-12-11T09:00:00Z", reply: "Not now.", replied_at: "2026-12-11T09:00:00Z"}),
+  ];
+  const steps = [{position: 1, kind: "connection_request", delay_days: null, only_if_no_reply: false, body: "Hi {first_name}"}];
+  const detail = id => ({...list.find(item => item.id === id), steps, personalize: false, daily_run: null, variables: ["first_name", "company", "title", "mutual_name"], leads: people, replies: people.filter(item => item.replied_at)});
+  await page.route(url => /\/api\/projects\/[^/]+\/campaigns(\/|$)/.test(url.pathname), async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const id = url.pathname.split("/campaigns/")[1]?.split("/")[0];
+    if (url.pathname.endsWith("/sequence/preview")) {
+      const body = request.postDataJSON();
+      writes.push({preview: body.person || null});
+      return json(route, {steps: body.steps.map(step => ({...step, body: "Hi Sofia", missing: []})), person: {id: "p-sofia", name: "Sofia Marchetti"}, people: people.map(item => ({id: item.id, name: item.name}))});
+    }
+    if (request.method() === "PATCH") {
+      const body = request.postDataJSON();
+      writes.push({id, ...body});
+      list = list.map(item => item.id === id ? {...item, ...body} : item);
+      return json(route, detail(id));
+    }
+    if (request.method() === "DELETE") {
+      writes.push({id, deleted: true});
+      list = list.filter(item => item.id !== id);
+      return json(route, null);
+    }
+    if (id) return json(route, detail(id));
+    return json(route, {campaigns: list, senders: [{id: "member", name: "Jake", you: true}]});
+  });
+  try {
+    await app.go();
+    await page.locator(".campaigns-table tbody tr").first().waitFor();
+    const dots = await page.locator(".campaigns-table .campaign-dot").evaluateAll(nodes => nodes.map(node => [node.className, node.getAttribute("title")]));
+    assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"]]);
+
+    // A tag campaign is renamed only; a finished one resumes.
+    await page.locator(`[data-menu="campaign:${C3}"]`).click();
+    assert.deepEqual((await page.locator(".campaigns-table .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename"]);
+    await page.locator(`[data-menu="campaign:${C2}"]`).click();
+    assert.deepEqual((await page.locator(".campaigns-table .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Resume", "Delete"]);
+    const menu = await page.locator(".campaigns-table .leads-menu").boundingBox();
+    assert.ok(menu.height > 60 && menu.width > 100, "the row's menu is not clipped by its cell");
+    await page.locator(".campaigns-table .leads-menu-item", {hasText: "Resume"}).click();
+    await page.locator(`tr[data-campaign="${C2}"] .campaign-dot.is-active`).waitFor();
+    assert.deepEqual(writes.pop(), {id: C2, status: "active"});
+    assert.equal(new URL(page.url()).pathname, "/campaigns");
+
+    await page.locator(`[data-menu="campaign:${C2}"]`).click();
+    await page.locator(".campaigns-table .leads-menu-item", {hasText: "Rename"}).click();
+    await page.locator("[data-rename-form] input").fill("Carlyle CFOs");
+    await page.locator("[data-rename-form] button[type=submit]").click();
+    await page.locator(`tr[data-campaign="${C2}"] .lead-clip`, {hasText: "Carlyle CFOs"}).waitFor();
+    assert.deepEqual(writes.pop(), {id: C2, name: "Carlyle CFOs"});
+
+    // Delete asks first.
+    await page.locator(`[data-menu="campaign:${C2}"]`).click();
+    await page.locator(".campaigns-table .leads-menu-item", {hasText: "Delete"}).click();
+    assert.match(await page.locator(".campaign-confirm").textContent(), /Delete Carlyle CFOs\?/);
+    assert.equal(writes.length, 0);
+    await page.locator("[data-delete-confirm]").click();
+    await page.waitForFunction(id => !document.querySelector(`tr[data-campaign="${id}"]`), C2);
+    assert.deepEqual(writes.pop(), {id: C2, deleted: true});
+
+    // One campaign: its people sort by a column, with each one's degree with the sender.
+    await page.locator(`tr[data-campaign="${C1}"] .lead-clip`).click();
+    await page.locator(".campaign-people tbody tr").first().waitFor();
+    const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
+    assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["Lead", "Company", "Fit", "Status", "Date"]);
+    assert.deepEqual(await names(), ["Sofia Marchetti", "Daniel Okafor", "Maya Lindqvist"]);
+    await page.locator('.campaign-people [data-sort="lead"]').click();
+    assert.deepEqual(await names(), ["Daniel Okafor", "Maya Lindqvist", "Sofia Marchetti"]);
+    await page.locator('.campaign-people [data-sort="date"]').click();
+    assert.deepEqual(await names(), ["Daniel Okafor", "Sofia Marchetti", "Maya Lindqvist"]);
+    const badges = await page.locator(".campaign-people .lead-degree").evaluateAll(nodes => nodes.map(node => [node.textContent, node.getAttribute("title")]));
+    assert.deepEqual(badges, [["1st", "Jake: 1st"], ["2nd", "Jake: 2nd · via Mark Metzgar and 2 others"], ["3rd", "Mira: 3rd"]]);
+    assert.equal(await page.locator(".campaign-people [data-remove]").count(), 3);
+    await page.locator(".campaign-title [data-menu]").click();
+    assert.deepEqual((await page.locator(".campaign-title .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Pause", "Delete"]);
+    await page.locator("h1").click();
+
+    await page.locator('[data-tab="replies"]').click();
+    await page.locator(".campaign-replies tbody tr").first().waitFor();
+    assert.deepEqual(await page.locator(".campaign-replies thead button").allTextContents(), ["Lead", "Reply", "Date", "Status"]);
+    await page.locator('.campaign-replies [data-sort="date"]').click();
+    assert.deepEqual(await page.locator(".campaign-replies tbody .is-lead .lead-clip").allTextContents(), ["Daniel Okafor", "Maya Lindqvist"]);
+
+    // The sequence opens filled for the next lead due; Nobody, once chosen, stays.
+    await page.locator('[data-tab="sequence"]').click();
+    await page.locator(".campaign-preview").waitFor();
+    assert.equal(await page.locator("[data-preview-as]").inputValue(), "p-sofia");
+    assert.match(await page.locator(".campaign-preview").textContent(), /Hi Sofia/);
+    assert.deepEqual(writes.filter(write => "preview" in write), [{preview: null}]);
+    await page.locator("[data-preview-as]").selectOption("");
+    await page.waitForFunction(() => !document.querySelector(".campaign-preview"));
+    assert.equal(await page.locator("[data-preview-as]").inputValue(), "");
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.done();
+  }
+});

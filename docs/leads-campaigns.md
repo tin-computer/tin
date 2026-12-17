@@ -25,6 +25,9 @@ not as a People field: a field a member set is never replaced by a run, and a st
 changeable by both, so here the last write wins. `people_records.set_lead_status` is the only
 writer and adds a `status_changed` entry to the person's timeline each time.
 
+Closing asks for an optional one-line reason wherever a lead is closed (the pane and the
+list's bulk bar); it is kept as `status_note` and shows in the status hover and the pane.
+
 Handing over or closing a lead ends their campaign enrollment and takes any request of theirs
 that hasn't gone out yet off the sender's line. A tag campaign never asks a lead who isn't
 open.
@@ -40,6 +43,9 @@ still loads everyone; Leads does not.
   `degree` (1, 2 or 3), `engagement_min` (0 to 100).
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
   columns. `group=company` keeps a company's people together.
+- Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
+  Company size and Industry read People's `company_staff` and `industry` fields; a project
+  that keeps neither shows empty cells.
 - Pages by `limit` and `offset`; every order ends on the record's id, so pages don't overlap.
 
 When a lead last engaged is stored on the record (`last_engaged_at`, `last_engaged_kind`),
@@ -60,11 +66,23 @@ PostHog again before it places anyone (`people_engagement_refresh`, one try, nev
 the run). A project with no campaigns run gets new visit numbers only when RB2B names a
 visitor.
 
+A row ends with what Tin knows beyond the columns: a globe for a lead with visits of their
+own ("3 website visits · last Dec 14") and a mail icon for one with an email. On hover or
+focus it offers "Remove from campaign" for a lead in a campaign made here; a tag campaign's
+people leave it from the campaign's own page or the lead's pane.
+
 `PATCH …/leads` changes many leads at once (their status or their campaign) and answers what
 happened to each. `GET …/leads/{person_id}` is the lead's card for the panel.
 
-A lead opens People's own panel, with the status, the campaign and the messages on top;
-nothing of the People panel is left out.
+A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
+`leadLayout`); nothing of the People panel is left out. The header has the name with their
+LinkedIn and degree, where they came from, each teammate's "via", and the status dropdown.
+Then, in order: Fit, Engagement, Visits (each visit with its day, how it arrived, its pages
+with the time on each, where and on what, time open and active, and its recording), the
+campaign with its steps, Messages, and People's fields, notes and timeline. A step that
+hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from
+`campaigns.next_step` and the steps' delays); one waiting on something else, such as a
+request nobody answered yet, shows none.
 
 ## Campaigns
 
@@ -84,6 +102,13 @@ after the step before. A follow-up is only for someone who hasn't replied. Words
 `{first_name}`, `{company}`, `{title}` and `{mutual_name}`; the preview fills them for one
 lead and names what Tin has nothing for. Saving writes a new version; nothing is edited in
 place.
+
+The list's rows and a campaign's page share one menu: Rename, Pause (Resume for a paused or
+finished campaign) and Delete, which asks first. A campaign's People and Replies sort by
+their columns in the browser, since the page holds all of them. Each person shows their
+degree with the campaign's sender (`record_degrees.for_records`), or a teammate's where Tin
+never read the sender's. The Sequence tab previews as the next lead due until someone else,
+or nobody, is picked.
 
 Where a lead stands (`queued`, `sent`, `replied`) is read, not stored: from the campaign's
 connection request to them and the first message they wrote the sender afterwards in the

@@ -9,7 +9,7 @@ status and campaign on top (`card`). Campaigns are in `campaigns`.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -57,8 +57,24 @@ SORTS = {
     # The closest anyone on the team is to them.
     "degree": record_degrees.CLOSEST,
     "engagement": "eng.value_number",
+    # A company's headcount, whether People keeps it as a number or as "51-200".
+    "company_size": (
+        "COALESCE(staff.value_number, "
+        "NULLIF(substring(staff.value_text from '[0-9]+'), '')::numeric)"
+    ),
+    "industry": "lower(ind.value_text)",
 }
-ASCENDING = ("name", "title", "company", "source", "campaign", "location", "status", "degree")
+ASCENDING = (
+    "name",
+    "title",
+    "company",
+    "source",
+    "campaign",
+    "location",
+    "status",
+    "degree",
+    "industry",
+)
 
 _FROM = """
     FROM records r
@@ -69,6 +85,8 @@ _FROM = """
     LEFT JOIN record_values loc ON loc.record_id = r.id AND loc.field = 'location'
     LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
     LEFT JOIN record_values eng ON eng.record_id = r.id AND eng.field = 'engagement'
+    LEFT JOIN record_values staff ON staff.record_id = r.id AND staff.field = 'company_staff'
+    LEFT JOIN record_values ind ON ind.record_id = r.id AND ind.field = 'industry'
     LEFT JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL
     LEFT JOIN campaigns k ON k.id = e.campaign_id
     WHERE r.project_id = $1 AND r.type = 'person' AND r.merged_into IS NULL"""
@@ -201,6 +219,8 @@ async def page(
                 loc.value_text AS location, fit.value_number AS fit, fit.reason AS fit_reason,
                 fit.set_by_kind AS fit_set_by_kind,
                 eng.value_number AS engagement, eng.reason AS engagement_reason,
+                staff.value_text AS staff_text, staff.value_number AS staff_number,
+                ind.value_text AS industry,
                 e.campaign_id, k.name AS campaign, k.sender, k.tag AS campaign_tag,
                 count(*) OVER () AS total
             {_FROM}{where}
@@ -409,6 +429,9 @@ class Leads:
                     "title": lead["position"] or lead["headline"] or "",
                     "company": lead["company"] or "",
                     "location": lead["location"] or "",
+                    # Empty on a project whose People has neither field.
+                    "company_size": _staff(lead["staff_text"], lead["staff_number"]),
+                    "industry": lead["industry"] or "",
                     "profile_url": lead["profile_url"],
                     "has_email": bool(lead["email"]),
                     "status": lead["lead_status"],
@@ -437,6 +460,8 @@ class Leads:
                     "connected_to": via,
                     "campaign_id": lead["campaign_id"],
                     "campaign": lead["campaign"],
+                    # A tag campaign takes its tag's people; the list can't take one out.
+                    "campaign_tag": bool(lead["campaign_tag"]),
                     "sender": names.get(lead["sender"], "A teammate") if lead["sender"] else None,
                 }
             )
@@ -475,7 +500,7 @@ class Leads:
                 raise PeopleError(404, "This person is no longer in this project.")
             row = await conn.fetchrow(
                 "SELECT lead_status, close_reason, status_note, status_set_by_kind, "
-                "status_set_by, status_set_at FROM records WHERE id = $1",
+                "status_set_by, status_set_at, source FROM records WHERE id = $1",
                 target,
             )
             enrolled = await campaigns.of_lead(conn, project.id, target)
@@ -523,6 +548,9 @@ class Leads:
             "status_note": row["status_note"],
             "status_by": by,
             "status_at": row["status_set_at"],
+            "source": source_label(row["source"]),
+            # How each of their own visits arrived ("Google search"), by the visit's time.
+            "visit_sources": _visit_sources(seen),
             # Their attention as code counts it: the score, its parts, and the numbers behind
             # it. None for someone Tin never saw do anything.
             "engagement": (
@@ -598,7 +626,8 @@ class Leads:
                         }
                     )
             messages.sort(key=lambda message: message["at"])
-            if enrolled["ended_at"] is None and campaign["status"] == "active":
+            running = enrolled["ended_at"] is None and campaign["status"] == "active"
+            if running:
                 due = campaigns.next_step(saved, enrolled, datetime.now(UTC))
                 if due["action"] == "message" or (
                     due["action"] == "wait" and due["why"] == "delay"
@@ -633,7 +662,8 @@ class Leads:
                 "ended": enrolled["end_reason"],
                 "why": enrolled["reason"],
                 "state": enrolled["state"],
-                "steps": _steps(enrolled),
+                "tag": bool(campaign["tag"]),
+                "steps": _steps(enrolled, saved if running else None, datetime.now(UTC)),
                 "messages": messages,
                 "thread_url": next((m["url"] for m in thread or [] if m.get("url")), None),
             }
@@ -762,10 +792,18 @@ class Leads:
                 raise PeopleError(404, "This campaign is no longer here.")
             people = await campaigns.people(conn, project.id, campaign_id)
             sequence = await campaigns.steps(conn, found)
+            degrees = await record_degrees.for_records(
+                conn,
+                project.id,
+                [person["record_id"] for person in people],
+                senders={person["record_id"]: found["sender"] for person in people},
+            )
             daily = (
                 None if found["tag"] else await campaigns.run_of(conn, project.id, found["sender"])
             )
-        names = await self._names(viewer, {found["sender"]})
+        names = await self._names(
+            viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
+        )
         rows = [
             {
                 "id": person["record_id"],
@@ -782,7 +820,9 @@ class Leads:
                         if v
                     }
                 ),
-                "degree": 1 if person["relationship"] == "connected" else None,
+                # With the campaign's sender when Tin read it; else connected to them is 1st,
+                # else the closest anyone on the team is, named in `degree_of`.
+                **_sender_degree(person, degrees.get(person["record_id"]), names),
                 "fit": int(person["fit"]) if person["fit"] is not None else None,
                 "state": person["state"],
                 "state_at": person["state_at"],
@@ -929,10 +969,18 @@ class Leads:
         }
 
 
-def _steps(enrolled: dict[str, Any]) -> list[dict[str, Any]]:
-    """The pane's four steps with their dates: a filled dot once it happened."""
+def _steps(
+    enrolled: dict[str, Any],
+    saved: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """The pane's four steps with their dates: a filled dot once it happened. With the
+    campaign's `saved` sequence (a lead still in a running campaign), a step that hasn't
+    happened carries the day it is planned for and `planned`; one with no day yet, such as a
+    message waiting for the request to be accepted, carries none."""
 
     dates = campaigns.step_dates(enrolled)
+    planned = _planned(enrolled, saved, now or datetime.now(UTC)) if saved else {}
     labels = {
         "queued": "Queued",
         "sent": "Sent",
@@ -940,9 +988,84 @@ def _steps(enrolled: dict[str, Any]) -> list[dict[str, Any]]:
         "replied": "Replied",
     }
     return [
-        {"key": key, "label": labels[key], "at": dates[key], "done": dates[key] is not None}
+        {
+            "key": key,
+            "label": labels[key],
+            "at": dates[key] if dates[key] is not None else planned.get(key),
+            "done": dates[key] is not None,
+            "planned": dates[key] is None and key in planned,
+        }
         for key in campaigns.STATES
     ]
+
+
+def _planned(
+    enrolled: dict[str, Any], saved: list[dict[str, Any]], now: datetime
+) -> dict[str, datetime]:
+    """When the lead's next message is planned, and the one after it, as the pane's steps:
+    the days `campaigns.next_step` would wait, from what already went. An overdue message
+    reads today: it goes with the sender's next run."""
+
+    dates = campaigns.step_dates(enrolled)
+    # Asked from the far past, next_step answers with the day the next message is due.
+    due = campaigns.next_step(saved, enrolled, datetime.min.replace(tzinfo=UTC))
+    if due["action"] != "wait" or due.get("why") != "delay" or due.get("until") is None:
+        return {}
+    messages = [step for step in saved if step["kind"] != "connection_request"]
+    had = len(enrolled.get("message_times") or [])
+    at = max(due["until"], now)
+    planned: dict[str, datetime] = {}
+    if dates["sent"] is None:
+        planned["sent"] = at
+        if had + 1 < len(messages):
+            planned["followed_up"] = at + timedelta(days=messages[had + 1]["delay_days"] or 0)
+    elif dates["followed_up"] is None:
+        planned["followed_up"] = at
+    return planned
+
+
+def _staff(text: str | None, number: Any) -> str:
+    """A company's size as People keeps it: "51-200", or a headcount."""
+
+    if text:
+        return text
+    return f"{int(number):,}" if number is not None else ""
+
+
+def _visit_sources(seen: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each of the lead's own visits that says how it arrived: {at, source}."""
+
+    found = []
+    for event in seen:
+        how = event["detail"].get("channel")
+        if event["kind"] != "visited" or not isinstance(how, dict):
+            continue
+        if event["detail"].get("source") == records.COMPANY_VISIT:
+            continue
+        label = how.get("label")
+        if how.get("kind") == "direct":
+            label = "Direct"
+        if isinstance(label, str) and label.strip():
+            found.append({"at": event["at"], "source": " ".join(label.split())[:80]})
+    return found
+
+
+def _sender_degree(
+    person: dict[str, Any], degree: dict[str, Any] | None, names: dict[str, str]
+) -> dict[str, Any]:
+    """A campaign row's degree badge and the words behind it."""
+
+    if degree and degree["of_sender"]:
+        return {"degree": degree["degree"], "via": degree["via"], "degree_of": None}
+    if person["relationship"] == "connected":
+        return {"degree": 1, "via": "1st", "degree_of": None}
+    if degree:
+        return {
+            "degree": degree["degree"],
+            "via": degree["via"],
+            "degree_of": names.get(degree["member"], "a teammate"),
+        }
+    return {"degree": None, "via": "", "degree_of": None}
 
 
 def _refused(error: campaigns.CampaignError) -> PeopleError:

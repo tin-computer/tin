@@ -480,3 +480,176 @@ async def test_a_lead_shows_engagement_from_their_visits(collection_db):
         assert shown["active_seconds"] == 160 and shown["buying_pages"] == ["/pricing"]
         assert (shown["pages_read_to_end"], shown["pages_read"]) == (1, 2)
         assert (await http.get(f"{base}/{quiet}")).json()["engagement"] is None
+
+
+async def test_a_row_says_what_its_icons_and_optional_columns_show(collection_db):
+    f = await fixture(collection_db)
+    one, two = await lead(f, 1, fit=4), await lead(f, 2, fit=3)
+    search = {"kind": "organic", "label": "Google search", "detail": ""}
+    await event(f, one, "visited", days=3, detail={"source": "posthog", "channel": search})
+    await event(f, one, "visited", days=1, detail={"source": "posthog"})
+    await f.db.pool.execute(
+        "INSERT INTO record_identifiers (project_id, kind, value, record_id) "
+        "VALUES ($1, 'email', 'one@example.com', $2)",
+        f.project.id,
+        one,
+    )
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        first, second = (await http.get(base)).json()["leads"]
+        assert (first["visits"], first["has_email"]) == (2, True) and first["last_visit"]
+        assert (second["visits"], second["has_email"], second["last_visit"]) == (0, False, None)
+        assert first["campaign_tag"] is False
+        # A project whose People keeps neither field shows empty cells, and still sorts.
+        assert first["company_size"] == first["industry"] == ""
+        for key in ("company_size", "industry"):
+            assert (await http.get(base, params={"sort": key})).status_code == 200
+        for key, kind, label in (
+            ("company_staff", "text", "Company size"),
+            ("industry", "text", "Industry"),
+        ):
+            await f.db.pool.execute(
+                "INSERT INTO record_fields (project_id, key, type, label, built_in) "
+                "VALUES ($1, $2, $3, $4, true) ON CONFLICT DO NOTHING",
+                f.project.id,
+                key,
+                kind,
+                label,
+            )
+        async with f.db.pool.acquire() as conn:
+            for record_id, field, text, number in (
+                (one, "company_staff", "11-50", None),
+                (two, "company_staff", None, 1200.0),
+                (one, "industry", "Software", None),
+            ):
+                await conn.execute(
+                    "INSERT INTO record_values (project_id, record_id, field, value_text, "
+                    "value_number, set_by_kind, set_by) VALUES ($1, $2, $3, $4, $5, 'run', 't')",
+                    f.project.id,
+                    record_id,
+                    field,
+                    text,
+                    number,
+                )
+        by_size = (await http.get(base, params={"sort": "company_size"})).json()["leads"]
+        assert [(r["name"], r["company_size"]) for r in by_size] == [
+            ("Person 2", "1,200"),
+            ("Person 1", "11-50"),
+        ]
+        by_industry = (await http.get(base, params={"sort": "industry"})).json()["leads"]
+        assert [r["industry"] for r in by_industry] == ["Software", ""]
+        # The pane names how a visit arrived, where the visit says.
+        card = (await http.get(f"{base}/{one}")).json()
+        assert [visit["source"] for visit in card["visit_sources"]] == ["Google search"]
+        assert card["source"]
+
+
+async def test_closing_a_lead_keeps_the_reason_a_member_wrote(collection_db):
+    f = await fixture(collection_db)
+    one = await lead(f, 1, fit=4)
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        closed = await http.patch(
+            base,
+            json={
+                "people": [str(one)],
+                "status": "closed",
+                "close_reason": "excluded_company",
+                "note": "  A competitor   of ours ",
+            },
+        )
+        assert closed.json()["results"] == {str(one): "closed"}
+        row = (await http.get(base, params={"status": "closed"})).json()["leads"][0]
+        assert row["close_reason"] == "excluded_company"
+        assert row["status_note"] == "A competitor of ours"
+        card = (await http.get(f"{base}/{one}")).json()
+        assert card["status_note"] == "A competitor of ours" and card["status_by"] == "you"
+
+
+async def test_a_step_still_to_come_shows_the_day_it_is_planned_for():
+    from tin_lite.leads import _steps
+
+    now = datetime(2026, 12, 10, 9, tzinfo=UTC)
+    day = timedelta(days=1)
+    asks = [
+        {"kind": "connection_request", "delay_days": None, "body": "Hi"},
+        {"kind": "message_after_accept", "delay_days": 2, "body": "Thanks"},
+        {"kind": "follow_up", "delay_days": 5, "body": "Still there?"},
+    ]
+    asked = {
+        "enrolled_at": now - 3 * day,
+        "queued_at": now - 3 * day,
+        "request_status": "sent",
+        "sent_at": now - 2 * day,
+        "settled_at": None,
+        "relationship": None,
+        "message_times": None,
+        "replied_at": None,
+    }
+
+    def read(steps):
+        return {s["key"]: (s["done"], s["planned"], s["at"]) for s in steps}
+
+    # A request nobody answered yet: the message after it has no day.
+    waiting = read(_steps(asked, asks, now))
+    assert waiting["sent"] == (True, False, now - 2 * day)
+    assert waiting["followed_up"] == (False, False, None)
+    assert waiting["replied"] == (False, False, None)
+    accepted = {
+        **asked,
+        "request_status": "accepted",
+        "settled_at": now - day,
+        "relationship": "connected",
+    }
+    assert read(_steps(accepted, asks, now))["followed_up"] == (False, True, now + day)
+    # Someone already connected gets the first message when they join: overdue reads today,
+    # and the follow-up its days after that.
+    known = {**asked, "request_status": None, "sent_at": None, "relationship": "connected"}
+    direct = read(_steps(known, asks[1:], now))
+    assert direct["sent"] == (False, True, now)
+    assert direct["followed_up"] == (False, True, now + 5 * day)
+    # A lead who left, or a paused campaign, plans nothing.
+    assert read(_steps(accepted))["followed_up"] == (False, False, None)
+
+
+async def test_a_campaign_s_people_show_their_degree_with_its_sender(collection_db):
+    from tin_lite import record_degrees
+
+    f = await fixture(collection_db)
+    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=3)
+    async with f.db.pool.acquire() as conn:
+        await record_degrees.set_degree(
+            conn,
+            f.project.id,
+            one,
+            USER,
+            2,
+            source="profile_read",
+            mutual_count=3,
+            mutuals=[{"name": "Mark Metzgar"}],
+        )
+    base = f"/api/projects/{f.project.id}"
+    steps = [
+        {"kind": "connection_request", "body": "Hi {first_name}"},
+        {"kind": "message_after_accept", "delay_days": 1, "body": "How is {company}?"},
+    ]
+    async with client(f) as http:
+        made = await http.post(
+            f"{base}/campaigns", json={"name": "Intros", "sender": USER, "steps": steps}
+        )
+        cid = made.json()["id"]
+        await http.post(f"{base}/campaigns/{cid}/people", json={"people": [str(one), str(two)]})
+        people = {p["name"]: p for p in (await http.get(f"{base}/campaigns/{cid}")).json()["leads"]}
+        near = people["Person 1"]
+        assert (near["degree"], near["via"]) == (2, "2nd · via Mark Metzgar and 2 others")
+        assert near["degree_of"] is None
+        assert (people["Person 2"]["degree"], people["Person 2"]["via"]) == (None, "")
+        # The sequence previews as the next lead due when nobody is named.
+        preview = await http.post(f"{base}/campaigns/{cid}/sequence/preview", json={"steps": steps})
+        shown = preview.json()
+        assert shown["person"]["name"] in people and len(shown["people"]) == 2
+        # A row's "Remove from campaign" is the leads change with no campaign.
+        gone = await http.patch(f"{base}/leads", json={"people": [str(two)], "campaign": "none"})
+        assert gone.json()["results"] == {str(two): "no campaign"}
+        left = (await http.get(f"{base}/campaigns/{cid}")).json()["leads"]
+        assert [p["name"] for p in left] == ["Person 1"]
