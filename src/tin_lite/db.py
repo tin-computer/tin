@@ -7154,6 +7154,8 @@ class Database:
             "DELETE FROM record_events WHERE project_id = $1",
             "DELETE FROM campaign_passes WHERE project_id = $1",
             "DELETE FROM linkedin_sending_events WHERE project_id = $1",
+            # People's PostHog ids (posthog_visits).
+            "DELETE FROM record_posthog WHERE project_id = $1",
             "DELETE FROM campaign_enrollments WHERE project_id = $1",
             "DELETE FROM campaign_steps WHERE campaign_id IN "
             "(SELECT id FROM campaigns WHERE project_id = $1)",

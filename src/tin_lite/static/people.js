@@ -913,8 +913,9 @@ window.TinPeople = (() => {
     return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
   }
 
-  // A visit's pages in the order they read them, each opening the page, with the time on it, and
-  // the session's PostHog recording when there is one.
+  // A visit's pages in the order they read them, each opening the page, with the time on it,
+  // where they were, their device and the visit's time open and active, and the session's
+  // PostHog recording when there is one.
   function visitHtml(event) {
     const pages = (event.pages || []).map((page) => {
       const path = escape(page.path);
@@ -926,7 +927,16 @@ window.TinPeople = (() => {
     const replay = event.replay_url
       ? `<a class="person-visit-replay" href="${escape(event.replay_url)}" target="_blank" rel="noopener noreferrer">Watch the recording in PostHog${OUT}</a>`
       : "";
-    return `<div class="person-visit">${pages ? `<ol>${pages}</ol>` : ""}${replay}</div>`;
+    // Where they were and on what, and how long the pages were open and they were active, as
+    // one plain line under the pages; each part only where PostHog measured it.
+    const facts = [
+      event.location,
+      event.device,
+      typeof event.open_seconds === "number" && event.open_seconds > 0 ? `open ${stay(event.open_seconds)}` : "",
+      typeof event.active_seconds === "number" ? `active ${stay(event.active_seconds)}` : "",
+    ].filter(Boolean).join(" · ");
+    const measured = facts ? `<p class="person-visit-facts">${escape(facts)}</p>` : "";
+    return `<div class="person-visit">${pages ? `<ol>${pages}</ol>` : ""}${measured}${replay}</div>`;
   }
 
   function timelineHtml(person) {

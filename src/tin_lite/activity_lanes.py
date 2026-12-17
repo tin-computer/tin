@@ -179,6 +179,7 @@ TRUSTED_ACTIVITIES = frozenset(
         "rb2b_warm",
         "rb2b_publish",
         "rb2b_failure",
+        "people_engagement_refresh",
         "rb2b_company_judge",
         "rb2b_company_find",
         "rb2b_company_rate",
