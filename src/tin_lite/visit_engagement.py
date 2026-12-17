@@ -6,8 +6,8 @@ give the same number, and each part says what it added:
 
 - active time, up to 40: 10 s 0, 30 s 12, 1 min 22, 2 min 30, 5 min 40, on a log scale between.
   A page left open while they read counts a third of the visit's open time (at most ten
-  minutes of it) where that is more than the visit's recorded activity, once their recorded
-  activity passes 10 s in all;
+  minutes of it) where that is more than the visit's recorded activity, in a visit whose
+  recording shows more than 10 s of activity. A visit with no recording adds no active time;
 - separate visits, up to 25: 2 visits 12, 3 or 4 visits 20, 5 or more 25;
 - buying pages, up to 20: one 12, two or more, or a contact page, 20;
 - depth, up to 10: 75% scroll on any page 5, three pages in one visit 5;
@@ -21,6 +21,9 @@ no mouse or key activity and under 10 s of activity. A visit that was only their
 
 Nothing here reads or writes: `engagement` takes events and answers, so the list, the pane and
 the stored `engagement` field (posthog_visits.score) can't disagree.
+
+Each visit's numbers are the ones PostHog gave when Tin last read it, so the pane's four
+numbers (`numbers` in the answer) are sums over the same visits the score counts.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ LINKEDIN_DAYS = 30
 # Pages that show someone is close to buying: a path, anything under it, or the same word with
 # more after a hyphen (/book-a-demo, /contact-us). A project names its own in
 # strategy/buying-pages.md (posthog_visits.buying_pages).
+BUYING_PATH = "strategy/buying-pages.md"
+BUYING_KEPT = 30
 BUYING_PAGES = ("/pricing", "/demo", "/contact", "/book", "/signup")
 # Active seconds → points, joined on a log scale.
 ACTIVE_POINTS = ((10, 0), (30, 12), (60, 22), (120, 30), (300, 40))
@@ -154,7 +159,9 @@ def active_points(seconds: float) -> int:
 
     if seconds <= ACTIVE_POINTS[0][0]:
         return 0
-    for (low, low_points), (high, high_points) in zip(ACTIVE_POINTS, ACTIVE_POINTS[1:]):
+    for (low, low_points), (high, high_points) in zip(
+        ACTIVE_POINTS, ACTIVE_POINTS[1:], strict=False
+    ):
         if seconds <= high:
             share = math.log(seconds / low) / math.log(high / low)
             return round(low_points + (high_points - low_points) * share)
@@ -185,24 +192,25 @@ def engagement(
     seen = visits(events, now=now)
     active = sum(visit["active_seconds"] or 0 for visit in seen)
     opened = sum(visit["open_seconds"] for visit in seen)
-    counted = active
-    if active > BOT_ACTIVE_SECONDS:
-        # Reading a page moves nothing: where a visit's pages were open longer than its
-        # recording shows activity, a third of that open time is the visit's.
-        counted = sum(
-            max(
-                visit["active_seconds"] or 0,
-                min(visit["open_seconds"], OPEN_SECONDS_COUNTED) * OPEN_SHARE,
-            )
-            for visit in seen
+    # Reading a page moves nothing: where a visit's pages were open longer than its recording
+    # shows activity, a third of that open time is the visit's.
+    counted = sum(
+        max(
+            visit["active_seconds"] or 0,
+            min(visit["open_seconds"], OPEN_SECONDS_COUNTED) * OPEN_SHARE,
         )
+        if (visit["active_seconds"] or 0) > BOT_ACTIVE_SECONDS
+        else visit["active_seconds"] or 0
+        for visit in seen
+    )
     pages = [page for visit in seen for page in visit["pages"]]
     read = list(dict.fromkeys(_folder(page["path"]) for page in pages))
-    to_end = {
-        _folder(page["path"]) for page in pages if (page["scroll"] or 0) >= SCROLL_END
-    }
+    to_end = {_folder(page["path"]) for page in pages if (page["scroll"] or 0) >= SCROLL_END}
     bought = [path for path in read if buying_page(path, buying)]
-    contact = any("contact" in (buying_page(path, buying) or "") for path in bought)
+    contact = any(
+        "contact" in path or "contact" in (buying_page(path, buying) or "").lower()
+        for path in bought
+    )
     count = len(seen)
     last = seen[-1]["at"] if seen else None
     did: dict[str, datetime] = {}
@@ -250,3 +258,17 @@ def engagement(
             "last_visit": last,
         },
     }
+
+
+def buying_pages(text: str | None) -> tuple[str, ...]:
+    """A project's own buying pages from its file: every path the file names, one a line
+    ("- /pricing", "`/book-a-call`: the calendar"). The defaults when the file names none."""
+
+    found: list[str] = []
+    for line in (text or "").splitlines():
+        for word in line.replace("`", " ").replace(",", " ").split():
+            word = word.strip("*_:;.()[]\"'")
+            if word.startswith("/") and len(word) > 1 and "//" not in word and len(word) <= 200:
+                found.append(_folder(word))
+                break
+    return tuple(dict.fromkeys(found))[:BUYING_KEPT] or BUYING_PAGES

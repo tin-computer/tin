@@ -352,6 +352,16 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         survivor,
     )
     await conn.execute("DELETE FROM record_tags WHERE record_id = ANY($1::uuid[])", others)
+    # Their PostHog ids (posthog_visits): the survivor's own, else the other record's.
+    await conn.execute(
+        """INSERT INTO record_posthog (record_id, project_id, person_ids, distinct_ids, read_at)
+           SELECT $2, project_id, person_ids, distinct_ids, read_at FROM record_posthog
+           WHERE record_id = ANY($1::uuid[]) ORDER BY read_at DESC NULLS LAST LIMIT 1
+           ON CONFLICT (record_id) DO NOTHING""",
+        others,
+        survivor,
+    )
+    await conn.execute("DELETE FROM record_posthog WHERE record_id = ANY($1::uuid[])", others)
     # When the person last engaged is the latest of both records'.
     await conn.execute(
         """UPDATE records s SET last_engaged_at = o.last_engaged_at,
@@ -1092,7 +1102,9 @@ def visit_pages(detail: dict, site: str = "") -> list[dict]:
                 # How far down the page they went, as a percentage, where PostHog measured it.
                 **(
                     {"scroll": scroll}
-                    if isinstance(scroll, int) and not isinstance(scroll, bool) and 0 <= scroll <= 100
+                    if isinstance(scroll, int)
+                    and not isinstance(scroll, bool)
+                    and 0 <= scroll <= 100
                     else {}
                 ),
             }

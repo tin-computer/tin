@@ -561,7 +561,10 @@ def visit(
     bits = [f"{len(pages)} page{'s' if len(pages) != 1 else ''}"]
     # Time they were active in the recording, not first to last event: a tab left open, or
     # picked up hours later, would count its idle time. No recording, no time.
-    active = (info.get("active_ms") or 0) / 1000
+    recorded = activity(info.get("replay"))
+    if recorded["active_seconds"] is None and info.get("active_ms"):
+        recorded["active_seconds"] = round(info["active_ms"] / 1000)
+    active = recorded["active_seconds"] or 0
     if active >= 1:
         bits.append(f"{_duration(active)} active")
     first_touch = info.get("first_touch")
@@ -575,7 +578,9 @@ def visit(
     return {
         "summary": " · ".join([*parts, *([by] if by else [])])[:500],
         "stopped_at": pages[-1] if pages else page(found)[1],
-        "replay_url": replay_base + info["session_id"] if info.get("active_ms") else "",
+        "replay_url": replay_base + info["session_id"] if active else "",
+        # The PostHog session the visit was: a later read of the same session is this visit.
+        "session_id": info["session_id"],
         "channel": how,
         "first_touch": first_touch,
         # Every page of the visit, in order, for the alert's meaningful-page check and line.
@@ -585,7 +590,7 @@ def visit(
         "stops": read,
         # The visit's numbers, for engagement: time open and active, activity in the
         # recording, where they were and on what.
-        **numbers(events, read, info.get("replay")),
+        **numbers(events, read, recorded),
     }
 
 
@@ -600,7 +605,7 @@ def _said(events: list[list[Any]], column: int) -> str | None:
 
 
 def numbers(
-    events: list[list[Any]], read: list[dict[str, Any]], replay: list[Any] | None
+    events: list[list[Any]], read: list[dict[str, Any]], recorded: dict[str, Any]
 ) -> dict[str, Any]:
     """What a visit's `visited` event keeps as numbers: `open_seconds` (the time its pages
     were open), the recording's `active_seconds`, `clicks`, `keys` and `mouse` (None with no
@@ -609,7 +614,7 @@ def numbers(
 
     return {
         "open_seconds": sum(stop["seconds"] or 0 for stop in read),
-        **activity(replay),
+        **recorded,
         "city": _said(events, CITY),
         "region": _said(events, REGION),
         "country": _said(events, COUNTRY),
@@ -704,7 +709,7 @@ def page_url(current: Any, path: str, landing: str | None) -> str:
 
 def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
     """Each page of the session as they read it: path, address, seconds on the page and how
-    far down they scrolled (`scroll`, a percentage; None when nothing measured it).
+    far down they scrolled (`scroll`, a percentage, only where PostHog measured it).
 
     PostHog's own measure comes first: the next page view, or the page leave, carries how long
     the page before it was in view ($prev_pageview_duration). Without it, the time to the next
@@ -723,7 +728,9 @@ def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
         for later in events[n + 1 : upto]:
             if later[1] in ("$pageview", "$pageleave") and (later[3] or "/") == path:
                 # The same row that says how long the page was in view says how far it went.
-                scroll = _scroll(later[SCROLL] if len(later) > SCROLL else None)
+                went = _scroll(later[SCROLL] if len(later) > SCROLL else None)
+                if went is not None:
+                    scroll = max(went, scroll or 0)
                 if isinstance(later[4], int | float) and later[4] >= 0:
                     seconds = float(later[4])
                     break
@@ -735,14 +742,14 @@ def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
             if seconds is not None:
                 found[-1]["seconds"] = (found[-1]["seconds"] or 0) + round(seconds)
             if scroll is not None:
-                found[-1]["scroll"] = max(scroll, found[-1]["scroll"] or 0)
+                found[-1]["scroll"] = max(scroll, found[-1].get("scroll") or 0)
             continue
         found.append(
             {
                 "path": path[:200],
                 "url": page_url(event[10] if len(event) > 10 else None, path, landing),
                 "seconds": round(seconds) if seconds is not None else None,
-                "scroll": scroll,
+                **({"scroll": scroll} if scroll is not None else {}),
             }
         )
     return found[:PAGES_KEPT]
@@ -778,9 +785,7 @@ def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -
         "first_touch": None,
         "pages": [path],
         "titles": {},
-        "stops": [
-            {"path": path, "url": page_url(found["url"], path, None), "seconds": None, "scroll": None}
-        ],
+        "stops": [{"path": path, "url": page_url(found["url"], path, None), "seconds": None}],
     }
 
 

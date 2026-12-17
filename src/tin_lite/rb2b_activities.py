@@ -8,6 +8,7 @@ receipt, and the list is published under one.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from tin_lite import (
     lead_phones,
     people_icp,
     people_rating,
+    posthog_visits,
     rb2b,
     rb2b_alerts,
     rb2b_slack,
@@ -178,7 +180,9 @@ class RB2BActivities:
         found = rb2b.lead(_payload(row))
         if found["at"] is None:
             found["at"] = row["received_at"]
-        the_visit = await self._posthog_visit(run, found)
+        reader = await self._posthog(run.project_id, run.id)
+        the_visit = await self._posthog_visit(run, found, reader)
+        seen = the_visit.pop("posthog_ids", None)
         async with self.db.pool.acquire() as conn:
             ids = rb2b.identifiers(found)
             try:
@@ -214,9 +218,22 @@ class RB2BActivities:
                             else {}
                         ),
                         **({"repeat": True} if found["repeat"] else {}),
+                        # The PostHog session and its numbers: time open and active, activity
+                        # in the recording, place and device (visit_engagement reads them).
+                        **posthog_visits.measured(the_visit),
                     },
                     run_id=run.id,
                 )
+                if the_visit.get("session_id"):
+                    # A refresh may have kept this session before RB2B named them: the visit
+                    # RB2B named is the one that stays.
+                    await conn.execute(
+                        "DELETE FROM record_events WHERE project_id = $1 AND event_key = $2",
+                        run.project_id,
+                        posthog_visits.event_key(the_visit["session_id"]),
+                    )
+                if seen:
+                    await posthog_visits.keep_ids(conn, run.project_id, record_id, *seen)
                 await records.set_values(
                     conn,
                     run.project_id,
@@ -229,27 +246,82 @@ class RB2BActivities:
                 # The founder forgot this person while Tin read the visit.
                 if error.code != "record_gone":
                     raise
+                return
+        await self._engagement(run, record_id, reader, the_visit.get("session_id"))
 
-    async def _posthog_visit(self, run, found) -> dict:
+    async def _engagement(self, run, record_id, reader, session_id: str | None) -> None:
+        """Every other visit of the person from PostHog, each one event, then their
+        `engagement` from all of it. Nothing here fails the visit already kept."""
+
+        try:
+            query, base, _ = reader
+            if query is not None:
+
+                async def visits(name: str, hogql: str) -> list:
+                    # The sessions asked for can differ between attempts: the receipt's key
+                    # follows the query's words.
+                    digest = hashlib.sha256(hogql.encode()).hexdigest()[:16]
+                    return await query(f"visits {name}", hogql, key=f"visits:{digest}")
+
+                await posthog_visits.read_person(
+                    self.db,
+                    visits,
+                    run.project_id,
+                    record_id,
+                    replay_base=base,
+                    run_id=run.id,
+                    fresh=(session_id,) if session_id else (),
+                )
+            project = await self.db.get_project(run.project_id)
+            buying = await posthog_visits.buying_pages(self.storage, project)
+            async with self.db.pool.acquire() as conn:
+                await posthog_visits.score(conn, run.project_id, record_id, buying=buying)
+        except Exception as error:  # noqa: BLE001 - the visit is kept; the number comes later
+            logger.warning("Engagement wasn't worked out for run %s: %s", run.id, type(error))
+
+    async def _posthog(self, project_id: UUID, run_id: UUID | None, label: str = "rb2b visitor"):
+        """The project's PostHog as (query, replay_base, why): `query(name, hogql, key=)`
+        answers a HogQL query's rows, or is None with why it can't be asked."""
+
         connection = await self.db.get_integration_connection(
-            project_id=run.project_id, provider_key=POSTHOG_PROVIDER
+            project_id=project_id, provider_key=POSTHOG_PROVIDER
         )
         config = (connection.configuration or {}) if connection else {}
-        if connection is None or connection.status != "connected" or not found["url"]:
-            return rb2b.unmatched(found, 0, why="PostHog isn't connected")
+        if connection is None or connection.status != "connected":
+            return None, "", "PostHog isn't connected"
         if not config.get("selected_project_id"):
-            return rb2b.unmatched(found, 0, why="no PostHog project chosen")
+            return None, "", "no PostHog project chosen"
+        owner = run_id or project_id
 
-        async def query(name: str, hogql: str) -> list:
+        async def query(name: str, hogql: str, *, key: str | None = None) -> list:
             result = await self.integrations.posthog.call(
                 "query.hogql",
-                {"query": hogql, "name": f"rb2b visitor {name}"},
+                {"query": hogql, "name": f"{label} {name}"[:64]},
                 connection=connection,
-                run_id=run.id,
-                execution_key=f"{run.id}:rb2b:posthog:{name}",
+                run_id=run_id,
+                execution_key=f"{owner}:rb2b:posthog:{key or name}",
                 max_response_bytes=None,
             )
             return result.get("rows") or []
+
+        host = str(config.get("api_host") or "").rstrip("/")
+        return query, f"{host}/project/{config['selected_project_id']}/replay/", ""
+
+    async def _posthog_visit(self, run, found, reader=None) -> dict:
+        query, base, why = reader or await self._posthog(run.project_id, run.id)
+        if query is None or not found["url"]:
+            return rb2b.unmatched(found, 0, why=why or "PostHog isn't connected")
+
+        async def recorded(name: str, hogql: str) -> list:
+            # The recordings in their own try: PostHog refusing them leaves the visit its
+            # pages, not "PostHog didn't answer".
+            try:
+                return await query(name, hogql)
+            except Exception as error:  # noqa: BLE001
+                logger.warning(
+                    "PostHog recordings read failed for run %s: %s", run.id, type(error).__name__
+                )
+                return []
 
         try:
             rows = await query("match", rb2b.match_query(found))
@@ -266,15 +338,19 @@ class RB2BActivities:
                 "device_type": on["type"],
                 "first_touch": None,
             }
-            replay = await query("replay", rb2b.replay_query(session_id))
-            info["active_ms"] = (replay[0][1] or 0) if replay else None
+            replay = await recorded("replay", rb2b.replay_query(session_id))
+            info["replay"] = replay[0] if replay and isinstance(replay[0], list) else None
             if person_id:
                 rows = await query("others", rb2b.others_query(person_id, session_id, on))
                 active: dict[str, float] = {}
                 ids = [row[0] for row in rows if row and isinstance(row[0], str)]
                 if ids:
-                    recorded = await query("others active", rb2b.active_query(ids))
-                    active = {row[0]: (row[1] or 0) / 1000 for row in recorded if row and row[0]}
+                    rows_active = await recorded("others active", rb2b.active_query(ids))
+                    active = {
+                        row[0]: (row[1] or 0) / 1000
+                        for row in rows_active
+                        if isinstance(row, list) and len(row) > 1 and row[0]
+                    }
                 info["others"] = rb2b.others_from(rows, active)
                 info["other_sessions"] = len(info["others"])
                 if info["other_sessions"]:
@@ -284,8 +360,12 @@ class RB2BActivities:
         except Exception as error:  # noqa: BLE001 - the visit without PostHog is still a visit
             logger.warning("PostHog read failed for run %s: %s", run.id, type(error).__name__)
             return rb2b.unmatched(found, 0, why="PostHog didn't answer")
-        base = f"{config['api_host'].rstrip('/')}/project/{config['selected_project_id']}/replay/"
-        return rb2b.visit(found, info, base)
+        the_visit = rb2b.visit(found, info, base)
+        if the_visit.get("session_id"):
+            # The ids PostHog knows them by, for reading their other visits (posthog_visits).
+            people, distinct = posthog_visits.ids_of(info["events"])
+            the_visit["posthog_ids"] = ([*people, *([person_id] if person_id else [])], distinct)
+        return the_visit
 
     @activity.defn(name="rb2b_rate")
     async def rate(self, run_id: str) -> None:
@@ -639,6 +719,34 @@ class RB2BActivities:
                 summary=publication["summary"],
                 workflow_key=KEY,
             )
+
+    @activity.defn(name="people_engagement_refresh")
+    async def refresh_engagement(self, control: dict) -> dict:
+        """Read the project's open leads' visits in PostHog again and write each one's
+        engagement (posthog_visits.refresh_project). `control` is {project_id, run_id?};
+        returns counts only. Not called by a workflow yet."""
+
+        project_id = UUID(str(control["project_id"]))
+        run_id = UUID(str(control["run_id"])) if control.get("run_id") else None
+        query, base, _ = await self._posthog(project_id, run_id, "people engagement")
+        named = None
+        if query is not None:
+            day = f"{datetime.now(UTC):%Y%m%d}"
+
+            async def named(name: str, hogql: str) -> list:
+                digest = hashlib.sha256(hogql.encode()).hexdigest()[:16]
+                return await query(name, hogql, key=f"refresh:{day}:{digest}")
+
+        project = await self.db.get_project(project_id)
+        return await posthog_visits.refresh_project(
+            self.db,
+            named,
+            project_id,
+            replay_base=base,
+            buying=await posthog_visits.buying_pages(self.storage, project),
+            run_id=run_id,
+            heartbeat=_heartbeat,
+        )
 
     @activity.defn(name="rb2b_failure")
     async def failure(self, argument: str | dict) -> None:

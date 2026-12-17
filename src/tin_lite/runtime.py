@@ -663,6 +663,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         rb2b_activities.notify,
         rb2b_activities.publish,
         rb2b_activities.failure,
+        rb2b_activities.refresh_engagement,
         people_rate_activities.score,
         people_rate_activities.phones,
         people_rate_activities.publish,
