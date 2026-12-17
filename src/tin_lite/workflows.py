@@ -23,7 +23,6 @@ from tin_lite.domain import (
     AI_VISIBILITY_WORKFLOW_NAME,
     AWESOME_SUBMIT_WORKFLOW_NAME,
     CAMPAIGNS_SEND_STEPS,
-    CAMPAIGNS_WORKFLOW_NAME,
     CODEX_PROCEDURE_EXECUTOR,
     CREATIVE_CHARACTER_WORKFLOW_NAME,
     CRM_SYNC_WORKFLOW_NAME,
@@ -1971,10 +1970,17 @@ class LinkedInProfileViewersWorkflow:
 
 @workflow.defn(name=LINKEDIN_CAMPAIGN_WORKFLOW_NAME)
 class LinkedInCampaignWorkflow:
-    """A LinkedIn campaign's daily run: queue a day of connection requests to its tag's people
-    on the account's LinkedIn (the member's own sending run sends them), read who accepted and
-    who replied, and write the campaign's numbers. History holds counts and Tin's own sentences;
-    the tag, note, names and messages stay in Postgres and Files."""
+    """A sender's LinkedIn campaigns, once a day: every active campaign row whose sender is
+    the run's account. It reads the leads' site visits again, puts leads into campaigns, queues
+    the connection requests due (the sender's own sending run sends them), reads who accepted
+    and who replied, hands over or closes whoever replied, writes the messages due and sends
+    them one at a time, then writes the numbers. Each send step asks an activity what comes
+    next, so every decision about time is made from Postgres. History holds counts, message
+    IDs, waits and Tin's own sentences; names, reasons and words stay in Postgres and Files.
+
+    Until 2.0.0 a run was one People tag's campaign: requests, accepts, replies and a report.
+    A run whose first activity answered nothing is one of those still open, and finishes the
+    way it started."""
 
     # Inbox reads per run: conversation pages five at a time, then the campaign people's
     # threads a batch at a time. Runaway guards well above a day of a campaign's replies.
@@ -2001,7 +2007,10 @@ class LinkedInCampaignWorkflow:
             )
 
         try:
-            await call("linkedin_campaign_prepare")
+            prepared = await call("linkedin_campaign_prepare")
+            if isinstance(prepared, dict) and prepared.get("rows"):
+                await self._rows(call, run_id, prepared)
+                return
             queued = await call("linkedin_campaign_top_up")
             accepted = await call("linkedin_campaign_accepted", minutes=8)
             notes = {
@@ -2010,7 +2019,7 @@ class LinkedInCampaignWorkflow:
                 "accepted": accepted.get("accepted", 0),
             }
             if workflow.patched("linkedin-campaign-replies"):
-                unread = await self._replies(call, run_id)
+                unread = await self._replies(call, run_id, "linkedin_campaign")
                 if unread:
                     notes["inbox_unread"] = unread
             await call("linkedin_campaign_publish", {"run_id": run_id, "notes": notes})
@@ -2018,107 +2027,50 @@ class LinkedInCampaignWorkflow:
             await call("linkedin_campaign_failure", failure_input(run_id, exc))
             raise
 
-    async def _replies(self, call, run_id: str) -> str | None:
-        """Read the inbox for the campaign's replies; the reason a read stopped, if one did."""
+    async def _rows(self, call, run_id: str, prepared: dict) -> None:
+        """The run over the sender's campaign rows."""
 
-        for index in range(self.conversation_reads):
-            read = await call(
-                "linkedin_campaign_conversations", {"run_id": run_id, "read": index}, minutes=8
-            )
-            if read["outcome"] == "nothing":
-                return None
-            if read["outcome"] != "read":
-                return read.get("reason") or read["outcome"]
-            if not read["more"]:
+        await self._engagement(prepared["project_id"])
+        enrolled = await call("campaigns_enroll", minutes=8)
+        queued = await call("campaigns_top_up")
+        accepted = await call("campaigns_accepted", minutes=8)
+        notes = {
+            "campaigns": enrolled["campaigns"],
+            "enrolled": enrolled["enrolled"],
+            "passed": enrolled["passed"],
+            "moved": enrolled.get("moved", 0),
+            "queued": queued["queued"],
+            "refused": queued.get("refused"),
+            "slow": queued.get("slow"),
+            "accepted": accepted.get("accepted", 0),
+        }
+        unread = await self._replies(call, run_id, "campaigns")
+        if unread:
+            notes["inbox_unread"] = unread
+        replies = await call("campaigns_replies", minutes=20)
+        notes["replies"] = replies["replies"]
+        drafted = await call(
+            "campaigns_draft", {"run_id": run_id, "inbox_read": not unread}, minutes=25
+        )
+        notes["held"] = drafted["held"]
+        notes["skipped"] = drafted["skipped"]
+        for _ in range(CAMPAIGNS_SEND_STEPS):
+            step = await call("campaigns_next")
+            if step["action"] == "done":
                 break
-        for index in range(self.message_reads):
-            read = await call(
-                "linkedin_campaign_messages", {"run_id": run_id, "read": index}, minutes=8
-            )
-            if read["outcome"] != "read":
-                return read.get("reason") or read["outcome"]
-            if not read["more"]:
-                break
-        return None
-
-
-@workflow.defn(name=CAMPAIGNS_WORKFLOW_NAME)
-class CampaignsWorkflow:
-    """A sender's campaigns, once a day: enroll leads, queue the connection requests due (the
-    sender's own sending run sends them), read who accepted and who replied, hand over or
-    close whoever replied, write the messages due and send them one at a time, then write the
-    numbers. Before placing anyone it reads the leads' site visits again. Each send step asks
-    an activity what comes next, so every decision about time is
-    made from Postgres. History holds counts, message IDs, waits and Tin's own sentences;
-    names, reasons and words stay in Postgres and Files."""
-
-    conversation_reads = 3
-    message_reads = 5
-
-    @workflow.run
-    async def run(self, run_id: str) -> None:
-        async def call(name, argument=run_id, *, minutes=5):
-            return await workflow.execute_activity(
-                name,
-                argument,
-                start_to_close_timeout=timedelta(minutes=minutes),
-                heartbeat_timeout=timedelta(minutes=2) if minutes > 5 else None,
-                retry_policy=RetryPolicy(
-                    initial_interval=timedelta(seconds=30),
-                    maximum_attempts=3,
-                    non_retryable_error_types=[
-                        "IntegrationAuthorizationError",
-                        "WorkflowInputError",
-                        "BillingError",
-                    ],
-                ),
-            )
-
-        try:
-            prepared = await call("campaigns_prepare")
-            await self._engagement(prepared["project_id"])
-            enrolled = await call("campaigns_enroll", minutes=8)
-            queued = await call("campaigns_top_up")
-            accepted = await call("campaigns_accepted", minutes=8)
-            notes = {
-                "campaigns": enrolled["campaigns"],
-                "enrolled": enrolled["enrolled"],
-                "passed": enrolled["passed"],
-                "queued": queued["queued"],
-                "refused": queued.get("refused"),
-                "slow": queued.get("slow"),
-                "accepted": accepted.get("accepted", 0),
-            }
-            unread = await self._replies(call, run_id)
-            if unread:
-                notes["inbox_unread"] = unread
-            replies = await call("campaigns_replies", minutes=20)
-            notes["replies"] = replies["replies"]
-            drafted = await call(
-                "campaigns_draft", {"run_id": run_id, "inbox_read": not unread}, minutes=25
-            )
-            notes["held"] = drafted["held"]
-            notes["skipped"] = drafted["skipped"]
-            for _ in range(CAMPAIGNS_SEND_STEPS):
-                step = await call("campaigns_next")
-                if step["action"] == "done":
+            if step["action"] == "wait":
+                await workflow.sleep(timedelta(seconds=step["seconds"]))
+            elif step["action"] == "send":
+                sent = await call(
+                    "campaigns_send",
+                    {"run_id": run_id, "message_id": step["message_id"]},
+                    minutes=6,
+                )
+                if sent.get("outcome") == "wait":
+                    await workflow.sleep(timedelta(seconds=sent.get("wait") or 60))
+                elif sent.get("outcome") == "paused":
                     break
-                if step["action"] == "wait":
-                    await workflow.sleep(timedelta(seconds=step["seconds"]))
-                elif step["action"] == "send":
-                    sent = await call(
-                        "campaigns_send",
-                        {"run_id": run_id, "message_id": step["message_id"]},
-                        minutes=6,
-                    )
-                    if sent.get("outcome") == "wait":
-                        await workflow.sleep(timedelta(seconds=sent.get("wait") or 60))
-                    elif sent.get("outcome") == "paused":
-                        break
-            await call("campaigns_publish", {"run_id": run_id, "notes": notes})
-        except BaseException as exc:
-            await call("campaigns_failure", failure_input(run_id, exc))
-            raise
+        await call("campaigns_publish", {"run_id": run_id, "notes": notes})
 
     async def _engagement(self, project_id: str) -> None:
         """Read the project's open leads' site visits again, so whoever came back since
@@ -2136,12 +2088,12 @@ class CampaignsWorkflow:
         except ActivityError:
             pass
 
-    async def _replies(self, call, run_id: str) -> str | None:
+    async def _replies(self, call, run_id: str, prefix: str) -> str | None:
         """Read the inbox for the campaigns' replies; the reason a read stopped, if one did."""
 
         for index in range(self.conversation_reads):
             read = await call(
-                "campaigns_conversations", {"run_id": run_id, "read": index}, minutes=8
+                f"{prefix}_conversations", {"run_id": run_id, "read": index}, minutes=8
             )
             if read["outcome"] == "nothing":
                 return None
@@ -2150,7 +2102,7 @@ class CampaignsWorkflow:
             if not read["more"]:
                 break
         for index in range(self.message_reads):
-            read = await call("campaigns_messages", {"run_id": run_id, "read": index}, minutes=8)
+            read = await call(f"{prefix}_messages", {"run_id": run_id, "read": index}, minutes=8)
             if read["outcome"] != "read":
                 return read.get("reason") or read["outcome"]
             if not read["more"]:
@@ -3278,7 +3230,6 @@ def registered_workflows() -> list[type]:
         LinkedInInboxWorkflow,
         LinkedInRequestsWorkflow,
         LinkedInCampaignWorkflow,
-        CampaignsWorkflow,
         LinkedInMessagesWorkflow,
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
@@ -3338,7 +3289,6 @@ def registered_workflow_implementations() -> dict[str, type]:
         LINKEDIN_INBOX_WORKFLOW_NAME: LinkedInInboxWorkflow,
         LINKEDIN_REQUESTS_WORKFLOW_NAME: LinkedInRequestsWorkflow,
         LINKEDIN_CAMPAIGN_WORKFLOW_NAME: LinkedInCampaignWorkflow,
-        CAMPAIGNS_WORKFLOW_NAME: CampaignsWorkflow,
         LINKEDIN_MESSAGES_WORKFLOW_NAME: LinkedInMessagesWorkflow,
         RB2B_VISITOR_WORKFLOW_NAME: RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,

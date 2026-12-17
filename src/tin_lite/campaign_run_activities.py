@@ -1,4 +1,5 @@
-"""Activities for `outreach.campaigns` (campaign_run.py has the why).
+"""The row-walk activities of `outreach.linkedin_campaign` (campaign_run.py has the why;
+linkedin_campaign_activities.py starts the run and records a failure).
 
 Each step reads what it needs from Postgres and returns counts and Tin's own sentences only.
 Model calls are receipted, so a retry never buys one twice, and an answer code can't use
@@ -139,32 +140,56 @@ class CampaignsActivities(LinkedInInboxActivities):
         receipt = await self.db.get_effect(f"{run.id}:{self.prefix}:{name}")
         return list((receipt.result or {}).get("items") or []) if receipt else []
 
-    @activity.defn(name="campaigns_prepare")
-    async def campaigns_prepare(self, run_id: str) -> dict:
-        run = await self._active(run_id)
-        # The account's saved session: a run that can't reach it stops here.
-        await self._session(run)
-        await self.db.mark_run_running(run.id)
-        await self._progress(run.id, "enroll", 0, STEPS, "Choosing who joins which campaign")
-        return {"project_id": str(run.project_id)}
-
     @activity.defn(name="campaigns_enroll")
     async def campaigns_enroll(self, run_id: str) -> dict:
         """Put open leads no campaign has yet into the sender's campaigns, or leave them out,
-        each with a reason. Returns counts."""
+        each with a reason; a campaign that takes a People tag gets its tag's next people.
+        Returns counts."""
 
         from tin_lite.leads import source_label
 
         run = await self._active(run_id)
         sender = account_of(run)
+        counts = {"campaigns": 0, "enrolled": 0, "passed": 0, "moved": 0}
         async with self.db.pool.acquire() as conn:
-            found = await cr.active(conn, run.project_id, sender)
+            every = await cr.active(conn, run.project_id, sender)
+            if not every:
+                return counts
+            counts["campaigns"] = len(every)
+            room = await cr.enroll_room(conn, run.project_id, sender, every)
+            # A campaign that takes a People tag gets its tag's next people, an even share
+            # of the room each so one long tag doesn't keep the others waiting.
+            tagged = [campaign for campaign in every if campaign["tag"]]
+            found = [campaign for campaign in every if not campaign["tag"]]
+            share = -(-room // len(every)) if room > 0 else 0
+            for campaign in tagged:
+                people = await cr.tag_people(
+                    conn, run.project_id, sender, campaign, min(share, room)
+                )
+                if not people:
+                    continue
+                try:
+                    outcome = await campaigns.enroll(
+                        conn,
+                        run.project_id,
+                        campaign["id"],
+                        people,
+                        by_kind="run",
+                        by=str(run.id),
+                        reason=f"Has the tag {campaign['tag']}",
+                    )
+                except campaigns.CampaignError:
+                    continue
+                took = sum(1 for said in outcome.values() if said == "enrolled")
+                counts["enrolled"] += took
+                room -= took
             if not found:
-                return {"campaigns": 0, "enrolled": 0, "passed": 0}
+                return counts
             digest = cr.digest_of(found)
-            room = await cr.enroll_room(conn, run.project_id, sender, found)
             leads = await cr.candidates(conn, run.project_id, sender, digest, room)
-        counts = {"campaigns": len(found), "enrolled": 0, "passed": 0}
+            leads += await cr.waiting(
+                conn, run.project_id, sender, found, cr.ENROLL_READ - len(leads)
+            )
         if not leads or not self._models():
             return counts
         for lead in leads:
@@ -199,8 +224,8 @@ class CampaignsActivities(LinkedInInboxActivities):
                     continue
                 said = outcome.get(str(item["record_id"]))
                 if said == "enrolled":
-                    counts["enrolled"] += 1
-                elif said != "already":
+                    counts["moved" if item["moved"] else "enrolled"] += 1
+                elif said != "already" and not item["moved"]:
                     passed.append({**item, "campaign_id": None, "reason": f"Refused: {said}."})
             await cr.keep_passes(conn, run.project_id, sender, digest, passed, run_id=run.id)
         counts["passed"] = len(passed)
@@ -220,13 +245,38 @@ class CampaignsActivities(LinkedInInboxActivities):
         skipped: list[dict] = []
         async with self.db.pool.acquire() as conn:
             found = await cr.active(conn, run.project_id, sender)
-            planned = cr.plan(found, await cr.enrolled(conn, run.project_id, sender), now)
+            people = await cr.enrolled(conn, run.project_id, sender)
+            planned = cr.plan(found, people, now)
             await cr.end_undeliverable(conn, planned["ended"])
             skipped += [
                 {"record_id": str(i["record_id"]), "reason": "LinkedIn won't take their request"}
                 for i in planned["ended"]
             ]
-            pace = await cr.pace(conn, run.project_id, sender, now)
+            await cr.finish_done(conn, run.project_id, sender, found, people, now)
+            signals = await cr.signals(conn, run.project_id, sender, now)
+        target, why = signals["target"], signals["target_why"]
+        if cr.target_due(signals, now):
+            # The model sets the week's target inside the ceiling; code's own rule stands in
+            # when it can't be asked or its answer can't be used.
+            decided = None
+            if self._models():
+                decided = cr.target_of(
+                    await self._ask(
+                        run,
+                        f"{run.id}:{self.prefix}:target",
+                        "campaigns:target",
+                        system=cr.TARGET_INSTRUCTIONS,
+                        payload=cr.target_input(signals),
+                        schema=cr.TARGET_SCHEMA,
+                        name="campaign_week_target",
+                    ),
+                    signals,
+                )
+            (target, why), by = (decided, "model") if decided else (cr.code_target(signals), "code")
+            async with self.db.pool.acquire() as conn:
+                await cr.keep_target(conn, run.project_id, sender, target, why, by, signals)
+        pace = cr.pace_of(target, why, signals)
+        async with self.db.pool.acquire() as conn:
             room = cr.share_of(
                 await requests.room(conn, run.project_id, sender, now), pace["share"]
             )
@@ -379,12 +429,13 @@ class CampaignsActivities(LinkedInInboxActivities):
             if item["campaign"].get("personalize"):
                 async with self.db.pool.acquire() as conn:
                     thread = await campaigns.thread(conn, run.project_id, sender, item["record_id"])
+                    facts = await cr.lead_facts(conn, run.project_id, item["record_id"], sender)
                 output = await self._ask(
                     run,
                     f"{run.id}:{self.prefix}:write:{item['enrollment_id']}:{item['due']['step']}",
                     "campaigns:write",
                     system=cr.PERSONALIZE_INSTRUCTIONS,
-                    payload=cr.personalize_input(item, draft, thread),
+                    payload=cr.personalize_input(item, draft, thread, facts),
                     schema=cr.PERSONALIZE_SCHEMA,
                     name="campaign_message",
                 )
@@ -599,16 +650,6 @@ class CampaignsActivities(LinkedInInboxActivities):
                 workflow_key=self.key,
                 run_summary=publication.get("run_summary"),
             )
-
-    @activity.defn(name="campaigns_failure")
-    async def campaigns_failure(self, argument: str | dict) -> None:
-        from tin_lite.failures import split_failure_input
-
-        run_id, _passed = split_failure_input(argument)
-        # Nothing still waiting goes once the run has failed.
-        async with self.db.pool.acquire() as conn:
-            await messages.lapse(conn, UUID(str(run_id)))
-        await self._failure(argument)
 
 
 def _json(payload: dict) -> str:

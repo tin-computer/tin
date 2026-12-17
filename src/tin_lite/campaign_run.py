@@ -1,18 +1,20 @@
-"""The daily run of a member's LinkedIn campaigns (`outreach.campaigns`).
+"""The daily run of a member's LinkedIn campaigns (`outreach.linkedin_campaign`).
 
-One run per sender walks every active campaign made in Campaigns whose sender is the run's
-account. Code owns the order and the checks; a model call is made only where a step needs
+One run per sender walks every active campaign row whose sender is the run's account. Code
+owns the order and the checks; a model call is made only where a step needs
 judgment:
 
-1. enroll: the open leads no campaign has yet are read best fit first, and the model puts each
+1. enroll: a campaign that takes a People tag gets its tag's next people, best fit first. The
+   other open leads no campaign has yet are read best fit first, and the model puts each
    in one of the sender's campaigns or leaves them out, with a one-line reason. Code refuses a
    customer, a lead that isn't open, anyone a member took out of a campaign, anyone the sender
    can't ask or write to, and never moves a lead a member placed;
 2. requests: leads due their connection request get one in the sender's line, with the first
    step's note filled for each; the sender's own `social.linkedin_requests` run sends them
-   under its caps and hours;
-3. who accepted, then the sender's inbox, read as a tag campaign's run reads them, into the
-   threads of the campaigns' people only;
+   under its caps and hours. How many a week is the model's to set inside the sender's caps
+   (`target_of`), lower after LinkedIn's limit or a warning, many unanswered requests or few
+   accepted; code holds the ceiling and keeps each change in `linkedin_sending_events`;
+3. who accepted, then the sender's inbox, into the threads of the campaigns' people only;
 4. replies: a lead who wrote back leaves the campaign at once; the model reads the thread and
    hands the lead over, or closes them with a reason when the reply says so;
 5. messages: leads due a message get the step's saved words, filled for them and, where the
@@ -31,6 +33,7 @@ names and words stay in Postgres and Files.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from datetime import UTC, datetime, timedelta
@@ -43,12 +46,12 @@ from tin_lite import linkedin_messages_store as messages
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.connection_collection import ACCOUNT_FIELD
-from tin_lite.domain import CAMPAIGNS_WORKFLOW_NAME
+from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 from tin_lite.linkedin_invitations import NOTE_LIMIT
 from tin_lite.linkedin_messages import MESSAGE_LIMIT
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName, ReasoningEffort
 
-KEY = CAMPAIGNS_WORKFLOW_NAME
+KEY = LINKEDIN_CAMPAIGN_WORKFLOW_NAME
 WORKFLOW_ID = UUID("3d9a1c64-52be-4f0a-8c1e-7b6f2d4a9e15")
 FOLDER = "people/linkedin-campaigns"
 REPORT_LIMIT = 2_000_000
@@ -62,7 +65,7 @@ INPUT_SCHEMA: dict[str, Any] = {
     "required": ["project_id"],
 }
 ROUTE = ModelRoute(
-    key="outreach.campaigns",
+    key=LINKEDIN_CAMPAIGN_WORKFLOW_NAME,
     provider=ProviderName.GEMINI,
     model="gemini-4-neon",
     capabilities=frozenset(
@@ -87,6 +90,10 @@ REPLY_DAYS = 14
 SEND_WAIT = timedelta(hours=3)
 # Pacing: after one of these the sender's campaigns queue half a day of requests for a week.
 SLOW_DAYS = 7
+# How far back LinkedIn's limits and warnings are counted for the week's target.
+TROUBLE_DAYS = 28
+# A campaign with nobody left to write to and nothing new for this long is finished.
+FINISH_DAYS = 14
 SLOW_SHARE = 0.5
 # Requests out with no answer (every project) past which the campaigns slow down: LinkedIn
 # limits open invitations, and nothing withdraws old ones yet.
@@ -100,11 +107,11 @@ ACCEPTED_SAMPLE = 30
 
 
 async def active(conn, project_id: UUID, sender: str) -> list[dict[str, Any]]:
-    """The sender's campaigns a run sends for: made in Campaigns, active, with a sequence.
-    Oldest first, each with its saved `steps`."""
+    """The sender's campaigns a run sends for: active, with a sequence. Oldest first, each
+    with its saved `steps`."""
 
     rows = await conn.fetch(
-        """SELECT * FROM campaigns WHERE project_id = $1 AND sender = $2 AND tag IS NULL
+        """SELECT * FROM campaigns WHERE project_id = $1 AND sender = $2
              AND status = 'active' AND sequence_version > 0
            ORDER BY created_at, id""",
         project_id,
@@ -134,52 +141,192 @@ def opens_with_request(campaign: dict[str, Any]) -> bool:
 # ---- pacing ------------------------------------------------------------------------------------
 
 
-async def pace(conn, project_id: UUID, sender: str, now: datetime) -> dict[str, Any]:
-    """How much of a day's connection requests the sender's campaigns queue today: all of it,
-    or half for a while after LinkedIn's limit or a warning, while many requests sit
-    unanswered, or while few are accepted. The caps in `linkedin_sending` stay the ceiling; a
-    change is kept in `linkedin_sending_events`."""
+async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[str, Any]:
+    """What a week's target is decided from: the sender's ceilings, what went out and came
+    back, LinkedIn's limits and warnings, and the target in force."""
 
-    why = None
-    events = await requests.sending_events(conn, sender, now - timedelta(days=SLOW_DAYS))
-    if any(event["kind"] == "limit_hit" for event in events):
-        why = "LinkedIn's weekly limit was reached in the last week"
-    elif any(event["kind"] == "warning" for event in events):
-        why = "LinkedIn gave a warning in the last week"
-    if why is None:
-        row = await conn.fetchrow(
-            """SELECT count(*) FILTER (WHERE status = 'sent') AS pending,
-                   count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
-                                    AND status IN ('sent', 'accepted', 'not_pending')) AS asked,
-                   count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
-                                    AND status = 'accepted') AS accepted
-               FROM linkedin_requests WHERE member = $1""",
-            sender,
-            now - timedelta(days=35),
-            now - timedelta(days=7),
-        )
-        if row["pending"] > PENDING_HIGH:
-            why = f"{row['pending']:,} requests are out with no answer"
-        elif row["asked"] >= ACCEPTED_SAMPLE and row["accepted"] / row["asked"] < ACCEPTED_LOW:
-            why = (
-                f"{round(100 * row['accepted'] / row['asked'])}% of last month's requests "
-                "were accepted"
-            )
-    share = SLOW_SHARE if why else 1.0
-    last = await conn.fetchval(
-        """SELECT detail->>'share' FROM linkedin_sending_events
+    settings = await requests.sending(conn, project_id, sender)
+    events = await requests.sending_events(conn, sender, now - timedelta(days=TROUBLE_DAYS))
+    trouble = [event for event in events if event["kind"] in ("limit_hit", "warning")]
+    week = now - timedelta(days=SLOW_DAYS)
+    row = await conn.fetchrow(
+        """SELECT count(*) FILTER (WHERE status = 'sent') AS pending,
+               count(*) FILTER (WHERE sent_at >= $3) AS week,
+               count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
+                                AND status IN ('sent', 'accepted', 'not_pending')) AS asked,
+               count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
+                                AND status = 'accepted') AS accepted
+           FROM linkedin_requests WHERE member = $1""",
+        sender,
+        now - timedelta(days=35),
+        week,
+    )
+    last = await conn.fetchrow(
+        """SELECT at, detail FROM linkedin_sending_events
            WHERE member = $1 AND kind = 'target_changed' ORDER BY at DESC LIMIT 1""",
         sender,
     )
-    if (float(last) if last else 1.0) != share:
-        await requests.sending_event(
-            conn,
-            sender,
-            "target_changed",
-            project_id=project_id,
-            detail={"share": share, "why": why or "back to a full day"},
+    detail = last["detail"] if last else {}
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    detail = detail if isinstance(detail, dict) else {}
+    target = detail.get("target")
+    return {
+        "weekly_cap": int(settings["weekly_cap"]),
+        "daily_cap": int(settings["daily_cap"]),
+        "sent_last_7_days": row["week"],
+        "pending": row["pending"],
+        "asked": row["asked"],
+        "accepted": row["accepted"],
+        "limits_hit_last_7_days": sum(
+            1 for e in trouble if e["kind"] == "limit_hit" and e["at"] >= week
+        ),
+        "warnings_last_7_days": sum(
+            1 for e in trouble if e["kind"] == "warning" and e["at"] >= week
+        ),
+        "limits_hit_last_28_days": sum(1 for e in trouble if e["kind"] == "limit_hit"),
+        "warnings_last_28_days": sum(1 for e in trouble if e["kind"] == "warning"),
+        "trouble_at": max((e["at"] for e in trouble), default=None),
+        "target": target if isinstance(target, int) and not isinstance(target, bool) else None,
+        "target_why": detail.get("why") if isinstance(detail.get("why"), str) else None,
+        "target_at": last["at"] if last else None,
+    }
+
+
+def target_due(found: dict[str, Any], now: datetime) -> bool:
+    """Whether the week's target is decided again: there is none, it is a week old, LinkedIn
+    limited or warned the sender since, or the sender's ceiling fell under it."""
+
+    if found["target"] is None or found["target_at"] is None:
+        return True
+    if now - found["target_at"] >= timedelta(days=SLOW_DAYS):
+        return True
+    if found["trouble_at"] is not None and found["trouble_at"] > found["target_at"]:
+        return True
+    return found["target"] > found["weekly_cap"]
+
+
+def ceiling(found: dict[str, Any]) -> int:
+    """The most a week's target may be: the sender's weekly cap, and half of it for a week
+    after LinkedIn's limit or a warning. Code holds this whatever the model answers."""
+
+    cap = found["weekly_cap"]
+    if found["limits_hit_last_7_days"] or found["warnings_last_7_days"]:
+        return max(math.ceil(cap * SLOW_SHARE), 1) if cap > 0 else 0
+    return cap
+
+
+def code_target(found: dict[str, Any]) -> tuple[int, str]:
+    """The week's target when no model can be asked: the ceiling, or half the cap while many
+    requests sit unanswered or few are accepted."""
+
+    top = ceiling(found)
+    half = min(top, max(math.ceil(found["weekly_cap"] * SLOW_SHARE), 1))
+    if found["limits_hit_last_7_days"]:
+        return top, "LinkedIn's weekly limit was reached in the last week"
+    if found["warnings_last_7_days"]:
+        return top, "LinkedIn gave a warning in the last week"
+    if found["pending"] > PENDING_HIGH:
+        return half, f"{found['pending']:,} requests are out with no answer"
+    if found["asked"] >= ACCEPTED_SAMPLE and found["accepted"] / found["asked"] < ACCEPTED_LOW:
+        return half, (
+            f"{round(100 * found['accepted'] / found['asked'])}% of last month's requests "
+            "were accepted"
         )
-    return {"share": share, "why": why}
+    return top, "a full week"
+
+
+TARGET_INSTRUCTIONS = """\
+You set how many LinkedIn connection requests one person's account sends this week for their \
+outreach campaigns. LinkedIn restricts accounts that ask too many people, that keep many \
+requests unanswered, or whose requests are rarely accepted, and a restricted account stops \
+all outreach for a week or more. The goal is the most requests the account can safely send.
+
+You are given the account's `ceiling` (never go above it), last week's target, how many \
+requests went out in the last 7 days, how many are still unanswered (`pending`), how many of \
+the requests sent 1 to 5 weeks ago were accepted, and how often LinkedIn limited or warned \
+the account lately.
+
+- With no limit, no warning, few pending requests and a normal acceptance rate, send the \
+ceiling.
+- Lower the target after a limit or a warning, and more after several. Come back up over a \
+few quiet weeks, not at once.
+- Lower it when hundreds of requests are unanswered: sending more adds to the pile.
+- Lower it when under about one in six requests is accepted over 30 or more requests: the \
+account is asking the wrong people.
+- Never answer 0 unless the ceiling is 0. A small steady week is safer than stopping.
+
+Give `reason` as one plain line a teammate would read: the fact that decided it."""
+
+TARGET_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "weekly_target": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "reason": {"type": "string", "maxLength": REASON_CHARS},
+    },
+    "required": ["weekly_target", "reason"],
+}
+
+
+def target_input(found: dict[str, Any]) -> dict[str, Any]:
+    asked = found["asked"]
+    return {
+        "ceiling": ceiling(found),
+        "last_target": found["target"],
+        "sent_last_7_days": found["sent_last_7_days"],
+        "pending": found["pending"],
+        "requests_sent_1_to_5_weeks_ago": asked,
+        "of_those_accepted": found["accepted"],
+        "limits_hit_last_7_days": found["limits_hit_last_7_days"],
+        "warnings_last_7_days": found["warnings_last_7_days"],
+        "limits_hit_last_28_days": found["limits_hit_last_28_days"],
+        "warnings_last_28_days": found["warnings_last_28_days"],
+    }
+
+
+def target_of(output: Any, found: dict[str, Any]) -> tuple[int, str] | None:
+    """The model's target as code accepts it: a whole number, held to the ceiling and to at
+    least one request while the ceiling allows any. None when the answer can't be used."""
+
+    if not isinstance(output, dict):
+        return None
+    value = output.get("weekly_target")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    top = ceiling(found)
+    target = min(max(value, 1 if top else 0), top)
+    return target, _cut(output.get("reason"), REASON_CHARS) or "set for this week"
+
+
+async def keep_target(
+    conn, project_id: UUID, sender: str, target: int, why: str, by: str, found: dict[str, Any]
+) -> None:
+    """Keep the week's target in the sender's sending history."""
+
+    cap = found["weekly_cap"]
+    await requests.sending_event(
+        conn,
+        sender,
+        "target_changed",
+        project_id=project_id,
+        detail={
+            "target": target,
+            "before": found["target"],
+            "share": round(target / cap, 3) if cap else 0.0,
+            "why": why,
+            "by": by,
+        },
+    )
+
+
+def pace_of(target: int, why: str | None, found: dict[str, Any]) -> dict[str, Any]:
+    """How much of a day's requests the campaigns queue under the week's target, and why when
+    it is less than all of it."""
+
+    cap = found["weekly_cap"]
+    share = min(target / cap, 1.0) if cap else 0.0
+    return {"share": share, "why": why if share < 1.0 else None, "target": target}
 
 
 # ---- enrollment --------------------------------------------------------------------------------
@@ -207,19 +354,8 @@ async def enroll_room(conn, project_id: UUID, sender: str, found: list[dict]) ->
     return max(min(settings["daily_cap"] * ENROLL_AHEAD_DAYS - waiting, ENROLL_READ), 0)
 
 
-async def candidates(
-    conn, project_id: UUID, sender: str, digest: str, limit: int
-) -> list[dict[str, Any]]:
-    """The open leads a run may enroll, best fit first, then whoever engaged last: in no
-    campaign, never taken out of one by a member, on LinkedIn, not a customer, and not already
-    left out against these same campaigns since they last did something. Each says whether the
-    sender is connected to them and whether the sender can ask them (`askable`); a lead who is
-    neither is left out here."""
-
-    if limit <= 0:
-        return []
-    rows = await conn.fetch(
-        """SELECT r.id, r.source, r.last_engaged_at, r.last_engaged_kind,
+# A lead as the placement reads them. $2 is the sender.
+_LEAD = """SELECT r.id, r.source, r.last_engaged_at, r.last_engaged_kind,
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'name') AS name,
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
@@ -233,12 +369,105 @@ async def candidates(
                fit.value_number AS fit, fit.reason AS fit_reason,
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'intent') AS intent,
+               (SELECT value_number FROM record_values v WHERE v.record_id = r.id
+                   AND v.field = 'engagement') AS engagement,
                ARRAY(SELECT t.tag FROM record_tags t WHERE t.record_id = r.id
                      ORDER BY t.tag LIMIT 12) AS tags,
                EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
-                       AND x.member = $2 AND x.state = 'connected') AS connected
+                       AND x.member = $2 AND x.state = 'connected') AS connected,
+               d.degree, d.mutual_count, d.mutuals
            FROM records r
            LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN record_degrees d ON d.record_id = r.id AND d.member = $2"""
+
+
+async def waiting(
+    conn, project_id: UUID, sender: str, found: list[dict[str, Any]], limit: int
+) -> list[dict[str, Any]]:
+    """Leads a run placed in one of these campaigns who have had nothing yet, placed before
+    the sender's campaigns last changed: the placement reads them again and may move them.
+    A lead a member placed is never here. Each carries `current`, the campaign they are in."""
+
+    if limit <= 0 or len(found) < 2:
+        return []
+    changed = max(campaign["updated_at"] for campaign in found)
+    rows = await conn.fetch(
+        _LEAD.replace(  # noqa: S608 - constant SQL
+            "FROM records r",
+            ", e.campaign_id AS current FROM records r "
+            "JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL",
+        )
+        + """
+           WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.lead_status = 'open'
+             AND e.campaign_id = ANY($3::uuid[]) AND e.enrolled_by_kind = 'run'
+             AND e.enrolled_at < $4
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests q
+                 JOIN linkedin_request_batches b ON b.id = q.batch_id
+                 JOIN records m ON m.id = q.record_id
+                 WHERE b.campaign_id = e.campaign_id
+                   AND COALESCE(m.merged_into, m.id) = e.record_id
+                   AND q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent'))
+             AND NOT EXISTS (SELECT 1 FROM linkedin_messages m WHERE m.enrollment_id = e.id)
+           ORDER BY e.enrolled_at, r.id LIMIT $5""",
+        project_id,
+        sender,
+        [campaign["id"] for campaign in found],
+        changed,
+        limit,
+    )
+    leads = [dict(row) for row in rows]
+    askable = await requests.pickable(conn, project_id, sender, only=[lead["id"] for lead in leads])
+    for lead in leads:
+        lead["askable"] = lead["id"] in askable
+    return leads
+
+
+async def tag_people(
+    conn, project_id: UUID, sender: str, campaign: dict[str, Any], limit: int
+) -> list[UUID]:
+    """The next people a tag campaign takes: open leads with its tag the sender can ask now,
+    best fit first then by their tier tag (the order its run always asked them in), who are in
+    no campaign, were never in this one, and whom no member took out of a campaign."""
+
+    if limit <= 0:
+        return []
+    people, askable = await requests._campaign_people(conn, project_id, sender, campaign["tag"])
+    people = [person for person in people if person in askable]
+    if not people:
+        return []
+    taken = await conn.fetch(
+        """SELECT DISTINCT e.record_id FROM campaign_enrollments e
+           WHERE e.record_id = ANY($1::uuid[])
+             AND (e.ended_at IS NULL OR e.campaign_id = $2
+                  OR e.end_reason IN ('removed_by_member', 'undeliverable'))""",
+        people,
+        campaign["id"],
+    )
+    gone = {row["record_id"] for row in taken}
+    customers = await conn.fetch(
+        """SELECT record_id FROM record_values WHERE record_id = ANY($1::uuid[])
+             AND field = 'customer' AND value_text = 'yes'""",
+        people,
+    )
+    gone |= {row["record_id"] for row in customers}
+    return [person for person in people if person not in gone][:limit]
+
+
+async def candidates(
+    conn, project_id: UUID, sender: str, digest: str, limit: int
+) -> list[dict[str, Any]]:
+    """The open leads a run may enroll, best fit first, then whoever engaged last: in no
+    campaign, never taken out of one by a member, on LinkedIn, not a customer, and not already
+    left out against these same campaigns since they last did something. Each says whether the
+    sender is connected to them and whether the sender can ask them (`askable`); a lead who is
+    neither is left out here."""
+
+    if limit <= 0:
+        return []
+    rows = await conn.fetch(
+        _LEAD  # noqa: S608 - constant SQL
+        + """
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND r.lead_status = 'open'
              AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
@@ -283,6 +512,14 @@ them.
 - A campaign marked connections_only takes only leads with connected true. A campaign that \
 opens with a connection request takes leads with connected false; a connected lead may join \
 it too and skips the request.
+- A campaign marked names_a_mutual is written around a shared connection: it takes only \
+leads with a_mutual set, and suits a 2nd-degree lead (degree 2) who has one.
+- `engagement` is 0 to 100 from the lead's visits to the site and what they did on LinkedIn \
+lately; 25 or more is someone paying attention now. Prefer a campaign written for people \
+who showed interest when the lead did, and one written for cold outreach when they didn't.
+- A lead with now_in set was already placed in that campaign and has had nothing yet. Answer \
+that same campaign to leave them there; answer another only when its words fit them clearly \
+better.
 - Decide each lead on their own; there is no quota to fill.
 
 Give one line of reason for every lead, in plain words a teammate would read on the lead's \
@@ -324,16 +561,33 @@ def _cut(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def names_mutual(campaign: dict[str, Any]) -> bool:
+    return any("{mutual_name}" in (step.get("body") or "") for step in campaign["steps"])
+
+
+def a_mutual(lead: dict[str, Any]) -> str:
+    """The first mutual connection of the sender and the lead Tin knows by name."""
+
+    from tin_lite import record_degrees
+
+    for mutual in record_degrees.mutuals_of(lead.get("mutuals")):
+        if mutual.get("name"):
+            return str(mutual["name"])
+    return ""
+
+
 def enroll_input(found: list[dict], leads: list[dict]) -> dict[str, Any]:
     """What the model reads to place leads: the campaigns by ref with their steps' words, and
     each lead by ref with what Tin knows. No IDs, links or emails."""
 
+    refs = {campaign["id"]: n for n, campaign in enumerate(found)}
     return {
         "campaigns": [
             {
                 "ref": f"C{n}",
                 "name": campaign["name"],
                 "connections_only": not opens_with_request(campaign),
+                "names_a_mutual": names_mutual(campaign),
                 "steps": [
                     {"kind": step["kind"], "words": _cut(step["body"], 1200)}
                     for step in campaign["steps"]
@@ -355,6 +609,13 @@ def enroll_input(found: list[dict], leads: list[dict]) -> dict[str, Any]:
                 "last_did": lead.get("last_engaged_kind"),
                 "tags": [_cut(tag, 60) for tag in lead.get("tags") or []],
                 "connected": bool(lead["connected"]),
+                "degree": lead.get("degree") or (1 if lead["connected"] else None),
+                "engagement": (
+                    int(lead["engagement"]) if lead.get("engagement") is not None else None
+                ),
+                "mutual_connections": lead.get("mutual_count"),
+                "a_mutual": _cut(a_mutual(lead), 80) or None,
+                **({"now_in": f"C{refs[lead['current']]}"} if lead.get("current") in refs else {}),
             }
             for n, lead in enumerate(leads)
         ],
@@ -391,11 +652,18 @@ def decisions(output: Any, found: list[dict], leads: list[dict]) -> list[dict[st
                     campaign, reason = None, "The sender can't send them a request."
             elif not lead["connected"]:
                 campaign, reason = None, "Not a connection of the sender."
+            if campaign and names_mutual(campaign) and not a_mutual(lead):
+                campaign, reason = None, "No mutual connection to name."
+        if lead.get("current"):
+            # Already placed: only a different campaign they may join changes anything.
+            if campaign is None or campaign["id"] == lead["current"]:
+                continue
         result.append(
             {
                 "record_id": lead["id"],
                 "campaign_id": campaign["id"] if campaign else None,
                 "reason": reason,
+                "moved": bool(lead.get("current")),
             }
         )
     return result
@@ -425,12 +693,12 @@ async def keep_passes(
 
 
 async def enrolled(conn, project_id: UUID, sender: str) -> list[dict[str, Any]]:
-    """Everyone now in one of the sender's campaigns made in Campaigns, as `campaigns._PEOPLE`
+    """Everyone now in one of the sender's campaigns, as `campaigns._PEOPLE`
     reads them (their request, messages and first reply), best fit first."""
 
     rows = await conn.fetch(
         campaigns._PEOPLE  # noqa: S608 - constant SQL
-        + """ AND k.sender = $2 AND k.tag IS NULL AND e.ended_at IS NULL
+        + """ AND k.sender = $2 AND e.ended_at IS NULL
             ORDER BY fit DESC NULLS LAST, e.enrolled_at, e.id""",
         project_id,
         sender,
@@ -528,7 +796,57 @@ _LINK = re.compile(r"https?://[^\s)>\]]+", re.IGNORECASE)
 _DOMAIN = re.compile(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\b", re.IGNORECASE)
 
 
-def personalize_input(item: dict[str, Any], draft: str, thread: list[dict]) -> dict[str, Any]:
+async def lead_facts(conn, project_id: UUID, record_id: UUID, sender: str) -> dict[str, Any]:
+    """What Tin knows about a lead beyond their name, title and company, for the message
+    written to them: where they are, why they fit, how they arrived, what they did lately and
+    who the sender shares with them. No IDs, links or addresses."""
+
+    from tin_lite import record_degrees
+    from tin_lite.leads import source_label
+
+    row = await conn.fetchrow(
+        """SELECT r.source, r.last_engaged_kind, r.last_engaged_at,
+               (SELECT value_text FROM record_values v WHERE v.record_id = r.id
+                   AND v.field = 'location') AS location,
+               (SELECT reason FROM record_values v WHERE v.record_id = r.id
+                   AND v.field = 'icp_fit') AS fit_reason
+           FROM records r WHERE r.id = $1 AND r.project_id = $2""",
+        record_id,
+        project_id,
+    )
+    if row is None:
+        return {}
+    events = await conn.fetch(
+        """SELECT kind, COALESCE(occurred_at, recorded_at) AS at, detail->>'summary' AS summary
+           FROM record_events
+           WHERE record_id = $1 AND kind IN ('visited', 'commented', 'reacted', 'viewed')
+             AND COALESCE(occurred_at, recorded_at) > now() - interval '90 days'
+           ORDER BY 2 DESC LIMIT 4""",
+        record_id,
+    )
+    degrees = await record_degrees.for_record(conn, project_id, record_id)
+    own = next((d for d in degrees if d.get("member") == sender), None)
+    facts = {
+        "location": _cut(row["location"], 80),
+        "why_they_fit": _cut(row["fit_reason"], 300),
+        "how_they_arrived": source_label(row["source"]),
+        "did_lately": [
+            {
+                "what": event["kind"],
+                "on": f"{event['at']:%Y-%m-%d}",
+                **({"summary": _cut(event["summary"], 240)} if event["summary"] else {}),
+            }
+            for event in events
+        ],
+        "degree": (own or {}).get("degree"),
+        "a_mutual": _cut(await record_degrees.mutual_name(conn, project_id, record_id, sender), 80),
+    }
+    return {key: value for key, value in facts.items() if value}
+
+
+def personalize_input(
+    item: dict[str, Any], draft: str, thread: list[dict], facts: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "draft": draft,
         "step": item["due"]["kind"],
@@ -536,6 +854,7 @@ def personalize_input(item: dict[str, Any], draft: str, thread: list[dict]) -> d
             "name": _cut(item.get("name"), 80),
             "title": _cut(item.get("position") or item.get("headline"), 200),
             "company": _cut(item.get("company"), 120),
+            **(facts or {}),
         },
         "earlier": [
             {
@@ -701,14 +1020,16 @@ def verdict(output: Any) -> dict[str, Any]:
 async def settle_reply(
     conn, project_id: UUID, row: dict[str, Any], found: dict[str, Any], *, run_id: UUID
 ) -> bool:
-    """A lead wrote back: they leave the campaign, their timeline says so, and their status
-    becomes the verdict's. False when another run or a member got there first."""
+    """A lead wrote back: they leave the campaign as handed over or closed (the verdict),
+    their timeline says so, and their status becomes the verdict's. False when another run or
+    a member got there first."""
 
     async with conn.transaction():
         ended = await conn.fetchval(
-            """UPDATE campaign_enrollments SET ended_at = now(), end_reason = 'replied'
+            """UPDATE campaign_enrollments SET ended_at = now(), end_reason = $2
                WHERE id = $1 AND ended_at IS NULL RETURNING true""",
             row["enrollment_id"],
+            found["status"],
         )
         if not ended:
             return False
@@ -745,6 +1066,56 @@ async def settle_reply(
     return True
 
 
+async def finish_done(
+    conn,
+    project_id: UUID,
+    sender: str,
+    found: list[dict[str, Any]],
+    people: list[dict[str, Any]],
+    now: datetime,
+) -> int:
+    """Mark the sender's campaigns that have run their course `finished`: someone was in it,
+    nobody in it is due or waiting for anything, nothing went out or came in for FINISH_DAYS,
+    and (for a campaign that takes a tag) its tag has nobody left to ask. A member's Resume
+    starts it again. Returns how many."""
+
+    quiet = now - timedelta(days=FINISH_DAYS)
+    done = 0
+    for campaign in found:
+        if campaign["updated_at"] > quiet:
+            continue
+        rows = [row for row in people if row["campaign_id"] == campaign["id"]]
+        if any(
+            campaigns.next_step(campaign["steps"], row, now)["action"] != "none" for row in rows
+        ):
+            continue
+        last = await conn.fetchrow(
+            """SELECT count(*) AS people, max(GREATEST(e.enrolled_at, e.ended_at)) AS moved,
+                   (SELECT max(COALESCE(m.sent_at, m.attempted_at, m.created_at))
+                    FROM linkedin_messages m WHERE m.campaign_id = $1) AS wrote,
+                   (SELECT max(COALESCE(q.sent_at, q.queued_at, q.created_at))
+                    FROM linkedin_requests q JOIN linkedin_request_batches b ON b.id = q.batch_id
+                    WHERE b.campaign_id = $1) AS asked
+               FROM campaign_enrollments e WHERE e.campaign_id = $1""",
+            campaign["id"],
+        )
+        latest = max(
+            (at for at in (last["moved"], last["wrote"], last["asked"]) if at), default=None
+        )
+        if not last["people"] or latest is None or latest > quiet:
+            continue
+        if campaign["tag"] and await tag_people(conn, project_id, sender, campaign, 1):
+            continue
+        done += bool(
+            await conn.fetchval(
+                """UPDATE campaigns SET status = 'finished', updated_at = now()
+                   WHERE id = $1 AND status = 'active' RETURNING true""",
+                campaign["id"],
+            )
+        )
+    return done
+
+
 async def end_undeliverable(conn, items: list[dict[str, Any]]) -> int:
     """Leads LinkedIn won't take the campaign's next step for leave it."""
 
@@ -776,7 +1147,7 @@ _THREADS = """
           JOIN records x ON x.id = i.record_id
           JOIN campaign_enrollments e ON e.record_id = COALESCE(x.merged_into, x.id)
           JOIN campaigns k ON k.id = e.campaign_id
-          WHERE k.project_id = $1 AND k.sender = $2 AND k.tag IS NULL
+          WHERE k.project_id = $1 AND k.sender = $2
             AND (e.ended_at IS NULL OR e.ended_at > now() - interval '30 days'))
       AND c.last_activity_at >= $3
       AND (c.messages_read_at IS NULL OR c.last_activity_at > c.messages_read_at
@@ -816,7 +1187,7 @@ async def has_people(conn, project_id: UUID, sender: str) -> bool:
         await conn.fetchval(
             """SELECT EXISTS (
                    SELECT 1 FROM campaigns k
-                   WHERE k.project_id = $1 AND k.sender = $2 AND k.tag IS NULL
+                   WHERE k.project_id = $1 AND k.sender = $2
                      AND (EXISTS (SELECT 1 FROM linkedin_request_batches b
                                   JOIN linkedin_requests q ON q.batch_id = b.id
                                   WHERE b.campaign_id = k.id AND q.sent_at IS NOT NULL)

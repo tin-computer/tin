@@ -25,6 +25,8 @@ PostHog refuses leaves what Tin already has: nothing here fails a run.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -601,3 +603,96 @@ async def refresh_project(
         if heartbeat is not None:
             heartbeat({"people": counts["people"]})
     return counts
+
+
+# ---- the daily refresh, without a run ---------------------------------------------------------
+
+# A project's open leads are read again about once a day. The sweep looks every quarter of an
+# hour and takes a few projects at a time, the longest unread first.
+REFRESH_EVERY = timedelta(hours=20)
+SWEEP_SECONDS = 15 * 60
+PROJECTS_PER_SWEEP = 3
+POSTHOG = "analytics.posthog"
+
+
+async def stale_projects(db, now: datetime, limit: int = PROJECTS_PER_SWEEP * 4) -> list[UUID]:
+    """Projects with an open lead Tin has PostHog ids for whose visits weren't read in
+    REFRESH_EVERY, the longest unread first."""
+
+    rows = await db.pool.fetch(
+        """SELECT p.project_id, min(COALESCE(p.read_at, 'epoch'::timestamptz)) AS oldest
+           FROM record_posthog p JOIN records r ON r.id = p.record_id
+           JOIN projects j ON j.id = p.project_id
+           WHERE r.merged_into IS NULL AND r.lead_status = 'open' AND j.deleted_at IS NULL
+             AND (cardinality(p.person_ids) > 0 OR cardinality(p.distinct_ids) > 0)
+           GROUP BY p.project_id
+           HAVING min(COALESCE(p.read_at, 'epoch'::timestamptz)) < $1
+           ORDER BY 2 LIMIT $2""",
+        now - REFRESH_EVERY,
+        limit,
+    )
+    return [row["project_id"] for row in rows]
+
+
+async def refresh_stale(runtime, tried: dict[UUID, datetime], now: datetime | None = None) -> int:
+    """Read the visits of a few projects whose leads are due, through each one's own PostHog
+    connection. A project without PostHog connected is left for REFRESH_EVERY (`tried`), so
+    the sweep doesn't ask about it every quarter of an hour. Returns how many were read."""
+
+    now = now or datetime.now(UTC)
+    db = runtime.database
+    done = 0
+    for project_id in await stale_projects(db, now):
+        if done >= PROJECTS_PER_SWEEP:
+            break
+        if now - tried.get(project_id, datetime.min.replace(tzinfo=UTC)) < REFRESH_EVERY:
+            continue
+        tried[project_id] = now
+        connection = await db.get_integration_connection(
+            project_id=project_id, provider_key=POSTHOG
+        )
+        config = (connection.configuration or {}) if connection else {}
+        if connection is None or connection.status != "connected":
+            continue
+        if not config.get("selected_project_id"):
+            continue
+        day = f"{now:%Y%m%d}"
+
+        async def query(name: str, hogql: str, at=connection, on=project_id, day=day) -> list:
+            digest = hashlib.sha256(hogql.encode()).hexdigest()[:16]
+            result = await runtime.integrations.posthog.call(
+                "query.hogql",
+                {"query": hogql, "name": f"people engagement {name}"[:64]},
+                connection=at,
+                run_id=None,
+                execution_key=f"{on}:rb2b:posthog:refresh:{day}:{digest}",
+                max_response_bytes=None,
+            )
+            return result.get("rows") or []
+
+        host = str(config.get("api_host") or "").rstrip("/")
+        project = await db.get_project(project_id)
+        await refresh_project(
+            db,
+            query,
+            project_id,
+            replay_base=f"{host}/project/{config['selected_project_id']}/replay/",
+            buying=await buying_pages(runtime.storage, project),
+        )
+        done += 1
+    return done
+
+
+async def refresh_loop(runtime) -> None:
+    """Keep every project's engagement current: a lead who comes back to the site moves
+    without RB2B naming them again, and without the project running a campaign."""
+
+    tried: dict[UUID, datetime] = {}
+    while True:
+        await asyncio.sleep(SWEEP_SECONDS)
+        try:
+            await refresh_stale(runtime, tried)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a sweep that fails runs again next time
+            logger.exception("Visit engagement sweep failed")

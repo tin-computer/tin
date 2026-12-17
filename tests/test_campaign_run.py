@@ -369,8 +369,12 @@ async def test_a_run_places_leads_asks_them_writes_them_and_hands_over_a_reply(
     acts = work(f, cloud, router)
 
     first = await a_run(f)
-    await acts.campaigns_prepare(first)
-    assert await acts.campaigns_enroll(first) == {"campaigns": 1, "enrolled": 2, "passed": 1}
+    assert await acts.campaigns_enroll(first) == {
+        "campaigns": 1,
+        "enrolled": 2,
+        "passed": 1,
+        "moved": 0,
+    }
     asked = router.of("campaign_enrollment")[0]
     # The customer is never offered, and the model reads no ID or link.
     assert [item["name"] for item in asked["leads"]] == ["Person 1", "Person 2", "Person 3"]
@@ -421,8 +425,9 @@ async def test_a_run_places_leads_asks_them_writes_them_and_hands_over_a_reply(
     assert (drafted["drafted"], drafted["adapted"], drafted["held"]) == (2, 1, 0)
     written = router.of("campaign_message")
     assert [item["person"]["name"] for item in written] == ["Person 1", "Person 2"]
-    # The model reads the person's name, title and company, never Tin's notes on them.
-    assert set(written[0]["person"]) == {"name", "title", "company"}
+    # The model reads what Tin knows about the person, never an ID or a link.
+    assert {"name", "title", "company"} <= set(written[0]["person"])
+    assert "linkedin.com" not in json.dumps(written) and str(one) not in json.dumps(written)
     await send_all(acts, second, clock)
     assert [packet["message"] for packet in cloud.sent] == [
         "Thanks Person. How is the team at Acme hiring? See acme.com/demo",
@@ -470,7 +475,7 @@ async def test_a_run_places_leads_asks_them_writes_them_and_hands_over_a_reply(
     judged = router.of("campaign_reply")[0]
     assert judged["thread"][-1] == {"from": "person", "text": "Sure, can we talk Thursday?"}
     left = await enrollment(f, one)
-    assert left["end_reason"] == "replied" and left["ended_at"] is not None
+    assert left["end_reason"] == "handed_over" and left["ended_at"] is not None
     status = await f.db.pool.fetchrow(
         "SELECT lead_status, status_note, status_set_by FROM records WHERE id = $1", one
     )
@@ -675,7 +680,12 @@ async def test_a_run_with_no_model_places_nobody_and_still_sends_saved_words(
     cloud = Cloud(f.db)
     acts = work(f, cloud)
     run_id = await a_run(f)
-    assert await acts.campaigns_enroll(run_id) == {"campaigns": 1, "enrolled": 0, "passed": 0}
+    assert await acts.campaigns_enroll(run_id) == {
+        "campaigns": 1,
+        "enrolled": 0,
+        "passed": 0,
+        "moved": 0,
+    }
     drafted = await acts.campaigns_draft({"run_id": run_id, "inbox_read": True})
     # Person 2 has no company for the words: they're skipped, with the reason kept.
     assert (drafted["drafted"], drafted["skipped"], drafted["adapted"]) == (1, 1, 0)
@@ -689,15 +699,15 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
     from temporalio.testing import WorkflowEnvironment
     from temporalio.worker import Replayer, Worker
 
-    from tin_lite.workflows import CampaignsWorkflow
+    from tin_lite.workflows import LinkedInCampaignWorkflow
 
     calls = []
     message_id, project_id = str(uuid4()), str(uuid4())
 
-    @activity.defn(name="campaigns_prepare")
+    @activity.defn(name="linkedin_campaign_prepare")
     async def prepare(run_id):
         calls.append("prepare")
-        return {"project_id": project_id}
+        return {"rows": True, "project_id": project_id}
 
     @activity.defn(name="people_engagement_refresh")
     async def refresh(control):
@@ -708,7 +718,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
     @activity.defn(name="campaigns_enroll")
     async def enroll(run_id):
         calls.append("enroll")
-        return {"campaigns": 2, "enrolled": 3, "passed": 1}
+        return {"campaigns": 2, "enrolled": 3, "passed": 1, "moved": 0}
 
     @activity.defn(name="campaigns_top_up")
     async def top_up(run_id):
@@ -763,7 +773,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
     async def publish(control):
         calls.append(("publish", control["notes"]))
 
-    @activity.defn(name="campaigns_failure")
+    @activity.defn(name="linkedin_campaign_failure")
     async def failure(argument):
         raise AssertionError("The run must not fail")
 
@@ -773,7 +783,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         async with Worker(
             env.client,
             task_queue=queue,
-            workflows=[CampaignsWorkflow],
+            workflows=[LinkedInCampaignWorkflow],
             activities=[
                 prepare,
                 refresh,
@@ -791,11 +801,11 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
             ],
         ):
             handle = await env.client.start_workflow(
-                CampaignsWorkflow.run, run_id, id=f"{cr.KEY}:{run_id}", task_queue=queue
+                LinkedInCampaignWorkflow.run, run_id, id=f"{cr.KEY}:{run_id}", task_queue=queue
             )
             await handle.result()
             history = await handle.fetch_history()
-    await Replayer(workflows=[CampaignsWorkflow]).replay_workflow(history)
+    await Replayer(workflows=[LinkedInCampaignWorkflow]).replay_workflow(history)
     assert calls == [
         "prepare",
         ("engagement", {"project_id": project_id}),
@@ -816,6 +826,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
                 "campaigns": 2,
                 "enrolled": 3,
                 "passed": 1,
+                "moved": 0,
                 "queued": 3,
                 "refused": None,
                 "slow": None,
@@ -826,3 +837,169 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
             },
         ),
     ]
+
+
+# ---- one workflow: tag campaigns, the week's target, moves, finished -----------------------------
+
+
+async def test_a_run_saved_for_a_people_tag_runs_as_a_campaign_row(
+    collection_db, no_temporal, clock
+):
+    from test_linkedin_campaign import NOTE, TAG, campaign_run, tagged
+
+    from tin_lite import linkedin_campaign
+    from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
+
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=4)
+    best, good = await tagged(f, 1, fit=4), await tagged(f, 2, fit=3)
+    await lead(f, 3, fit=4, company="Untagged")
+    run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    start = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=Cloud(f.db),
+        router=None,
+    )
+    # The run starts the walk over the account's rows, and its tag is a row of them.
+    assert await start.campaign_prepare(run_id) == {"rows": True, "project_id": str(f.project.id)}
+    cid = linkedin_campaign.campaign_of(SimpleNamespace(project_id=f.project.id), USER, TAG)
+    async with f.db.pool.acquire() as conn:
+        found = await cr.active(conn, f.project.id, USER)
+    assert [(c["id"], c["tag"]) for c in found] == [(cid, TAG)]
+    assert [(s["kind"], s["body"]) for s in found[0]["steps"]] == [("connection_request", NOTE)]
+
+    acts = work(f, Cloud(f.db))
+    # Code takes the tag's people, best fit first; nobody outside the tag joins without a model.
+    assert await acts.campaigns_enroll(run_id) == {
+        "campaigns": 1,
+        "enrolled": 2,
+        "passed": 0,
+        "moved": 0,
+    }
+    assert (await acts.campaigns_top_up(run_id))["queued"] == 2
+    rows = await f.db.pool.fetch(
+        "SELECT q.record_id, q.note, b.campaign_id FROM linkedin_requests q "
+        "JOIN linkedin_request_batches b ON b.id = q.batch_id ORDER BY q.queued_at, q.id"
+    )
+    assert {r["record_id"] for r in rows} == {best, good}
+    assert {(r["note"], r["campaign_id"]) for r in rows} == {(NOTE, cid)}
+    # It is a campaign like the others: it can be paused, and then nothing of it waits.
+    async with f.db.pool.acquire() as conn:
+        await campaigns.set_status(conn, f.project.id, cid, "paused")
+        assert await cr.active(conn, f.project.id, USER) == []
+        assert await campaigns.run_of(conn, f.project.id, USER) is None
+
+
+async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=10)
+    cid = await campaign(f, "Founders", [REQUEST])
+    await join(f, cid, *[await lead(f, i, fit=4, company="Acme") for i in range(1, 11)])
+    async with f.db.pool.acquire() as conn:
+        cap = (await requests.sending(conn, f.project.id, USER))["weekly_cap"]
+        full = await requests.room(conn, f.project.id, USER, clock.now)
+    router = Router(
+        campaign_week_target={"weekly_target": cap // 4, "reason": "Many requests unanswered."}
+    )
+    acts = work(f, Cloud(f.db), router)
+    answer = await acts.campaigns_top_up(await a_run(f))
+    asked = router.of("campaign_week_target")[0]
+    assert asked["ceiling"] == cap and asked["last_target"] is None
+    assert answer["queued"] == cr.share_of(full, 0.25) and answer["slow"].startswith("Many")
+    kept = json.loads(
+        await f.db.pool.fetchval(
+            "SELECT detail FROM linkedin_sending_events WHERE kind = 'target_changed'"
+        )
+    )
+    assert (kept["target"], kept["by"]) == (cap // 4, "model")
+    # The target stands for the week: the next day asks nobody.
+    await acts.campaigns_top_up(await a_run(f))
+    assert len(router.of("campaign_week_target")) == 1
+
+    # After LinkedIn's limit the target is decided again, and code holds half the cap whatever
+    # the model answers.
+    async with f.db.pool.acquire() as conn:
+        clock.now += timedelta(hours=1)
+        await requests.sending_event(conn, USER, "limit_hit", project_id=f.project.id)
+        found = await cr.signals(conn, f.project.id, USER, datetime.now(UTC))
+    assert cr.target_due(found, datetime.now(UTC)) and cr.ceiling(found) == -(-cap // 2)
+    assert cr.target_of({"weekly_target": cap, "reason": "All clear."}, found)[0] == -(-cap // 2)
+    assert cr.target_of({"weekly_target": "many"}, found) is None
+    assert cr.code_target(found)[0] == -(-cap // 2)
+
+
+async def test_a_lead_the_run_placed_moves_when_another_campaign_fits_better(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=4, company="Beta")
+    first = await campaign(f, "Founders", [REQUEST])
+    acts = work(f, Cloud(f.db), Router(campaign_enrollment=place))
+    assert (await acts.campaigns_enroll(await a_run(f)))["enrolled"] == 2
+    # A member places Person 2 themselves; a second campaign is made after.
+    await join(f, first, two)
+    async with f.db.pool.acquire() as conn:
+        await campaigns.leave(conn, f.project.id, [two], "removed_by_member")
+    await join(f, first, two)
+    clock.now += timedelta(days=1)
+    await f.db.pool.execute(
+        "UPDATE campaign_enrollments SET enrolled_at = now() - interval '1 day'"
+    )
+    second = await campaign(f, "Visitors", [REQUEST])
+
+    def better(asked):
+        assert [c["name"] for c in asked["campaigns"]] == ["Founders", "Visitors"]
+        # Only the lead the run placed is read again, with where they are now.
+        assert [(item["name"], item["now_in"]) for item in asked["leads"]] == [("Person 1", "C0")]
+        return {"decisions": [{"lead": "L0", "campaign": "C1", "reason": "Came from the site."}]}
+
+    acts = work(f, Cloud(f.db), Router(campaign_enrollment=better))
+    assert await acts.campaigns_enroll(await a_run(f)) == {
+        "campaigns": 2,
+        "enrolled": 0,
+        "passed": 0,
+        "moved": 1,
+    }
+    moved = await enrollment(f, one)
+    assert moved["campaign_id"] == second and moved["reason"] == "Came from the site."
+    assert (await enrollment(f, two))["campaign_id"] == first
+    ended = await f.db.pool.fetchval(
+        "SELECT end_reason FROM campaign_enrollments WHERE record_id = $1 AND campaign_id = $2",
+        one,
+        first,
+    )
+    assert ended == "moved"
+
+
+async def test_a_campaign_with_nobody_left_and_nothing_new_is_finished(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one = await lead(f, 1, fit=4, company="Acme")
+    await connected(f, one)
+    done = await campaign(f, "Old", [{**AFTER, "kind": "follow_up"}])
+    live = await campaign(f, "New", [REQUEST])
+    await join(f, done, one)
+    async with f.db.pool.acquire() as conn:
+        await campaigns.leave(conn, f.project.id, [one], "removed_by_member")
+    await f.db.pool.execute(
+        "UPDATE campaign_enrollments SET enrolled_at = now() - interval '40 days', "
+        "ended_at = now() - interval '30 days'"
+    )
+    await f.db.pool.execute("UPDATE campaigns SET updated_at = now() - interval '30 days'")
+    acts = work(f, Cloud(f.db))
+    await acts.campaigns_top_up(await a_run(f))
+    status = dict(await f.db.pool.fetch("SELECT id, status FROM campaigns"))
+    # The one that never had anyone keeps waiting for its first lead.
+    assert status == {done: "finished", live: "active"}
+    # Resume starts it again, and it isn't finished again the next day.
+    async with f.db.pool.acquire() as conn:
+        await campaigns.set_status(conn, f.project.id, done, "active")
+    await acts.campaigns_top_up(await a_run(f))
+    assert await f.db.pool.fetchval("SELECT status FROM campaigns WHERE id = $1", done) == "active"

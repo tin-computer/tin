@@ -285,12 +285,15 @@ async def test_a_tag_campaign_shows_as_a_campaign_with_who_it_asked(collection_d
         }
         assert detail["steps"][0]["kind"] == "connection_request"
         assert detail["steps"][0]["body"] == NOTE
-        # Its tag decides who is in it, and its run its words.
+        # It is a campaign like the others: its words can be changed here, and a closed lead
+        # is refused as anywhere.
         refused = await http.post(f"{base}/campaigns/{cid}/people", json={"people": [str(shut)]})
-        assert refused.status_code == 409
-        assert (
-            await http.put(f"{base}/campaigns/{cid}/sequence", json={"steps": []})
-        ).status_code == 409
+        assert refused.status_code == 200 and "enrolled" not in refused.text
+        saved = await http.put(
+            f"{base}/campaigns/{cid}/sequence",
+            json={"steps": [{"kind": "connection_request", "body": "Hello {first_name}"}]},
+        )
+        assert saved.status_code == 200
         # Taking the waiting lead out takes their request off the line.
         await http.patch(f"{base}/leads", json={"people": [str(two)], "campaign": "none"})
     status = await f.db.pool.fetchval(

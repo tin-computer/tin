@@ -2638,91 +2638,19 @@ BUILTIN_WORKFLOWS = (
     BuiltinWorkflow(
         id=linkedin_campaign.WORKFLOW_ID,
         key=linkedin_campaign.KEY,
-        title="Run a LinkedIn campaign for a People tag",
-        description=(
-            "Send a connection request to everyone in People with one tag, best fit first, a "
-            "few each weekday, with an optional note, and count the campaign each day: requests "
-            "sent, accepted and the acceptance rate, who replied and the reply rate, in total "
-            "and by day, what waits and how much of the tag is left, in "
-            "people/linkedin-campaigns/ in Files. Each run queues one "
-            "day of your sending; your connection requests run sends them under its usual caps "
-            "and hours. Runs on your LinkedIn, or on a teammate's you pick as the account."
-        ),
-        executor=linkedin_campaign.KEY,
-        version_label="1.0.0",
-        presentation=WorkflowDiagram(
-            direction="TD",
-            nodes=(
-                DiagramNode(
-                    "tag", "store", "People with the tag", "best fit first, not asked before"
-                ),
-                DiagramNode(
-                    "queue",
-                    "step",
-                    "Queue a day of requests",
-                    "the account's daily cap, less what already waits",
-                ),
-                DiagramNode(
-                    "send",
-                    "surface",
-                    "Your connection requests run",
-                    "sends them, with the note, in your hours",
-                ),
-                DiagramNode(
-                    "accepted",
-                    "surface",
-                    "Read who accepted",
-                    "about once a day, with your other LinkedIn reads",
-                ),
-                DiagramNode(
-                    "replies",
-                    "surface",
-                    "Read who replied",
-                    "your inbox, only the campaign people's threads",
-                ),
-                DiagramNode(
-                    "files",
-                    "receipt",
-                    "The campaign's numbers in Files",
-                    "sent, accepted, replied and the rates, by day",
-                ),
-            ),
-            edges=(
-                DiagramEdge("tag", "queue"),
-                DiagramEdge("queue", "send"),
-                DiagramEdge("queue", "accepted"),
-                DiagramEdge("accepted", "replies"),
-                DiagramEdge("replies", "files"),
-                DiagramEdge("send", "tag", label="next run, the next day's people"),
-            ),
-        ),
-        schedule_modes=("on_demand", "daily"),
-        default_schedule={"cadence": "daily", "local_time": "08:00"},
-        system=LINKEDIN_SYSTEM,
-        input_schema=linkedin_campaign.INPUT_SCHEMA,
-        integration_requirements=(
-            IntegrationRequirement(
-                provider_key=connection_collection.PROVIDER,
-                capabilities=(connection_collection.CAPABILITY,),
-            ),
-        ),
-    ),
-    BuiltinWorkflow(
-        id=campaign_run.WORKFLOW_ID,
-        key=campaign_run.KEY,
         title="Run your LinkedIn campaigns",
         description=(
-            "Once a day, run every active campaign you made in Campaigns on one LinkedIn "
+            "Once a day, run every active campaign in Campaigns whose sender is one LinkedIn "
             "account: put open leads into the campaign that fits them or leave them out, queue "
             "the connection requests due, read who accepted and who replied, hand over or close "
             "the leads who replied, and send the messages and follow-ups due, each written from "
             "the step's saved words. Requests go out in your connection requests run and "
             "messages under your account's message pacing; the day's numbers are in "
             "people/linkedin-campaigns/ in Files. Runs on your LinkedIn, or on a teammate's you "
-            "pick as the account."
+            "pick as the account. One saved run per account covers all of its campaigns."
         ),
-        executor=campaign_run.KEY,
-        version_label="1.0.0",
+        executor=linkedin_campaign.KEY,
+        version_label="2.0.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2778,7 +2706,7 @@ BUILTIN_WORKFLOWS = (
             ),
         ),
         schedule_modes=("on_demand", "daily"),
-        default_schedule={"cadence": "daily", "local_time": "09:00"},
+        default_schedule={"cadence": "daily", "local_time": "08:00"},
         system=LINKEDIN_SYSTEM,
         input_schema=campaign_run.INPUT_SCHEMA,
         model_route=campaign_run.ROUTE,

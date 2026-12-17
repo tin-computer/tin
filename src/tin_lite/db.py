@@ -7201,7 +7201,7 @@ class Database:
             "('social.linkedin_listen', 'social.linkedin_results', 'social.linkedin_engagers', "
             "'social.linkedin_profile_viewers', 'social.linkedin_connections', "
             "'social.linkedin_feed', 'social.linkedin_inbox', "
-            "'social.linkedin_requests', 'outreach.linkedin_campaign', 'outreach.campaigns', "
+            "'social.linkedin_requests', 'outreach.linkedin_campaign', "
             "'people.rb2b_visitor', "
             "'people.rate', 'meetings.tasks', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
@@ -7621,10 +7621,6 @@ class Database:
             ),
             "outreach.linkedin_campaign": (
                 "linkedin_campaign_ready",
-                "Your LinkedIn campaign's numbers are in Files.",
-            ),
-            "outreach.campaigns": (
-                "campaigns_ready",
                 "Today's run of your LinkedIn campaigns is in Files.",
             ),
             "social.linkedin_messages": (

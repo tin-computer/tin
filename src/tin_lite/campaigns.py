@@ -4,13 +4,14 @@ A lead is in one campaign at a time (`campaign_enrollments`, one open row per pe
 lead stands (queued, sent, replied) is never stored: it is read from the campaign's connection
 requests and the sender's inbox each time, so it can't drift from what went out.
 
-A campaign with a `tag` is one `outreach.linkedin_campaign` still runs from a People tag: its
-id is that workflow's campaign id, so the requests it queued already point here. Its daily run
-keeps it going and enrolls who it queues (`adopt`); its name can change here, the rest is
-changed on its saved workflow.
+A campaign keeps its people and its sequence. Its sender's daily run
+(`outreach.linkedin_campaign`, campaign_run.py) sends the steps: `next_step` says what a lead
+is due.
 
-A campaign made here keeps its people and its sequence. Its sender's daily run
-(`outreach.campaigns`, campaign_run.py) sends the steps: `next_step` says what a lead is due.
+A campaign with a `tag` began as a run on one People tag, before campaigns were rows. It is a
+campaign like the others, except that code enrolls its tag's people, best fit first, instead
+of the model placing leads in it. Its id is the saved workflow it began as, so the requests
+that run queued already point here (`adopt`).
 """
 
 from __future__ import annotations
@@ -212,11 +213,6 @@ async def set_status(conn, project_id: UUID, campaign_id: UUID, status: str) -> 
         )
         if campaign is None or campaign["status"] == "archived":
             raise CampaignError("not_found", "This campaign is no longer here.")
-        if campaign["tag"]:
-            raise CampaignError(
-                "conflict",
-                "This campaign runs from its saved workflow in System. Pause or archive it there.",
-            )
         if status == "active" and not campaign["sequence_version"]:
             raise CampaignError("conflict", "Add a step to the sequence before starting it.")
         await conn.execute(
@@ -253,7 +249,7 @@ async def set_personalize(conn, project_id: UUID, campaign_id: UUID, personalize
 
     await conn.execute(
         "UPDATE campaigns SET personalize = $3, updated_at = now() "
-        "WHERE project_id = $1 AND id = $2 AND tag IS NULL",
+        "WHERE project_id = $1 AND id = $2",
         project_id,
         campaign_id,
         personalize,
@@ -261,10 +257,10 @@ async def set_personalize(conn, project_id: UUID, campaign_id: UUID, personalize
 
 
 async def steps(conn, campaign: dict[str, Any]) -> list[dict[str, Any]]:
-    """The campaign's saved sequence. A tag campaign's is what its workflow sends: one
-    connection request, with the note of its newest batch."""
+    """The campaign's saved sequence. A tag campaign that was never given one sends what its
+    run sent before campaigns had steps: one connection request, with its newest note."""
 
-    if campaign["tag"]:
+    if campaign["tag"] and not campaign["sequence_version"]:
         note = await conn.fetchval(
             """SELECT q.note FROM linkedin_requests q
                JOIN linkedin_request_batches b ON b.id = q.batch_id
@@ -304,11 +300,6 @@ async def save_steps(
         )
         if campaign is None or campaign["status"] == "archived":
             raise CampaignError("not_found", "This campaign is no longer here.")
-        if campaign["tag"]:
-            raise CampaignError(
-                "conflict",
-                "This campaign's request and note are set on its saved workflow in System.",
-            )
         version = campaign["sequence_version"] + 1
         for position, step in enumerate(checked, start=1):
             await conn.execute(
@@ -570,13 +561,13 @@ async def sent_messages(conn, enrollment_id: UUID) -> list[dict[str, Any]]:
 
 
 async def run_of(conn, project_id: UUID, sender: str) -> dict[str, Any] | None:
-    """The saved workflow that runs the sender's campaigns each day (`outreach.campaigns` on
+    """The saved workflow that runs the sender's campaigns each day (`outreach.linkedin_campaign` on
     their account), if the project has one: its status and when it runs next."""
 
     row = await conn.fetchrow(
         """SELECT pw.id, pw.status, pw.next_run_at, pw.schedule IS NOT NULL AS scheduled
            FROM project_workflows pw JOIN workflows w ON w.id = pw.workflow_id
-           WHERE pw.project_id = $1 AND w.executor = 'outreach.campaigns'
+           WHERE pw.project_id = $1 AND w.executor = 'outreach.linkedin_campaign'
              AND pw.status <> 'archived'
              AND COALESCE(NULLIF(pw.inputs->>'account', ''), pw.created_by_clerk_user_id) = $2
            ORDER BY (pw.status = 'active') DESC, pw.created_at DESC LIMIT 1""",
@@ -616,18 +607,14 @@ async def enroll(
     reason: str = "",
 ) -> dict[str, str]:
     """Put leads in a campaign, each out of the one they were in. Returns what happened to
-    each: "enrolled", "already" or why not. A closed lead, a customer, a forgotten person and
-    a tag campaign (which takes its tag's people) are refused."""
+    each: "enrolled", "already" or why not. A closed lead, a customer and a forgotten person
+    are refused."""
 
     from tin_lite import people_records as records
 
     campaign = await get(conn, project_id, campaign_id)
     if campaign is None:
         raise CampaignError("not_found", "This campaign is no longer here.")
-    if campaign["tag"]:
-        raise CampaignError(
-            "conflict", f"{campaign['name']} takes everyone tagged {campaign['tag']}. Tag them."
-        )
     saved = await steps(conn, campaign)
     # A campaign that opens with a message can only write to the sender's connections.
     connections_only = bool(saved) and saved[0]["kind"] != "connection_request"
@@ -729,9 +716,18 @@ async def leave(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> 
         return len(await _end(conn, project_id, targets, reason)) if targets else 0
 
 
-async def adopt(conn, project_id: UUID, campaign_id: UUID, *, tag: str, member: str) -> None:
-    """Keep a tag campaign's row and enrollments in step with what its run queued: the row is
-    made on its first run, and everyone it asked is enrolled unless they're in another
+async def adopt(
+    conn,
+    project_id: UUID,
+    campaign_id: UUID,
+    *,
+    tag: str,
+    member: str,
+    note: str | None = None,
+) -> None:
+    """Keep the row of a campaign that takes a People tag's people: the row is made on its
+    first run, with one connection request carrying `note` as its sequence when it has none,
+    and everyone it asked before campaigns were rows is enrolled unless they're in another
     campaign or a member took them out of this one."""
 
     await conn.execute(
@@ -746,6 +742,24 @@ async def adopt(conn, project_id: UUID, campaign_id: UUID, *, tag: str, member: 
         campaign_id,
         project_id,
         tag,
+        member,
+    )
+    await conn.execute(
+        """WITH made AS (
+               UPDATE campaigns SET sequence_version = 1, updated_at = now()
+               WHERE id = $1 AND project_id = $2 AND tag IS NOT NULL AND sequence_version = 0
+               RETURNING id)
+           INSERT INTO campaign_steps (campaign_id, version, position, kind, delay_days,
+               only_if_no_reply, body, saved_by)
+           SELECT id, 1, 1, 'connection_request', NULL, false,
+               left(COALESCE($3::text, (
+                   SELECT q.note FROM linkedin_requests q
+                   JOIN linkedin_request_batches b ON b.id = q.batch_id
+                   WHERE b.campaign_id = $1 ORDER BY q.created_at DESC LIMIT 1), ''), 300), $4
+           FROM made""",
+        campaign_id,
+        project_id,
+        note,
         member,
     )
     await conn.execute(
