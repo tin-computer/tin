@@ -232,6 +232,9 @@ RETIRED_BUILTIN_WORKFLOW_IDS = {
     UUID("00000000-0000-4000-8000-000000000009"): "content.public_article",
     UUID("00000000-0000-4000-8000-000000000028"): "organic.technical_fix",
     UUID("00000000-0000-4000-8000-000000000036"): "content.deliver",
+    # A second campaign workflow that lived on a branch for a day (staging only); its run is
+    # outreach.linkedin_campaign 2.0.0 (migration 121 archives the row).
+    UUID("3d9a1c64-52be-4f0a-8c1e-7b6f2d4a9e15"): "outreach.campaigns",
 }
 
 

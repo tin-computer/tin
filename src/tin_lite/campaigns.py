@@ -40,6 +40,8 @@ _VARIABLE = re.compile(r"\{([^{}\n]{0,40})\}")
 # A request that went out, whatever came of it.
 SENT = ("sent", "accepted", "not_pending")
 # Enrollments a campaign's People and numbers count: who is in it, and who left by answering.
+# Someone whose request went out and was never accepted is counted too (`people`), or the
+# accepted share would only ever count those who accepted.
 COUNTED = ("replied", "handed_over", "closed")
 STATES = ("queued", "sent", "followed_up", "replied")
 PEOPLE_PAGE = 200
@@ -490,17 +492,19 @@ def _person_row(row) -> dict[str, Any]:
 
 
 async def people(conn, project_id: UUID, campaign_id: UUID) -> list[dict[str, Any]]:
-    """Everyone the campaign counts: who is in it now, and who left it by answering. Newest
-    first."""
+    """Everyone the campaign counts: who is in it now, who left it by answering, and who was
+    asked and never accepted. Newest first."""
 
     rows = await conn.fetch(
         _PEOPLE  # noqa: S608 - constant SQL
         + """ AND e.campaign_id = $2
-              AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[]))
+              AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
+                   OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
             ORDER BY e.enrolled_at DESC, e.id""",
         project_id,
         campaign_id,
         list(COUNTED),
+        list(SENT),
     )
     return [_person_row(row) for row in rows]
 
