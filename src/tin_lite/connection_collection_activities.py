@@ -26,7 +26,6 @@ from tin_lite.failures import Failure, failure_projection, payload_failure, spli
 from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.workflow_packages import load_workflow_source
 
-
 logger = logging.getLogger(__name__)
 # People one run writes to People: a runaway guard above what a policy lets a run read (three
 # friends of 200 people each). Past it, the people with the most mutual connections are kept.

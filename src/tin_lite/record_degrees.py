@@ -45,7 +45,7 @@ def closest_sql(record: str = "r.id") -> str:
     list by: `{closest_sql()} = 2`, `ORDER BY {closest_sql()} ASC NULLS LAST`. `record` is the
     SQL for the record's id; pass only your own text, never a caller's."""
 
-    return f"(SELECT min(d.degree) FROM record_degrees d WHERE d.record_id = {record})"
+    return f"(SELECT min(d.degree) FROM record_degrees d WHERE d.record_id = {record})"  # noqa: S608
 
 
 CLOSEST = closest_sql()

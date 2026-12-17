@@ -189,17 +189,14 @@ async def test_the_list_reads_the_senders_degree_or_the_closest(publication_db):
             MIRA, JAKE,
         ]  # fmt: skip
         # The list filters and sorts by the closest degree in SQL.
-        rows = await conn.fetch(
-            f"SELECT r.id, {degrees.CLOSEST} AS degree FROM records r WHERE r.project_id = $1 "
-            f"AND r.id = ANY($2::uuid[]) ORDER BY {degrees.CLOSEST} ASC NULLS LAST",
-            project_id,
-            [lead, other, nobody],
+        listed = (
+            f"SELECT r.id, {degrees.CLOSEST} AS degree FROM records r WHERE r.project_id = $1 "  # noqa: S608
+            f"AND r.id = ANY($2::uuid[]) ORDER BY {degrees.CLOSEST} ASC NULLS LAST"
         )
+        rows = await conn.fetch(listed, project_id, [lead, other, nobody])
         assert [(r["id"], r["degree"]) for r in rows] == [(lead, 1), (other, 3), (nobody, None)]
-        assert await conn.fetchval(
-            f"SELECT count(*) FROM records r WHERE r.project_id = $1 AND {degrees.CLOSEST} = 3",
-            project_id,
-        ) == 1  # fmt: skip
+        third = f"SELECT count(*) FROM records r WHERE r.project_id = $1 AND {degrees.CLOSEST} = 3"  # noqa: S608
+        assert await conn.fetchval(third, project_id) == 1
 
 
 async def test_a_merge_keeps_the_closer_degree_and_forgetting_drops_them(publication_db):
@@ -262,7 +259,7 @@ async def test_hand_written_degree_tags_become_rows(publication_db):
             member=MIRA,
         )  # fmt: skip
         # The migration's own statement: Jake is the one member whose LinkedIn name starts so.
-        sql = Path("migrations/120_record_degrees.sql").read_text()
+        sql = Path("migrations/120_record_degrees.sql").read_text()  # noqa: ASYNC240
         statement = sql[sql.rindex("INSERT INTO record_degrees") :]
         await conn.execute(statement)
         assert (await row(conn, lead, JAKE))["source"] == "tag"

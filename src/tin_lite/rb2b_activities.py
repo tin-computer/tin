@@ -23,10 +23,10 @@ from tin_lite import (
     rb2b,
     rb2b_alerts,
     rb2b_slack,
+    record_degrees,
     warm_paths,
 )
 from tin_lite import people_records as records
-from tin_lite import record_degrees
 from tin_lite.connection_collection import CollectionError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import (
