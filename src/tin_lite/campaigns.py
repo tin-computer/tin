@@ -617,8 +617,13 @@ async def enroll(
 ) -> dict[str, str]:
     """Put leads in a campaign, each out of the one they were in. Returns what happened to
     each: "enrolled", "already" or why not. A closed lead, a customer, a forgotten person and
-    a tag campaign (which takes its tag's people) are refused."""
+    a tag campaign (which takes its tag's people) are refused. So is a lead the campaign's
+    sender can't reach: not their connection, and either the campaign sends no connection
+    request or the sender can't ask them (`linkedin_requests.pickable`: someone on the project
+    already asked them, or the sender's own invitation waits). Whoever enrolls (a member, an
+    agent or the daily run) gets the same answer."""
 
+    from tin_lite import linkedin_requests as requests
     from tin_lite import people_records as records
 
     campaign = await get(conn, project_id, campaign_id)
@@ -631,13 +636,23 @@ async def enroll(
     saved = await steps(conn, campaign)
     # A campaign that opens with a message can only write to the sender's connections.
     connections_only = bool(saved) and saved[0]["kind"] != "connection_request"
+    sender = campaign["sender"]
     outcome: dict[str, str] = {}
     async with conn.transaction():
+        targets: dict[UUID, UUID] = {}
         for record_id in dict.fromkeys(record_ids):
             target = await records.current(conn, project_id, record_id)
             if target is None:
                 outcome[str(record_id)] = "not in People"
-                continue
+            else:
+                targets[record_id] = target
+        found = set(targets.values())
+        askable = (
+            set(await requests.pickable(conn, project_id, sender, only=list(found)))
+            if found and not connections_only
+            else set()
+        )
+        for record_id, target in targets.items():
             row = await conn.fetchrow(
                 """SELECT r.lead_status,
                        EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
@@ -646,40 +661,88 @@ async def enroll(
                                AND i.kind IN ('linkedin_member', 'linkedin_slug')) AS linkedin,
                        (SELECT e.campaign_id FROM campaign_enrollments e
                         WHERE e.record_id = r.id AND e.ended_at IS NULL) AS campaign_id,
-                       EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
-                               AND x.member = $2 AND x.state = 'connected') AS connected
+                       (SELECT x.state FROM record_relationships x WHERE x.record_id = r.id
+                        AND x.member = $2) AS relationship,
+                       -- This campaign's own request to them, still in its sender's line or
+                       -- already out: coming back to the campaign needs no new one.
+                       EXISTS (SELECT 1 FROM linkedin_requests q
+                               JOIN linkedin_request_batches b ON b.id = q.batch_id
+                               JOIN records m ON m.id = q.record_id
+                               WHERE q.project_id = r.project_id AND b.campaign_id = $3
+                                 AND COALESCE(m.merged_into, m.id) = r.id
+                                 AND q.status NOT IN ('proposed', 'declined', 'lapsed',
+                                                      'not_sent')) AS own_request,
+                       -- A request waiting in the line of the campaign they'd leave: moving
+                       -- them takes it back, so it doesn't stand in the way.
+                       EXISTS (SELECT 1 FROM linkedin_requests q
+                               JOIN linkedin_request_batches b ON b.id = q.batch_id
+                               JOIN records m ON m.id = q.record_id
+                               JOIN campaign_enrollments e ON e.record_id = r.id
+                                AND e.ended_at IS NULL AND e.campaign_id = b.campaign_id
+                               WHERE q.project_id = r.project_id AND q.status = 'queued'
+                                 AND COALESCE(m.merged_into, m.id) = r.id) AS leaving_request
                    FROM records r WHERE r.id = $1 FOR UPDATE""",
                 target,
-                campaign["sender"],
+                sender,
+                campaign_id,
             )
+            connected_ = row["relationship"] == "connected"
+            refused = None
             if row["campaign_id"] == campaign_id:
                 outcome[str(record_id)] = "already"
-            elif row["lead_status"] != "open":
-                outcome[str(record_id)] = (
-                    "closed" if row["lead_status"] == "closed" else "handed over"
-                )
+                continue
+            if row["lead_status"] != "open":
+                refused = "closed" if row["lead_status"] == "closed" else "handed over"
             elif row["customer"]:
-                outcome[str(record_id)] = "a customer"
+                refused = "a customer"
             elif not row["linkedin"]:
-                outcome[str(record_id)] = "no LinkedIn profile"
-            elif connections_only and not row["connected"]:
-                outcome[str(record_id)] = "not a connection of the sender"
-            else:
+                refused = "no LinkedIn profile"
+            elif connections_only and not connected_:
+                refused = "not a connection of the sender"
+            if refused:
+                outcome[str(record_id)] = refused
+                continue
+            moved = False
+            if not (connected_ or target in askable or row["own_request"]):
+                # Only what the move itself takes back may stand in the way: move them, ask
+                # again, and put them back if the sender still can't ask.
+                try:
+                    if not row["leaving_request"]:
+                        raise _NotAskable
+                    async with conn.transaction():
+                        await _end(conn, project_id, [target], "moved")
+                        if target not in await requests.pickable(
+                            conn, project_id, sender, only=[target]
+                        ):
+                            raise _NotAskable
+                    moved = True
+                except _NotAskable:
+                    outcome[str(record_id)] = (
+                        "already invited by the sender"
+                        if row["relationship"] == "pending"
+                        else "already asked to connect by someone on the project"
+                    )
+                    continue
+            if not moved:
                 await _end(conn, project_id, [target], "moved")
-                await conn.execute(
-                    """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
-                           enrolled_by_kind, enrolled_by, reason)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7)""",
-                    uuid4(),
-                    project_id,
-                    target,
-                    campaign_id,
-                    by_kind,
-                    by[:200],
-                    " ".join(reason.split())[:500],
-                )
-                outcome[str(record_id)] = "enrolled"
+            await conn.execute(
+                """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
+                       enrolled_by_kind, enrolled_by, reason)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                uuid4(),
+                project_id,
+                target,
+                campaign_id,
+                by_kind,
+                by[:200],
+                " ".join(reason.split())[:500],
+            )
+            outcome[str(record_id)] = "enrolled"
     return outcome
+
+
+class _NotAskable(Exception):
+    """Rolls back a move `enroll` tried for a lead its sender can't ask after all."""
 
 
 async def _end(conn, project_id: UUID, record_ids: list[UUID], reason: str) -> list[dict]:

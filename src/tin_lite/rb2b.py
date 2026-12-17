@@ -175,15 +175,31 @@ def event_key(project: UUID, ids: dict[str, str], at: datetime) -> str:
     return f"rb2b:{digest}:{at.astimezone(UTC):%Y%m%dT%H%M}"
 
 
+def staff(value: str | None) -> int | None:
+    """RB2B's "Employee Count" as a number: "11-50" and "10,001+" read as their lower end,
+    None for anything without a number in it."""
+
+    match = re.search(r"\d[\d,]*", value or "")
+    if not match:
+        return None
+    count = int(match[0].replace(",", ""))
+    return count if 0 < count <= 10_000_000 else None
+
+
 def person_values(found: dict[str, Any]) -> list[records.Value]:
     headline = " at ".join(x for x in (found["title"], found["company"]) if x)
     company_reason = f"From RB2B, website {found['website']}" if found["website"] else "From RB2B"
+    count = staff(found.get("employees"))
     values = [
         ("name", found["name"], "From RB2B"),
         ("headline", headline or None, "From RB2B"),
         ("company", found["company"], company_reason),
         ("position", found["title"], "From RB2B"),
         ("location", found["location"], "From RB2B, where the visit came from"),
+        # Their company, as RB2B names it. The count is a range's lower end; the reason
+        # keeps RB2B's own words.
+        ("company_staff", count, f"From RB2B: {found.get('employees')} employees"),
+        ("industry", found.get("industry"), "From RB2B"),
     ]
     return [records.Value(key, value, reason) for key, value, reason in values if value]
 

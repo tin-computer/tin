@@ -8,12 +8,15 @@ status and campaign on top (`card`). Campaigns are in `campaigns`.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 from uuid import UUID
 
 from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
+from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.people_service import PeopleError, first_names
 
@@ -21,6 +24,27 @@ PAGE = 50
 MAX_PAGE = 200
 # Leads one call changes: the same as tag_people.
 CHANGE_LIMIT = 1000
+# A CSV of leads read from the project's Files: its size and its rows.
+CSV_BYTES = 1_000_000
+CSV_ROWS = 1000
+# A CSV's column names (lowercase, spaces as underscores) and the field each fills.
+CSV_COLUMNS = {
+    "linkedin": "linkedin_url",
+    "linkedin_url": "linkedin_url",
+    "profile_url": "linkedin_url",
+    "url": "linkedin_url",
+    "email": "email",
+    "name": "name",
+    "company": "company",
+    "title": "position",
+    "position": "position",
+    "headline": "headline",
+    "location": "location",
+}
+# What a lead `enroll` didn't refuse reads. Anything else is why it did ("closed" there is a
+# refusal; as a status change's line it is the change made).
+ENROLLED = ("enrolled", "already")
+GONE = "not in People"
 STATUS_WORDS = {"open": "Open", "handed_over": "Handed over", "closed": "Closed"}
 CLOSE_WORDS = {
     "not_a_fit": "not a fit",
@@ -42,6 +66,8 @@ SOURCES = {
     records.ADD_SOURCE: "Added",
     "social.linkedin_requests": "Connection requests",
 }
+# Archived campaigns are deleted ones: never listed.
+LISTED_STATUSES = ("active", "paused", "finished")
 # What a sort key orders by. Every order ends on the record's id, so pages never overlap.
 SORTS = {
     "name": "lower(name.value_text)",
@@ -107,6 +133,9 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             f"(name.value_text ILIKE {like} OR comp.value_text ILIKE {like} "
             f"OR pos.value_text ILIKE {like} OR head.value_text ILIKE {like})"
         )
+    company = " ".join(str(filters.get("company") or "").split())[:200]
+    if company:
+        clauses.append(f"comp.value_text ILIKE {arg(_like(company))}")
     campaign = filters.get("campaign")
     if campaign == "none":
         clauses.append("e.campaign_id IS NULL")
@@ -143,6 +172,16 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             "WHERE v.project_id = r.project_id AND v.kind = 'visited' "
             "AND COALESCE(m.merged_into, m.id) = r.id)"
         )
+    visited_since = filters.get("visited_since")
+    if visited_since not in (None, ""):
+        # Their own visits and their company's, as `visited` reads them.
+        clauses.append(
+            "EXISTS (SELECT 1 FROM record_events v JOIN records m "  # noqa: S608
+            "ON m.id = v.record_id "
+            "WHERE v.project_id = r.project_id AND v.kind = 'visited' "
+            "AND COALESCE(m.merged_into, m.id) = r.id "
+            f"AND COALESCE(v.occurred_at, v.recorded_at) >= {arg(day_start(visited_since))})"
+        )
     engagement_min = filters.get("engagement_min")
     if engagement_min is not None:
         if type(engagement_min) is not int or not 0 <= engagement_min <= 100:
@@ -157,6 +196,21 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     if sender:
         clauses.append(f"k.sender = {arg(str(sender))}")
     return "".join(f" AND {clause}" for clause in clauses), args
+
+
+def day_start(value: Any) -> datetime:
+    """An ISO date or time as a moment: a date is its first minute, no zone is UTC."""
+
+    if isinstance(value, datetime):
+        found = value
+    elif isinstance(value, date):
+        found = datetime.combine(value, time.min)
+    else:
+        try:
+            found = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except ValueError:
+            raise PeopleError(422, "Give the date as YYYY-MM-DD.") from None
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
 def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
@@ -650,18 +704,62 @@ class Leads:
         note: str = "",
         campaign: Any = None,
         reason: str = "",
+        customer: bool | None = None,
     ) -> dict[str, Any]:
         """Change many leads at once: their status (closing asks for a reason; `open` reopens),
-        or their campaign (`"none"` takes them out, and Tin won't enroll them again on its
-        own). Returns what happened to each."""
+        their campaign (`"none"` takes them out, and Tin won't enroll them again on its own),
+        or whether they are a customer (People's own mark; a customer leaves their campaign
+        and no request of theirs still waiting goes out). Returns what happened to each in
+        `results`, and in `refused` only those a change was refused for, with why. When a
+        call changes several things, a lead's line is the last one: customer, then status,
+        then campaign."""
 
         project = await self._project(project_id, viewer)
         if not 0 < len(person_ids) <= CHANGE_LIMIT:
             raise PeopleError(422, f"Change 1 to {CHANGE_LIMIT:,} leads at a time.")
-        if status is None and campaign is None:
-            raise PeopleError(422, "Name a status or a campaign to change.")
+        if status is None and campaign is None and customer is None:
+            raise PeopleError(422, "Name a status, a campaign or a customer mark to change.")
+        if customer is not None and type(customer) is not bool:
+            raise PeopleError(422, "customer is true or false.")
         results: dict[str, str] = {}
+        refused: dict[str, str] = {}
+
+        def said(outcome: dict[str, str], done: tuple[str, ...] | None = None) -> None:
+            """Keep each lead's line; one that isn't `done` (any but GONE by default) is
+            also a refusal."""
+
+            results.update(outcome)
+            for key, words in outcome.items():
+                if words == GONE or (done is not None and words not in done):
+                    refused[key] = words
+
         async with self.db.pool.acquire() as conn:
+            if customer is not None:
+                # The mark People's own panel sets: a member's value, which no run replaces.
+                marked = []
+                for person_id in person_ids:
+                    try:
+                        await records.set_by_member(
+                            conn,
+                            project.id,
+                            person_id,
+                            [records.Value("customer", "yes" if customer else "no")],
+                            member=viewer,
+                        )
+                    except records.RecordError:
+                        said({str(person_id): GONE})
+                        continue
+                    marked.append(person_id)
+                    if customer:
+                        await requests.drop_customer(
+                            conn,
+                            project.id,
+                            await records.current(conn, project.id, person_id) or person_id,
+                        )
+                    said({str(person_id): "a customer now" if customer else "not a customer now"})
+                if customer and marked:
+                    # A customer gets no campaign: `enroll` refuses one, so one leaves too.
+                    await campaigns.leave(conn, project.id, marked, "removed_by_member")
             if status is not None:
                 if status not in records.LEAD_STATUSES:
                     raise PeopleError(422, "A lead's status is open, handed_over or closed.")
@@ -682,11 +780,9 @@ class Leads:
                             note=note,
                         )
                     except records.RecordError:
-                        results[str(person_id)] = "not in People"
+                        said({str(person_id): GONE})
                         continue
-                    results[str(person_id)] = (
-                        STATUS_WORDS[status].lower() if changed else "unchanged"
-                    )
+                    said({str(person_id): STATUS_WORDS[status].lower() if changed else "unchanged"})
                 if status != "open":
                     # Nothing more goes out to a lead someone took over or closed.
                     await campaigns.leave(conn, project.id, person_ids, status)
@@ -694,9 +790,9 @@ class Leads:
                 try:
                     if campaign in ("none", ""):
                         await campaigns.leave(conn, project.id, person_ids, "removed_by_member")
-                        results.update({str(p): "no campaign" for p in person_ids})
+                        said({str(p): "no campaign" for p in person_ids})
                     else:
-                        results.update(
+                        said(
                             await campaigns.enroll(
                                 conn,
                                 project.id,
@@ -705,7 +801,8 @@ class Leads:
                                 by_kind="member",
                                 by=viewer,
                                 reason=reason,
-                            )
+                            ),
+                            ENROLLED,
                         )
                 except ValueError as error:
                     if isinstance(error, campaigns.CampaignError):
@@ -713,16 +810,28 @@ class Leads:
                             404 if error.code == "not_found" else 409, error.message
                         ) from None
                     raise PeopleError(422, "That isn't a campaign.") from None
-        return {"results": results}
+        return {"results": results, "refused": refused}
 
     # Campaigns.
 
     async def campaigns(
-        self, project_id: UUID, viewer: str, *, sender: str | None = None, query: str = ""
+        self,
+        project_id: UUID,
+        viewer: str,
+        *,
+        sender: str | None = None,
+        query: str = "",
+        status: str | None = None,
     ) -> dict[str, Any]:
         project = await self._project(project_id, viewer)
+        if status and status not in LISTED_STATUSES:
+            raise PeopleError(422, f"A listed campaign is {', '.join(LISTED_STATUSES)}.")
         async with self.db.pool.acquire() as conn:
-            listed = await campaigns.listed(conn, project.id)
+            listed = [
+                c
+                for c in await campaigns.listed(conn, project.id)
+                if not status or c["status"] == status
+            ]
             counted = {
                 c["id"]: campaigns.numbers(await campaigns.people(conn, project.id, c["id"]))
                 for c in listed
@@ -841,15 +950,24 @@ class Leads:
         name: Any = None,
         status: str | None = None,
         personalize: bool | None = None,
+        sender: Any = None,
     ) -> dict[str, Any] | None:
-        """Rename, pause, resume or archive (the screen's Delete), or say whether Tin adapts
-        each message to the person. Archived answers None."""
+        """Rename, pause, resume or archive (the screen's Delete), say whether Tin adapts
+        each message to the person, or change whose LinkedIn sends it (`change_sender`: only
+        a paused campaign nothing went out from yet). Archived answers None."""
 
         project = await self._project(project_id, viewer)
+        if sender is not None:
+            members = {m.clerk_user_id for m in await self.db.list_project_members(project.id)}
+            if sender not in members:
+                raise PeopleError(422, "Pick the teammate whose LinkedIn sends this campaign.")
         try:
             async with self.db.pool.acquire() as conn, conn.transaction():
                 if await campaigns.get(conn, project.id, campaign_id) is None:
                     raise PeopleError(404, "This campaign is no longer here.")
+                if sender is not None:
+                    # Before a status in the same call: the sender changes while it is paused.
+                    await change_sender(conn, project.id, campaign_id, sender)
                 if name is not None:
                     await campaigns.rename(conn, project.id, campaign_id, name)
                 if personalize is not None:
@@ -866,6 +984,7 @@ class Leads:
         self, project_id: UUID, campaign_id: UUID, viewer: str, steps: Any
     ) -> dict[str, Any]:
         project = await self._project(project_id, viewer)
+        no_reply_rule(steps)
         try:
             async with self.db.pool.acquire() as conn:
                 await campaigns.save_steps(conn, project.id, campaign_id, steps, member=viewer)
@@ -927,6 +1046,356 @@ class Leads:
             "person": {"id": lead["record_id"], "name": lead["name"] or ""} if lead else None,
             "people": [{"id": p["record_id"], "name": p["name"] or ""} for p in waiting[:50]],
         }
+
+    # What MCP adds to the two screens: the same reads and writes, shaped for an agent.
+
+    async def lead(self, project_id: UUID, person_id: UUID, viewer: str) -> dict[str, Any]:
+        """Everything a lead's pane shows: People's own panel (fields with reasons, notes,
+        visits with pages and recordings, timeline) and the lead's `card` under `lead`."""
+
+        from tin_lite.people_service import People
+
+        person = await People(self.db, self.storage, self.profiles).get(
+            project_id, person_id, viewer
+        )
+        return {**person, "lead": await self.card(project_id, person_id, viewer)}
+
+    async def add_to_campaign(
+        self,
+        project_id: UUID,
+        campaign_id: UUID,
+        viewer: str,
+        person_ids: list[UUID],
+        *,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Enroll many leads in one campaign, each out of the one they were in: `change`
+        with a campaign, so `campaigns.enroll` decides who it takes."""
+
+        return await self.change(
+            project_id, viewer, person_ids, campaign=str(campaign_id), reason=reason
+        )
+
+    async def remove_from_campaign(
+        self, project_id: UUID, campaign_id: UUID, viewer: str, person_ids: list[UUID]
+    ) -> dict[str, Any]:
+        """End these leads' enrollments in this campaign and no other (`removed_by_member`:
+        Tin won't enroll them again on its own). What waited for them in the sender's line
+        doesn't go."""
+
+        project = await self._project(project_id, viewer)
+        if not 0 < len(person_ids) <= CHANGE_LIMIT:
+            raise PeopleError(422, f"Change 1 to {CHANGE_LIMIT:,} leads at a time.")
+        results: dict[str, str] = {}
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            if await campaigns.get(conn, project.id, campaign_id) is None:
+                raise PeopleError(404, "This campaign is no longer here.")
+            targets: dict[UUID, UUID] = {}
+            for person_id in dict.fromkeys(person_ids):
+                target = await records.current(conn, project.id, person_id)
+                if target is None:
+                    results[str(person_id)] = "not in People"
+                else:
+                    targets[person_id] = target
+            inside = {
+                row["record_id"]
+                for row in await conn.fetch(
+                    """SELECT record_id FROM campaign_enrollments
+                       WHERE project_id = $1 AND campaign_id = $2 AND ended_at IS NULL
+                         AND record_id = ANY($3::uuid[]) FOR UPDATE""",
+                    project.id,
+                    campaign_id,
+                    list(targets.values()),
+                )
+            }
+            if inside:
+                await campaigns.leave(conn, project.id, list(inside), "removed_by_member")
+            for person_id, target in targets.items():
+                results[str(person_id)] = "removed" if target in inside else "not in this campaign"
+        return {
+            "results": results,
+            "refused": {key: words for key, words in results.items() if words != "removed"},
+        }
+
+    async def replies(
+        self,
+        project_id: UUID,
+        viewer: str,
+        *,
+        campaign_id: UUID | None = None,
+        since: Any = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """Who wrote back, newest first: the Replies tab of one campaign, or of every campaign
+        listed. `since` keeps replies from that day on, `status` the leads who are now open,
+        handed_over or closed."""
+
+        project = await self._project(project_id, viewer)
+        if status and status not in records.LEAD_STATUSES:
+            raise PeopleError(422, "A lead's status is open, handed_over or closed.")
+        after = day_start(since) if since not in (None, "") else None
+        async with self.db.pool.acquire() as conn:
+            if campaign_id is None:
+                listed = await campaigns.listed(conn, project.id)
+            else:
+                found = await campaigns.get(conn, project.id, campaign_id)
+                if found is None:
+                    raise PeopleError(404, "This campaign is no longer here.")
+                listed = [found]
+            people = [
+                (campaign, person)
+                for campaign in listed
+                for person in await campaigns.people(conn, project.id, campaign["id"])
+                if person["replied_at"] is not None
+                and (after is None or person["replied_at"] >= after)
+                and (not status or person["lead_status"] == status)
+            ]
+        names = await self._names(viewer, {campaign["sender"] for campaign in listed})
+        rows = [
+            {
+                "person_id": person["record_id"],
+                "name": person["name"] or "",
+                "company": person["company"] or "",
+                "title": person["position"] or person["headline"] or "",
+                "reply": person["reply_body"],
+                "replied_at": person["replied_at"],
+                "status": person["lead_status"],
+                "close_reason": person["close_reason"],
+                "campaign_id": campaign["id"],
+                "campaign": campaign["name"],
+                "sender": names.get(campaign["sender"], "A teammate"),
+                "thread_url": person["reply_url"],
+            }
+            for campaign, person in people
+        ]
+        rows.sort(key=lambda row: row["replied_at"], reverse=True)
+        return {"replies": rows, "total": len(rows)}
+
+    async def preview_person(
+        self, project_id: UUID, campaign_id: UUID, viewer: str, steps: Any, person_id: UUID
+    ) -> dict[str, Any]:
+        """The steps' words filled for one person in People, in the campaign or not, without
+        saving. What Tin can't fill for them is named in each step's `missing`."""
+
+        project = await self._project(project_id, viewer)
+        no_reply_rule(steps)
+        try:
+            checked = campaigns.checked_steps(steps)
+        except campaigns.CampaignError as error:
+            raise _refused(error) from None
+        async with self.db.pool.acquire() as conn:
+            campaign = await campaigns.get(conn, project.id, campaign_id)
+            if campaign is None:
+                raise PeopleError(404, "This campaign is no longer here.")
+            target = await records.current(conn, project.id, person_id)
+            if target is None:
+                raise PeopleError(404, "This person is no longer in this project.")
+            known = {
+                row["field"]: row["value_text"]
+                for row in await conn.fetch(
+                    "SELECT field, value_text FROM record_values WHERE record_id = $1 "
+                    "AND field = ANY($2::text[])",
+                    target,
+                    ["name", "company", "position"],
+                )
+            }
+            mutual = await record_degrees.mutual_name(conn, project.id, target, campaign["sender"])
+        values = {
+            "first_name": campaigns.first_name(known.get("name")),
+            "company": known.get("company") or "",
+            "title": known.get("position") or "",
+            "mutual_name": mutual or "",
+        }
+        filled = []
+        for step in checked:
+            body, missing = campaigns.fill(step["body"], values)
+            filled.append({**step, "body": body, "missing": missing})
+        return {
+            "steps": filled,
+            "person": {"id": target, "name": known.get("name") or ""},
+            "saved": False,
+        }
+
+    async def import_leads(
+        self,
+        project_id: UUID,
+        viewer: str,
+        *,
+        people: Any = None,
+        csv_path: str | None = None,
+        tags: Any = (),
+        campaign_id: UUID | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Add people as leads with People's own `add_people` (matched by link or email,
+        never duplicated), from a list or from a CSV in the project's Files, and optionally
+        enroll them in a campaign. A list item is a LinkedIn profile link, or a row
+        `add_people` takes (`title`, `profile_url` and `url` are read as `position` and
+        `linkedin_url`)."""
+
+        from tin_lite.people_service import People
+
+        project = await self._project(project_id, viewer)
+        if (people is None) == (csv_path is None):
+            raise PeopleError(422, "Give people or a csv path, one of the two.")
+        if campaign_id is not None:
+            # Before anyone is added: a campaign that can't take people refuses the import.
+            async with self.db.pool.acquire() as conn:
+                campaign = await campaigns.get(conn, project.id, campaign_id)
+            if campaign is None:
+                raise PeopleError(404, "This campaign is no longer here.")
+            if campaign["tag"]:
+                raise PeopleError(
+                    409, f"{campaign['name']} takes everyone tagged {campaign['tag']}. Tag them."
+                )
+        if csv_path is not None:
+            people = csv_people(await self._file(project, csv_path))
+        if not isinstance(people, list):
+            raise PeopleError(422, "people is a list.")
+        rows = []
+        for item in people:
+            if isinstance(item, str):
+                item = {"linkedin_url": item}
+            elif isinstance(item, dict):
+                item = dict(item)
+                for key, field in (
+                    ("title", "position"),
+                    ("profile_url", "linkedin_url"),
+                    ("url", "linkedin_url"),
+                ):
+                    if item.get(key) and not item.get(field):
+                        item[field] = item[key]
+            rows.append(item)
+        added = await People(self.db, self.storage, self.profiles).add_people(
+            project.id, viewer, rows, tags=tags
+        )
+        if campaign_id is not None and added["person_ids"]:
+            enrolled = await self.change(
+                project.id,
+                viewer,
+                [UUID(person_id) for person_id in dict.fromkeys(added["person_ids"])],
+                campaign=str(campaign_id),
+                reason=reason or "Imported for this campaign",
+            )
+            added["campaign"] = enrolled
+        return added
+
+    async def _file(self, project, path: str) -> bytes:
+        """One of the project's files, as read_project_file reads it, up to CSV_BYTES."""
+
+        from tin_lite.project_files import safe_project_file_path
+
+        if self.storage is None or not isinstance(path, str) or not safe_project_file_path(path):
+            raise PeopleError(422, "That isn't a path in the project's Files.")
+        paths, revision = await self.storage.list_canonical_files(
+            repo_id=project.state_repo_id, branch=project.canonical_branch
+        )
+        if path not in paths:
+            raise PeopleError(404, "No file at that path in the project's Files.")
+        content = await self.storage.read_canonical_artifact(
+            repo_id=project.state_repo_id, commit_sha=revision, path=path
+        )
+        if len(content) > CSV_BYTES:
+            raise PeopleError(422, "That file is over 1 MB. Split it and import each part.")
+        return content
+
+
+def csv_people(content: bytes) -> list[dict[str, str]]:
+    """A CSV's rows as `add_people` takes them. Its first row names the columns: any of
+    linkedin, linkedin_url, profile_url or url; email; name; company; title or position;
+    headline; location. Other columns are left out; a row with nothing in it is skipped."""
+
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise PeopleError(422, "That file isn't UTF-8 text.") from None
+    try:
+        table = [row for row in csv.reader(io.StringIO(text, newline="")) if any(row)]
+    except csv.Error:
+        raise PeopleError(422, "That file doesn't read as a CSV.") from None
+    if not table:
+        raise PeopleError(422, "That CSV is empty.")
+    header = [CSV_COLUMNS.get("_".join(name.lower().split())) for name in table[0]]
+    if "linkedin_url" not in header and "email" not in header:
+        raise PeopleError(
+            422, "The CSV's first row needs a linkedin, profile_url, url or email column."
+        )
+    if len(table) - 1 > CSV_ROWS:
+        raise PeopleError(
+            422, f"That CSV has over {CSV_ROWS:,} rows. Split it and import each part."
+        )
+    people = []
+    for row in table[1:]:
+        person: dict[str, str] = {}
+        for field, value in zip(header, row, strict=False):
+            if field and value.strip() and field not in person:
+                person[field] = value.strip()
+        people.append(person)
+    return people
+
+
+def no_reply_rule(steps: Any) -> None:
+    """Refuse a follow-up asked to go even after a reply. A reply takes the lead out of the
+    campaign, so the run could never send it: `only_if_no_reply` is true on every follow-up
+    (`campaigns.checked_steps` saves it so) and means nothing on the other steps."""
+
+    if not isinstance(steps, list):
+        return
+    for number, step in enumerate(steps, start=1):
+        if not isinstance(step, dict) or step.get("only_if_no_reply") is None:
+            continue
+        if type(step["only_if_no_reply"]) is not bool:
+            raise PeopleError(422, f"Step {number}: only_if_no_reply is true or false.")
+        if step.get("kind") == "follow_up" and not step["only_if_no_reply"]:
+            raise PeopleError(
+                422,
+                f"Step {number}: a follow-up only goes to someone who hasn't replied. A reply "
+                "takes the lead out of the campaign, so only_if_no_reply can't be false.",
+            )
+
+
+async def change_sender(conn, project_id: UUID, campaign_id: UUID, sender: str) -> None:
+    """Hand a campaign to another teammate's LinkedIn. Only while it is paused and nothing of
+    it went out or waits under the sender it has: a request or message already sent can't be
+    followed up from someone else's inbox. A tag campaign's sender is its saved workflow's."""
+
+    campaign = await conn.fetchrow(
+        "SELECT * FROM campaigns WHERE project_id = $1 AND id = $2 FOR UPDATE",
+        project_id,
+        campaign_id,
+    )
+    if campaign is None or campaign["status"] == "archived":
+        raise campaigns.CampaignError("not_found", "This campaign is no longer here.")
+    if campaign["tag"]:
+        raise campaigns.CampaignError(
+            "conflict",
+            "This campaign runs from its saved workflow in System. Its sender is set there.",
+        )
+    if campaign["sender"] == sender:
+        return
+    if campaign["status"] != "paused":
+        raise campaigns.CampaignError("conflict", "Pause the campaign before changing its sender.")
+    out = await conn.fetchval(
+        """SELECT EXISTS (
+               SELECT 1 FROM linkedin_requests q
+               JOIN linkedin_request_batches b ON b.id = q.batch_id
+               WHERE b.campaign_id = $1
+                 AND q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent'))
+            OR EXISTS (
+               SELECT 1 FROM linkedin_messages m
+               WHERE m.campaign_id = $1
+                 AND m.status IN ('queued', 'sending', 'sent', 'uncertain'))""",
+        campaign_id,
+    )
+    if out:
+        raise campaigns.CampaignError(
+            "conflict",
+            "This campaign already sent or queued requests or messages from its sender's "
+            "LinkedIn, so its sender stays. Make a new campaign for the other teammate.",
+        )
+    await conn.execute(
+        "UPDATE campaigns SET sender = $2, updated_at = now() WHERE id = $1", campaign_id, sender
+    )
 
 
 def _steps(enrolled: dict[str, Any]) -> list[dict[str, Any]]:

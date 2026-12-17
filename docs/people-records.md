@@ -81,6 +81,12 @@ The built-in fields are:
   their visits and what they did on LinkedIn, with its parts as the reason ("active 20 ·
   visits 25 · buying 0 · depth 0 · recent 5"). See [Engagement](#engagement). No model sets
   it, and the rater doesn't read it.
+- `company_staff` and `company_revenue` (numbers), `industry` and `company_owner` (text):
+  their company as a source names it. RB2B's "Employee Count" fills `company_staff` (a
+  range such as "11-50" is kept as its lower end, with RB2B's words as the reason) and its
+  "Industry" fills `industry`, both with the visitor run's lineage and only where nothing
+  is set yet. Nothing writes `company_revenue` or `company_owner` yet. The rater reads none
+  of the four. `get_person` and `get_lead` return them under `fields`.
 
 A person no source gave a company gets one from what Tin has (`records.fill_company`): their
 headline's "Title at Company" or "Title @ Company" (the part before a `|`, `·` or `•`; not a
