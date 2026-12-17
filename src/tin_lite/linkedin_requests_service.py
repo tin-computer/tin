@@ -267,7 +267,7 @@ class ConnectionRequests:
         request_id: UUID,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        """Queue a campaign's connection requests (outreach.campaigns) to these enrolled leads
+        """Queue a campaign's connection requests (outreach.linkedin_campaign) to these enrolled leads
         on its sender's LinkedIn and hand them to the sender's sending run, under a tag
         campaign's rules (`campaign`): the sender's own switch decides, and if the run can't
         start nobody stays queued."""

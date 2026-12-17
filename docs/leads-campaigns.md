@@ -2,7 +2,7 @@
 
 Leads and Campaigns are two views over [People records](people-records.md): every person in
 People is a lead, and a campaign is a few LinkedIn steps one teammate's account sends to the
-leads put in it. A sender's saved `outreach.campaigns` workflow sends their campaigns once a
+leads put in it. A sender's saved `outreach.linkedin_campaign` workflow sends their campaigns once a
 day; see [How a campaign sends](#how-a-campaign-sends).
 
 `src/tin_lite/leads.py` is the service the dashboard and MCP share, `campaigns.py` the campaign
@@ -115,13 +115,16 @@ connection request to them and the first message they wrote the sender afterward
 sender's stored inbox. A campaign's numbers count the people in it and those who left it by
 replying, being handed over or being closed.
 
-### Tag campaigns
+### Campaigns that take a People tag
 
-A saved `outreach.linkedin_campaign` workflow is listed as a campaign too, under the same id
-as its request batches, named after its tag. Its tag picks its people and its saved workflow
-holds its note and schedule, so here it can be renamed and read but not paused, deleted,
-given people or a sequence. Each daily run keeps its row and enrollments in step
-(`campaigns.adopt`). Taking someone out of it in Leads declines their waiting request.
+Before campaigns were rows, `outreach.linkedin_campaign` ran one People tag: a connection
+request to everyone with the tag. Each of those is a campaign row under the same id as its
+request batches (its saved workflow's id), named after its tag, with the tag kept on the row
+and one connection request carrying the old note as its sequence (`campaigns.adopt`, on the
+first run after 2.0.0). It is a campaign like the others: it can be renamed, paused, deleted,
+given more steps and given leads by hand. The one difference is where its people come from:
+code enrolls its tag's open people, best fit first then by tier tag, instead of the model
+placing leads in it.
 
 ## Over MCP
 
@@ -131,18 +134,27 @@ puts leads in a campaign (`campaign` with a `reason`) or takes them out (`"none"
 
 ## How a campaign sends
 
-A campaign made here is sent by its sender's saved `outreach.campaigns` workflow ("Run your
-LinkedIn campaigns"): one saved workflow per sender (`account`), daily by default, for all of
-that sender's active campaigns. A member saves it in My system or with
-`create_project_workflow`; the campaign page says when its sender has none, or has it paused.
-Nothing is sent for a paused campaign, and pausing one pulls its requests and messages that
-haven't gone out.
+Campaigns are sent by `outreach.linkedin_campaign` ("Run your LinkedIn campaigns", 2.0.0):
+one saved workflow per sender (`account`), daily by default, for all of that sender's active
+campaign rows. A member saves it in My system or with `create_project_workflow`; the campaign
+page says when its sender has none, or has it paused. A workflow saved before 2.0.0 for one
+People tag keeps its schedule and is that sender's run too: its tag became a row, and it walks
+every row of the account's. Nothing is sent for a paused campaign, and pausing one pulls its
+requests and messages that haven't gone out.
+
+The run is per sender, not per project, because it works in one member's LinkedIn session.
 
 Each run, in order:
 
-1. **Places leads.** Open leads in no campaign, best fit first, are read by a model
-   (`outreach.campaigns` route) with each campaign's name and words; it puts each in one
-   campaign or none, with a one-line reason. Code refuses a customer, a lead who isn't open,
+1. **Places leads.** A campaign that takes a People tag gets its tag's next people from code,
+   an even share of the day's room each. The other open leads in no campaign, best fit
+   first, are read by a model (`outreach.linkedin_campaign` route) with each campaign's name
+   and words and each lead's fit, engagement, degree with the sender and a mutual connection
+   where Tin knows one; it puts each in one campaign or none, with a one-line reason. A
+   campaign whose words use `{mutual_name}` takes only leads with a mutual to name. A lead
+   the run placed who has had nothing yet is read again after the sender's campaigns change,
+   and moves when another campaign fits clearly better (`moved`); a lead a member placed is
+   never read again. Code refuses a customer, a lead who isn't open,
    one a member took out of a campaign, one the sender can neither ask nor is connected to,
    and a stranger in a campaign with no connection request. A lead left out is remembered
    (`campaign_passes`) and not asked about again until the sender's campaigns change or the
@@ -156,11 +168,14 @@ Each run, in order:
    campaigns' people.
 4. **Settles replies.** A lead who wrote back leaves the campaign, and a model reads the
    thread: the lead is handed over, or closed (`dont_contact`, `lost`, `not_a_fit`) when the
-   reply itself settles it. Anything code can't use hands the lead over.
+   reply itself settles it. The enrollment ends as `handed_over` or `closed`. Anything code
+   can't use hands the lead over.
 5. **Writes and sends the messages due**, one at a time under the account's message pacing
    ([LinkedIn messages](linkedin-messages.md)). A step's saved words are filled by code; when
    the campaign's "adapt each message" switch is on (`campaigns.personalize`), a model may
-   rephrase them for the person from their name, title, company and the thread. Its answer
+   rephrase them for the person from what Tin knows: name, title, company, location, why
+   they fit, how they arrived, what they did lately, their degree and a mutual connection,
+   and the thread (`campaign_run.lead_facts`). Its answer
    goes only if it is near the draft's length and adds no placeholder, link or web address;
    otherwise the saved words go. A follow-up goes only when the inbox was read in the same
    run. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
@@ -176,10 +191,23 @@ or whose request was withdrawn, leaves with `undeliverable`. Just before a messa
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open.
 
-The run halves the day's new requests for a week after LinkedIn's weekly limit or a warning,
-while more than 300 requests sit unanswered, or while under 15% of last month's were accepted
-(`campaign_run.pace`). The member's caps stay the ceiling. Limits, warnings, pauses, cap and
-pace changes are kept in `linkedin_sending_events`.
+**The week's target.** How many connection requests a sender's campaigns queue in a week is
+the model's to set, once a week and again after LinkedIn limits or warns the account
+(`campaign_run.target_of`). It reads the ceiling, last week's target, what went out, what is
+unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
+holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
+warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
+while more than 300 requests sit unanswered or under 15% of last month's were accepted. Each
+day queues that share of the day's room. Limits, warnings, pauses, cap and target changes are
+kept in `linkedin_sending_events`.
+
+**Finished.** A campaign that had people, has nobody due or waiting for anything, saw nothing
+go out or come in for 14 days and (when it takes a tag) has nobody left in its tag is marked
+`finished` by the run. Resume starts it again.
+
+**Visits between runs.** A sweep in the main process (`posthog_visits.refresh_loop`) reads
+each project's open leads' PostHog visits about once a day, whether or not the project runs a
+campaign; the campaigns run also reads them just before placing leads.
 
 Temporal history holds counts, message IDs and waits; names, reasons and words stay in
 Postgres and Files.

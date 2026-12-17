@@ -688,7 +688,7 @@ async def sequence_batch(
     now: datetime,
     limit: int | None = None,
 ) -> dict | None:
-    """Queue the first step of a campaign made in Campaigns (outreach.campaigns): a connection
+    """Queue the first step of a campaign (outreach.linkedin_campaign): a connection
     request from its sender to these enrolled leads, in the order given, each with their own
     note, in a batch of the campaign's behind what the member already queued. As for a tag
     campaign's top-up, only what fits a day of the member's sending (less with `limit`), and

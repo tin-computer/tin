@@ -130,7 +130,7 @@ class LinkedInMessagesActivities:
 
     async def send_row(self, run, row_id: UUID) -> dict:
         """Send one of the run's messages when its turn has come. A campaign's run
-        (outreach.campaigns) sends its rows through here too: each carries its own words."""
+        (outreach.linkedin_campaign) sends its rows through here too: each carries its own words."""
 
         row = await self.db.pool.fetchrow("SELECT * FROM linkedin_messages WHERE id = $1", row_id)
         if row is None or row["run_id"] != run.id:
