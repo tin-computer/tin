@@ -132,7 +132,7 @@ Each run, in order:
    otherwise the saved words go. A follow-up goes only when the inbox was read in the same
    run. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
    the report.
-6. **Writes the numbers** to `people/campaigns/` in Files, with who joined, who was left out
+6. **Writes the numbers** to `people/linkedin-campaigns/` in Files, with who joined, who was left out
    and why, and who replied.
 
 What a lead is due is derived each run (`campaigns.next_step`) from their request, the
