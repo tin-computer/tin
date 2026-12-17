@@ -398,6 +398,7 @@ async def test_a_run_places_leads_asks_them_writes_them_and_hands_over_a_reply(
     assert {r["campaign_id"] for r in asks} == {cid}
     # The sender's own sending run was started for the batch.
     assert len(STARTED) == 1 and STARTED[0][2] == USER
+    assert (await acts.campaigns_accepted(first)).get("accepted", 0) == 0
     # Nothing has gone out: no inbox is read and no message is written.
     assert (await acts.campaigns_conversations({"run_id": first, "read": 0}))["outcome"] == (
         "nothing"
