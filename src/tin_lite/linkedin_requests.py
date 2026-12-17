@@ -1098,7 +1098,8 @@ async def settle(
     )
     relationship = {"sent": "pending", "invited": "pending", "connected": "connected"}.get(status)
     if relationship:
-        await _relationship(conn, request, relationship, run_id)
+        # LinkedIn said they were connected already: nothing was accepted.
+        await _relationship(conn, request, relationship, run_id, source="profile_read")
     if status == "sent":
         await records.add_event(
             conn,
@@ -1196,7 +1197,9 @@ async def accepted_from_list(
     return len(rows)
 
 
-async def _relationship(conn, request, value: str, run_id: UUID) -> None:
+async def _relationship(
+    conn, request, value: str, run_id: UUID, *, source: str = "request_accepted"
+) -> None:
     try:
         await records.set_relationship(
             conn,
@@ -1205,6 +1208,7 @@ async def _relationship(conn, request, value: str, run_id: UUID) -> None:
             request["member"],
             value,
             set_by=str(run_id),
+            degree_source=source,
         )
     except records.RecordError as error:
         if error.code != "record_gone":

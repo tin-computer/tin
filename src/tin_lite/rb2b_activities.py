@@ -26,6 +26,7 @@ from tin_lite import (
     warm_paths,
 )
 from tin_lite import people_records as records
+from tin_lite import record_degrees
 from tin_lite.connection_collection import CollectionError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import (
@@ -347,6 +348,8 @@ class RB2BActivities:
         if not known.connected and rb2b_slack._fit(person) in rb2b_slack.POSTED:
             await self._progress(run, "warm", 4, "Looking for a warm path in your network")
             second = await self._second_degree(run, person, company)
+            if second:
+                await self._keep_degree(run.project_id, record_id, second)
         async with self.db.effect_lock(key, KEY) as (conn, receipt):
             if receipt and receipt.status == "completed":
                 return
@@ -357,6 +360,26 @@ class RB2BActivities:
                 execution_key=key,
                 result={"known": known.as_dict(), "second": second, "company": company},
             )
+
+    async def _keep_degree(self, project_id: UUID, record_id: UUID, second: dict) -> None:
+        """Keep the found card on the person: the searching member's 2nd degree, with the
+        mutual connections the card named. People's way in reads it from there."""
+
+        try:
+            async with self.db.pool.acquire() as conn:
+                await record_degrees.set_degree(
+                    conn,
+                    project_id,
+                    record_id,
+                    str(second["member"]),
+                    2,
+                    source="rb2b_warm",
+                    mutual_count=int(second.get("mutual_count") or 0),
+                    mutuals=[n for n in second.get("mutual_names") or [] if isinstance(n, str)],
+                )
+        except Exception as error:  # noqa: BLE001
+            # The message still gets its line from the receipt.
+            logger.warning("A warm path's degree wasn't kept: %s", type(error).__name__)
 
     async def _second_degree(self, run, person: dict, company: str | None) -> dict | None:
         """The visitor's card in a member's second-degree network, or None: no member can

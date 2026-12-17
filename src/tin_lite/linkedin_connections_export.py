@@ -155,6 +155,7 @@ async def record_connections(
             "connected",
             set_by=str(run_id),
             reason="In your LinkedIn connections",
+            degree_source="linkedin_connections",
         )
         counts["people"] += 1
         target = await records.current(conn, project_id, record_id)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 from datetime import UTC, datetime
 from uuid import UUID
@@ -11,11 +12,139 @@ from uuid import UUID
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from tin_lite.connection_collection import KEY, TERMINAL, CollectionError, canonical_json
+from tin_lite import people_records as records
+from tin_lite import record_degrees
+from tin_lite.connection_collection import (
+    KEY,
+    TERMINAL,
+    CollectionError,
+    account_of,
+    canonical_json,
+)
 from tin_lite.connection_collection_store import CollectionStore, record
 from tin_lite.failures import Failure, failure_projection, payload_failure, split_failure_input
 from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.workflow_packages import load_workflow_source
+
+
+logger = logging.getLogger(__name__)
+# People one run writes to People: a runaway guard above what a policy lets a run read (three
+# friends of 200 people each). Past it, the people with the most mutual connections are kept.
+RECORDED_PEOPLE = 1000
+
+
+def found_people(pages) -> list[dict]:
+    """Each person the pages showed, once: the newest card's words, the most mutual connections
+    any card counted, and who connects them to the member: the friends whose connections
+    listed them first, then the names on their cards."""
+
+    people: dict[str, dict] = {}
+    for page in pages:
+        source = page["source"]
+        for card in page["records"]:
+            person = people.setdefault(
+                card["profile_url"],
+                {
+                    "profile_url": card["profile_url"],
+                    "friends": [],
+                    "named": [],
+                    "mutual_count": 0,
+                    "read_at": page["observed_at"],
+                },
+            )
+            if page["observed_at"] >= person["read_at"]:
+                person["read_at"] = page["observed_at"]
+                for field in ("name", "headline", "location"):
+                    person[field] = card.get(field) or person.get(field) or ""
+            person["mutual_count"] = max(person["mutual_count"], card.get("mutual_count") or 0)
+            if source.get("friend_name"):
+                person["friends"].append(
+                    {"name": source["friend_name"], "profile_url": source.get("friend_url")}
+                )
+            person["named"].extend(card.get("mutual_names") or [])
+    return sorted(people.values(), key=lambda person: -person["mutual_count"])
+
+
+async def record_people(db, run, pages) -> int:
+    """Write the second-degree people a collection found to People, each with the collecting
+    member's degree and their mutual connections. Nothing is rated or bought for them: they
+    did nothing Tin saw. Returns how many were written."""
+
+    member = account_of(run)
+    people = found_people(pages)[:RECORDED_PEOPLE]
+    if not people:
+        return 0
+    written = 0
+    async with db.pool.acquire() as conn:
+        await records.ensure_fields(conn, run.project_id)
+        known = await record_degrees.mutual_records(
+            conn, run.project_id, member, [name for person in people for name in person["named"]]
+        )
+        friends: dict[str, str | None] = {}
+        for person in people:
+            for friend in person["friends"]:
+                url = friend["profile_url"]
+                if url and url not in friends:
+                    friends[url] = await _known_record(conn, run.project_id, url)
+        for person in people:
+            try:
+                record_id = await records.upsert_person(
+                    conn,
+                    run.project_id,
+                    records.linkedin_identifiers(person["profile_url"]),
+                    source=KEY,
+                    run_id=run.id,
+                )
+            except records.RecordError:
+                continue
+            if record_id is None:
+                continue
+            values = [
+                records.Value(field, person[field], "")
+                for field in ("name", "headline", "location")
+                if person.get(field)
+            ]
+            if values:
+                await records.set_values(
+                    conn, run.project_id, record_id, values, set_by_kind="run", set_by=str(run.id)
+                )
+            mutuals = [
+                {**friend, "record_id": friends.get(friend["profile_url"])}
+                for friend in person["friends"]
+            ] + person["named"]
+            await record_degrees.set_degree(
+                conn,
+                run.project_id,
+                record_id,
+                member,
+                2,
+                source="connections_collect",
+                mutual_count=person["mutual_count"],
+                mutuals=mutuals,
+                read_at=person["read_at"],
+                known=known,
+            )
+            written += 1
+    return written
+
+
+async def _known_record(conn, project_id, profile_url: str) -> str | None:
+    """The People record a profile link already names, without making one."""
+
+    try:
+        identifiers = records.linkedin_identifiers(profile_url)
+    except records.RecordError:
+        return None
+    return await conn.fetchval(
+        """SELECT COALESCE(r.merged_into, r.id)::text FROM record_identifiers i
+           JOIN records r ON r.id = i.record_id
+           WHERE i.project_id = $1
+             AND (i.kind, i.value) IN (SELECT * FROM unnest($2::text[], $3::text[]))
+           LIMIT 1""",
+        project_id,
+        list(identifiers),
+        list(identifiers.values()),
+    )
 
 
 def artifacts(job, pages):
@@ -387,6 +516,11 @@ class CollectionActivities:
             )
             await self.release(run.id)
             raise ApplicationError("collection_failed", failed.details(), non_retryable=True)
+        try:
+            # A collection that didn't reach People still delivers its files.
+            await record_people(self.db, run, pages)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("A collection's people weren't written: %s", type(error).__name__)
         people_count = len({person["profile_url"] for page in pages for person in page["records"]})
         summary = f"Collected {people_count} people. Results are in Files."
         reasons = [value["reason"] for value in job["coverage"].values()]

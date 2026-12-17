@@ -21,6 +21,7 @@ from uuid import UUID
 
 from tin_lite import people_rating
 from tin_lite import people_records as records
+from tin_lite import record_degrees
 from tin_lite.domain import LINKEDIN_ENGAGERS_WORKFLOW_NAME
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName
 from tin_lite.people_icp import FIT_SHOWN, RATINGS
@@ -99,6 +100,7 @@ async def record_reactions(
                 set_by=str(run_id),
                 reason=f"{person['degree']} on LinkedIn",
                 keep_pending=True,
+                degree=record_degrees.BADGES.get(person["degree"]),
             )
         counts["people"] += 1
         counts["events"] += await records.add_event(
