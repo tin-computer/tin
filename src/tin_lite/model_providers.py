@@ -455,8 +455,10 @@ def _search_calls(response: Any) -> int | None:
     return count
 
 
-# Anthropic's server web search with dynamic filtering (Claude 4.6 and later).
-ANTHROPIC_WEB_SEARCH = "web_search_20260318"
+# Anthropic's basic server web search, the one Claude Code searches with: the model reads the
+# results itself, so its text cites them. The dynamic-filtering versions search from code
+# execution and return text without citations.
+ANTHROPIC_WEB_SEARCH = "web_search_20250305"
 # A long server-side search loop pauses (stop_reason pause_turn) and is resumed this many times
 # at most: a runaway guard, well above the two or three a buyer question has needed.
 ANTHROPIC_RESUMES = 8
@@ -617,8 +619,8 @@ def _anthropic_text(content: list) -> str:
 
 
 def _anthropic_grounding(content: list) -> dict[str, Any]:
-    """What an answer searched for (its web_search calls, from the model or from code), the pages
-    its text cites, and the results it got back without citing them."""
+    """What an answer searched for (its web_search calls), the pages its text cites, and the
+    results it got back without citing them."""
     queries, cited, read = [], [], []
     for block in content:
         kind = _field(block, "type")

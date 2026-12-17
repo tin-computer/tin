@@ -62,7 +62,10 @@ A run pins the panel at the project's head and asks every question twice on nine
   AI answers (`ai_answers.py`, with `detail` on to keep whole answers, their sources with titles,
   the pages read and the engine's queries);
 - GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Carbon and Kimi K3.1 Pro (through OpenRouter), each with
-  its provider's web search and the panel's country as the searcher's location.
+  its provider's web search and the panel's country as the searcher's location. Opus searches
+  with Anthropic's basic web search (`web_search_20250305`), as Claude Code does, so its answers
+  cite their sources; weeks measured with `panel.py` used the dynamic-filtering search, whose
+  answers cite nothing, and only list the pages Opus's searches returned.
 
 A worker makes at most five model calls at once, shared with rating people. Each answer is bought
 once under its own receipt; an answer that failed or never came back stays failed and is left off
