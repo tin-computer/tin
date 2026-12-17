@@ -115,3 +115,11 @@ Until then, a run's first send fails in the sandbox as unsupported. No message g
 - People timeline events (`messaged`, `replied`).
 - Reply counts.
 - A message after a campaign's request is accepted. The campaign design describes all of these.
+
+## Campaign messages
+
+A sender's `outreach.campaigns` run sends through the same store and pacing
+(`LinkedInMessagesActivities.send_row`). Its rows carry their own words (`body`) and name the
+enrollment and the nth message of the sequence (`enrollment_id`, `step`); one enrollment holds
+one live row per step. Before such a row goes, `reserve` checks the enrollment is open, the
+campaign active and the lead open. See [Leads and Campaigns](leads-campaigns.md#how-a-campaign-sends).
