@@ -469,7 +469,8 @@ def plan(
             # Whatever the campaign's state: someone who wrote back is never written again.
             result["replied"].append(row)
             continue
-        if campaign is None:
+        if campaign is None or row.get("lead_status") != "open":
+            # Paused since, or a lead someone took on or closed without taking them out.
             continue
         due = campaigns.next_step(campaign["steps"], row, now)
         item = {**row, "due": due, "campaign": campaign}

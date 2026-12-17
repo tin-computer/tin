@@ -64,3 +64,9 @@ CREATE TABLE IF NOT EXISTS linkedin_sending_events (
 );
 CREATE INDEX IF NOT EXISTS linkedin_sending_events_member
     ON linkedin_sending_events (member, at DESC);
+
+-- A campaign made in Campaigns queues its connection requests in batches of its own, which
+-- name the campaign and no tag. A tag still never comes without its campaign.
+ALTER TABLE linkedin_request_batches DROP CONSTRAINT IF EXISTS linkedin_request_batches_campaign;
+ALTER TABLE linkedin_request_batches ADD CONSTRAINT linkedin_request_batches_campaign
+    CHECK (tag IS NULL OR campaign_id IS NOT NULL);
