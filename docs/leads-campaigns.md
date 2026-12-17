@@ -40,7 +40,8 @@ still loads everyone; Leads does not.
 
 - Filters: `status` (open by default, or `all`), `query` over name, title and company,
   `campaign` (an id, `none` or `any`), `fit_min`, `source`, `tag`, `engaged`, `visited`,
-  `degree` (1, 2 or 3), `engagement_min` (0 to 100).
+  `degree` (1, 2 or 3), `engagement_min` (0 to 100), `company` (part of its name) and
+  `visited_since` (a date: a visit by them or their company on or after it).
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
   columns. `group=company` keeps a company's people together.
 - Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
@@ -94,7 +95,13 @@ request nobody answered yet, shows none.
 
 A lead is in one campaign at a time (a unique open enrollment per record). Putting them in
 another moves them. A lead who is closed, handed over, a customer or has no LinkedIn profile
-isn't enrolled, and the answer says which.
+isn't enrolled, and the answer says which. Nor is one the campaign's sender can't reach: not
+their connection when the campaign opens with a message, and when it opens with a connection
+request, someone the sender can't ask (`linkedin_requests.pickable`: already asked by anyone
+on the project, or already invited by the sender). The campaign's own earlier request to a
+lead doesn't count against them, and neither does a request still waiting in the line of the
+campaign they are leaving, which the move takes back. `campaigns.enroll` holds the check, so
+the dashboard, MCP and the daily run get the same answer.
 
 A sequence has up to 10 steps: an optional `connection_request` first (a note of up to 300
 characters), then `message_after_accept` and `follow_up` steps, each with the days it waits
@@ -128,9 +135,39 @@ placing leads in it.
 
 ## Over MCP
 
-`list_leads`, `update_leads`, `list_campaigns`, `get_campaign`, `create_campaign`,
-`update_campaign` and `update_sequence` call the same service. `update_leads` is how an agent
-puts leads in a campaign (`campaign` with a `reason`) or takes them out (`"none"`).
+Every tool calls the service the two screens use (`leads.Leads`), as the signed-in member, so
+what an agent changes carries a member's lineage and no run undoes it.
+
+| Tool | Does |
+|---|---|
+| `list_leads` | The Leads list with its filters, `sort`, and `columns` to pick what each row carries (id and name always; an unknown column is refused) |
+| `get_lead` | The lead's pane: People's own person (fields with reasons, notes, timeline with visits) and under `lead` the status, engagement parts, degrees and the campaign with its steps and messages, newest first |
+| `update_leads` | Status with `close_reason` and `reason_text` (kept as the status's note), `campaign` (an id or `none`), `customer` |
+| `add_to_campaign`, `remove_from_campaign` | Enroll leads in one campaign with a `reason`, or end their enrollments in that campaign only (`removed_by_member`) |
+| `import_leads` | `add_people`'s matching for a list or a CSV in the project's Files, with `tags`, and optionally a `campaign` to enroll them in |
+| `list_campaigns` | The Campaigns screen's rows, by `sender`, `status` or `query` |
+| `get_campaign`, `create_campaign`, `update_campaign` | Read, make, rename, pause, resume, archive, or change the `sender` |
+| `update_sequence` | Saves the whole sequence; with `preview_person_id` it fills the words for that person and saves nothing |
+| `list_replies` | Who wrote back, across campaigns or in one, by `since` and the lead's `status` |
+
+- **Bulk answers.** `update_leads`, `add_to_campaign` and `remove_from_campaign` take up to
+  1,000 leads and answer `results` (each lead's line), `done`, `refused` and `counts`. Past
+  the answer budget (about 250 leads) `results` lists only the leads a change was refused
+  for; `counts` is always whole.
+- **Customer.** `customer` writes People's own mark (`customer`, a member's value) and drops
+  their waiting requests as People does. From here it also takes them out of their campaign
+  (`removed_by_member`), since `enroll` refuses a customer.
+- **Sender.** A campaign's sender changes only while it is paused and none of its requests or
+  messages went out or waits under the sender it has (`leads.change_sender`). After that a
+  reply lands in an inbox the new sender's run can't read, so the answer is a new campaign.
+  Its people stay enrolled; the new sender's run leaves out anyone they can't reach.
+- **Follow-ups.** `only_if_no_reply` is true on every follow-up, because a reply ends the
+  enrollment. A follow-up sent with it false is refused, never saved as true; on the other
+  kinds it means nothing.
+- **CSV.** `import_leads(csv=...)` reads a file in Files of up to 1 MB and 1,000 rows. Its
+  first row names the columns: `linkedin`, `linkedin_url`, `profile_url` or `url`; `email`;
+  `name`; `company`; `title` or `position`; `headline`; `location`. Other columns are left
+  out, and a row with no link and no email is skipped with its position.
 
 ## How a campaign sends
 

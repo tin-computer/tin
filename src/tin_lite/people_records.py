@@ -123,6 +123,13 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     # How much attention they are paying now, 0 to 100, worked out in code from their visits
     # and what they did on LinkedIn (visit_engagement); its reason lists the parts.
     "engagement": ("number", "Engagement", None),
+    # Their company, as a source that knows it says (RB2B today) or a member corrects it:
+    # how many people work there and its yearly revenue as numbers (of a range, its lower
+    # end; the reason keeps the source's own words), its industry, and who owns it.
+    "company_staff": ("number", "Company staff", None),
+    "company_revenue": ("number", "Company revenue", None),
+    "industry": ("text", "Industry", None),
+    "company_owner": ("text", "Company owner", None),
 }
 SET_BY = ("run", "member")
 TEXT_LIMIT = 2000
@@ -1058,7 +1065,12 @@ WRITERS = {
     "people.engagement": "Tin",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
-VIEW_FIELDS = ("icp", "icp_fit", "intent", "customer", "web_tier", "web_summary", "web_source")
+VIEW_FIELDS = (
+    "icp", "icp_fit", "intent", "customer", "web_tier", "web_summary", "web_source",
+    "company_staff", "company_revenue", "industry", "company_owner",
+)  # fmt: skip
+# The view's fields read as numbers.
+NUMBER_FIELDS = ("icp_fit", "company_staff", "company_revenue")
 
 
 def rubric(definition: str | None) -> str:
@@ -1262,7 +1274,7 @@ def _fields(
                 stale = "note"
         previous = value.get("previous") if member else None
         shown[key] = {
-            "value": _whole(value["number"]) if key == "icp_fit" else value["text"],
+            "value": _whole(value["number"]) if key in NUMBER_FIELDS else value["text"],
             "reason": value["reason"],
             "by": by,
             "at": value["set_at"],
@@ -1272,7 +1284,9 @@ def _fields(
             # The run's value a member's value replaced: what "Use Tin's score" brings back.
             "previous": (
                 {
-                    "value": _whole(previous["number"]) if key == "icp_fit" else previous["text"],
+                    "value": (
+                        _whole(previous["number"]) if key in NUMBER_FIELDS else previous["text"]
+                    ),
                     "reason": previous["reason"] or "",
                 }
                 if previous
