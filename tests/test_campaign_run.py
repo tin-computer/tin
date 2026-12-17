@@ -1017,8 +1017,8 @@ async def test_a_request_nobody_accepted_still_counts_against_the_accepted_share
     assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 2
     await accept(f, one)
     await f.db.pool.execute(
-        "UPDATE linkedin_requests SET status = 'not_pending', sent_at = now() - interval '25 days', "
-        "settled_at = now() WHERE record_id = $1",
+        "UPDATE linkedin_requests SET status = 'not_pending', "
+        "sent_at = now() - interval '25 days', settled_at = now() WHERE record_id = $1",
         two,
     )
     # The next run lets the lead who never accepted go; the campaign still counts asking them.
