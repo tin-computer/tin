@@ -48,6 +48,7 @@ from tin_lite.system_wiki import SystemWikiRef
 from tin_lite.workflows import (
     AIVisibilityWorkflow,
     AwesomeSubmitWorkflow,
+    CampaignsWorkflow,
     CharacterDesignWorkflow,
     CodeWorkflow,
     CodexProcedureWorkflow,
@@ -544,6 +545,7 @@ def test_workflow_registry_is_explicit_and_narrow() -> None:
         LinkedInInboxWorkflow,
         LinkedInRequestsWorkflow,
         LinkedInCampaignWorkflow,
+        CampaignsWorkflow,
         LinkedInMessagesWorkflow,
         RB2BVisitorWorkflow,
         IntelWorldWorkflow,
@@ -597,6 +599,7 @@ def test_workflow_registry_is_explicit_and_narrow() -> None:
         "social.linkedin_inbox": LinkedInInboxWorkflow,
         "social.linkedin_requests": LinkedInRequestsWorkflow,
         "outreach.linkedin_campaign": LinkedInCampaignWorkflow,
+        "outreach.campaigns": CampaignsWorkflow,
         "social.linkedin_messages": LinkedInMessagesWorkflow,
         "people.rb2b_visitor": RB2BVisitorWorkflow,
         "intel.world": IntelWorldWorkflow,

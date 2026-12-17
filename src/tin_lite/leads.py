@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp
+from tin_lite import campaigns, people_icp, record_degrees
 from tin_lite import people_records as records
 from tin_lite.people_service import PeopleError, first_names
 
@@ -54,8 +54,10 @@ SORTS = {
     "campaign": "lower(k.name)",
     "location": "lower(loc.value_text)",
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
+    # The closest anyone on the team is to them.
+    "degree": record_degrees.CLOSEST,
 }
-ASCENDING = ("name", "title", "company", "source", "campaign", "location", "status")
+ASCENDING = ("name", "title", "company", "source", "campaign", "location", "status", "degree")
 
 _FROM = """
     FROM records r
@@ -139,6 +141,11 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             "WHERE v.project_id = r.project_id AND v.kind = 'visited' "
             "AND COALESCE(m.merged_into, m.id) = r.id)"
         )
+    degree = filters.get("degree")
+    if degree is not None:
+        if type(degree) is not int or degree not in (1, 2, 3):
+            raise PeopleError(422, "Degree is 1, 2 or 3.")
+        clauses.append(f"{record_degrees.CLOSEST} = {arg(degree)}")
     sender = filters.get("sender")
     if sender:
         clauses.append(f"k.sender = {arg(str(sender))}")
@@ -358,6 +365,12 @@ class Leads:
             except records.RecordError:
                 raise PeopleError(422, "That tag isn't a label Tin keeps.") from None
             listed = await campaigns.listed(conn, project.id)
+            degrees = await record_degrees.for_records(
+                conn,
+                project.id,
+                [lead["id"] for lead in found["leads"]],
+                senders={lead["id"]: lead["sender"] for lead in found["leads"] if lead["sender"]},
+            )
             everyone = await conn.fetchval(
                 "SELECT count(*) FROM records WHERE project_id = $1 AND type = 'person' "
                 "AND merged_into IS NULL",
@@ -367,6 +380,7 @@ class Leads:
         members = {c["sender"] for c in listed} | {lead["sender"] for lead in leads}
         members |= {m for lead in leads for m in lead["connected"]}
         members |= {lead["last"]["member"] for lead in leads if lead["last"]}
+        members |= {degree["member"] for degree in degrees.values()}
         names = await self._names(viewer, {m for m in members if m})
         rows = []
         for lead in leads:
@@ -379,6 +393,7 @@ class Leads:
             connected = lead["connected"]
             first = lead["sender"] in connected if lead["sender"] else bool(connected)
             via = [names.get(m, "a teammate") for m in connected]
+            degree = degrees.get(lead["id"])
             rows.append(
                 {
                     "id": lead["id"],
@@ -400,7 +415,11 @@ class Leads:
                     "engaged": engaged_text(last, lead["visits"], who) if last else "",
                     "visits": lead["visits"],
                     "last_visit": lead["last_visit"],
-                    "degree": 1 if first else None,
+                    # The campaign sender's degree when the lead is in one and Tin read it,
+                    # else the closest anyone on the team is.
+                    "degree": degree["degree"] if degree else 1 if first else None,
+                    "via": degree["via"] if degree else "1st" if first else "",
+                    "degree_of": (names.get(degree["member"], "a teammate") if degree else None),
                     "connected_to": via,
                     "campaign_id": lead["campaign_id"],
                     "campaign": lead["campaign"],
@@ -455,7 +474,13 @@ class Leads:
                 sent = await campaigns.sent_messages(conn, enrolled["enrollment_id"])
                 saved = await campaigns.steps(conn, campaign)
             listed = await campaigns.listed(conn, project.id)
-        members = {c["sender"] for c in listed}
+            degrees = await record_degrees.for_record(conn, project.id, target)
+            mutual = None
+            if campaign:
+                mutual = await record_degrees.mutual_name(
+                    conn, project.id, target, campaign["sender"]
+                )
+        members = {c["sender"] for c in listed} | {degree["member"] for degree in degrees}
         if row["status_set_by_kind"] == "member":
             members.add(row["status_set_by"])
         names = await self._names(viewer, members)
@@ -475,6 +500,21 @@ class Leads:
             "status_note": row["status_note"],
             "status_by": by,
             "status_at": row["status_set_at"],
+            # Each teammate's degree with them, closest first: "2nd · via Mark and 11 others".
+            "degrees": [
+                {
+                    "member": "you"
+                    if degree["member"] == viewer
+                    else names.get(degree["member"], "a teammate"),
+                    "degree": degree["degree"],
+                    "via": degree["via"],
+                    "mutuals": [
+                        {key: mutual_[key] for key in ("name", "profile_url") if mutual_.get(key)}
+                        for mutual_ in degree["mutuals"][:5]
+                    ],
+                }
+                for degree in degrees
+            ],
             "campaign": None,
             "campaigns": [
                 {"id": c["id"], "name": c["name"], "tag": c["tag"], "status": c["status"]}
@@ -537,6 +577,7 @@ class Leads:
                             "first_name": campaigns.first_name(enrolled["name"]),
                             "company": enrolled["company"] or "",
                             "title": enrolled["position"] or "",
+                            "mutual_name": mutual or "",
                         },
                     )
                     messages.append(
@@ -814,23 +855,33 @@ class Leads:
         except campaigns.CampaignError as error:
             raise _refused(error) from None
         async with self.db.pool.acquire() as conn:
-            if await campaigns.get(conn, project.id, campaign_id) is None:
+            campaign = await campaigns.get(conn, project.id, campaign_id)
+            if campaign is None:
                 raise PeopleError(404, "This campaign is no longer here.")
             people = [
                 p
                 for p in await campaigns.people(conn, project.id, campaign_id)
                 if p["ended_at"] is None
             ]
-        waiting = sorted(people, key=lambda p: (p["state"] != "queued", p["enrolled_at"]))
-        lead = (
-            next((p for p in waiting if p["record_id"] == person_id), None) if person_id else None
-        )
-        lead = lead or (waiting[0] if waiting else None)
+            waiting = sorted(people, key=lambda p: (p["state"] != "queued", p["enrolled_at"]))
+            lead = (
+                next((p for p in waiting if p["record_id"] == person_id), None)
+                if person_id
+                else None
+            )
+            lead = lead or (waiting[0] if waiting else None)
+            mutual = (
+                await record_degrees.mutual_name(
+                    conn, project.id, lead["record_id"], campaign["sender"]
+                )
+                if lead
+                else None
+            )
         values = {
             "first_name": campaigns.first_name(lead["name"]) if lead else "",
             "company": (lead or {}).get("company") or "",
             "title": (lead or {}).get("position") or "",
-            "mutual_name": "",
+            "mutual_name": mutual or "",
         }
         filled = []
         for step in checked:

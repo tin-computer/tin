@@ -945,3 +945,15 @@
 .lead-message.is-planned p:last-child { color: rgb(var(--ink-rgb) / 62%); }
 .campaign-adapt { display: inline-flex; align-items: center; gap: 8px; font: 400 14px/20px var(--sans); cursor: pointer; }
 .campaign-adapt input { margin: 0; accent-color: var(--ink); }
+
+.lead-via {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 0;
+  color: var(--ink-secondary);
+  font: 400 12px/16px var(--mono);
+}
+
+.lead-via span {
+  color: var(--ink);
+}

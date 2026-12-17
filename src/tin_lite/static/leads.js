@@ -28,9 +28,11 @@ window.TinLeads = (() => {
     { key: "source", label: "Source", sort: "source", on: true },
     { key: "campaign", label: "Campaign", sort: "campaign", on: true },
     { key: "location", label: "Location", sort: "location", on: false },
+    { key: "via", label: "Connection", sort: "degree", on: false },
     { key: "visit", label: "Last visit", on: false },
   ];
   // Beside an open lead the list keeps these (board 2).
+  const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
   const BESIDE = new Set(["fit", "engaged", "campaign"]);
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
@@ -125,7 +127,7 @@ window.TinLeads = (() => {
       close();
       view = {
         ...options, rows: null, total: 0, everyone: 0, campaigns: [], sources: [], ratings: {}, error: null, loading: false,
-        filters: { status: "open", query: "", campaign: null, fit_min: null, source: null, engaged: false, visited: false },
+        filters: { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false },
         sort: null, group: "none", limit: PAGE, picked: new Set(), menu: null, saving: false, request: 0,
       };
       view.columns = loadColumns();
@@ -157,6 +159,7 @@ window.TinLeads = (() => {
     if (filters.campaign) params.set("campaign", filters.campaign);
     if (filters.fit_min) params.set("fit_min", String(filters.fit_min));
     if (filters.source) params.set("source", filters.source);
+    if (filters.degree) params.set("degree", String(filters.degree));
     if (filters.engaged) params.set("engaged", "true");
     if (filters.visited) params.set("visited", "true");
     if (view.sort) {
@@ -242,6 +245,7 @@ window.TinLeads = (() => {
       ${group("Campaign", [["none", "No campaign"], ["any", "In a campaign"], ...view.campaigns.map((item) => [item.id, item.name])]
         .map(([key, label]) => menuItem(label, `data-filter="campaign" data-value="${escape(key)}"`, filters.campaign === key)).join(""))}
       ${group("Source", view.sources.map((source) => menuItem(source, `data-filter="source" data-value="${escape(source)}"`, filters.source === source)).join(""))}
+      ${group("Connection", [1, 2, 3].map((degree) => menuItem(`${ORDINAL[degree]} degree`, `data-filter="degree" data-value="${degree}"`, filters.degree === degree)).join(""))}
       ${group("Activity", menuItem("Has engaged", 'data-filter="engaged" data-value="true"', filters.engaged) + menuItem("Visited the site", 'data-filter="visited" data-value="true"', filters.visited))}
     </div>`;
   }
@@ -256,6 +260,7 @@ window.TinLeads = (() => {
       chips.push(chip(filters.campaign === "none" ? "No campaign" : filters.campaign === "any" ? "In a campaign" : `Campaign: ${named || "…"}`, "campaign"));
     }
     if (filters.source) chips.push(chip(`Source: ${filters.source}`, "source"));
+    if (filters.degree) chips.push(chip(`${ORDINAL[filters.degree]} degree`, "degree"));
     if (filters.engaged) chips.push(chip("Has engaged", "engaged"));
     if (filters.visited) chips.push(chip("Visited the site", "visited"));
     view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
@@ -282,7 +287,7 @@ window.TinLeads = (() => {
     bar.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => {
       const key = button.dataset.filter;
       const raw = button.dataset.value;
-      const value = key === "fit_min" ? Number(raw) : key === "engaged" || key === "visited" ? true : raw;
+      const value = key === "fit_min" || key === "degree" ? Number(raw) : key === "engaged" || key === "visited" ? true : raw;
       // Choosing the chosen one again takes it off.
       const same = view.filters[key] === value;
       view.filters[key] = !same ? value : key === "status" ? "all" : key === "engaged" || key === "visited" ? false : null;
@@ -329,6 +334,13 @@ window.TinLeads = (() => {
     return `<span class="lead-fit" title="${escape([view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "))}">${lead.fit}</span>`;
   }
 
+  // Whose degree it is and who they know in common, for a hover.
+  function degreeTitle(lead) {
+    if (!lead.degree) return "";
+    if (lead.degree_of) return `${lead.degree_of}: ${lead.via}`;
+    return lead.connected_to.length ? `Connected to ${lead.connected_to.join(", ")}` : "";
+  }
+
   function cell(column, lead) {
     if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
     if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
@@ -339,6 +351,7 @@ window.TinLeads = (() => {
       return `<span class="lead-mono" title="${escape([lead.engaged, day(lead.engaged_at)].filter(Boolean).join(" · "))}">${escape(ago(lead.engaged_at))}</span>`;
     }
     if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
+    if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
     if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
     if (column.key === "visit") return lead.last_visit ? `<span class="lead-mono" title="${lead.visits} visit${lead.visits === 1 ? "" : "s"}">${escape(day(lead.last_visit))}</span>` : "";
     if (column.key === "campaign") return campaignSelect(view.campaigns, lead.campaign_id, `data-row-campaign="${escape(lead.id)}" data-stop`, `Campaign for ${lead.name || "this lead"}`);
@@ -350,7 +363,7 @@ window.TinLeads = (() => {
     const picked = view.picked.has(lead.id);
     return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened ? "is-selected" : ""} ${picked ? "is-picked" : ""}">
       <td class="is-pick"><input type="checkbox" data-pick-lead="${escape(lead.id)}" data-stop aria-label="Select ${escape(lead.name || "this lead")}" ${picked ? "checked" : ""} /></td>
-      <td class="is-lead"><span class="lead-name">${statusDot(lead.status)}<span class="lead-clip" title="${escape(statusText(lead.status, lead.close_reason))}">${escape(lead.name || "Unnamed")}</span>${linkedIn(lead.profile_url, lead.name)}${lead.degree ? `<span class="lead-degree" title="${escape(lead.connected_to.length ? `Connected to ${lead.connected_to.join(", ")}` : "")}">1st</span>` : ""}</span></td>
+      <td class="is-lead"><span class="lead-name">${statusDot(lead.status)}<span class="lead-clip" title="${escape(statusText(lead.status, lead.close_reason))}">${escape(lead.name || "Unnamed")}</span>${linkedIn(lead.profile_url, lead.name)}${lead.degree ? `<span class="lead-degree" title="${escape(degreeTitle(lead))}">${ORDINAL[lead.degree] || ""}</span>` : ""}</span></td>
       ${shownColumns().map((column) => `<td class="is-${column.key}">${cell(column, lead)}</td>`).join("")}
     </tr>`;
   }
@@ -368,7 +381,7 @@ window.TinLeads = (() => {
 
   function emptyHtml() {
     const filters = view.filters;
-    const narrowed = filters.query.trim() || filters.campaign || filters.fit_min || filters.source || filters.engaged || filters.visited || filters.status !== "open";
+    const narrowed = filters.query.trim() || filters.campaign || filters.fit_min || filters.source || filters.degree || filters.engaged || filters.visited || filters.status !== "open";
     if (!view.everyone) {
       return `<div class="leads-empty"><h2>No leads yet</h2><p>People Tin finds come here: who engages with your LinkedIn posts, views your profile, visits your site, and the connections you import.</p></div>`;
     }
@@ -394,7 +407,7 @@ window.TinLeads = (() => {
         refilter();
       });
       body.querySelector("[data-clear-filters]")?.addEventListener("click", () => {
-        Object.assign(view.filters, { status: "open", query: "", campaign: null, fit_min: null, source: null, engaged: false, visited: false });
+        Object.assign(view.filters, { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false });
         view.main.querySelector("#leads-search").value = "";
         refilter();
       });
@@ -577,6 +590,7 @@ window.TinLeads = (() => {
           ${by ? `<code>${escape(by)}</code>` : ""}
         </div>
         ${card.status_note ? `<p class="leads-quiet">${escape(card.status_note)}</p>` : ""}
+        ${(card.degrees || []).map((degree) => `<p class="lead-via"><span>${escape(degree.member === "you" ? "You" : degree.member)}</span>${escape(degree.via)}</p>`).join("")}
       </section>
       <section class="person-section lead-campaign">
         <h3>Campaign${campaign?.in_it ? senderChip(campaign.sender) : ""}</h3>

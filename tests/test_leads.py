@@ -404,3 +404,36 @@ async def test_an_agent_runs_leads_and_campaigns_over_mcp(collection_db, monkeyp
         )
     )
     assert gone == {"archived": True}
+
+
+async def test_a_lead_shows_how_close_the_team_is_and_who_they_know_in_common(collection_db):
+    from tin_lite import record_degrees
+
+    f = await fixture(collection_db)
+    near, far = await lead(f, 1, fit=2), await lead(f, 2, fit=4)
+    await lead(f, 3, fit=3)
+    async with f.db.pool.acquire() as conn:
+        await record_degrees.set_degree(
+            conn,
+            f.project.id,
+            near,
+            USER,
+            2,
+            source="profile_read",
+            mutual_count=12,
+            mutuals=[{"name": "Mark Metzgar"}],
+        )
+        await record_degrees.set_degree(conn, f.project.id, far, USER, 3, source="profile_read")
+    base = f"/api/projects/{f.project.id}/leads"
+    async with client(f) as http:
+        listed = (await http.get(base, params={"sort": "degree"})).json()
+        assert names(listed) == ["Person 1", "Person 2", "Person 3"]
+        first = listed["leads"][0]
+        assert first["degree"] == 2 and first["via"] == "2nd · via Mark Metzgar and 11 others"
+        assert listed["leads"][2]["degree"] is None and listed["leads"][2]["via"] == ""
+        assert names((await http.get(base, params={"degree": 3})).json()) == ["Person 2"]
+        assert (await http.get(base, params={"degree": 4})).status_code == 422
+        card = (await http.get(f"{base}/{near}")).json()
+        assert [(d["degree"], d["via"]) for d in card["degrees"]] == [
+            (2, "2nd · via Mark Metzgar and 11 others")
+        ]
