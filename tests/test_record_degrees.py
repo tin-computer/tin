@@ -276,3 +276,82 @@ async def test_hand_written_degree_tags_become_rows(publication_db):
         assert (await row(conn, other, MIRA))["degree"] == 2
         counts = await degrees.from_tags(conn, project_id, {JAKE: "Jake", "user_j2": "jake"})
         assert counts["ambiguous"] == 3 and counts["unnamed"] == 1 and counts["written"] == 0
+
+
+async def test_a_collection_writes_the_people_it_found_with_who_connects_them(publication_db):
+    from test_connection_collection import USER, seed
+
+    from tin_lite import connection_collection_activities as activities
+
+    f = await seed(publication_db)
+    friend = "https://www.linkedin.com/in/mark-metzgar"
+    async with publication_db.pool.acquire() as conn:
+        await records.ensure_fields(conn, f.project.id)
+        mark = await person(conn, f.project.id, "mark-metzgar", "Mark Metzgar", connected=[USER])
+        cara = await person(conn, f.project.id, "cara", "Cara Lund", connected=[USER])
+
+    def card(slug, name, count=0, names=()):
+        return {
+            "profile_url": f"https://www.linkedin.com/in/{slug}", "name": name,
+            "headline": f"Founder at {slug}", "location": "Istanbul", "mutual_count": count,
+            "mutual_names": list(names),
+        }  # fmt: skip
+
+    pages = [
+        {   # One friend's connections: the friend connects them, whatever the card says.
+            "source": {"friend_url": friend, "friend_name": "Mark Metzgar"},
+            "observed_at": NOW,
+            "records": [card("lea", "Lea Dorn", 12, ["Cara Lund", "Mark Metzgar"]),
+                        card("otto", "Otto Renn")],
+        },
+        {   # The whole network has no friend: the cards alone name people.
+            "source": {"friend_url": None, "friend_name": ""},
+            "observed_at": NOW + timedelta(minutes=1),
+            "records": [card("lea", "Lea Dorn", 9, ["Cara Lund"]), card("nia", "Nia Ode")],
+        },
+    ]  # fmt: skip
+    assert await activities.record_people(publication_db, f.run, pages) == 3
+    # A retried publish writes the same people again, not more of them.
+    assert await activities.record_people(publication_db, f.run, pages) == 3
+    async with publication_db.pool.acquire() as conn:
+        people = {
+            r["value_text"]: r["record_id"]
+            for r in await conn.fetch(
+                "SELECT record_id, value_text FROM record_values WHERE project_id = $1 "
+                "AND field = 'name'",
+                f.project.id,
+            )
+        }
+        assert {"Lea Dorn", "Otto Renn", "Nia Ode"} <= set(people)
+        assert await conn.fetchval(
+            "SELECT value_text FROM record_values WHERE record_id = $1 AND field = 'headline'",
+            people["Lea Dorn"],
+        ) == "Founder at lea"  # fmt: skip
+        lea = await row(conn, people["Lea Dorn"], USER)
+        assert (lea["degree"], lea["mutual_count"], lea["source"]) == (
+            2, 12, "connections_collect",
+        )  # fmt: skip
+        assert lea["mutuals"] == [
+            {"name": "Mark Metzgar", "profile_url": friend, "record_id": str(mark)},
+            {"name": "Cara Lund", "record_id": str(cara)},
+        ]
+        otto = await row(conn, people["Otto Renn"], USER)
+        assert otto["mutual_count"] == 1 and otto["mutuals"][0]["name"] == "Mark Metzgar"
+        nia = await row(conn, people["Nia Ode"], USER)
+        assert (nia["degree"], nia["mutual_count"], nia["mutuals"]) == (2, None, [])
+        assert await conn.fetchval(
+            "SELECT count(*) FROM record_degrees WHERE project_id = $1 AND degree = 2",
+            f.project.id,
+        ) == 3  # fmt: skip
+
+
+def test_a_collection_keeps_the_people_with_the_most_mutual_connections():
+    from tin_lite import connection_collection_activities as activities
+
+    cards = [
+        {"profile_url": f"https://www.linkedin.com/in/p{n}", "name": f"P {n}", "mutual_count": n}
+        for n in range(activities.RECORDED_PEOPLE + 5)
+    ]
+    page = {"source": {"friend_url": None, "friend_name": ""}, "observed_at": NOW, "records": cards}
+    kept = activities.found_people([page])[: activities.RECORDED_PEOPLE]
+    assert len(kept) == activities.RECORDED_PEOPLE and kept[-1]["mutual_count"] == 5
