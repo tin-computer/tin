@@ -114,6 +114,15 @@ class WebSearchRequest(ModelRequest):
 
 
 @dataclass(frozen=True)
+class LocatedSearchRequest(WebSearchRequest):
+    """A web-searching request asked as someone in one country would ask it (an ISO 3166 code
+    such as US or GB). OpenAI and Anthropic search from there; Gemini and OpenRouter take no
+    location and search as they always do. Its own type, so other requests keep their shape."""
+
+    country: str | None = None
+
+
+@dataclass(frozen=True)
 class ModelUsage:
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -310,7 +319,10 @@ class OpenAIModelProvider:
             }
         if isinstance(request, WebSearchRequest):
             # Hosted search: the model searches and opens pages inside this one response.
-            parameters["tools"] = [{"type": "web_search"}]
+            tool: dict[str, Any] = {"type": "web_search"}
+            if isinstance(request, LocatedSearchRequest) and request.country:
+                tool["user_location"] = {"type": "approximate", "country": request.country}
+            parameters["tools"] = [tool]
             parameters["max_tool_calls"] = request.web_search_calls
             parameters["include"] = ["web_search_call.action.sources"]
         try:
@@ -350,10 +362,76 @@ class OpenAIModelProvider:
                     _search_calls(response) if isinstance(request, WebSearchRequest) else None
                 ),
             ),
+            grounding=(
+                _openai_grounding(response) if isinstance(request, WebSearchRequest) else None
+            ),
         )
 
     async def close(self) -> None:
         await self._client.close()
+
+
+def _field(item: Any, name: str) -> Any:
+    """A field of an SDK object or of the plain dict it may also come as."""
+    return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+
+def _source(url: Any, title: Any = "") -> dict[str, str] | None:
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")) or len(url) > 2000:
+        return None
+    return {"title": str(title or "")[:200], "uri": url}
+
+
+def _grounding(queries: list, cited: list, read: list) -> dict[str, Any]:
+    """Queries, cited pages ("sources") and pages read but not cited ("read"), each deduplicated
+    and bounded like Gemini's grounding."""
+    seen: set[str] = set()
+    sources = []
+    for item in cited:
+        if item and item["uri"] not in seen:
+            seen.add(item["uri"])
+            sources.append(item)
+    pages = []
+    for item in read:
+        if item and item["uri"] not in seen:
+            seen.add(item["uri"])
+            pages.append(item)
+    asked = list(
+        dict.fromkeys(q.strip()[:300] for q in queries if isinstance(q, str) and q.strip())
+    )
+    return {
+        "queries": asked[:GROUNDING_ITEMS],
+        "sources": sources[:GROUNDING_ITEMS],
+        "read": pages[:GROUNDING_ITEMS],
+    }
+
+
+def _openai_grounding(response: Any) -> dict[str, Any] | None:
+    """What a Responses answer searched for, the pages it cited (url_citation annotations) and
+    the pages its searches returned or it opened without citing them."""
+    output = _field(response, "output")
+    if not isinstance(output, list):
+        return None
+    queries, cited, read = [], [], []
+    for item in output:
+        kind = _field(item, "type")
+        if kind == "message":
+            for part in _field(item, "content") or []:
+                for note in _field(part, "annotations") or []:
+                    if _field(note, "type") == "url_citation":
+                        cited.append(_source(_field(note, "url"), _field(note, "title")))
+        elif kind == "web_search_call":
+            action = _field(item, "action")
+            if action is None:
+                continue
+            queries.extend(_field(action, "queries") or [])
+            if _field(action, "query"):
+                queries.append(_field(action, "query"))
+            for found in _field(action, "sources") or []:
+                read.append(_source(_field(found, "url"), _field(found, "title")))
+            if _field(action, "url"):  # open_page and find_in_page
+                read.append(_source(_field(action, "url")))
+    return _grounding(queries, cited, read)
 
 
 def _search_calls(response: Any) -> int | None:
@@ -377,9 +455,18 @@ def _search_calls(response: Any) -> int | None:
     return count
 
 
+# Anthropic's basic server web search, the one Claude Code searches with: the model reads the
+# results itself, so its text cites them. The dynamic-filtering versions search from code
+# execution and return text without citations.
+ANTHROPIC_WEB_SEARCH = "web_search_20250305"
+# A long server-side search loop pauses (stop_reason pause_turn) and is resumed this many times
+# at most: a runaway guard, well above the two or three a buyer question has needed.
+ANTHROPIC_RESUMES = 8
+
+
 class AnthropicModelProvider:
     name = ProviderName.ANTHROPIC
-    capabilities = _COMMON_CAPABILITIES
+    capabilities = _COMMON_CAPABILITIES | {ModelCapability.WEB_SEARCH}
 
     def __init__(
         self,
@@ -424,26 +511,76 @@ class AnthropicModelProvider:
             }
         if output_config:
             parameters["output_config"] = output_config
+        searching = isinstance(request, WebSearchRequest)
+        if searching:
+            tool: dict[str, Any] = {
+                "type": ANTHROPIC_WEB_SEARCH,
+                "name": "web_search",
+                "max_uses": request.web_search_calls,
+            }
+            if isinstance(request, LocatedSearchRequest) and request.country:
+                tool["user_location"] = {"type": "approximate", "country": request.country}
+            parameters["tools"] = [tool]
+        client = (
+            self._client
+            if timeout_seconds is None
+            else self._client.with_options(timeout=timeout_seconds)
+        )
+        responses: list[Any] = []
+        content: list[Any] = []
         try:
-            client = (
-                self._client
-                if timeout_seconds is None
-                else self._client.with_options(timeout=timeout_seconds)
-            )
-            response = await client.messages.create(**parameters)
+            for _ in range(ANTHROPIC_RESUMES + 1 if searching else 1):
+                response = await client.messages.create(**parameters)
+                responses.append(response)
+                content.extend(response.content)
+                if getattr(response, "stop_reason", None) != "pause_turn":
+                    break
+                # Resume the paused search loop: the question, then everything the model has
+                # produced so far, unchanged, and the container its searches ran in.
+                parameters["messages"] = [
+                    *parameters["messages"][: len(request.messages)],
+                    {"role": "assistant", "content": list(content)},
+                ]
+                container = getattr(getattr(response, "container", None), "id", None)
+                if isinstance(container, str) and container:
+                    parameters["container"] = container
         except AnthropicError as exc:
             raise ModelProviderError("Anthropic model request failed") from exc
-        text = "".join(
-            str(block.text) for block in response.content if getattr(block, "type", None) == "text"
-        ).strip()
-        usage = getattr(response, "usage", None)
-        cache_write_tokens = _optional_int(getattr(usage, "cache_creation_input_tokens", None))
-        cache_read_tokens = _optional_int(getattr(usage, "cache_read_input_tokens", None))
+        response = responses[-1]
+        if searching:
+            text = _anthropic_text(content)
+        else:
+            text = "".join(
+                str(block.text)
+                for block in response.content
+                if getattr(block, "type", None) == "text"
+            ).strip()
+        usages = [getattr(item, "usage", None) for item in responses]
+        cache_write_tokens = _sum_optional_ints(
+            *(getattr(usage, "cache_creation_input_tokens", None) for usage in usages)
+        )
+        cache_read_tokens = _sum_optional_ints(
+            *(getattr(usage, "cache_read_input_tokens", None) for usage in usages)
+        )
         # Anthropic reports uncached input separately; the shared input total includes cache.
         input_tokens = _sum_optional_ints(
-            getattr(usage, "input_tokens", None), cache_write_tokens, cache_read_tokens
+            _sum_optional_ints(*(getattr(usage, "input_tokens", None) for usage in usages)),
+            cache_write_tokens,
+            cache_read_tokens,
         )
-        output_tokens = _optional_int(getattr(usage, "output_tokens", None))
+        output_tokens = _sum_optional_ints(
+            *(getattr(usage, "output_tokens", None) for usage in usages)
+        )
+        searches = (
+            _sum_optional_ints(
+                *(
+                    getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0
+                    for usage in usages
+                )
+            )
+            if searching
+            else None
+        )
         return _result(
             provider=self.name,
             model=str(getattr(response, "model", model)),
@@ -458,11 +595,46 @@ class AnthropicModelProvider:
                 total_tokens=_sum_optional_ints(input_tokens, output_tokens),
                 cached_input_tokens=cache_read_tokens,
                 cache_write_input_tokens=cache_write_tokens,
+                web_search_calls=searches,
             ),
+            grounding=_anthropic_grounding(content) if searching else None,
         )
 
     async def close(self) -> None:
         await self._client.close()
+
+
+def _anthropic_text(content: list) -> str:
+    """A searched answer's text. Citations split one passage into several text blocks, which run
+    on; text after a search or other tool step starts a new paragraph."""
+    text, after_tool = "", False
+    for block in content:
+        kind = getattr(block, "type", None)
+        if kind == "text":
+            text += ("\n\n" if after_tool and text else "") + str(block.text)
+            after_tool = False
+        elif kind not in ("thinking", "redacted_thinking"):
+            after_tool = True
+    return text.strip()
+
+
+def _anthropic_grounding(content: list) -> dict[str, Any]:
+    """What an answer searched for (its web_search calls), the pages its text cites, and the
+    results it got back without citing them."""
+    queries, cited, read = [], [], []
+    for block in content:
+        kind = _field(block, "type")
+        if kind == "server_tool_use" and _field(block, "name") == "web_search":
+            queries.append((_field(block, "input") or {}).get("query"))
+        elif kind == "text":
+            for citation in _field(block, "citations") or []:
+                cited.append(_source(_field(citation, "url"), _field(citation, "title")))
+        elif kind == "web_search_tool_result":
+            results = _field(block, "content")
+            # An error comes as one object, results as a list.
+            for found in results if isinstance(results, list) else []:
+                read.append(_source(_field(found, "url"), _field(found, "title")))
+    return _grounding(queries, cited, read)
 
 
 class GeminiModelProvider:
@@ -560,7 +732,8 @@ class OpenRouterModelProvider:
     """OpenRouter is an explicit service, not a fallback for the direct OpenAI adapter."""
 
     name = ProviderName.OPENROUTER
-    capabilities = _COMMON_CAPABILITIES
+    # Web search is OpenRouter's web plugin (Exa for models without a native search).
+    capabilities = _COMMON_CAPABILITIES | {ModelCapability.WEB_SEARCH}
 
     def __init__(
         self,
@@ -595,6 +768,10 @@ class OpenRouterModelProvider:
             parameters["temperature"] = request.temperature
         if request.reasoning_effort is not None:
             extra["reasoning"] = {"effort": request.reasoning_effort.value}
+        searching = isinstance(request, WebSearchRequest)
+        if searching:
+            # One search before the model answers; OpenRouter bills it with the call.
+            extra["plugins"] = [{"id": "web"}]
         if request.output_schema is not None:
             parameters["response_format"] = {
                 "type": "json_schema",
@@ -636,6 +813,25 @@ class OpenRouterModelProvider:
                     getattr(input_details, "cache_write_tokens", None)
                 ),
                 reasoning_tokens=_optional_int(getattr(output_details, "reasoning_tokens", None)),
+                web_search_calls=1 if searching else None,
+            ),
+            grounding=(
+                _grounding(
+                    [],
+                    [
+                        _source(_field(note, "url"), _field(note, "title"))
+                        for annotation in (
+                            getattr(choices[0].message, "annotations", None) or []
+                            if choices
+                            else []
+                        )
+                        if _field(annotation, "type") == "url_citation"
+                        for note in [_field(annotation, "url_citation") or {}]
+                    ],
+                    [],
+                )
+                if searching
+                else None
             ),
         )
 

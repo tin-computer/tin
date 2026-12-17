@@ -163,6 +163,14 @@ async def start_workflow_run(
             # already-selected revision. create_run still checks actor, inputs and lineage.
             if definition_commit_sha is None:
                 definition_commit_sha = existing.definition_commit_sha
+    if workflow.executor == "organic.ai_visibility" and existing is None:
+        # Tin pays for the panel (billing.CONNECTED_ACCOUNT_EXECUTORS), so only the Tin team
+        # starts it or saves it, by hand or on a schedule kept by a team member.
+        team = getattr(settings, "work_team_project_id", None)
+        if team is not None and not await runtime.database.has_project_access(
+            project_id=team, clerk_user_id=started_by_clerk_user_id
+        ):
+            raise WorkflowInputError("The Tin team runs the AI Visibility panel for a project.")
     retired = retired_for_new_work(workflow.key, input_payload)
     if (
         retired

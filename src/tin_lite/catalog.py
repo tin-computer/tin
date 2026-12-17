@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import (
+    ai_visibility_run,
     awesome_submit,
     connection_collection,
     content_draft,
@@ -568,6 +569,7 @@ class BuiltinWorkflow:
             linkedin_requests.KEY,
             meeting_tasks.KEY,
             growth_report.KEY,
+            ai_visibility_run.KEY,
         }:
             # Tin starts these: when it publishes a post, when requests are approved, when it
             # files a call, or when tin.computer's form asks for a report.
@@ -2176,6 +2178,20 @@ BUILTIN_WORKFLOWS = (
         agent_only=True,
         input_schema=growth_report.INPUT_SCHEMA,
         model_route=growth_report.ROUTE,
+    ),
+    BuiltinWorkflow(
+        id=ai_visibility_run.WORKFLOW_ID,
+        key=ai_visibility_run.KEY,
+        title=ai_visibility_run.TITLE,
+        description=ai_visibility_run.DESCRIPTION,
+        executor=ai_visibility_run.KEY,
+        version_label=ai_visibility_run.VERSION_LABEL,
+        presentation=ai_visibility_run.PRESENTATION,
+        schedule_modes=("on_demand", "weekly"),
+        default_schedule=ai_visibility_run.DEFAULT_SCHEDULE,
+        agent_only=True,
+        input_schema=ai_visibility_run.INPUT_SCHEMA,
+        model_route=ai_visibility_run.JUDGE_ROUTE,
     ),
     BuiltinWorkflow(
         id=crm_sync.WORKFLOW_ID,

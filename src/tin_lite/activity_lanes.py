@@ -180,6 +180,12 @@ TRUSTED_ACTIVITIES = frozenset(
         "growth_report_send",
         "growth_report_finish",
         "growth_report_failure",
+        # The AI Visibility panel: pin, ask the model engines, judge, store the week.
+        "ai_visibility_prepare",
+        "ai_visibility_ask",
+        "ai_visibility_judge",
+        "ai_visibility_publish",
+        "ai_visibility_failure",
         "apply_project_task_changes",
         "awesome_submit_apply",
         "awesome_submit_draft",

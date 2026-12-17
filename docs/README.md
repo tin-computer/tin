@@ -117,7 +117,7 @@ your own accounts before use; ordinary contributor tests need no production cred
   Traffic's edge service, its card, the Analytics page, durable removals, workflow reads and
   MCP's report.
 - [AI Visibility](ai-visibility.md): the weekly page of how often AI answer engines name and
-  recommend a project, its stored reports and the operator import.
+  recommend a project, the workflow that measures it on a schedule, and the operator import.
 - [Agent Recs](agent-recs.md): the tab of where coding agents recommend a project, read from the
   project's agent-recs/ files, and how an agent changes it without a deploy.
 - [Failed-payment recovery](payment-recovery.md): the Revenue system's first workflow, from

@@ -1094,6 +1094,7 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
             "people.rate",
             "meetings.tasks",
             "growth.channel_report",
+            "organic.ai_visibility",
             "people.crm_sync",
         }
     )

@@ -60,6 +60,10 @@ LIMITS = {
     "cited_urls": 20,
     "url_chars": 2000,
     "max_cost_usd": Decimal(20),
+    # With `detail`: the whole answer, and every source and query, for a full report.
+    "detail_answer_chars": 60_000,
+    "detail_sources": 200,
+    "detail_queries": 100,
     "deadline_seconds": (60, 3600),
     "response_bytes": 4_000_000,
 }
@@ -189,6 +193,9 @@ class AIAnswersRequest:
     language_code: str = "en"
     priority: str = "standard"
     deadline_seconds: int = DEFAULT_DEADLINE_SECONDS
+    # Keep each answer whole with its sources (title and domain), the pages read without being
+    # cited and the engine's search queries, for the AI Visibility report (ai_visibility_run).
+    detail: bool = False
 
     @classmethod
     def from_inputs(cls, inputs: dict[str, Any]) -> AIAnswersRequest:
@@ -222,6 +229,9 @@ class AIAnswersRequest:
         low, high = LIMITS["deadline_seconds"]
         if type(deadline) is not int or not low <= deadline <= high:
             raise ValueError(f"deadline_seconds must be between {low} and {high}.")
+        detail = inputs.get("detail", False)
+        if type(detail) is not bool:
+            raise ValueError("detail must be true or false.")
         ceiling = _money(inputs.get("max_cost_usd"))
         if ceiling is None or not 0 < ceiling <= LIMITS["max_cost_usd"]:
             raise ValueError(f"max_cost_usd must be above 0 and at most {LIMITS['max_cost_usd']}.")
@@ -248,10 +258,12 @@ class AIAnswersRequest:
             language_code=language,
             priority=priority,
             deadline_seconds=deadline,
+            detail=detail,
         )
 
     def as_inputs(self) -> dict[str, Any]:
-        """The JSON form ``from_inputs`` accepts; saved in a receipt, never in Temporal."""
+        """The JSON form ``from_inputs`` accepts; saved in a receipt, never in Temporal. `detail`
+        appears only when set, so a panel saved before it existed reads back the same."""
         return {
             "prompts": list(self.prompts),
             "engines": list(self.engines),
@@ -266,6 +278,7 @@ class AIAnswersRequest:
             "language_code": self.language_code,
             "priority": self.priority,
             "deadline_seconds": self.deadline_seconds,
+            **({"detail": True} if self.detail else {}),
         }
 
 
@@ -381,6 +394,76 @@ def parse_answer(engine: str, task: dict) -> dict:
         "text": text,
         "cited_urls": _cited(sources),
         "model": str(model)[:100] if model else None,
+    }
+
+
+def _detail_source(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    url = value.get("url")
+    if (
+        not isinstance(url, str)
+        or len(url) > LIMITS["url_chars"]
+        or not url.startswith(("https://", "http://"))
+        or any(c.isspace() for c in url)
+    ):
+        return None
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        host = ""
+    domain = value.get("domain") if isinstance(value.get("domain"), str) else host
+    return {
+        "url": url,
+        "domain": (domain or host).casefold().removeprefix("www.")[:255],
+        "title": str(value.get("title") or "")[:300],
+    }
+
+
+def parse_detail(engine: str, task: dict) -> dict:
+    """An answer's sources with their titles, the pages its engine read without citing them
+    (`search_results`, where the engine reports them) and its search (fan-out) queries."""
+    try:
+        result = _result(task)
+    except DataForSEOError:
+        return {"sources": [], "read": [], "queries": []}
+    items = [i for i in result.get("items") or [] if isinstance(i, dict)]
+    queries = [q for q in result.get("fan_out_queries") or [] if isinstance(q, str)]
+    cited: list = []
+    read: list = []
+    if engine in {"chatgpt", "gemini"}:
+        cited = list(result.get("sources") or [])
+        for item in items:
+            cited.extend(item.get("sources") or [])
+        read = list(result.get("search_results") or [])
+    elif engine in {"google_ai_mode", "google_ai_overview"}:
+        for overview in (i for i in items if i.get("type") == "ai_overview"):
+            cited.extend(overview.get("references") or [])
+            for element in overview.get("items") or []:
+                if isinstance(element, dict):
+                    cited.extend(element.get("references") or [])
+    else:
+        for item in items:
+            if item.get("type") != "message":
+                continue
+            for section in item.get("sections") or []:
+                if isinstance(section, dict):
+                    cited.extend(section.get("annotations") or [])
+        read = list(result.get("search_results") or [])
+    seen: set[str] = set()
+    sources, pages = [], []
+    for found, into in ((cited, sources), (read, pages)):
+        for value in found:
+            source = _detail_source(value)
+            if source and source["url"] not in seen:
+                seen.add(source["url"])
+                into.append(source)
+    return {
+        "sources": sources[: LIMITS["detail_sources"]],
+        "read": pages[: LIMITS["detail_sources"]],
+        "queries": list(dict.fromkeys(q.strip()[:300] for q in queries if q.strip()))[
+            : LIMITS["detail_queries"]
+        ],
     }
 
 
@@ -724,14 +807,19 @@ def _row(request: AIAnswersRequest, engine: str, index: int) -> dict:
     }
 
 
-def _fill(row: dict, engine: str, task: dict, brand: Brand) -> None:
+def _fill(row: dict, engine: str, task: dict, brand: Brand, *, detail: bool = False) -> None:
     try:
         answer = parse_answer(engine, task)
+        found = parse_detail(engine, task) if detail else None
     except (DataForSEOError, TypeError, AttributeError, ValueError):
         row.update(status="failed", reason="unreadable_result")
         return
     urls = answer["cited_urls"]
-    text, truncated = trim(answer["text"])
+    text, truncated = trim(
+        answer["text"], LIMITS["detail_answer_chars" if detail else "answer_chars"]
+    )
+    if found is not None:
+        row.update(found)
     row.update(
         status="answered" if text else "no_answer",
         reason=None if text else "engine_gave_no_answer",
@@ -866,7 +954,7 @@ async def measure(
             task = outcome["value"]
             row["cost_usd"] = str(_money(task.get("cost")))
             row["provider_task_id"] = str(task.get("id") or "")[:64] or None
-            _fill(row, engine, task, request.brand)
+            _fill(row, engine, task, request.brand, detail=request.detail)
 
         # 3. Collect posted tasks while the live answers arrive, until the deadline.
         reader = asyncio.Semaphore(POLL_CONCURRENCY)
@@ -882,7 +970,7 @@ async def measure(
             waiting.pop(key, None)
             code = task.get("status_code")
             if code == 20000 or code in NO_RESULTS:
-                _fill(rows[key], key[0], task, request.brand)
+                _fill(rows[key], key[0], task, request.brand, detail=request.detail)
             else:
                 rows[key].update(status="failed", reason=f"provider_status_{code}")
 

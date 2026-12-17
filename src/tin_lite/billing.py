@@ -56,6 +56,8 @@ async def configure_billing(database, settings):
 # separate from the customer model ledger. Other entries buy no provider work.
 CONNECTED_ACCOUNT_EXECUTORS = {
     "connections.collect": "tin-funded-connections-v1",
+    # Tin pays the AI Visibility panel: DataForSEO answers, four model engines and the judge.
+    "organic.ai_visibility": "tin-funded-ai-visibility-v1",
     "outreach.email_campaign": "tin-connected-email-v1",
     "outreach.awesome_submit": "tin-connected-github-v1",
     "social.x_publish": "tin-x-operator-funded-v1",
