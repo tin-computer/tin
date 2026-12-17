@@ -701,8 +701,10 @@ def report_email(
     if areas:
         intro += f" These are the areas where {company} has room to grow:"
     pitch = (
-        "We are an AI marketing agency for B2B startups. We run growth experiments and tell you "
-        "which ones bring customers before you invest more. We are happy to share what we are "
+        "Tin Computer is an AI marketing agency for B2B startups. Our team of founders and "
+        "engineers runs growth experiments for you and tells you which ones bring customers "
+        "before you invest more. You don’t need to learn or run any software: we do the work "
+        "and you approve what goes out. We are happy to share what we are "
         "seeing in the market, go through your competitors’ best examples and brainstorm "
         f"growth ideas for {company}. Would you like to "
     )
