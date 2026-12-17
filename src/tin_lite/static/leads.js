@@ -555,8 +555,8 @@ window.TinLeads = (() => {
   function messagesHtml(campaign) {
     if (!campaign.messages.length && !campaign.thread_url) return "";
     const link = campaign.thread_url ? `<a href="${escape(campaign.thread_url)}" target="_blank" rel="noopener noreferrer">Open in LinkedIn${OUT}</a>` : "";
-    const cards = campaign.messages.map((message) => `<div class="lead-message ${message.ours ? "is-ours" : "is-theirs"}">
-        <p class="lead-message-by"><strong>${escape(message.ours ? message.by : "Them")}</strong><code>${escape([day(message.at), message.what].filter(Boolean).join(", "))}</code></p>
+    const cards = campaign.messages.map((message) => `<div class="lead-message ${message.ours ? "is-ours" : "is-theirs"} ${message.planned ? "is-planned" : ""}">
+        <p class="lead-message-by"><strong>${escape(message.ours ? message.by : "Them")}</strong><code>${escape([message.what, message.at ? day(message.at) : ""].filter(Boolean).join(", "))}</code></p>
         <p>${escape(message.body)}</p>
       </div>`).join("");
     return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;

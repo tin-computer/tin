@@ -939,3 +939,9 @@
 .person-section h3 .sender-chip.is-1 { color: #6a2f80; }
 .person-section h3 .sender-chip.is-2 { color: #3f5a17; }
 .person-section h3 .sender-chip.is-3 { color: #7a4a12; }
+
+/* A message that hasn't gone yet: the step's saved words, as they stand today. */
+.lead-message.is-planned { background: transparent; border: 1px dashed rgb(var(--ink-rgb) / 24%); }
+.lead-message.is-planned p:last-child { color: rgb(var(--ink-rgb) / 62%); }
+.campaign-adapt { display: inline-flex; align-items: center; gap: 8px; font: 400 14px/20px var(--sans); cursor: pointer; }
+.campaign-adapt input { margin: 0; accent-color: var(--ink); }

@@ -281,7 +281,15 @@ window.TinCampaigns = (() => {
     if (campaign.tag) {
       return `<p class="campaign-notice">This campaign asks everyone tagged “${escape(campaign.tag)}” in People to connect, a day’s worth at a time. Its tag picks its people and its saved workflow in System holds its note and its schedule.</p>`;
     }
-    return '<p class="campaign-notice">Tin doesn’t send campaigns made here yet. Set up the sequence and the people now; nothing goes out until sending is switched on.</p>';
+    const run = campaign.daily_run;
+    if (!run) {
+      return `<p class="campaign-notice">Nothing goes out yet. ${escape(campaign.sender)}’s campaigns are sent by a daily run on their LinkedIn: in System, add “Run your LinkedIn campaigns” with ${escape(campaign.sender)} as the account and a daily schedule.</p>`;
+    }
+    if (run.status !== "active" || !run.scheduled) {
+      return `<p class="campaign-notice">Nothing goes out for now: ${escape(campaign.sender)}’s “Run your LinkedIn campaigns” workflow in System ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}.</p>`;
+    }
+    if (campaign.status !== "active") return "";
+    return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.</p>`;
   }
 
   function peopleHtml(campaign) {
@@ -353,6 +361,7 @@ window.TinCampaigns = (() => {
       ${view.stepError ? `<p class="campaign-missing">${escape(view.stepError)}</p>` : ""}
       ${locked ? "" : `<div class="campaign-sequence-foot">
         <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="add" aria-haspopup="menu" aria-expanded="${view.menu === "add"}" ${steps.length >= 10 ? "disabled" : ""}>Add step</button>${add}</span>
+        <label class="campaign-adapt"><input type="checkbox" data-personalize ${campaign.personalize ? "checked" : ""} />Let Tin adapt each message to the person</label>
         <span class="header-spacer"></span>
         <button class="campaign-primary" type="button" data-save ${view.saving || !view.dirty ? "disabled" : ""}>${view.saving ? "Saving…" : view.dirty ? "Save" : "Saved"}</button>
       </div>`}
@@ -502,6 +511,7 @@ window.TinCampaigns = (() => {
       } else previewNow();
     });
     on("[data-save]", "click", save);
+    on("[data-personalize]", "change", (event) => update({ personalize: event.target.checked }));
   }
 
   let previewTimer = null;
