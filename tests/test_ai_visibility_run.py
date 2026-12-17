@@ -170,7 +170,7 @@ def test_a_gemini_page_keeps_its_site_as_the_domain():
             "read": [],
             "queries": ["payroll"],
         },
-        "gemini-4-argon",
+        "gemini-4-carbon",
     )
     assert answer["sources"] == [
         {"url": "https://www.acme.io/payroll", "domain": "acme.io", "title": "acme.io"}
@@ -656,7 +656,7 @@ async def test_an_engine_without_a_key_answers_nothing_and_the_rest_go_on(collec
     b = await setup(collection_db)
     router = Router({ProviderName.GEMINI})
     _steps, _prepared, published = await run_all(b, router)
-    assert set(router.asked) == {av.ROUTES["argon_web"].key}
+    assert set(router.asked) == {av.ROUTES["carbon_web"].key}
     saved = await b.db.get_effect(answer_key(b.run, "opus_web", "1a", 1))
     assert saved.result["status"] == "failed" and saved.result["reason"] == "route_unavailable"
     assert published["failed"] == 3 * 2 * 2

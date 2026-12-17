@@ -61,7 +61,7 @@ A run pins the panel at the project's head and asks every question twice on nine
 - the ChatGPT and Gemini apps, Google AI Mode, AI Overviews and Perplexity, through DataForSEO's
   AI answers (`ai_answers.py`, with `detail` on to keep whole answers, their sources with titles,
   the pages read and the engine's queries);
-- GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Argon and Kimi K3.1 Pro (through OpenRouter), each with
+- GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Carbon and Kimi K3.1 Pro (through OpenRouter), each with
   its provider's web search and the panel's country as the searcher's location.
 
 A worker makes at most five model calls at once, shared with rating people. Each answer is bought

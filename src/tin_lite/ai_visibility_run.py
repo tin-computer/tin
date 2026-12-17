@@ -7,7 +7,7 @@ written, with no instructions around it, twice on nine answer engines, all with 
 - five through DataForSEO (`ai_answers`): the ChatGPT and Gemini apps, Google AI Mode, the AI
   Overview on a Google results page, and Perplexity Sonar;
 - four API models with web search, through Tin's model routes: GPT-6.1 Sol, Claude Opus 5.5,
-  Gemini 4 Argon and Kimi K3.1 Pro (OpenRouter's web plugin).
+  Gemini 4 Carbon and Kimi K3.1 Pro (OpenRouter's web plugin).
 
 Then Gemini reads all the answers to one question in one call and says, for each, whether it
 names or cites the project, whether it recommends it, the passage that names it and the brands it
@@ -91,7 +91,8 @@ DFS_ENGINES = {
 ROUTES = {
     "sol_web": _route("sol", ProviderName.OPENAI, "gpt-6.1-sol"),
     "opus_web": _route("opus", ProviderName.ANTHROPIC, "claude-opus-5-5"),
-    "argon_web": _route("argon", ProviderName.GEMINI, "gemini-4-argon"),
+    # Argon's successor: Google no longer serves Argon to new API keys (2026-12).
+    "carbon_web": _route("carbon", ProviderName.GEMINI, "gemini-4-carbon"),
     # Kimi reasons on its own; OpenRouter routes it only to providers that take every parameter
     # sent, so no reasoning setting is sent.
     "kimi_web": _route("kimi", ProviderName.OPENROUTER, "moonshotai/kimi-k3.1-pro", effort=False),
@@ -105,7 +106,7 @@ ENGINE_LABELS = {
     "perplexity_sonar": ("Perplexity", "Sonar", "perplexity"),
     "sol_web": ("GPT-6.1 Sol", "OpenAI", "openai"),
     "opus_web": ("Opus 5.5", "Anthropic", "claude"),
-    "argon_web": ("Gemini 4 Argon", "Google", "gemini"),
+    "carbon_web": ("Gemini 4 Carbon", "Google", "gemini"),
     "kimi_web": ("Kimi K3.1 Pro", "Moonshot", "kimi"),
 }
 ANSWER_EFFORT = ReasoningEffort.MEDIUM
@@ -124,7 +125,7 @@ TITLE = "Measure how AI answer engines name and recommend you"
 DESCRIPTION = (
     "Ask the project's AI Visibility panel (ai-visibility/panel.json in Files) twice on nine "
     "answer engines with web search: the ChatGPT and Gemini apps, Google AI Mode and AI "
-    "Overviews, Perplexity, GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Argon and Kimi K3.1 Pro. "
+    "Overviews, Perplexity, GPT-6.1 Sol, Claude Opus 5.5, Gemini 4 Carbon and Kimi K3.1 Pro. "
     "Gemini then reads every answer and says whether it names the project, whether it "
     "recommends it and whom it recommends instead. The week goes on the AI Visibility page, "
     "with a short summary in ai-visibility/runs/. On a weekly schedule it measures every "
@@ -160,7 +161,7 @@ PRESENTATION = WorkflowDiagram(
             "ChatGPT, Gemini, Google AI, Perplexity, twice",
         ),
         DiagramNode(
-            "models", "step", "Ask the models with search", "Sol, Opus, Argon and Kimi, twice"
+            "models", "step", "Ask the models with search", "Sol, Opus, Carbon and Kimi, twice"
         ),
         DiagramNode(
             "judge", "step", "Judge each question's answers", "one Gemini 4 Neon call each"

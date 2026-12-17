@@ -2542,7 +2542,7 @@ class GrowthReportWorkflow:
 
 # Engines asked through model routes, and takes, in organic.ai_visibility (ai_visibility_run.py).
 # Kept here as plain names: workflow code doesn't import activity modules.
-AI_VISIBILITY_ROUTE_ENGINES = ("sol_web", "opus_web", "argon_web", "kimi_web")
+AI_VISIBILITY_ROUTE_ENGINES = ("sol_web", "opus_web", "carbon_web", "kimi_web")
 AI_VISIBILITY_TAKES = 2
 
 
