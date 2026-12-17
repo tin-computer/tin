@@ -460,6 +460,7 @@ SESSION_EXECUTORS = frozenset(
         "social.linkedin_requests",
         "outreach.linkedin_campaign",
         "social.linkedin_messages",
+        "outreach.campaigns",
     }
 )
 
@@ -478,6 +479,7 @@ ACCOUNT_EXECUTORS = frozenset(
         "social.linkedin_profile_viewers",
         "outreach.linkedin_campaign",
         "social.linkedin_messages",
+        "outreach.campaigns",
     }
 )
 

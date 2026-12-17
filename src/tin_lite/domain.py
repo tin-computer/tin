@@ -41,6 +41,7 @@ LINKEDIN_INBOX_WORKFLOW_NAME = "social.linkedin_inbox"
 LINKEDIN_REQUESTS_WORKFLOW_NAME = "social.linkedin_requests"
 LINKEDIN_CAMPAIGN_WORKFLOW_NAME = "outreach.linkedin_campaign"
 LINKEDIN_MESSAGES_WORKFLOW_NAME = "social.linkedin_messages"
+CAMPAIGNS_WORKFLOW_NAME = "outreach.campaigns"
 RB2B_VISITOR_WORKFLOW_NAME = "people.rb2b_visitor"
 PEOPLE_RATE_WORKFLOW_NAME = "people.rate"
 MEETING_TASKS_WORKFLOW_NAME = "meetings.tasks"
@@ -53,6 +54,8 @@ LINKEDIN_REQUESTS_STEPS = 1500
 # Steps one LinkedIn messages run takes: each message is a few steps (wait, send); a runaway
 # guard well above the most people one run names.
 LINKEDIN_MESSAGES_STEPS = 2000
+# Messages one campaigns run sends: a runaway guard above a day of an account's messages.
+CAMPAIGNS_SEND_STEPS = 200
 # When Tin reads a post it published, in hours after posting; see linkedin_listening.py.
 LINKEDIN_LISTEN_CHECKPOINTS = (("1h", 1), ("4h", 4), ("24h", 24), ("72h", 72))
 # A reading LinkedIn doesn't answer after this many attempts is skipped, not failed.

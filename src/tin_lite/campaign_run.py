@@ -523,6 +523,8 @@ PERSONALIZE_SCHEMA: dict[str, Any] = {
     "required": ["message"],
 }
 _LINK = re.compile(r"https?://[^\s)>\]]+", re.IGNORECASE)
+# An address written without its scheme (acme.com/demo) is a link too.
+_DOMAIN = re.compile(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\b", re.IGNORECASE)
 
 
 def personalize_input(item: dict[str, Any], draft: str, thread: list[dict]) -> dict[str, Any]:
@@ -533,7 +535,6 @@ def personalize_input(item: dict[str, Any], draft: str, thread: list[dict]) -> d
             "name": _cut(item.get("name"), 80),
             "title": _cut(item.get("position") or item.get("headline"), 200),
             "company": _cut(item.get("company"), 120),
-            "why_in_this_campaign": _cut(item.get("reason"), 300),
         },
         "earlier": [
             {
@@ -548,7 +549,8 @@ def personalize_input(item: dict[str, Any], draft: str, thread: list[dict]) -> d
 def personalized(output: Any, draft: str) -> str | None:
     """The model's message when code can send it in the draft's place, else None (the draft
     goes as saved): words, inside LinkedIn's limit and near the draft's length, with no
-    placeholder left and no link the draft doesn't have."""
+    placeholder left and no link or web address the draft doesn't have. The model reads only
+    the person's name, title and company and the thread, never Tin's notes on them."""
 
     text = output.get("message") if isinstance(output, dict) else None
     if not isinstance(text, str):
@@ -560,6 +562,9 @@ def personalized(output: Any, draft: str) -> str | None:
         return None
     allowed = {link.rstrip(".,") for link in _LINK.findall(draft)}
     if any(link.rstrip(".,") not in allowed for link in _LINK.findall(text)):
+        return None
+    domains = {domain.lower() for domain in _DOMAIN.findall(draft)}
+    if any(domain.lower() not in domains for domain in _DOMAIN.findall(text)):
         return None
     return text
 

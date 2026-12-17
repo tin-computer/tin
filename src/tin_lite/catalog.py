@@ -9,6 +9,7 @@ from uuid import UUID
 from tin_lite import (
     ai_visibility_run,
     awesome_submit,
+    campaign_run,
     connection_collection,
     content_draft,
     content_plan,
@@ -2699,6 +2700,95 @@ BUILTIN_WORKFLOWS = (
         default_schedule={"cadence": "daily", "local_time": "08:00"},
         system=LINKEDIN_SYSTEM,
         input_schema=linkedin_campaign.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(
+                provider_key=connection_collection.PROVIDER,
+                capabilities=(connection_collection.CAPABILITY,),
+            ),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=campaign_run.WORKFLOW_ID,
+        key=campaign_run.KEY,
+        title="Run your LinkedIn campaigns",
+        description=(
+            "Once a day, run every active campaign you made in Campaigns on one LinkedIn "
+            "account: put open leads into the campaign that fits them or leave them out, queue "
+            "the connection requests due, read who accepted and who replied, hand over or close "
+            "the leads who replied, and send the messages and follow-ups due, each written from "
+            "the step's saved words. Requests go out in your connection requests run and "
+            "messages under your account's message pacing; the day's numbers are in "
+            "people/linkedin-campaigns/ in Files. Runs on your LinkedIn, or on a teammate's you "
+            "pick as the account."
+        ),
+        executor=campaign_run.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("leads", "store", "Open leads in no campaign", "best fit first"),
+                DiagramNode(
+                    "enroll", "step", "Place each lead", "one campaign or none, with a reason"
+                ),
+                DiagramNode(
+                    "requests",
+                    "step",
+                    "Queue connection requests",
+                    "a day of the account's sending, each with its note",
+                ),
+                DiagramNode(
+                    "send",
+                    "surface",
+                    "Your connection requests run",
+                    "sends them in your hours",
+                ),
+                DiagramNode(
+                    "read",
+                    "surface",
+                    "Read who accepted and who replied",
+                    "your inbox, only the campaigns' people",
+                ),
+                DiagramNode(
+                    "replies",
+                    "step",
+                    "Read each reply",
+                    "the lead is handed over, or closed with a reason",
+                ),
+                DiagramNode(
+                    "write",
+                    "step",
+                    "Write the messages due",
+                    "the step's saved words, fitted to the person",
+                ),
+                DiagramNode(
+                    "messages",
+                    "surface",
+                    "Send them",
+                    "one at a time, under the account's message caps",
+                ),
+                DiagramNode(
+                    "files",
+                    "receipt",
+                    "The day's numbers in Files",
+                    "who joined, who replied, what went",
+                ),
+            ),
+            edges=(
+                DiagramEdge("leads", "enroll"),
+                DiagramEdge("enroll", "requests"),
+                DiagramEdge("requests", "send"),
+                DiagramEdge("requests", "read"),
+                DiagramEdge("read", "replies"),
+                DiagramEdge("replies", "write"),
+                DiagramEdge("write", "messages"),
+                DiagramEdge("messages", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "09:00"},
+        system=LINKEDIN_SYSTEM,
+        input_schema=campaign_run.INPUT_SCHEMA,
+        model_route=campaign_run.ROUTE,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,

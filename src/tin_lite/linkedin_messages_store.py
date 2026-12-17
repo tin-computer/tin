@@ -344,6 +344,22 @@ async def reserve(conn, row_id: UUID, now: datetime, timezone: str | None = None
         # Reserved before an interruption: its turn was already taken and counted.
         return {"go": True}
     await _line_lock(conn, row["member"])
+    if row["enrollment_id"] is not None and not await conn.fetchval(
+        """SELECT true FROM campaign_enrollments e
+           JOIN campaigns k ON k.id = e.campaign_id JOIN records r ON r.id = e.record_id
+           WHERE e.id = $1 AND e.ended_at IS NULL AND k.status = 'active'
+             AND r.lead_status = 'open'""",
+        row["enrollment_id"],
+    ):
+        # A campaign's message goes only while its lead is still in the running campaign:
+        # one who replied, was closed or taken out since it was written gets nothing.
+        await conn.execute(
+            "UPDATE linkedin_messages SET status = 'not_sent', settled_at = $2 "
+            "WHERE id = $1 AND status = 'queued'",
+            row_id,
+            now,
+        )
+        return {"skip": True}
     seconds = await _wait(conn, row["project_id"], row["member"], row_id, now, timezone)
     if seconds is not None:
         return {"wait": seconds}

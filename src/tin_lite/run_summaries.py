@@ -222,7 +222,7 @@ SELF_POSTING = frozenset({"client.weekly_update"})
 
 # Native workflows that write their run's summary themselves when they finish
 # (`Database._complete_readonly_report_projection`).
-NATIVE = frozenset({"outreach.linkedin_campaign"})
+NATIVE = frozenset({"outreach.linkedin_campaign", "outreach.campaigns"})
 
 
 def supported(definition: dict[str, Any] | None) -> bool:

@@ -10,6 +10,7 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from tin_lite import (
+    campaign_run,
     ai_visibility_run,
     content_plan,
     content_plan_editorial,
@@ -49,6 +50,7 @@ from tin_lite.integrations import IntegrationService
 from tin_lite.keyword_plan import POLICY as KEYWORD_POLICY
 from tin_lite.keyword_plan import ROUTE_KEY as KEYWORD_ROUTE_KEY
 from tin_lite.keyword_plan_activities import KeywordPlanActivities
+from tin_lite.campaign_run_activities import CampaignsActivities
 from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
 from tin_lite.linkedin_connections_activities import LinkedInConnectionsActivities
 from tin_lite.linkedin_engagers_activities import LinkedInEngagersActivities
@@ -206,6 +208,10 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     # So does filing a call's tasks (meeting_tasks): without a key, a call's run files nothing.
     if meeting_tasks.ROUTE.provider in code_providers:
         model_routes += (meeting_tasks.ROUTE,)
+    # A campaigns run places leads, reads replies and adapts messages on its own route; without
+    # a key it enrolls nobody, hands every reply over and sends messages as saved.
+    if campaign_run.ROUTE.provider in code_providers:
+        model_routes += (campaign_run.ROUTE,)
     # And Growth Channel Reports (growth_report): without a key, the run stops at triage.
     if growth_report.ROUTE.provider in code_providers:
         model_routes += (growth_report.ROUTE,)
@@ -472,6 +478,16 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         cloud=LinkedInCloud(database, settings),
         cipher=integrations._cipher,
     )
+    campaigns_activities = CampaignsActivities(
+        database=database,
+        storage=storage,
+        settings=settings,
+        cloud=LinkedInCloud(database, settings),
+        cipher=integrations._cipher,
+        router=model_router,
+        integrations=integrations,
+        temporal=temporal,
+    )
     messages_activities = LinkedInMessagesActivities(
         database=database,
         storage=storage,
@@ -656,6 +672,18 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         campaign_activities.campaign_messages,
         campaign_activities.campaign_publish,
         campaign_activities.campaign_failure,
+        campaigns_activities.campaigns_prepare,
+        campaigns_activities.campaigns_enroll,
+        campaigns_activities.campaigns_top_up,
+        campaigns_activities.campaigns_accepted,
+        campaigns_activities.campaigns_conversations,
+        campaigns_activities.campaigns_messages,
+        campaigns_activities.campaigns_replies,
+        campaigns_activities.campaigns_draft,
+        campaigns_activities.campaigns_next,
+        campaigns_activities.campaigns_send,
+        campaigns_activities.campaigns_publish,
+        campaigns_activities.campaigns_failure,
         rb2b_activities.record,
         rb2b_activities.enrich,
         rb2b_activities.rate,
