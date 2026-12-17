@@ -288,14 +288,15 @@ async def test_add_to_campaign_refuses_who_the_sender_cant_reach(collection_db, 
         str(free): "not a connection of the sender",
         str(friend): "enrolled",
     }
-    with pytest.raises(ToolError, match="invalid: .* takes everyone tagged"):
-        await call(
-            server,
-            "add_to_campaign",
-            project_id=project,
-            campaign_id=str(tag_campaign),
-            person_ids=[str(free)],
-        )
+    # A campaign that takes a People tag takes leads by hand too.
+    tagged = await call(
+        server,
+        "add_to_campaign",
+        project_id=project,
+        campaign_id=str(tag_campaign),
+        person_ids=[str(free)],
+    )
+    assert tagged["results"] == {str(free): "enrolled"}
 
 
 async def test_a_request_the_move_takes_back_doesnt_stand_in_the_way(collection_db):
