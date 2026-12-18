@@ -372,7 +372,7 @@ window.TinCampaigns = (() => {
 
   function noticeHtml(campaign) {
     const tagged = campaign.tag
-      ? ` It also takes everyone tagged “${escape(campaign.tag)}” in People, best fit first.`
+      ? ` It also takes everyone tagged “${escape(campaign.tag)}” in Leads, best fit first.`
       : "";
     const run = campaign.daily_run;
     if (!run) {

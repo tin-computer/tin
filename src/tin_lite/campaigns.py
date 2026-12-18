@@ -636,7 +636,7 @@ async def enroll(
         for record_id in dict.fromkeys(record_ids):
             target = await records.current(conn, project_id, record_id)
             if target is None:
-                outcome[str(record_id)] = "not in People"
+                outcome[str(record_id)] = "not in Leads"
             else:
                 targets[record_id] = target
         found = set(targets.values())

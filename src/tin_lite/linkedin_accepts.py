@@ -123,7 +123,7 @@ def message(post: dict) -> dict:
 
 
 async def _why(conn, request: dict, sender: str, zone: ZoneInfo) -> str:
-    """Why they were asked: the campaign, the visitor alert, the LinkedIn read, or People."""
+    """Why they were asked: the campaign, the visitor alert, the LinkedIn read, or a member."""
 
     asked = _date(request.get("sent_at") or request.get("attempted_at"), zone)
     if request.get("campaign_name"):
@@ -143,7 +143,7 @@ async def _why(conn, request: dict, sender: str, zone: ZoneInfo) -> str:
         return f"Asked after they engaged with {whose} LinkedIn posts{when}"
     if request.get("source_executor"):
         return f"Asked by Tin{when}"
-    return f"Asked from People{when}"
+    return f"Asked by hand{when}"
 
 
 async def _sent_when(conn, project_id: UUID, sender: str, due: datetime, now: datetime):

@@ -314,7 +314,7 @@ def summary(counts: dict[str, Any]) -> str:
     universes = counts.get("universes") or {}
     parts = ", ".join(f"{name} {n:,}" for name, n in sorted(universes.items()))
     line = (
-        f"{counts.get('in_people', 0):,} people from Attio in People"
+        f"{counts.get('in_people', 0):,} people from Attio in Leads"
         + (f" ({parts})" if parts else "")
         + f": {counts.get('added', 0):,} new, {counts.get('retagged', 0):,} moved or left a list."
     )
@@ -394,7 +394,7 @@ def report(counts: dict[str, Any], *, run_id: UUID) -> str:
         synced = f"Synced {counts['synced_at'][:16].replace('T', ' ')} UTC, run `{run_id}`"
 
     lines = [
-        "# Attio lists in People",
+        "# Attio lists in Leads",
         "",
         summary(counts),
         "",

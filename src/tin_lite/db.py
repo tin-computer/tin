@@ -7640,7 +7640,7 @@ class Database:
                 "ai_visibility_ready",
                 "This week's AI Visibility is on the AI Visibility page.",
             ),
-            "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in People."),
+            "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in Leads."),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),
             "client.weekly_update": ("weekly_update_ready", "This week's client update is ready."),

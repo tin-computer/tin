@@ -5,7 +5,7 @@ LinkedIn session, then each post's reactions. Every person who reacted becomes a
 (matched on their LinkedIn profile ID) with their name, headline and whether they're already a
 connection, and a `reacted` event per post. `people_icp` rates each person against the
 project's ICP file. The list is rendered to project Files as a CSV and a short summary; the
-`/people` view reads the same records.
+Leads view reads the same records.
 
 Only identifiers and counts pass through Temporal. Names, headlines and scores stay in Postgres
 and in the rendered files.

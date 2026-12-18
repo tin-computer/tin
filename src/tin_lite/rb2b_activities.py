@@ -111,7 +111,7 @@ class RB2BActivities:
 
         run = await self._active(run_id)
         await self.db.mark_run_running(run.id)
-        await self._progress(run, "record", 1, "Keeping the visitor in People")
+        await self._progress(run, "record", 1, "Keeping the visitor in Leads")
         row = await self._visit(run)
         found = rb2b.lead(_payload(row))
         outcome = row["kind"]

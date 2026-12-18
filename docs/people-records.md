@@ -2,7 +2,8 @@
 
 A project's people records hold one lasting record per person the project knows. This is the
 first slice of the records design (#435): Tin's own workflows write them, and members read them
-in [the People view](#the-people-view). Custom fields, saved segments, a commit log and agent
+in [Leads](leads-campaigns.md), which shows every person as a lead and opens
+[the People panel](#the-people-view) for one. Custom fields, saved segments, a commit log and agent
 copies (`pull_records`, `commit_record_changes`) come later.
 `src/tin_lite/people_records.py` is the only writer.
 
@@ -186,6 +187,13 @@ where they stopped, the suggested action and a PostHog replay link. An event wri
 that later merged counts under the survivor.
 
 ## The People view
+
+The People list is off the dashboard's menu: [Leads](leads-campaigns.md) replaced it. The server
+sends `/people` to `/leads` with its query, so `/people?project=…&person=…` links already sent
+(RB2B digests, weekly updates, `list_people`'s link) open that person in Leads, and new links
+point at `/leads`. The list's code stays in `people.js` for Tin's feature films, which open
+`/people` on a demo world (`web/app-fixture.js`); its person panel is the one Leads and
+Campaigns open for a lead. What follows describes the list as the films show it.
 
 `/people` lists a project's people for its members (`src/tin_lite/static/people.js`, Paper
 boards PEOPLE-A1, C1, C1b, E1–E3, N1 and N1b). It reads `GET /api/projects/{project_id}/people`

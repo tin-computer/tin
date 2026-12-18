@@ -17,7 +17,7 @@ Campaign: Hiring leads · asked Dec 16
 - **Who:** their name linked to LinkedIn, title, company and fit (strong or good only).
 - **Why they were asked:** the campaign's name; or "Asked after they read /pricing" for a visitor
   alert, "Asked after they viewed Jake's LinkedIn profile" or "engaged with Jake's LinkedIn
-  posts" for those reads, "Asked from People" for a member's pick, with the day it went out.
+  posts" for those reads, "Asked by hand" for a member's pick, with the day it went out.
 - **What comes next,** read as the campaigns run reads it (`campaigns.next_step`):
   - the day the campaign's message goes: its first run of the sender's campaigns workflow on or
     after the day the step is due;

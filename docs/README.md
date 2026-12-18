@@ -81,7 +81,7 @@ your own accounts before use; ordinary contributor tests need no production cred
   lineage, the event timeline and forgetting.
 - [Leads and Campaigns](leads-campaigns.md): People as leads with a status, the list read in SQL,
   and LinkedIn campaigns with a sequence, people and replies. Sending isn't built yet.
-- [CRM lists in People](crm-sync.md): the Attio connection and the daily sync that brings the
+- [CRM lists in Leads](crm-sync.md): the Attio connection and the daily sync that brings the
   lists `crm/universes.yaml` maps into People, each person tagged with their universe.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a
   visitor in People, reads their visit in PostHog and rates them against the ICP.

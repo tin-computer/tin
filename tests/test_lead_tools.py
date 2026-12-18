@@ -158,7 +158,7 @@ async def test_update_leads_marks_a_customer_and_keeps_the_reason(collection_db,
     )  # fmt: skip
     assert marked["results"][str(one)] == "a customer now"
     assert marked["done"] == 1 and marked["refused"] == 1
-    assert marked["counts"] == {"a customer now": 1, "not in People": 1}
+    assert marked["counts"] == {"a customer now": 1, "not in Leads": 1}
     row = await f.db.pool.fetchrow(
         "SELECT value_text, set_by_kind, set_by FROM record_values "
         "WHERE record_id = $1 AND field = 'customer'",
@@ -251,7 +251,7 @@ async def test_add_to_campaign_refuses_who_the_sender_cant_reach(collection_db, 
         # A connection skips the request.
         str(friend): "enrolled",
         no_profile: "no LinkedIn profile",
-        gone: "not in People",
+        gone: "not in Leads",
     }
     assert answer["done"] == 2 and answer["refused"] == 4
     # The dashboard's dropdown and update_leads get the same answer.
@@ -368,7 +368,7 @@ async def test_remove_from_campaign_ends_only_that_campaigns_enrollments(
     assert removed["results"] == {
         str(one): "removed",
         str(two): "not in this campaign",
-        gone: "not in People",
+        gone: "not in Leads",
     }
     assert removed["done"] == 1 and removed["refused"] == 2
     rows = await f.db.pool.fetch(
@@ -403,7 +403,7 @@ async def test_a_big_bulk_answer_lists_only_who_was_refused(collection_db, monke
         campaign_id=cid,
         person_ids=[str(one), *strangers],
     )
-    assert answer["counts"] == {"enrolled": 1, "not in People": 999}
+    assert answer["counts"] == {"enrolled": 1, "not in Leads": 999}
     assert answer["done"] == 1 and answer["refused"] == 999
     assert str(one) not in answer["results"] and 0 < len(answer["results"]) < 999
     assert "only the leads a change was refused for" in answer["note"]

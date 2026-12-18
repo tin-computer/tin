@@ -232,7 +232,7 @@ async def start_workflow_run(
             # when no run of the member's still has requests waiting.
             raise WorkflowInputError(
                 "Tin sends connection requests on its own, after a LinkedIn read or when you "
-                "choose people in People."
+                "choose people over MCP."
             )
     if workflow.executor == "social.x_revise" and not _x_feedback:
         raise WorkflowInputError("Read the X draft and use request_workflow_changes to revise it.")

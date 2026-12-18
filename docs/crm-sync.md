@@ -1,4 +1,4 @@
-# CRM lists in People (Attio)
+# CRM lists in Leads (Attio)
 
 A project connects Attio in Integrations, and `people.crm_sync` brings the people on the
 Attio lists the project maps into People, each tagged with their universe. The sync runs on

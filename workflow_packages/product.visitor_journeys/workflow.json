@@ -3,8 +3,8 @@
   "definition": {
     "key": "product.visitor_journeys",
     "title": "Visitor journeys",
-    "description": "A daily or weekly read of who used your site and product: each signed-up person's journey, where people struggled, what worked for them, who to follow up with and what to fix. Looks up where new users work and their LinkedIn profile, and writes people who told you who they are to People.",
-    "version": "1.7.0",
+    "description": "A daily or weekly read of who used your site and product: each signed-up person's journey, where people struggled, what worked for them, who to follow up with and what to fix. Looks up where new users work and their LinkedIn profile, and writes people who told you who they are to Leads.",
+    "version": "1.7.1",
     "executor": "codex.procedure",
     "schedule_modes": [
       "on_demand",
@@ -170,7 +170,7 @@
           {"id": "nothing", "kind": "ghost", "label": "PostHog answered nothing", "fact": "run fails, the diagnostic stays readable"},
           {"id": "web", "kind": "surface", "label": "GitHub and the public web", "fact": "new users only, by email, username and own links"},
           {"id": "read", "kind": "step", "label": "Journeys, frictions, new users", "fact": "work and LinkedIn only when they tie"},
-          {"id": "report", "kind": "receipt", "label": "Visitor journal and People", "fact": "brief and fixes, People for those with email"}
+          {"id": "report", "kind": "receipt", "label": "Visitor journal and Leads", "fact": "brief and fixes, Leads for those with email"}
         ],
         "edges": [
           {"from": "memory", "to": "map", "kind": "call"},

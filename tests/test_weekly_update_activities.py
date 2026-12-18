@@ -486,7 +486,7 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     chart = json.loads(tree[f"{folder}/chart.json"][1])
     assert [p["metric"] for p in chart["panels"]] == ["visits", "warm_leads"]
     assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
-    people_link = f"https://app.example/people?project={env.project.id}&person={connection}"
+    people_link = f"https://app.example/leads?project={env.project.id}&person={connection}"
     row = f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | Strong |"
     assert row in text
     # Lowlights carry no bold.

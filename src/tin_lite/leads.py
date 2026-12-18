@@ -44,7 +44,7 @@ CSV_COLUMNS = {
 # What a lead `enroll` didn't refuse reads. Anything else is why it did ("closed" there is a
 # refusal; as a status change's line it is the change made).
 ENROLLED = ("enrolled", "already")
-GONE = "not in People"
+GONE = "not in Leads"
 STATUS_WORDS = {"open": "Open", "handed_over": "Handed over", "closed": "Closed"}
 CLOSE_WORDS = {
     "not_a_fit": "not a fit",
@@ -1150,7 +1150,7 @@ class Leads:
             for person_id in dict.fromkeys(person_ids):
                 target = await records.current(conn, project.id, person_id)
                 if target is None:
-                    results[str(person_id)] = "not in People"
+                    results[str(person_id)] = "not in Leads"
                 else:
                     targets[person_id] = target
             inside = {

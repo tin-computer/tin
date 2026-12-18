@@ -146,9 +146,9 @@ DESCRIPTION = (
     "Every Monday, write the client's week for their main Slack channel: one image with two "
     "13-week charts (website visits and warm leads unless reports/weekly-update/config.json "
     "picks others), the week's highlights, at most two lowlights, and in a thread the work "
-    "the team did and every warm lead of the week, one per company, each linked to People. "
+    "the team did and every warm lead of the week, one per company, each linked to Leads. "
     "Tin reads the week first: Search Console, overall and in Google's AI Overviews and AI "
-    "Mode, Tin Analytics, PostHog's key events, People's warm leads, Google indexing "
+    "Mode, Tin Analytics, PostHog's key events, the warm leads in Leads, Google indexing "
     "requests, the site repository's commits, the Work board, the log, Tin's runs, the "
     "client's calls in the week and its Slack channels with the team. A writer agent finds "
     "the wins and writes the update, reading more from the same connections when it needs to."
@@ -174,7 +174,7 @@ PRESENTATION = WorkflowDiagram(
     direction="TD",
     nodes=(
         DiagramNode("week", "store", "Every Monday", "the Monday to Sunday that just ended"),
-        DiagramNode("read", "step", "Read the week", "analytics, People, Work board, calls, Slack"),
+        DiagramNode("read", "step", "Read the week", "analytics, Leads, Work board, calls, Slack"),
         DiagramNode("pack", "store", "The week's data", "13 weeks of numbers, in Files"),
         DiagramNode("writer", "step", "The writer finds the wins", "and reads more when needed"),
         DiagramNode("files", "step", "Tin checks and saves it", "message, chart and notes"),
@@ -693,9 +693,9 @@ LEAD_COLUMNS = ("Name", "Company", "Who", "What they did", "Fit")
 TABLE_ROW = re.compile(r"^\|(.*)\|$")
 TABLE_RULE = re.compile(r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$")
 MD_LINK = re.compile(r"^\[([^\]]+)\]\((https://[^)\s<>|]+)\)$")
-# The only link the table posts: the name, to the person in Tin's People.
+# The only link the table posts: the name, to the person in Tin's Leads.
 PEOPLE_LINK = re.compile(
-    r"^https://[A-Za-z0-9.-]+(?::\d+)?/people\?project=[0-9a-f-]{36}&person=[0-9a-f-]{36}$"
+    r"^https://[A-Za-z0-9.-]+(?::\d+)?/leads\?project=[0-9a-f-]{36}&person=[0-9a-f-]{36}$"
 )
 # Slack refuses an empty table cell, so a missing value reads as a dash.
 EMPTY_CELL = "—"

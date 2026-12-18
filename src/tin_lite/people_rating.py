@@ -42,7 +42,7 @@ RATING: dict = {
     "title": "Rate people against your ICP",
     "description": (
         "newcomers: only the people this run read who aren't rated yet. none: nobody; the list "
-        "keeps earlier ratings. backlog: also everyone else in People not rated yet, up to 14 "
+        "keeps earlier ratings. backlog: also everyone else in Leads not rated yet, up to 14 "
         "minutes a run."
     ),
     "x-tin-ui": {"advanced": True},

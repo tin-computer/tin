@@ -21,7 +21,7 @@ Tin, waits for one teammate's approval in Decisions, and posts it:
   the traffic snapshot, LinkedIn results) is never work done, and its runs are left out of the
   pack;
 - a second reply in the thread: a table of every warm lead of the week, one per company,
-  strongest first. Name (linked to the person in People), company, who they are, what they did
+  strongest first. Name (linked to the person in Leads), company, who they are, what they did
   and how well they fit. Code picks and orders them; the writer gives each its words.
 
 The update names a lead's company, never the person; names appear only in the table.

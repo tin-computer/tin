@@ -1654,10 +1654,10 @@ BUILTIN_WORKFLOWS = (
         title="People who engaged with your LinkedIn posts",
         description=(
             "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
-            "them, keep each person in People with whether you're already connected, rate "
+            "them, keep each person in Leads with whether you're already connected, rate "
             "the new ones 1 to 4 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
-            "in a campaign for that. Rating can be off, or take in everyone in People not rated "
+            "in a campaign for that. Rating can be off, or take in everyone in Leads not rated "
             "yet. Reads with your saved LinkedIn session."
         ),
         executor=linkedin_engagers.KEY,
@@ -1686,7 +1686,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "people",
                     "store",
-                    "People records",
+                    "Leads",
                     "name, headline, connected or not, the post",
                 ),
                 DiagramNode(
@@ -1734,11 +1734,11 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_profile_viewers.KEY,
         title="People who viewed your LinkedIn profile",
         description=(
-            "Read who viewed your LinkedIn profile, newest first, keep each person in People "
+            "Read who viewed your LinkedIn profile, newest first, keep each person in Leads "
             "with whether you're already connected, rate the new ones 1 to 4 against "
             "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
             "It asks nobody to connect: put the people who fit in a campaign for that. Rating "
-            "can be off, or take in everyone in People not rated yet. Reads with your saved "
+            "can be off, or take in everyone in Leads not rated yet. Reads with your saved "
             "LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
@@ -1761,7 +1761,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "people",
                     "store",
-                    "People records",
+                    "Leads",
                     "name, headline, connected, when they looked",
                 ),
                 DiagramNode(
@@ -1820,11 +1820,11 @@ BUILTIN_WORKFLOWS = (
             "Export your first-degree LinkedIn connections with their current company and "
             "position, which LinkedIn's own data export leaves out from December 2026. Reads "
             "your connections list and each connection's profile with your saved LinkedIn "
-            "session, a hundred profiles a run, keeps everyone in People and writes "
+            "session, a hundred profiles a run, keeps everyone in Leads and writes "
             "people/linkedin-connections.csv in the columns of LinkedIn's Connections.csv. Run "
             "it daily until every profile is read; later runs read only your newest connections "
-            "and catch job changes. Someone who connects with you after the first run shows in "
-            "People with everyone who engaged with you, not under Connections. Pick another "
+            "and catch job changes. Someone who connects with you after the first run counts in "
+            "Leads as someone who engaged with you, not as an imported connection. Pick another "
             "project member's connected LinkedIn as the account to export theirs instead."
         ),
         executor=linkedin_connections_export.KEY,
@@ -1847,7 +1847,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "people",
                     "store",
-                    "People records",
+                    "Leads",
                     "name, headline, when you connected",
                 ),
                 DiagramNode(
@@ -2026,12 +2026,12 @@ BUILTIN_WORKFLOWS = (
         key=people_rate.KEY,
         title="Rate your people against your ICP",
         description=(
-            "Rate everyone in People who visited your site or engaged with you on LinkedIn and "
+            "Rate everyone in Leads who visited your site or engaged with you on LinkedIn and "
             "has no rating under your current strategy/ICP.md: fit and intent, with a web "
             "search, the same rating each visitor gets. Use it once your earlier visitors are in "
-            "People, or after you change the ICP file. Your own ratings are kept. It goes on until "
+            "Leads, or after you change the ICP file. Your own ratings are kept. It goes on until "
             "everyone is rated, then finds the phone numbers on file for each good or strong lead "
-            "with a LinkedIn profile (ContactOut, through Delegate), shown in their People panel. "
+            "with a LinkedIn profile (ContactOut, through Delegate), shown in their lead's panel. "
             "Lists whom it rated in people/ratings.md."
         ),
         executor=people_rate.KEY,
@@ -2039,7 +2039,7 @@ BUILTIN_WORKFLOWS = (
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
-                DiagramNode("people", "store", "People", "who visited or engaged, not yet rated"),
+                DiagramNode("people", "store", "Leads", "who visited or engaged, not yet rated"),
                 DiagramNode("icp", "store", "strategy/ICP.md", "the profiles to rate against"),
                 DiagramNode(
                     "rate", "step", "Rate fit and intent", "each person, with a web search"
@@ -2187,9 +2187,9 @@ BUILTIN_WORKFLOWS = (
     BuiltinWorkflow(
         id=crm_sync.WORKFLOW_ID,
         key=crm_sync.KEY,
-        title="Bring your Attio lists into People",
+        title="Bring your Attio lists into Leads",
         description=(
-            "Read the Attio lists crm/universes.yaml maps and keep People in step with them: "
+            "Read the Attio lists crm/universes.yaml maps and keep Leads in step with them: "
             "everyone selected is added or matched by LinkedIn profile or email and tagged with "
             "their universe, tier and signal. People who move universe or leave a list lose "
             "those tags; nobody is deleted, and Tin never writes to Attio. A list the file "
@@ -2203,7 +2203,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode("map", "store", "crm/universes.yaml", "the lists and universes"),
                 DiagramNode("attio", "store", "Attio", "the mapped lists, read only"),
                 DiagramNode("select", "step", "Choose who goes where", "segment, tier, identifier"),
-                DiagramNode("people", "step", "Keep People in step", "add, match, move, untag"),
+                DiagramNode("people", "step", "Keep Leads in step", "add, match, move, untag"),
                 DiagramNode("files", "receipt", "Counts, in Files", "crm/sync.md"),
             ),
             edges=(
@@ -2453,7 +2453,7 @@ BUILTIN_WORKFLOWS = (
         key=rb2b.KEY,
         title="Read a visitor RB2B identified",
         description=(
-            "When RB2B names a visitor to your site, keep them in People, read their visit in "
+            "When RB2B names a visitor to your site, keep them in Leads, read their visit in "
             "your PostHog (pages, time, how they arrived, earlier visits and a replay), rate "
             "their fit and intent against strategy/ICP.md with a web search, look for a warm "
             "path through your team's LinkedIn connections, post a good or "
@@ -2463,9 +2463,9 @@ BUILTIN_WORKFLOWS = (
             "search whether it's worth chasing, and who owns it now if it was bought; if it is, "
             "find people there through Delegate (at the owner when it was bought), read their "
             "LinkedIn profiles, drop the same person listed twice and abandoned profiles, keep "
-            "up to three and rate them together in People, and post a good or strong company "
+            "up to three and rate them together in Leads, and post a good or strong company "
             "with them. A good or strong fit with a LinkedIn profile gets the phone "
-            "numbers on file for them (ContactOut, through Delegate), shown in People. Tin starts "
+            "numbers on file for them (ContactOut, through Delegate), shown in Leads. Tin starts "
             "it for each visit RB2B posts to your project's webhook, set up under Integrations."
         ),
         executor=rb2b.KEY,
@@ -2479,7 +2479,7 @@ BUILTIN_WORKFLOWS = (
                     "RB2B posts a visitor",
                     "to your project's own webhook address",
                 ),
-                DiagramNode("people", "store", "People", "name, headline, company, location"),
+                DiagramNode("people", "store", "Leads", "name, headline, company, location"),
                 DiagramNode(
                     "judge",
                     "step",
@@ -2542,12 +2542,11 @@ BUILTIN_WORKFLOWS = (
         title="Send your connection requests",
         description=(
             "Send LinkedIn connection requests to the people in your campaigns and anyone you "
-            "choose in People, one at a time from your saved session: weekdays in your hours, "
-            "at least 15 minutes apart, under a daily and weekly cap, each only after a fresh "
-            "check that you aren't connected or already invited. It finishes once the last one "
-            "is sent; your LinkedIn reads and campaign runs then see who accepted, about once a "
-            "day for three weeks. Tin starts it when a campaign, a visitor alert or your choice "
-            "queues people."
+            "choose, one at a time from your saved session: weekdays in your hours, at least 15 "
+            "minutes apart, under a daily and weekly cap, each only after a fresh check that you "
+            "aren't connected or already invited. It finishes once the last one is sent; your "
+            "LinkedIn reads and campaign runs then see who accepted, about once a day for three "
+            "weeks. Tin starts it when a campaign, a visitor alert or your choice queues people."
         ),
         executor=linkedin_requests.KEY,
         version_label="1.4.0",
@@ -2572,7 +2571,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "send", "surface", "Send one request", "from your session, with its note"
                 ),
-                DiagramNode("people", "store", "People records", "invited, then accepted"),
+                DiagramNode("people", "store", "Leads", "invited, then accepted"),
                 DiagramNode(
                     "files",
                     "receipt",

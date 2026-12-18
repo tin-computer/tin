@@ -698,7 +698,7 @@ async def test_a_long_list_is_chosen_in_one_go(collection_db):
     # Well past the old 100, the list reaches the check of each person (none of these exist).
     assert requests.MAX_PICKED >= 1000
     assert long_list.status_code == 422
-    assert "Choose again in People" in long_list.json()["detail"]
+    assert "can't get a request from you now. Choose again." in long_list.json()["detail"]
     assert too_long.status_code == 422 and isinstance(too_long.json()["detail"], list)
 
 
