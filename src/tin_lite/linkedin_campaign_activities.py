@@ -54,15 +54,27 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
         # The account's saved session: a run that can't reach it stops here, before queueing.
         await self._session(run)
         await self.db.mark_run_running(run.id)
-        if (run.input or {}).get("tag"):
-            async with self.db.pool.acquire() as conn:
+        sender = account_of(run)
+        async with self.db.pool.acquire() as conn:
+            if (run.input or {}).get("tag"):
                 await campaigns.adopt(
                     conn,
                     run.project_id,
                     self._campaign(run),
                     tag=self._tag(run),
-                    member=account_of(run),
+                    member=sender,
                     note=(run.input or {}).get("note") or None,
+                )
+            # The sender's other saved tag campaigns too: this run goes over all their rows,
+            # so a second saved run of theirs can be archived without losing its campaign.
+            for saved in await campaign.saved_tags(conn, run.project_id, sender):
+                await campaigns.adopt(
+                    conn,
+                    run.project_id,
+                    saved["id"],
+                    tag=records.clean_tag(saved["tag"]),
+                    member=sender,
+                    note=saved["note"],
                 )
         await self._progress(run.id, "enroll", 0, ROW_STEPS, "Choosing who joins which campaign")
         return {"rows": True, "project_id": str(run.project_id)}

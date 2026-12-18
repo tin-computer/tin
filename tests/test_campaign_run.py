@@ -1033,3 +1033,67 @@ async def test_a_request_nobody_accepted_still_counts_against_the_accepted_share
     async with f.db.pool.acquire() as conn:
         found = campaigns.numbers(await campaigns.people(conn, f.project.id, cid))
     assert (found["reached"], found["accepted"], found["accepted_rate"]) == (2, 1, 0.5)
+
+
+async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns_rows(
+    collection_db, no_temporal, clock
+):
+    """Cruvo on 2.0.0: two saved tag campaigns on one member's LinkedIn. The first run of
+    either makes both rows, so the other saved run can be archived and nothing is lost."""
+
+    from test_linkedin_campaign import NOTE, TAG, campaign_run
+
+    from tin_lite.linkedin_campaign_activities import LinkedInCampaignActivities
+
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=4)
+    run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+    workflow_id = await f.db.pool.fetchval(
+        "SELECT workflow_id FROM workflow_runs WHERE id = $1", UUID(run_id)
+    )
+
+    async def saved(tag, *, account=USER, status="active"):
+        configured = uuid4()
+        await f.db.pool.execute(
+            """INSERT INTO project_workflows
+               (id, project_id, workflow_id, definition_commit_sha, name, inputs, input_schema,
+                schedule, status, request_id, created_by_clerk_user_id)
+               VALUES ($1,$2,$3,$4,$5,$6::jsonb,'{}'::jsonb,NULL,$7,$8,$9)""",
+            configured,
+            f.project.id,
+            workflow_id,
+            "d" * 40,
+            f"LinkedIn campaign: {tag}",
+            json.dumps({"project_id": str(f.project.id), "tag": tag, "account": account}),
+            status,
+            uuid4(),
+            USER,
+        )
+        return configured
+
+    warm = await saved("warm: 2nd degree")
+    other_sender = await saved("someone else's", account="user_someoneelse")
+    archived = await saved("archived one", status="archived")
+    start = LinkedInCampaignActivities(
+        database=f.db,
+        storage=f.storage,
+        settings=f.store.settings,
+        cipher=f.cipher,
+        cloud=Cloud(f.db),
+        router=None,
+    )
+    await start.campaign_prepare(run_id)
+    async with f.db.pool.acquire() as conn:
+        found = await cr.active(conn, f.project.id, USER)
+    tags = {c["tag"]: c for c in found}
+    assert set(tags) == {TAG, "warm: 2nd degree"}
+    assert tags["warm: 2nd degree"]["id"] == warm
+    # A saved campaign with no note asks without one, as it did.
+    assert [(s["kind"], s["body"]) for s in tags["warm: 2nd degree"]["steps"]] == [
+        ("connection_request", "")
+    ]
+    ids = {r["id"] for r in await f.db.pool.fetch("SELECT id FROM campaigns")}
+    assert other_sender not in ids and archived not in ids
+    # Running it again changes nothing.
+    await start.campaign_prepare(run_id)
+    assert await f.db.pool.fetchval("SELECT count(*) FROM campaigns") == 2

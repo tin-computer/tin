@@ -105,6 +105,26 @@ def campaign_of(run, member: str, tag: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.project_id}:{member}:{tag}")
 
 
+async def saved_tags(conn, project_id: UUID, member: str) -> list[dict[str, Any]]:
+    """The project's active saved campaigns from before 2.0.0 that ask a People tag from this
+    member's LinkedIn: id, tag and note. A run of any one of them makes every one's campaign
+    row, so a member with two saved campaigns can keep one and archive the other."""
+
+    rows = await conn.fetch(
+        """SELECT id, inputs->>'tag' AS tag, NULLIF(inputs->>'note', '') AS note
+           FROM project_workflows
+           WHERE project_id = $1 AND status = 'active'
+             AND workflow_id IN (SELECT id FROM workflows WHERE key = $2)
+             AND COALESCE(inputs->>'tag', '') <> ''
+             AND COALESCE(NULLIF(inputs->>'account', ''), created_by_clerk_user_id) = $3
+           ORDER BY created_at, id""",
+        project_id,
+        KEY,
+        member,
+    )
+    return [dict(row) for row in rows]
+
+
 # One-to-one inbox threads with someone the campaign sent a request to: the conversation's
 # participant is the person by LinkedIn profile ID or slug, merges followed. $1 project, $2
 # member, $3 campaign.
