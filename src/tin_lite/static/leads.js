@@ -40,7 +40,6 @@ window.TinLeads = (() => {
   ];
   // Beside an open lead the list keeps these (board 2).
   const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
-  const BESIDE = new Set(["fit", "engaged", "campaign"]);
   // The least each column needs to be read. When the shown columns need more than the page
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
@@ -368,8 +367,7 @@ window.TinLeads = (() => {
   }
 
   function shownColumns() {
-    const beside = Boolean(window.TinPeople.openId());
-    return COLUMNS.filter((column) => view.columns.has(column.key) && (!beside || BESIDE.has(column.key)));
+    return COLUMNS.filter((column) => view.columns.has(column.key));
   }
 
   function heading(column) {
@@ -447,12 +445,11 @@ window.TinLeads = (() => {
   function row(lead) {
     const opened = window.TinPeople.openId() === lead.id;
     const picked = view.picked.has(lead.id);
-    const beside = Boolean(window.TinPeople.openId());
     return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened ? "is-selected" : ""} ${picked ? "is-picked" : ""}">
       <td class="is-pick"><input type="checkbox" data-pick-lead="${escape(lead.id)}" data-stop aria-label="Select ${escape(lead.name || "this lead")}" ${picked ? "checked" : ""} /></td>
       <td class="is-lead"><span class="lead-name">${statusDot(lead.status)}<span class="lead-clip" title="${escape(statusTitle(lead))}">${escape(lead.name || "Unnamed")}</span>${linkedIn(lead.profile_url, lead.name)}${lead.degree ? `<span class="lead-degree" title="${escape(degreeTitle(lead))}">${ORDINAL[lead.degree] || ""}</span>` : ""}</span></td>
       ${shownColumns().map((column) => `<td class="is-${column.key}">${cell(column, lead)}</td>`).join("")}
-      ${beside ? "" : `<td class="is-detail">${detailCell(lead)}</td>`}
+      <td class="is-detail">${detailCell(lead)}</td>
     </tr>`;
   }
 
@@ -504,7 +501,6 @@ window.TinLeads = (() => {
       return;
     }
     const columns = shownColumns();
-    const beside = Boolean(window.TinPeople.openId());
     const all = view.rows.every((lead) => view.picked.has(lead.id));
     let rows = "";
     let shownGroup = null;
@@ -512,18 +508,18 @@ window.TinLeads = (() => {
       const key = view.group === "company" ? lead.company : view.group === "source" ? lead.source : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
       if (view.group !== "none" && key !== shownGroup) {
         shownGroup = key;
-        rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;
+        rows += `<tr class="leads-group"><th colspan="${columns.length + 3}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;
       }
       rows += row(lead);
     }
     const more = view.total - view.rows.length;
     body.innerHTML = `${bulkBar()}
-      <div class="leads-grid"><table class="leads-table" style="min-width:${["pick", "lead", ...columns.map((column) => column.key), ...(beside ? [] : ["detail"])].reduce((sum, key) => sum + (LEAST[key] || 100), 0)}px">
+      <div class="leads-grid"><table class="leads-table" style="min-width:${["pick", "lead", ...columns.map((column) => column.key), "detail"].reduce((sum, key) => sum + (LEAST[key] || 100), 0)}px">
         <thead><tr>
           <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
           ${heading({ key: "lead", label: "Lead", sort: "name" })}
           ${columns.map(heading).join("")}
-          ${beside ? "" : '<th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>'}
+          <th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
