@@ -12,7 +12,7 @@ SET detail = jsonb_set(
 )
 FROM (
     SELECT id AS event_id,
-           regexp_match(detail->>'summary', '\(\d+ pages?, (?:(\d+)m )?(\d+)s active[,)]') AS m
+           regexp_match(detail->>'summary', '\x28\d+ pages?, (?:(\d+)m )?(\d+)s active[,\x29]') AS m
     FROM record_events
     WHERE kind = 'visited' AND detail->>'summary' LIKE '%s active%'
 ) found
@@ -25,15 +25,15 @@ SET detail = jsonb_set(
     detail,
     '{summary}',
     to_jsonb(regexp_replace(
-        regexp_replace(detail->>'summary', ', (?:\d+m )?\d+s active(?=[,)])', '', 'g'),
-        ' \((?:\d+m )?\d+s active in (?:all|the \d+ recorded)\)', '', 'g'
+        regexp_replace(detail->>'summary', ', (?:\d+m )?\d+s active(?=[,\x29])', '', 'g'),
+        ' \x28(?:\d+m )?\d+s active in (?:all|the \d+ recorded)\x29', '', 'g'
     ))
 )
 WHERE kind = 'visited' AND detail->>'summary' LIKE '%s active%';
 
 UPDATE record_values
 SET value_text = regexp_replace(
-    regexp_replace(value_text, ', (?:\d+m )?\d+s active(?=[,)])', '', 'g'),
-    ' \((?:\d+m )?\d+s active in (?:all|the \d+ recorded)\)', '', 'g'
+    regexp_replace(value_text, ', (?:\d+m )?\d+s active(?=[,\x29])', '', 'g'),
+    ' \x28(?:\d+m )?\d+s active in (?:all|the \d+ recorded)\x29', '', 'g'
 )
 WHERE field = 'web_summary' AND value_text LIKE '%s active%';
