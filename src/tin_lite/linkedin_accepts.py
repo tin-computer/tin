@@ -1,0 +1,434 @@
+"""A Slack post when someone accepts a connection request, whatever asked them.
+
+Every request a teammate's LinkedIn sent counts: a campaign's (`outreach.linkedin_campaign`),
+a visitor alert's (rb2b_alerts), one a profile viewers or engagers read queued, and one a
+member picked in People or an agent sent over MCP. When Tin reads that it was accepted (the
+quick read in rb2b_alerts.read_recent, or the daily read), the project's notifications channel
+gets one 🟡 post:
+
+    🟡 Jane Doe accepted Jake's connection request
+    Founder · Acme Software · Strong fit
+    Campaign: 2nd degree · Jake · asked Dec 16
+    ✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over first.
+    [Open chat] [Open in Tin]
+
+The last line says what comes next from Tin, read the way the campaigns run reads it
+(`campaigns.next_step`): the day the campaign's message goes, that the campaign has no message
+so the sender writes, that the campaign or its run is paused. The post is edited in place as
+that changes: the message went, they replied, the lead was handed over or closed
+(`follow_posts`), for as long as FOLLOW lasts.
+
+Nobody is mentioned: the posts name the sender by first name only. Where they go is
+rb2b_slack.destination: the project's notifications channel in Tin's own Slack (`tin-lite
+notifications-channel`), else its RB2B channel; with neither, nothing posts. Each post is
+recorded before Slack is called (rb2b_slack.send) under `accepted:<request>`, the key the
+visitor alerts used for their own accepted posts, so nobody is posted twice.
+
+Only accepts Tin read in the last WINDOW are posted: an older one isn't news, and switching
+this on doesn't post a backlog.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from tin_lite import campaigns, rb2b_slack
+from tin_lite import linkedin_requests as requests
+from tin_lite import people_records as records
+from tin_lite.domain import (
+    LINKEDIN_ENGAGERS_WORKFLOW_NAME,
+    LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME,
+)
+from tin_lite.integrations import IntegrationError
+
+logger = logging.getLogger(__name__)
+
+# Accepts Tin read this recently are posted; older ones aren't news.
+WINDOW = timedelta(days=1)
+# A post is redrawn while what follows the accept can still change: the campaign's message
+# and follow-ups, a reply, the lead handed over. Posts are read again every FOLLOW_EVERY, not on
+# every pass of the loop, and a post whose lead was handed over or closed never again.
+FOLLOW = timedelta(days=14)
+FOLLOW_EVERY = timedelta(minutes=15)
+# Posts one pass may make: a runaway guard well above a day of accepts.
+POSTS_PER_PASS = 100
+KIND = "accepted"
+FIT_WORDS = {4: "Strong fit", 3: "Good fit"}
+CLOSED = {
+    "not_a_fit": "not a fit",
+    "dont_contact": "don't contact",
+    "lost": "lost",
+    "excluded_company": "excluded company",
+}
+
+
+# The words.
+
+
+def _day(at: datetime | None, zone: ZoneInfo, now: datetime) -> str:
+    """'today', 'tomorrow', else 'Sat Dec 20', in the founder's time zone."""
+
+    if at is None:
+        return ""
+    local, today = at.astimezone(zone).date(), now.astimezone(zone).date()
+    if local == today:
+        return "today"
+    if local == today + timedelta(days=1):
+        return "tomorrow"
+    return f"{local:%a} {local:%b} {local.day}"
+
+
+def _date(at: datetime | None, zone: ZoneInfo) -> str:
+    if at is None:
+        return ""
+    local = at.astimezone(zone)
+    return f"{local:%b} {local.day}"
+
+
+def message(post: dict) -> dict:
+    """The 🟡 post from what `facts` kept: who accepted whose request, who they are, why they
+    were asked, what comes next, and the two buttons."""
+
+    person, sender = post["person"], post.get("sender") or ""
+    whose = f"{rb2b_slack._escape(sender)}'s" if sender else "the"
+    first = f"🟡 {rb2b_slack._name(person)} accepted {whose} connection request"
+    about = [person.get("title"), person.get("company"), post.get("fit")]
+    lines = [first]
+    if about := " · ".join(rb2b_slack._escape(bit) for bit in about if bit):
+        lines.append(about)
+    if post.get("why"):
+        lines.append(rb2b_slack._escape(post["why"]))
+    if post.get("next"):
+        lines.append(rb2b_slack._escape(post["next"]))
+    blocks = [rb2b_slack._section("\n".join(lines))]
+    buttons = []
+    link = person.get("chat") or person.get("url") or ""
+    if rb2b_slack.CHAT.fullmatch(link) or rb2b_slack.LINKEDIN.fullmatch(link):
+        buttons.append(rb2b_slack._button("Open chat", link, "chat"))
+    if post.get("lead_url"):
+        buttons.append(rb2b_slack._button("Open in Tin", post["lead_url"], "lead"))
+    if buttons:
+        blocks.append({"type": "actions", "elements": buttons})
+    name = person.get("name") or "Someone"
+    text = f"🟡 {name} accepted {sender + chr(39) + 's' if sender else 'the'} connection request"
+    return {"text": rb2b_slack._cut(rb2b_slack._escape(text), 300), "blocks": blocks}
+
+
+# What Tin knows about one accept.
+
+
+async def _why(conn, request: dict, sender: str, zone: ZoneInfo) -> str:
+    """Why they were asked: the campaign, the visitor alert, the LinkedIn read, or People."""
+
+    asked = _date(request.get("sent_at") or request.get("attempted_at"), zone)
+    if request.get("campaign_name"):
+        return f"Campaign: {request['campaign_name']}" + (f" · asked {asked}" if asked else "")
+    when = f" · {asked}" if asked else ""
+    whose = f"{sender}'s" if sender else "your"
+    alert = request.get("alert_person")
+    if alert:
+        alert = json.loads(alert) if isinstance(alert, str) else dict(alert)
+        did = rb2b_slack._lowered(str(alert.get("did") or "")).strip()
+        if did:
+            return f"Asked after they {did}{when}"
+        return f"Asked after a visit to the site{when}"
+    if request.get("source_executor") == LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME:
+        return f"Asked after they viewed {whose} LinkedIn profile{when}"
+    if request.get("source_executor") == LINKEDIN_ENGAGERS_WORKFLOW_NAME:
+        return f"Asked after they engaged with {whose} LinkedIn posts{when}"
+    if request.get("source_executor"):
+        return f"Asked by Tin{when}"
+    return f"Asked from People{when}"
+
+
+async def _sent_when(conn, project_id: UUID, sender: str, due: datetime, now: datetime):
+    """When the sender's campaigns run sends something due at `due`: its first run at or after
+    it, or None when the sender has no run that will."""
+
+    run = await campaigns.run_of(conn, project_id, sender)
+    if run is None or run["status"] != "active" or run["next_run_at"] is None:
+        return None
+    at = run["next_run_at"]
+    if at < now:
+        at = now
+    if at < due:
+        # A daily run: the same time of day, on the first day at or after it is due.
+        at += timedelta(days=-((at - due) // timedelta(days=1)))
+    return at
+
+
+async def next_line(
+    conn,
+    project_id: UUID,
+    record_id: UUID,
+    campaign_id: UUID | None,
+    sender: str,
+    zone: ZoneInfo,
+    now: datetime,
+) -> str:
+    """What comes next from Tin for someone who accepted, as one line."""
+
+    status = await conn.fetchrow(
+        "SELECT lead_status, close_reason FROM records WHERE id = $1", record_id
+    )
+    lead = await campaigns.of_lead(conn, project_id, record_id)
+    if lead is not None and campaign_id is not None and lead["campaign_id"] != campaign_id:
+        # They were asked by one campaign and are in another since: follow the one they're in
+        # only while they still are.
+        lead = lead if lead["ended_at"] is None else None
+    whom = sender or "the sender"
+    if lead is not None and lead.get("replied_at") is not None:
+        replied = f"💬 Replied {_date(lead['replied_at'], zone)}"
+        if status and status["lead_status"] == "handed_over":
+            return f"{replied}, handed over"
+        if status and status["lead_status"] == "closed":
+            return f"{replied}, closed ({CLOSED.get(status['close_reason'], 'closed')})"
+        return replied
+    if status and status["lead_status"] == "handed_over":
+        return "🤝 Handed over: Tin sends nothing more"
+    if status and status["lead_status"] == "closed":
+        return f"Closed ({CLOSED.get(status['close_reason'], 'closed')}): Tin sends nothing more"
+    if lead is None or lead["ended_at"] is not None:
+        return f"✍️ No campaign message follows: {whom} writes to them"
+    steps = await campaigns.steps(conn, {"id": lead["campaign_id"], **await _campaign(conn, lead)})
+    messages = [step for step in steps if step["kind"] != "connection_request"]
+    times = list(lead.get("message_times") or [])
+    went = ""
+    if times:
+        went = f"✉️ Tin sent the campaign's message {_date(times[-1], zone)}"
+    if not messages:
+        return f"✍️ No message in this campaign: {whom} writes to them"
+    if lead["campaign_status"] != "active":
+        paused = "The campaign is paused, so nothing more goes until it resumes"
+        return f"{went}. {paused}" if went else f"⏸️ {paused}"
+    due = campaigns.next_step(steps, lead, now)
+    later = "follow-up" if times else "message"
+    if due["action"] == "message":
+        when = await _sent_when(conn, project_id, lead["sender"], now, now)
+    elif due["action"] == "wait" and due.get("why") == "delay" and due.get("until"):
+        when = await _sent_when(conn, project_id, lead["sender"], due["until"], now)
+    elif due["action"] == "wait" and due.get("why") == "sending":
+        return f"{went + '. ' if went else ''}✉️ Tin is sending the campaign's {later} now"
+    else:
+        return went or f"✍️ No message in this campaign: {whom} writes to them"
+    if when is None:
+        waits = f"The campaign's {later} waits: {whom}'s campaigns run is paused"
+        return f"{went}. {waits}" if went else f"⏸️ {waits}"
+    if times:
+        return f"{went}. A follow-up goes {_day(when, zone, now)} if they don't reply"
+    return (
+        f"✉️ Tin sends the campaign's message {_day(when, zone, now)}. "
+        "To write it yourself, hand them over in Tin first"
+    )
+
+
+async def _campaign(conn, lead: dict) -> dict:
+    row = await conn.fetchrow(
+        "SELECT tag, sequence_version FROM campaigns WHERE id = $1", lead["campaign_id"]
+    )
+    return dict(row) if row else {"tag": None, "sequence_version": 0}
+
+
+async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: datetime) -> dict:
+    """What the post about one accepted request says, kept with the post to draw it again."""
+
+    project_id, record_id = request["project_id"], request["record_id"]
+    zone = _zone(await requests.founder_timezone(conn, project_id))
+    sender = names.get(request["member"]) or request.get("alert_name") or ""
+    found = await records.people(conn, project_id, only=record_id)
+    person = rb2b_slack.alert_person(found[0]) if found else {"name": "Someone"}
+    fit = rb2b_slack._fit(found[0]) if found else None
+    post = {
+        "kind": KIND,
+        "request_id": str(request["id"]),
+        "record_id": str(record_id),
+        "campaign_id": str(request["campaign_id"]) if request.get("campaign_id") else None,
+        "member": request["member"],
+        "person": person,
+        "sender": sender,
+        "fit": FIT_WORDS.get(fit, ""),
+        "why": await _why(conn, request, sender, zone),
+        "next": await next_line(
+            conn, project_id, record_id, request.get("campaign_id"), sender, zone, now
+        ),
+        "lead_url": f"{app}/leads?project={project_id}&person={record_id}",
+    }
+    post["final"] = _final(post["next"])
+    return post
+
+
+def _final(line: str) -> bool:
+    """Handed over or closed: nothing Tin does changes the line any more."""
+
+    return line.startswith(("🤝", "Closed")) or line.endswith((", handed over", ")"))
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - an unknown zone reads as UTC
+        return ZoneInfo("UTC")
+
+
+# The passes, on the RB2B Slack loop.
+
+
+async def _names(profiles, members: set[str]) -> dict[str, str]:
+    from tin_lite.people_service import first_names
+
+    return await first_names(profiles, members)
+
+
+_PROFILES: dict[str, Any] = {}
+
+
+def _profiles(settings):
+    """Clerk, for the senders' first names; made once per process."""
+
+    if "clerk" not in _PROFILES:
+        from tin_lite.runtime import _member_profiles
+
+        _PROFILES["clerk"] = _member_profiles(settings)
+    return _PROFILES["clerk"]
+
+
+_ACCEPTED = """
+    SELECT q.id, q.project_id, q.member, q.sent_at, q.attempted_at, q.settled_at,
+        COALESCE(r.merged_into, r.id) AS record_id, b.campaign_id, k.name AS campaign_name,
+        w.executor AS source_executor, a.person AS alert_person,
+        h.alert_member_name AS alert_name
+    FROM linkedin_requests q
+    JOIN records r ON r.id = q.record_id
+    JOIN linkedin_request_batches b ON b.id = q.batch_id
+    LEFT JOIN campaigns k ON k.id = b.campaign_id
+    LEFT JOIN workflow_runs w ON w.id = b.source_run_id
+    LEFT JOIN rb2b_alerts a ON a.request_id = q.id
+    LEFT JOIN rb2b_hooks h ON h.project_id = q.project_id AND h.alert_member = q.member"""
+
+
+_CLERK = object()
+
+
+async def post_accepted(
+    runtime: Any, settings: Any, *, now: datetime | None = None, profiles: Any = _CLERK
+) -> int:
+    """Post each request accepted in the last WINDOW that has no post yet. Returns how many
+    were posted."""
+
+    from tin_lite.product_urls import dashboard_url
+
+    db, slack = runtime.database, runtime.integrations.slack
+    if getattr(settings, "rb2b_slack_project_id", None) is None:
+        return 0
+    now = now or datetime.now(UTC)
+    rows = await db.pool.fetch(
+        _ACCEPTED  # noqa: S608 - constant SQL
+        + """ WHERE q.status = 'accepted' AND q.settled_at > $1
+              AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts p WHERE p.project_id = q.project_id
+                              AND p.post_key = 'accepted:' || q.id::text)
+            ORDER BY q.settled_at, q.id LIMIT $2""",
+        now - WINDOW,
+        POSTS_PER_PASS,
+    )
+    if not rows:
+        return 0
+    names = await _names(
+        _profiles(settings) if profiles is _CLERK else profiles, {row["member"] for row in rows}
+    )
+    places: dict[UUID, rb2b_slack.Destination | None] = {}
+    posted = 0
+    for row in rows:
+        project_id = row["project_id"]
+        if project_id not in places:
+            places[project_id] = await rb2b_slack.destination(db, settings, project_id)
+        place = places[project_id]
+        if place is None:
+            continue
+        async with db.pool.acquire() as conn:
+            post = await facts(conn, dict(row), names=names, app=dashboard_url(settings), now=now)
+        outcome = await rb2b_slack.send(
+            db,
+            slack,
+            project_id=project_id,
+            key=f"accepted:{row['id']}",
+            place=place,
+            body=message(post),
+            alert=post,
+        )
+        posted += outcome == "sent"
+    return posted
+
+
+_FOLLOWED: dict[str, datetime] = {}
+
+
+async def follow_posts(
+    runtime: Any, settings: Any, *, now: datetime | None = None, every: bool = False
+) -> int:
+    """Redraw each accepted post of the last FOLLOW whose line about what comes next changed:
+    the message went, they replied, the lead was handed over. At most once every FOLLOW_EVERY
+    (`every` reads regardless). Returns how many were edited."""
+
+    db, slack = runtime.database, runtime.integrations.slack
+    if getattr(settings, "rb2b_slack_project_id", None) is None:
+        return 0
+    now = now or datetime.now(UTC)
+    last = _FOLLOWED.get("at")
+    if last is not None and not every and now - last < FOLLOW_EVERY:
+        return 0
+    _FOLLOWED["at"] = now
+    rows = await db.pool.fetch(
+        """SELECT id, project_id, channel_id, message_ts, alert FROM rb2b_slack_posts
+           WHERE status = 'sent' AND message_ts IS NOT NULL AND post_key LIKE 'accepted:%'
+             AND alert->>'kind' = $1 AND created_at > $2
+             AND COALESCE(alert->>'final', 'false') <> 'true'""",
+        KIND,
+        now - FOLLOW,
+    )
+    edited = 0
+    for row in rows:
+        post = row["alert"]
+        post = json.loads(post) if isinstance(post, str) else dict(post)
+        place = await rb2b_slack.destination(db, settings, row["project_id"])
+        if place is None or place.channel_id != row["channel_id"]:
+            continue
+        async with db.pool.acquire() as conn:
+            zone = _zone(await requests.founder_timezone(conn, row["project_id"]))
+            campaign = UUID(post["campaign_id"]) if post.get("campaign_id") else None
+            line = await next_line(
+                conn,
+                row["project_id"],
+                UUID(post["record_id"]),
+                campaign,
+                post.get("sender") or "",
+                zone,
+                now,
+            )
+        if line == post.get("next"):
+            continue
+        post["next"] = line
+        post["final"] = _final(line)
+        body = message(post)
+        try:
+            await slack.update(
+                place.slack_project_id,
+                channel_id=row["channel_id"],
+                ts=row["message_ts"],
+                text=body["text"],
+                blocks=body["blocks"],
+            )
+        except IntegrationError:
+            # Slack didn't take the edit: the next pass tries again.
+            continue
+        await db.pool.execute(
+            "UPDATE rb2b_slack_posts SET alert = $2::jsonb WHERE id = $1",
+            row["id"],
+            json.dumps(post),
+        )
+        edited += 1
+    return edited

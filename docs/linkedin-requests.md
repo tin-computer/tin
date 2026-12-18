@@ -163,8 +163,9 @@ were accepted.
 - **When:** about once a day (`linkedin_requests.reading_due`): while a request of the member's
   on the project waits for an answer, and the last read was 20 hours ago or more, whichever of
   their runs comes first. Not after LinkedIn objected earlier in the run.
-- **What:** one sandbox read (`linkedin_relationships`) of up to 20 waiting people, oldest
-  first, under the run's effect receipt (`<run>:<engagers|viewers>:accepted`):
+- **What:** one sandbox read (`linkedin_relationships`) of up to 20 waiting people, never read
+  first, then the least recently read (`linkedin_requests.checked_at`), so every waiting request
+  comes round even when more than 20 wait, under the run's effect receipt (`<run>:<engagers|viewers>:accepted`):
   - connected becomes `accepted`, with an `accepted` event;
   - still invited stays;
   - neither becomes `not_pending` (declined or withdrawn) or, for an uncertain one, `not_sent`.
@@ -176,7 +177,18 @@ were accepted.
   stays "Invited" in People and the request stays pending on LinkedIn. Withdrawing old requests
   isn't built yet: no LinkedIn endpoint for it has been verified.
 
-A member with neither workflow running isn't read. Sending runs from before this change still
+Between those reads, a quick read every four hours between 9:00 and 17:00 in the founder's time
+zone, every day, catches accepts sooner, for every member with a request waiting
+(`rb2b_alerts.read_recent`): one page of the newest connections, any number of requests. At a
+campaign's pace (about 25 a day) the daily read asks about each waiting request every week or so;
+the quick read is the one that catches accepts within hours. Each accept is posted to the
+client's notifications channel ([accepted requests](linkedin-accepts.md)).
+
+Neither read fails quietly: when a member with requests waiting hasn't had a quick read work for
+a day, Tin's ops channel hears why (`ops_watch.accept_reads`).
+
+The daily read needs one of the member's LinkedIn reads or a campaign to run: a member with
+none running gets only the quick read, which sees accepts but not declines. Sending runs from before this change still
 read who accepted themselves when they ask to (`linkedin_requests_check`), from the same
 helper, `read_accepted`.
 

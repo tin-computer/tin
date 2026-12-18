@@ -222,8 +222,12 @@ per-project lock like company orders. Without `DELEGATE_API_KEY` nothing is look
 Operator-configured, for Tin's managed clients. The posts go to the channel Tin shares with the
 client in Tin's own Slack workspace, through Tin's own Slack connection: the one of the project
 `TIN_LITE_RB2B_SLACK_PROJECT_ID` names (Tin Computer in production). An operator sets each
-client project's channel:
+client project's notifications channel (tin-<client>-notifications), which also gets every
+[accepted connection request](linkedin-accepts.md); a project without one falls back to the
+channel on its RB2B hook:
 
+    tin-lite notifications-channel <project_id> <channel_id> --name tin-databasin-notifications
+    tin-lite notifications-channel <project_id> none
     tin-lite rb2b-channel <project_id> <channel_id> --name tin-databasin-notifications
     tin-lite rb2b-channel <project_id> none
 
@@ -259,16 +263,15 @@ that count, all optional:
   lists the people the requests went to; people whose request hasn't gone out yet are listed as
   contacts. The post is posted at once and edited (`chat.update`) when a request goes out, so the
   ✅ is always true. No buttons, no footer.
-- **🟡 when someone accepts, or is already connected.** A new post that mentions the sender's
-  Slack user: "@Jake Joseph Reppert accepted", their title, company and what they did with the
-  day, and one button, Open chat (LinkedIn's compose link when Tin holds their profile ID, else
-  their profile). Someone already connected to the sender gets "@Jake <name> is already
-  connected" instead of the 👋 post.
-- **Who accepted, faster.** While a request of the sender waits for an answer, Tin reads the
-  newest page of the sender's connections list (LinkedIn's "recently added" order) every two
-  hours from 9:00 to 17:00 in the founder's time zone and accepts every request to someone on
-  it. The daily read still settles the rest. The read is paid and observed as the sender's
-  sending run's.
+- **🟡 when someone accepts.** Posted by [linkedin_accepts](linkedin-accepts.md), as for every
+  accepted request: "Joseph Reppert accepted Jake's connection request", what they did and
+  what Tin does next. Someone already connected to the sender gets a 🟡 post that mentions the
+  sender's Slack user, "@Jake <name> is already connected", instead of the 👋 post.
+- **Who accepted, faster.** For every member with a request waiting for an answer (an alert's, a
+  campaign's or any other), Tin reads the newest page of their connections list (LinkedIn's
+  "recently added" order) every four hours from 9:00 to 17:00 in the founder's time zone and
+  accepts every request to someone on it. The daily read still settles the rest. The read is
+  paid and observed as the member's sending run's.
 - **Everyone else, at 18:00 in the project's time zone.** One digest of the visitors since the
   previous one: a heading ("🌙 9 more visitors today"), then a line per group that has anyone,
   each a list of names linked to LinkedIn: good fits whose visit read no page that counts, weak
@@ -276,7 +279,7 @@ that count, all optional:
   long for Slack ends with how many more are in Tin; a button opens People. A day with nobody
   posts nothing. A small loop in the app (`rb2b_slack.digest_loop`) checks every five minutes; a
   digest is keyed by its local date, so it goes once. The same loop edits the 👋 posts, posts
-  the 🟡 ones and runs the quick reads.
+  the 🟡 ones, runs the quick reads and posts and redraws the accepted posts.
 - **Once only.** Every message is recorded as `sending` in `rb2b_slack_posts`, and committed,
   before Slack is called. A refused post is recorded as failed and the run goes on; a row left
   `sending` may be in the channel, so it becomes `unknown` and is never sent again.

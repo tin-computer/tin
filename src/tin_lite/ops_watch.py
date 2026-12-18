@@ -11,7 +11,11 @@ host project's Slack (Tin's own app), with what to do about it:
   breaks (again each day it stays broken) and once more when it is back;
 - runs that failed for a reason of Tin's own (`error_kind` internal), by workflow;
 - Tin's own Slack posts (client briefs, the world summary) that Slack refused;
-- X List seedings that stopped or ended unknown.
+- X List seedings that stopped or ended unknown;
+- LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
+  quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
+  managed client's project with no notifications channel to post them to, and the
+  notifications posts Slack refused.
 
 Posts go through intel_slack.send, which records each key before Slack is called, so a post is
 never sent twice and a restart never repeats a day's alert. Nothing here raises into a run.
@@ -23,11 +27,11 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from tin_lite import intel_slack, x_web
+from tin_lite import intel_slack, linkedin_requests, x_web
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +236,168 @@ async def x_seeds_stopped(db, settings, *, hours: int = 48) -> list[Problem]:
     return problems
 
 
-CHECKS = (runs_failed_internally, slack_refused, x_seeds_stopped)
+# A quick read of who accepted runs at 9:00 and 13:00 in the founder's time zone every day, so
+# the longest healthy gap between two that worked is 20 hours.
+QUICK_LATE_HOURS = 26
+READ_FIX = {
+    "session": "the member reconnects LinkedIn in Tin (their LinkedIn card); until then neither "
+    "accepts nor sending happen on their account.",
+    "session_expired": "the member reconnects LinkedIn in Tin (their LinkedIn card).",
+    "no_run": "the member has no sending run to bill the read to: start their "
+    "social.linkedin_requests or campaign run once.",
+}
+READ_FIX_DEFAULT = (
+    "read the journal and the read's effect receipt (operation linkedin_engagement_v1); a "
+    "changed LinkedIn page needs a runner fix."
+)
+
+
+def _member(member: str) -> str:
+    return member if len(member) <= 12 else f"{member[:12]}…"
+
+
+async def _names(settings, members: set[str]) -> dict[str, str]:
+    """The members' first names from Clerk, as the accept posts say them; none when Clerk
+    can't be read, and the alert names the member's ID instead."""
+
+    if not members:
+        return {}
+    try:
+        from tin_lite import linkedin_accepts
+
+        return await linkedin_accepts._names(linkedin_accepts._profiles(settings), members)
+    except Exception:  # noqa: BLE001 - a name is a nicety; the alert goes without it
+        return {}
+
+
+async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[Problem]:
+    """Members with requests waiting whose quick read of who accepted hasn't worked for a day
+    (or never has), and daily reads that failed in the last day."""
+
+    rows = await db.pool.fetch(
+        """WITH waiting AS (
+               SELECT project_id, member, min(attempted_at) AS since
+               FROM linkedin_requests
+               WHERE status IN ('sent', 'uncertain') AND settled_at IS NULL
+                 AND attempted_at >= now() - make_interval(days => $2)
+               GROUP BY project_id, member)
+           SELECT w.project_id, w.member, p.name, w.since, r.quick_ok_at, r.quick_failed_at,
+                  r.quick_reason, r.daily_ok_at, r.daily_failed_at, r.daily_reason,
+                  coalesce(r.quick_ok_at, w.since) < now() - make_interval(hours => $1)
+                      AS quick_late
+           FROM waiting w JOIN projects p ON p.id = w.project_id
+           LEFT JOIN linkedin_accept_reads r
+               ON r.project_id = w.project_id AND r.member = w.member
+           ORDER BY p.name, w.member""",
+        hours,
+        linkedin_requests.CHECK_DAYS,
+    )
+    names = await _names(settings, {row["member"] for row in rows})
+    problems = []
+    for row in rows:
+        whose = names.get(row["member"]) or _member(row["member"])
+        who = f"{whose}'s connection requests on {row['name']}"
+        subject = f"{str(row['project_id'])[:8]}:{row['member']}"
+        if row["quick_late"]:
+            reason = row["quick_reason"] or "no read has run"
+            last = row["quick_ok_at"]
+            since = f"since {last:%Y-%m-%d %H:%M} UTC" if last else "yet"
+            problems.append(
+                Problem(
+                    "accept_read",
+                    subject,
+                    f"Tin hasn't read who accepted {who} {since}",
+                    f"Last reason: {reason}. Accepts aren't posted to the client's channel "
+                    "until a read works.",
+                    READ_FIX.get(reason, READ_FIX_DEFAULT),
+                )
+            )
+        failed = row["daily_failed_at"]
+        if (
+            failed is not None
+            and failed > datetime.now(UTC) - timedelta(hours=24)
+            and (row["daily_ok_at"] is None or row["daily_ok_at"] < failed)
+            and row["daily_reason"] not in ("session", "session_expired", "unread")
+        ):
+            problems.append(
+                Problem(
+                    "accept_daily",
+                    subject,
+                    f"The daily read of who accepted failed for {who}",
+                    f"Reason: {row['daily_reason']}. Declines and withdrawals aren't seen "
+                    "until it works; accepts still come from the quick read.",
+                    READ_FIX.get(row["daily_reason"], READ_FIX_DEFAULT),
+                )
+            )
+    return problems
+
+
+async def accepts_unposted(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Accepts on a managed client's project (invoiced) that had no channel to go to."""
+
+    if getattr(settings, "rb2b_slack_project_id", None) is None:
+        return []
+    rows = await db.pool.fetch(
+        """SELECT q.project_id, p.name, count(*) AS accepted
+           FROM linkedin_requests q
+           JOIN projects p ON p.id = q.project_id
+           JOIN billing_accounts b ON b.workspace_id = p.workspace_id
+           WHERE q.status = 'accepted' AND q.settled_at > now() - make_interval(hours => $1)
+             AND b.funding = 'invoiced'
+             AND NOT EXISTS (SELECT 1 FROM notification_channels n
+                             WHERE n.project_id = q.project_id)
+             AND NOT EXISTS (SELECT 1 FROM rb2b_hooks h WHERE h.project_id = q.project_id
+                               AND h.slack_channel_id IS NOT NULL)
+           GROUP BY q.project_id, p.name ORDER BY p.name""",
+        hours,
+    )
+    return [
+        Problem(
+            "accepts_unposted",
+            str(row["project_id"]),
+            f"{row['accepted']} LinkedIn accepts on {row['name']} weren't posted",
+            "The project has no notifications channel.",
+            f"`tin-lite notifications-channel {row['project_id']} <channel id> --name "
+            "tin-<client>-notifications`; accepts from the last day are posted then.",
+        )
+        for row in rows
+    ]
+
+
+async def notifications_refused(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Posts to client notifications channels (accepts, RB2B visitors) Slack refused."""
+
+    rows = await db.pool.fetch(
+        """SELECT s.project_id, p.name, s.channel_id, count(*) AS failed,
+                  (array_agg(coalesce(s.error_message, s.error_code)
+                             ORDER BY s.settled_at DESC))[1] AS reason
+           FROM rb2b_slack_posts s JOIN projects p ON p.id = s.project_id
+           WHERE s.status = 'failed' AND s.settled_at > now() - make_interval(hours => $1)
+           GROUP BY s.project_id, p.name, s.channel_id ORDER BY p.name""",
+        hours,
+    )
+    return [
+        Problem(
+            "notify_refused",
+            f"{str(row['project_id'])[:8]}:{row['channel_id']}",
+            f"Slack refused {row['failed']} of {row['name']}'s notifications posts to "
+            f"{row['channel_id']}",
+            str(row["reason"] or "no reason kept")[:200],
+            "check the channel exists in Tin's Slack and Tin's app can post there, or set "
+            "another (`tin-lite notifications-channel`).",
+        )
+        for row in rows
+    ]
+
+
+CHECKS = (
+    runs_failed_internally,
+    slack_refused,
+    x_seeds_stopped,
+    accept_reads,
+    accepts_unposted,
+    notifications_refused,
+)
 
 
 # Posting.
