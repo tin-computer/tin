@@ -1106,6 +1106,8 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
     hidden.update({"intel.daily", "intel.client_judge"})
     # Choosing a managed client's sources is an operator's run.
     hidden.add("intel.sources_seed")
+    # Writing a managed client's AI Visibility panel is an operator's run.
+    hidden.add("organic.ai_visibility_panel")
     # A seed post starts from material the founder's agent supplies, so the plan can't schedule it.
     hidden.add("content.seed_post")
     # The daily news post needs company.md and a newsfeed, which managed clients have.

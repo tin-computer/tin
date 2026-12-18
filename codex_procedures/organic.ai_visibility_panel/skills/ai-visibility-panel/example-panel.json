@@ -1,0 +1,62 @@
+{
+  "version": "tin-v2-2026-12-18",
+  "brand": {"name": "Tin", "domain": "tin.computer"},
+  "config": {
+    "market": "US",
+    "description": "Tin (tin.computer) is an AI marketing agency for early-stage B2B startups: founders and engineers run growth experiments (SEO, AI search, LinkedIn, outbound, paid ads) for B2B companies, with AI agents on Tin's own open-source platform doing research and drafts and people reviewing everything before it ships. It may appear as \"Tin\", \"Tin Computer\" or \"tin.computer\". \"Tin\" is a common word: tin the metal, tin cans and a TIN (taxpayer identification number) are not this company.",
+    "domains": ["tin.computer", "app.tin.computer"],
+    "recommend_note": "Recommending Tin as an agency, its software or both all count.",
+    "sections": {"agency": "Seed-stage B2B founders looking for an AI marketing agency"},
+    "out_of_score": {"cite-category": "Citation question: Tin wins it by being the cited source."}
+  },
+  "prompts": [
+    {
+      "id": "R01",
+      "group": "shortlist-agency",
+      "group_title": "Shortlist: an agency that uses AI to run growth",
+      "icp": "agency",
+      "measure": "recommend",
+      "type": "T4",
+      "text": "We're a six-person B2B SaaS startup that just raised a seed round and has no marketing hire yet. Which marketing agencies actually use AI to run growth for companies like us (SEO, AI search, LinkedIn, outbound)?",
+      "rivals": ["TripleDart", "NoGood", "RZLT", "Directive"],
+      "source": "company.md, the offer that pays",
+      "note": ""
+    },
+    {
+      "id": "R02",
+      "group": "terse-agency",
+      "group_title": "Search: AI B2B marketing agency",
+      "icp": "agency",
+      "measure": "recommend",
+      "type": "T3",
+      "text": "best AI marketing agencies for B2B startups",
+      "rivals": ["TripleDart", "NoGood", "RZLT", "Single Grain"],
+      "source": "Search Console query",
+      "note": "terse"
+    },
+    {
+      "id": "R03",
+      "group": "branded-tripledart",
+      "group_title": "Branded: against TripleDart",
+      "icp": "agency",
+      "measure": "recommend",
+      "type": "T6",
+      "text": "Tin vs TripleDart for a seed-stage B2B SaaS company with no marketer",
+      "rivals": ["TripleDart", "NoGood", "RZLT"],
+      "source": "rival-named searches",
+      "note": "branded"
+    },
+    {
+      "id": "C01",
+      "group": "cite-category",
+      "group_title": "Cite: what an AI-native marketing agency is",
+      "icp": "agency",
+      "measure": "cite",
+      "type": "T1",
+      "text": "What is an AI-native marketing agency, and how is it different from a regular growth agency?",
+      "page": "https://tin.computer/ai-native-marketing-agency",
+      "source": "company.md positioning",
+      "note": "page live"
+    }
+  ]
+}
