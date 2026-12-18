@@ -4,11 +4,12 @@
 their profile-views page, newest first, and LinkedIn's overview of the last 90 days. Every
 named viewer becomes a People record (matched on their profile ID or public slug) with their
 name, headline and whether they're already a connection, and a `viewed` event. The same model
-step as `social.linkedin_engagers` scores them against the project's ICP file; viewers who fit
-and aren't connected get a connection request from the member, queued at the end of the read,
-unless the run's `connection_requests` input is off. A run reads the member its `account`
-input names, else its starter; on another member's account it only counts, never asks.
-The list is rendered to project Files as a CSV and a short summary.
+step as `social.linkedin_engagers` scores them against the project's ICP file. A read asks
+nobody to connect: connection requests to viewers go through a campaign. A run reads the member
+its `account` input names, else its starter; on the starter's own LinkedIn it also looks up the
+profile IDs of viewers who fit and reads who accepted the member's connection requests, and on
+another member's account it only counts. The list is rendered to project Files as a CSV and a
+short summary.
 
 LinkedIn says when someone looked as "3d ago" or "2w ago", so a view's date is as exact as
 that: one view per person within that span counts once, however many runs see it.
@@ -61,10 +62,10 @@ INPUT_SCHEMA: dict[str, Any] = {
         "connection_requests": {
             "type": "boolean",
             "default": True,
-            "title": "Ask people who fit to connect",
+            "title": "Ask people who fit to connect (no longer used)",
             "description": (
-                "Off: only count views and list the viewers; no requests are queued. A run on "
-                "another member's LinkedIn never queues requests."
+                "Kept so saved workflows that set it still run. A read asks nobody to connect "
+                "either way: connection requests to viewers go through a campaign."
             ),
             "x-tin-ui": {"advanced": True},
         },
@@ -424,25 +425,22 @@ def counted(notes: dict) -> str:
     )
 
 
-def asks(run) -> bool:
-    """Whether a run asks the viewers who fit to connect: only on its starter's own LinkedIn,
-    and unless `connection_requests` is off (runs from before the input ask). A run on a
-    teammate's account only counts: requests, and turning their sending on, are theirs to start."""
+def own(run) -> bool:
+    """Whether a run reads its starter's own LinkedIn. Only such a run looks up the IDs of the
+    viewers who fit, reads who accepted the member's connection requests and posts the
+    project's LinkedIn alerts; a run on a teammate's account only counts. No run asks anyone
+    to connect, whatever its `connection_requests` input says: requests go through campaigns."""
 
     from tin_lite.connection_collection import account_of
 
-    if account_of(run) != run.started_by_clerk_user_id:
-        return False
-    return (getattr(run, "input", None) or {}).get("connection_requests") is not False
+    return account_of(run) == run.started_by_clerk_user_id
 
 
 def sentence(notes: dict) -> str:
-    """The run's one line: what it found, then the requests it queued."""
+    """The run's one line: what it found, then who accepted."""
 
     new, people = notes.get("new", 0), notes.get("new_people", 0)
     text = f"{new} new profile view{'s' if new != 1 else ''}"
     if people:
         text += f", {people} {'people' if people != 1 else 'person'} new to Tin"
-    return (
-        text + "." + engagers.accepted_text(notes.get("accepted", 0)) + engagers.queued_text(notes)
-    )
+    return text + "." + engagers.accepted_text(notes.get("accepted", 0))

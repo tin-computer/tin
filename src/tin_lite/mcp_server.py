@@ -2573,9 +2573,9 @@ def create_mcp_app(
         person known only by their profile link (add_people) can be asked: Tin looks up their
         profile ID right before it sends.
         Tin queues them and sends them one at a time on its own schedule from the caller's own
-        LinkedIn session, and stops at LinkedIn's first warning. People who fit and engaged with
-        the caller's posts or viewed their profile are queued on their own after each LinkedIn
-        read. Sending is on by default once their LinkedIn reading runs in the cloud; only a
+        LinkedIn session, and stops at LinkedIn's first warning. A LinkedIn read asks nobody on
+        its own: people who engaged or viewed the caller's profile are asked through a campaign.
+        Sending is on by default once their LinkedIn reading runs in the cloud; only a
         founder who turned it off turns it back on, on the LinkedIn card. Up to 1,000 people at
         a time; each request
         waits in the caller's line until it is sent, cancelled (cancel_connection_request) or the

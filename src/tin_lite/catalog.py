@@ -1655,12 +1655,12 @@ BUILTIN_WORKFLOWS = (
             "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
             "them, keep each person in People with whether you're already connected, rate "
             "the new ones 1 to 4 against strategy/ICP.md, and list them best fit first in "
-            "people/linkedin-engagers.csv. People who fit and aren't connected get a connection "
-            "request from you, a few each weekday. Rating can be off, or take in everyone in "
-            "People not rated yet. Reads with your saved LinkedIn session."
+            "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
+            "in a campaign for that. Rating can be off, or take in everyone in People not rated "
+            "yet. Reads with your saved LinkedIn session."
         ),
         executor=linkedin_engagers.KEY,
-        version_label="1.6.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1701,12 +1701,6 @@ BUILTIN_WORKFLOWS = (
                     "your connection requests, about once a day",
                 ),
                 DiagramNode(
-                    "ask",
-                    "step",
-                    "Queue connection requests",
-                    "to people who fit and aren't connected",
-                ),
-                DiagramNode(
                     "files",
                     "receipt",
                     "The list in project Files",
@@ -1720,8 +1714,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("people", "reactions", label="next page or post"),
                 DiagramEdge("people", "score"),
                 DiagramEdge("score", "accepted"),
-                DiagramEdge("accepted", "ask"),
-                DiagramEdge("ask", "files"),
+                DiagramEdge("accepted", "files"),
             ),
         ),
         schedule_modes=("on_demand",),
@@ -1743,12 +1736,12 @@ BUILTIN_WORKFLOWS = (
             "Read who viewed your LinkedIn profile, newest first, keep each person in People "
             "with whether you're already connected, rate the new ones 1 to 4 against "
             "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
-            "People who fit and aren't connected get a connection request from you, a few each "
-            "weekday, unless requests are off. Rating can be off, or take in everyone in People "
-            "not rated yet. Reads with your saved LinkedIn session, or a teammate's."
+            "It asks nobody to connect: put the people who fit in a campaign for that. Rating "
+            "can be off, or take in everyone in People not rated yet. Reads with your saved "
+            "LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.5.0",
+        version_label="1.6.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1780,19 +1773,13 @@ BUILTIN_WORKFLOWS = (
                     "ids",
                     "surface",
                     "Look up the people who fit",
-                    "their LinkedIn profile ID, so they can be asked",
+                    "their LinkedIn profile ID, for a campaign",
                 ),
                 DiagramNode(
                     "accepted",
                     "surface",
                     "Read who accepted",
                     "your connection requests, about once a day",
-                ),
-                DiagramNode(
-                    "ask",
-                    "step",
-                    "Queue connection requests",
-                    "to people who fit and aren't connected",
                 ),
                 DiagramNode(
                     "files",
@@ -1806,11 +1793,10 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("viewers", "people"),
                 DiagramEdge("people", "viewers", label="next page, until nobody new"),
                 DiagramEdge("people", "score"),
-                DiagramEdge("score", "ids", label="when requests are on"),
+                DiagramEdge("score", "ids", label="on your own LinkedIn"),
                 DiagramEdge("ids", "accepted"),
-                DiagramEdge("accepted", "ask"),
-                DiagramEdge("ask", "files"),
-                DiagramEdge("score", "files", label="counting only"),
+                DiagramEdge("accepted", "files"),
+                DiagramEdge("score", "files", label="on a teammate's, counting only"),
             ),
         ),
         schedule_modes=("on_demand", "daily"),
@@ -2518,21 +2504,21 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_requests.KEY,
         title="Send your connection requests",
         description=(
-            "Send LinkedIn connection requests to the people who fit and engaged with your "
-            "posts or viewed your profile, and to anyone you choose in People, one at a time "
-            "from your saved session: weekdays in your hours, at least 15 minutes apart, under "
-            "a daily and weekly cap, each only after a fresh check that you aren't connected "
-            "or already invited. It finishes once the last one is sent; your LinkedIn reads "
-            "then see who accepted, about once a day for three weeks. Tin starts it after a "
-            "LinkedIn read queues people, or when you choose them."
+            "Send LinkedIn connection requests to the people in your campaigns and anyone you "
+            "choose in People, one at a time from your saved session: weekdays in your hours, "
+            "at least 15 minutes apart, under a daily and weekly cap, each only after a fresh "
+            "check that you aren't connected or already invited. It finishes once the last one "
+            "is sent; your LinkedIn reads and campaign runs then see who accepted, about once a "
+            "day for three weeks. Tin starts it when a campaign, a visitor alert or your choice "
+            "queues people."
         ),
         executor=linkedin_requests.KEY,
-        version_label="1.3.0",
+        version_label="1.4.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
                 DiagramNode(
-                    "queued", "store", "People to ask", "who fit and engaged, or you chose"
+                    "queued", "store", "People to ask", "from a campaign, an alert, or you"
                 ),
                 DiagramNode(
                     "wait",

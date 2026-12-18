@@ -322,8 +322,8 @@ async def post(
 async def linkedin(db, settings, slack, run, *, place=None) -> int:
     """Post the strong and good fits a LinkedIn read of the alert sender's found doing
     something new: viewed their profile, or reacted to or commented on their post, in the last
-    week. The read's own step already queued their requests (linkedin_requests.queue), so the
-    post follows those. A member's first read is history and posts nothing. Returns how many
+    week. The post asks nobody to connect: requests to them go through a campaign. A member's
+    first read is history and posts nothing. Returns how many
     were posted."""
 
     place = place or await rb2b_slack.destination(db, settings, run.project_id)

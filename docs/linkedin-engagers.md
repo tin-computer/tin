@@ -2,9 +2,10 @@
 
 `social.linkedin_engagers` (#435) reads the founder's own LinkedIn posts from the last 90 days
 and everyone who reacted to them. It keeps each person as a [People record](people-records.md),
-scores them against the project's ICP file, and lists them in project Files. People who fit and
-aren't connected get a [connection request](linkedin-requests.md) from the founder, sent a few
-each weekday.
+scores them against the project's ICP file, and lists them in project Files. It asks nobody to
+connect: to send the people who fit a
+[connection request](linkedin-requests.md#a-read-asks-nobody), put them in a
+[campaign](leads-campaigns.md).
 
 ## Who can run it
 
@@ -65,7 +66,8 @@ each weekday.
 5. **Who accepted.** About once a day, one read of where the member stands with up to 20
    people whose [connection requests](linkedin-requests.md#who-accepted) wait for an answer.
    The summary says how many accepted. It doesn't run after LinkedIn objected.
-6. **Publish.** It rewrites `people/linkedin-engagers.csv` (everyone who engaged, best fit
+6. **Publish.** When the member is the project's alert sender, the strong and good fits who
+   engaged in the last week are posted in its Slack channel. Then it rewrites `people/linkedin-engagers.csv` (everyone who engaged, best fit
    first) and `people/linkedin-engagers.md` (counts and the best fits not yet connected).
    - CSV cells that a spreadsheet would read as a formula are prefixed with `'`.
    - Each run replaces both files. Earlier versions stay in the file history until the

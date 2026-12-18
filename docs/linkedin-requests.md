@@ -2,35 +2,22 @@
 
 `social.linkedin_requests` (#450) sends a member's LinkedIn connection requests, one at a time,
 from their own saved session, and finishes once the last one is sent. The member's LinkedIn
-reads then read who accepted. It follows
-[People who engaged with your LinkedIn posts](linkedin-engagers.md) and
-[People who viewed your LinkedIn profile](linkedin-profile-viewers.md), which queue the people
-they find who fit. Members can also choose people themselves in People. Nothing waits in
+reads and campaign runs then read who accepted. Requests come from a member's choice in People,
+a visitor alert (RB2B) or a [campaign](leads-campaigns.md). Nothing waits in
 Decisions: while sending is on, Tin asks. Boards: Paper "Warm reach · connection requests",
 INVITE-A to INVITE-C and REQ-A.
 
-## Queued after each read
+## A read asks nobody
 
-At the end of an engagers or profile viewers run, `linkedin_requests.queue` queues a request
-from the starter to everyone who:
-
-- reacted to or commented on the starter's own posts, or viewed the starter's profile
-  ([profile viewers](linkedin-profile-viewers.md)), as events from runs the starter began or
-  a teammate ran on the starter's `account` (those runs count only and never queue);
-- has an ICP fit of 3 (good fit) or more, whoever set it;
-- isn't connected to the starter or already invited (the starter's own row in
-  `record_relationships` is `none`);
-- the starter can ask (`pickable`, below) and never cancelled a request to.
-
-Best fit first, in a batch of their own that is approved at once (`source_run_id` is the read),
-handed to the member's sending run (see [One line per member](#one-line-per-member)). The same
-read repeats the same batch. While sending is off, nothing is queued and the people simply wait;
-the next read after sending is back on asks them. If the sending run can't start, the batch is
-removed and the read's line says why; the next read tries again. The read's line says how many
-it queued ("2 connection requests queued for people who fit.").
-
-Members used to approve these in Decisions. Anyone still proposed in an old open batch is
-queued by the member's next read, from the same row.
+[People who engaged with your LinkedIn posts](linkedin-engagers.md) and
+[People who viewed your LinkedIn profile](linkedin-profile-viewers.md) find people, rate them
+and read who accepted; they queue no requests. Until December 2026 each of those reads queued a
+request to everyone it found who fit (`linkedin_requests.queue`), in the member's one line, so a
+long list a member had chosen held them back for weeks and nothing showed them as a campaign.
+Asking the people who engaged or viewed is a campaign's job now: tag them and put the tag in
+a campaign. Requests those reads queued before stay in the line and go out as before; their
+batch keeps the read as `source_run_id`. The profile viewers' `connection_requests` input is
+still accepted, so saved workflows that set it run, and changes nothing.
 
 ## Chosen in People
 
@@ -59,8 +46,6 @@ up the ID with one `linkedin_profile_ids` read as the member, under its own rece
 - nobody at that link: `unknown_person`, nothing sent;
 - a reason that stops sending (a challenge, an expired session): handled as for a request;
 - a read that didn't finish: the request waits its turn again.
-
-Tin queues people on its own after a read (`queue`) only when it has their profile ID.
 
 ## One line per member
 

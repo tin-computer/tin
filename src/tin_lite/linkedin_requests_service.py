@@ -21,9 +21,9 @@ from tin_lite.connection_collection_connection import permission
 logger = logging.getLogger(__name__)
 
 CONSENT_TEXT = (
-    "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my "
-    "posts or viewed my profile, and to anyone I choose. A few each weekday, stopping at "
-    "LinkedIn's first warning. I can turn it off anytime."
+    "Send connection requests from my LinkedIn to the people in my campaigns and to anyone I "
+    "choose. A few each weekday, stopping at LinkedIn's first warning. I can turn it off "
+    "anytime."
 )
 
 
@@ -178,38 +178,6 @@ class ConnectionRequests:
         async with self.db.pool.acquire() as conn:
             await requests.resume(conn, project_id, member)
         return await self.state(project_id, member)
-
-    async def queue(self, project_id: UUID, member: str, *, run_id: UUID) -> dict[str, Any]:
-        """Queue requests from the member to the people their LinkedIn read found who fit, and
-        hand them to the member's sending run. Nothing is queued while sending is off; if the run
-        can't start, nobody stays queued and the next read tries again. A sending run is never a
-        schedule's occurrence, so it starts as the member's own, whatever started the read."""
-
-        async with self.db.pool.acquire() as conn:
-            sending = await requests.sending(conn, project_id, member)
-        if not sending["on"] and (
-            sending["set"] or await self._reading(project_id, member) != "cloud"
-        ):
-            return {"queued": 0}
-        async with self.db.pool.acquire() as conn:
-            queued = await requests.queue(conn, project_id, member, run_id=run_id)
-        if queued is None:
-            return {"queued": 0}
-        await self._on_by_default(project_id, member)
-        batch_id = queued["batch_id"]
-        try:
-            await self._sending(project_id, batch_id, member, "manual", None)
-        except RequestsRefused as refused:
-            await self._unpick(project_id, batch_id)
-            return {"queued": 0, "refused": refused.message}
-        except Exception:
-            logger.exception("connection requests: the sending run did not start")
-            await self._unpick(project_id, batch_id)
-            return {
-                "queued": 0,
-                "refused": "Tin couldn't start sending; the next read tries again.",
-            }
-        return {"queued": queued["queued"]}
 
     async def ask(
         self, project_id: UUID, member: str, people: list[UUID], *, request_id: UUID
