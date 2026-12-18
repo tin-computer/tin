@@ -8,9 +8,10 @@ visits that got no post) goes in one digest at 18:00 in the project's time zone,
 day since the previous digest. A day with nobody to list posts nothing.
 
 These posts are for Tin's managed clients. Where they go is one lookup (`destination`): the
-channel Tin shares with the client in Tin's own Slack workspace, which an operator sets on the
-project's RB2B hook (`tin-lite rb2b-channel`), posted through Tin's own Slack connection, the
-one of the project TIN_LITE_RB2B_SLACK_PROJECT_ID names. Either unset, nothing posts.
+channel Tin shares with the client in Tin's own Slack workspace, which an operator sets as the
+project's notifications channel (`tin-lite notifications-channel`) or on its RB2B hook
+(`tin-lite rb2b-channel`), posted through Tin's own Slack connection, the one of the project
+TIN_LITE_RB2B_SLACK_PROJECT_ID names. Neither set, or no connection, nothing posts.
 
 Slack documents no idempotency key for chat.postMessage, so each message is recorded as
 `sending`, and committed, before Slack is called (`rb2b_slack_posts`). A row left `sending` may
@@ -65,14 +66,20 @@ class Destination:
 
 
 async def destination(db, settings, project_id: UUID) -> Destination | None:
-    """Where this project's visitors are posted, or None when this deployment posts no RB2B
-    visitors or no operator set the project's channel."""
+    """Where this project's posts go: its notifications channel (`notification_channels`),
+    else the channel set on its RB2B hook; None when this deployment posts nothing or no
+    operator set either."""
 
     poster = getattr(settings, "rb2b_slack_project_id", None)
     if poster is None:
         return None
     row = await db.pool.fetchrow(
-        "SELECT slack_channel_id, slack_channel_name FROM rb2b_hooks WHERE project_id = $1",
+        """SELECT channel_id AS slack_channel_id, channel_name AS slack_channel_name
+           FROM notification_channels WHERE project_id = $1
+           UNION ALL
+           SELECT slack_channel_id, slack_channel_name FROM rb2b_hooks
+           WHERE project_id = $1 AND slack_channel_id IS NOT NULL
+           LIMIT 1""",
         project_id,
     )
     if row is None or not row["slack_channel_id"]:
@@ -574,8 +581,8 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
             raise
         except Exception:  # noqa: BLE001 - one bad pass never stops the next
             logger.exception("RB2B digests could not be posted this time.")
-        # The alerts' follow-ups (a request went out, someone accepted) and the quick reads of
-        # who accepted ride on the same pass.
+        # The alerts' follow-ups (a request went out, someone is already connected), the quick
+        # reads of who accepted and the posts about each accept ride on the same pass.
         try:
             await rb2b_alerts.follow_up(runtime, settings)
             await rb2b_alerts.read_recent(runtime, settings)
@@ -583,4 +590,13 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
             raise
         except Exception:  # noqa: BLE001 - one bad pass never stops the next
             logger.exception("RB2B alert follow-ups could not run this time.")
+        try:
+            from tin_lite import linkedin_accepts
+
+            await linkedin_accepts.post_accepted(runtime, settings)
+            await linkedin_accepts.follow_posts(runtime, settings)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad pass never stops the next
+            logger.exception("Accepted connection requests could not be posted this time.")
         await asyncio.sleep(LOOP_SECONDS)
