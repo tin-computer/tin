@@ -537,11 +537,6 @@ def said(how: dict[str, str]) -> str:
     return f"{LABEL[how['kind']]}: {label}" + (f", {how['detail']}" if how["detail"] else "")
 
 
-def _duration(seconds: float) -> str:
-    seconds = int(round(seconds))
-    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
-
-
 def _time(value: Any) -> datetime:
     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
@@ -576,13 +571,12 @@ def visit(
     trail = " → ".join(pages[:4]) + (" …" if len(pages) > 4 else "")
     bits = [f"{len(pages)} page{'s' if len(pages) != 1 else ''}"]
     # Time they were active in the recording, not first to last event: a tab left open, or
-    # picked up hours later, would count its idle time. No recording, no time.
+    # picked up hours later, would count its idle time. No recording, no time. It is kept as
+    # the visit's number (`active_seconds`) only, never in the words, so the two can't differ.
     recorded = activity(info.get("replay"))
     if recorded["active_seconds"] is None and info.get("active_ms"):
         recorded["active_seconds"] = round(info["active_ms"] / 1000)
     active = recorded["active_seconds"] or 0
-    if active >= 1:
-        bits.append(f"{_duration(active)} active")
     first_touch = info.get("first_touch")
     if first_touch and first_touch["kind"] != how["kind"]:
         bits.append(f"first came via {said(first_touch)}")
@@ -655,9 +649,9 @@ DEVICE_WORDS = {"mobile": "phone", "tablet": "tablet", "desktop": "computer"}
 
 
 def others_line(others: list[dict[str, Any]], device_type: Any = None) -> str:
-    """Their other visits as what they were: how many, from which device, the pages they
-    opened most and the time they were active, e.g. "8 other visits in 90 days from the same
-    phone: / ×8, /customers/ (1m 04s active in all)". Empty when there were none."""
+    """Their other visits as what they were: how many, from which device and the pages they
+    opened most, e.g. "8 other visits in 90 days from the same phone: / ×8, /customers/".
+    Their times are each visit's own number, not words here. Empty when there were none."""
 
     if not others:
         return ""
@@ -672,14 +666,6 @@ def others_line(others: list[dict[str, Any]], device_type: Any = None) -> str:
     line = f"{n} other visit{'s' if n != 1 else ''} in 90 days from the same {word}"
     if shown:
         line += ": " + ", ".join(shown) + (" …" if len(ranked) > 3 else "")
-    recorded = [o["active_seconds"] for o in others if o.get("active_seconds") is not None]
-    if recorded:
-        total = _duration(sum(recorded))
-        line += (
-            f" ({total} active in all)"
-            if len(recorded) == n
-            else f" ({total} active in the {len(recorded)} recorded)"
-        )
     return line
 
 

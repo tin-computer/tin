@@ -903,7 +903,11 @@ window.TinPeople = (() => {
     // A connection made after Tin first read the member's list.
     if (event.kind === "new_connection") return who && who !== "you" ? `Became ${possessive(who)} new connection on LinkedIn` : "Became your new connection on LinkedIn";
     if (event.kind === "starred") return event.repository ? `Starred ${event.repository} on GitHub` : "Starred on GitHub";
-    if (event.kind === "visited") return event.summary ? `Visited: ${event.summary}` : "Visited the site";
+    // A visit's active time is its number from PostHog, the same one Engagement adds up.
+    if (event.kind === "visited") {
+      const active = typeof event.active_seconds === "number" ? ` · active ${stay(event.active_seconds)}` : "";
+      return `${event.summary ? `Visited: ${event.summary}` : "Visited the site"}${active}`;
+    }
     if (event.kind === "status_changed") {
       const reason = CLOSED_FOR[event.close_reason];
       const status = event.status === "closed" ? `Closed${reason ? `: ${reason}` : ""}` : event.status === "handed_over" ? "Handed over" : "Reopened";

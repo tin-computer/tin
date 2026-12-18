@@ -31,7 +31,7 @@ window.TinLeads = (() => {
     { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
     { key: "source", label: "Source", sort: "source", on: true },
     { key: "campaign", label: "Campaign", sort: "campaign", on: true },
-    { key: "engagement", label: "Engagement", sort: "engagement", on: false },
+    { key: "engagement", label: "Engagement score", sort: "engagement", on: false },
     { key: "location", label: "Location", sort: "location", on: false },
     { key: "via", label: "Degree", sort: "degree", on: false },
     { key: "company_size", label: "Company size", sort: "company_size", on: false },
@@ -44,7 +44,7 @@ window.TinLeads = (() => {
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
     pick: 38, lead: 220, title: 140, company: 140, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
-    campaign: 176, engagement: 124, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
+    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
   };
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
@@ -418,7 +418,7 @@ window.TinLeads = (() => {
     if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
     if (column.key === "engagement") {
       if (lead.engagement == null) return "";
-      return `<span class="lead-meter" title="${escape(lead.engagement_reason)}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
+      return `<span class="lead-meter" title="${escape(scoreTitle(lead.engagement, partsOf(lead.engagement_reason), lead.engagement_reason))}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
     }
     if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
     if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
@@ -694,6 +694,33 @@ window.TinLeads = (() => {
     return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
   }
 
+  // What the engagement score counts, each part with the points it gave and the most it can
+  // give (visit_engagement.py), for the score's hover.
+  const SCORE_PARTS = [
+    ["active", "Time active on the site", "of 40"],
+    ["visits", "Separate visits (2, 3 or 5+)", "of 25"],
+    ["buying", "Buying pages read (pricing, demo, contact…)", "of 20"],
+    ["depth", "Read deeply (scrolled 75%, or 3 pages in a visit)", "of 10"],
+    ["recent", "Visited in the last 14 days", "of 5"],
+    ["linkedin", "LinkedIn in the last 30 days (replied 30, commented 15, viewed a profile 10, reacted 5)", ""],
+  ];
+
+  // The list keeps the parts as words ("active 28 · visits 0 · recent 5"); the pane has them.
+  function partsOf(reason) {
+    const parts = {};
+    for (const bit of String(reason || "").split(" · ")) {
+      const found = bit.match(/^(\w+) (\d+)$/);
+      if (found) parts[found[1]] = Number(found[2]);
+    }
+    return parts;
+  }
+
+  function scoreTitle(score, parts, reason = "") {
+    const lines = SCORE_PARTS.map(([key, label, most]) => `${label}: ${parts?.[key] || 0}${most ? ` ${most}` : ""}`);
+    const capped = /capped at \d+[^·]*/.exec(reason || "")?.[0];
+    return [`Engagement score: ${score} out of 100, from their visits and LinkedIn activity.`, "", ...lines, ...(capped ? ["", `${capped[0].toUpperCase()}${capped.slice(1)}`] : [])].join("\n");
+  }
+
   function seconds(value) {
     const total = Math.round(value || 0);
     if (total < 60) return `${total} s`;
@@ -712,7 +739,7 @@ window.TinLeads = (() => {
       ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
     ];
     return `<section class="person-section lead-engagement">
-        <h3>Engagement<code title="${escape(found.reason)}">${found.score}</code></h3>
+        <h3>Engagement score<code title="${escape(scoreTitle(found.score, found.parts, found.reason))}">${found.score} / 100</code></h3>
         <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
       </section>`;
   }

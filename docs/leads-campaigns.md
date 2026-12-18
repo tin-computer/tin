@@ -82,7 +82,8 @@ happened to each. `GET …/leads/{person_id}` is the lead's card for the panel.
 A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
 `leadLayout`); nothing of the People panel is left out. The header has the name with their
 LinkedIn and degree, where they came from, each teammate's "via", and the status dropdown.
-Then, in order: Fit, Engagement, Visits (each visit with its day, how it arrived, its pages
+Then, in order: Fit, Engagement score ("33 / 100"; hovering it lists each part's points
+out of its most), Visits (each visit with its day, how it arrived, its pages
 with the time on each, where and on what, time open and active, and its recording), the
 campaign with its steps, Messages, and People's fields, notes and timeline. A step that
 hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from

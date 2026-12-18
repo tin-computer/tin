@@ -124,7 +124,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
     assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
     const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
-    assert.deepEqual(sections.slice(0, 6), ["Fit", "Engagement", "Visits", "Campaign", "Messages", "Fields"]);
+    assert.deepEqual(sections.slice(0, 6), ["Fit", "Engagement score", "Visits", "Campaign", "Messages", "Fields"]);
     assert.ok(sections.includes("Timeline"));
     const visits = page.locator("#person-panel .person-visits");
     assert.match(await visits.textContent(), /Google search/);

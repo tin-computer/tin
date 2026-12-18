@@ -412,7 +412,7 @@
 .leads-table th.is-fit { width: 52px; }
 .leads-table th.is-icp { width: 88px; }
 .leads-table th.is-via { width: 180px; }
-.leads-table th.is-engagement { width: 124px; }
+.leads-table th.is-engagement { width: 160px; }
 .leads-table th.is-added { width: 76px; }
 .leads-table th.is-engaged { width: 112px; }
 .leads-table th.is-source { width: 12%; }
@@ -1020,6 +1020,7 @@
 }
 
 .lead-engagement h3 code {
+  cursor: help;
   margin-left: 8px;
   color: var(--ink-secondary);
   font: 400 12px/16px var(--mono);
