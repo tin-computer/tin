@@ -22,6 +22,8 @@ from tin_lite.codex_execution import (
 from tin_lite.domain import (
     AI_VISIBILITY_WORKFLOW_NAME,
     AWESOME_SUBMIT_WORKFLOW_NAME,
+    CAMPAIGNS_LONGEST_WAIT,
+    CAMPAIGNS_SEND_STEPS,
     CODEX_PROCEDURE_EXECUTOR,
     CREATIVE_CHARACTER_WORKFLOW_NAME,
     CRM_SYNC_WORKFLOW_NAME,
@@ -1969,10 +1971,17 @@ class LinkedInProfileViewersWorkflow:
 
 @workflow.defn(name=LINKEDIN_CAMPAIGN_WORKFLOW_NAME)
 class LinkedInCampaignWorkflow:
-    """A LinkedIn campaign's daily run: queue a day of connection requests to its tag's people
-    on the account's LinkedIn (the member's own sending run sends them), read who accepted and
-    who replied, and write the campaign's numbers. History holds counts and Tin's own sentences;
-    the tag, note, names and messages stay in Postgres and Files."""
+    """A sender's LinkedIn campaigns, once a day: every active campaign row whose sender is
+    the run's account. It reads the leads' site visits again, puts leads into campaigns, queues
+    the connection requests due (the sender's own sending run sends them), reads who accepted
+    and who replied, hands over or closes whoever replied, writes the messages due and sends
+    them one at a time, then writes the numbers. Each send step asks an activity what comes
+    next, so every decision about time is made from Postgres. History holds counts, message
+    IDs, waits and Tin's own sentences; names, reasons and words stay in Postgres and Files.
+
+    Until 2.0.0 a run was one People tag's campaign: requests, accepts, replies and a report.
+    A run whose first activity answered nothing is one of those still open, and finishes the
+    way it started."""
 
     # Inbox reads per run: conversation pages five at a time, then the campaign people's
     # threads a batch at a time. Runaway guards well above a day of a campaign's replies.
@@ -1999,7 +2008,12 @@ class LinkedInCampaignWorkflow:
             )
 
         try:
-            await call("linkedin_campaign_prepare")
+            prepared = await call("linkedin_campaign_prepare")
+            # The marker, not the answer alone, picks the row walk: a worker of the release
+            # before this one may take a task of a run this release started.
+            if workflow.patched("linkedin-campaign-rows") and isinstance(prepared, dict):
+                await self._rows(call, run_id, prepared)
+                return
             queued = await call("linkedin_campaign_top_up")
             accepted = await call("linkedin_campaign_accepted", minutes=8)
             notes = {
@@ -2008,7 +2022,7 @@ class LinkedInCampaignWorkflow:
                 "accepted": accepted.get("accepted", 0),
             }
             if workflow.patched("linkedin-campaign-replies"):
-                unread = await self._replies(call, run_id)
+                unread = await self._replies(call, run_id, "linkedin_campaign")
                 if unread:
                     notes["inbox_unread"] = unread
             await call("linkedin_campaign_publish", {"run_id": run_id, "notes": notes})
@@ -2016,12 +2030,82 @@ class LinkedInCampaignWorkflow:
             await call("linkedin_campaign_failure", failure_input(run_id, exc))
             raise
 
-    async def _replies(self, call, run_id: str) -> str | None:
-        """Read the inbox for the campaign's replies; the reason a read stopped, if one did."""
+    async def _rows(self, call, run_id: str, prepared: dict) -> None:
+        """The run over the sender's campaign rows."""
+
+        await self._engagement(prepared["project_id"])
+        enrolled = await call("campaigns_enroll", minutes=8)
+        queued = await call("campaigns_top_up")
+        accepted = await call("campaigns_accepted", minutes=8)
+        notes = {
+            "campaigns": enrolled["campaigns"],
+            "enrolled": enrolled["enrolled"],
+            "passed": enrolled["passed"],
+            "moved": enrolled.get("moved", 0),
+            "queued": queued["queued"],
+            "refused": queued.get("refused"),
+            "slow": queued.get("slow"),
+            "accepted": accepted.get("accepted", 0),
+        }
+        unread = await self._replies(call, run_id, "campaigns", whole=True)
+        if unread:
+            notes["inbox_unread"] = unread
+        replies = await call("campaigns_replies", minutes=20)
+        notes["replies"] = replies["replies"]
+        drafted = await call(
+            "campaigns_draft", {"run_id": run_id, "inbox_read": not unread}, minutes=25
+        )
+        notes["held"] = drafted["held"]
+        notes["skipped"] = drafted["skipped"]
+        for _ in range(CAMPAIGNS_SEND_STEPS):
+            step = await call("campaigns_next")
+            if step["action"] == "done":
+                break
+            if step["action"] == "wait":
+                await workflow.sleep(timedelta(seconds=step["seconds"]))
+            elif step["action"] == "send":
+                sent = await call(
+                    "campaigns_send",
+                    {"run_id": run_id, "message_id": step["message_id"]},
+                    minutes=6,
+                )
+                if sent.get("outcome") == "wait":
+                    wait = sent.get("wait") or 60
+                    if wait > CAMPAIGNS_LONGEST_WAIT:
+                        # Hours away (the session is out, LinkedIn is down): the run ends and
+                        # tomorrow's writes what is left, or the sender gets no run for days.
+                        break
+                    await workflow.sleep(timedelta(seconds=wait))
+                elif sent.get("outcome") == "paused":
+                    break
+        await call("campaigns_publish", {"run_id": run_id, "notes": notes})
+
+    async def _engagement(self, project_id: str) -> None:
+        """Read the project's open leads' site visits again, so whoever came back since
+        yesterday is placed with today's engagement. It is one try: a PostHog that is away
+        or not connected never holds the day's sending."""
+
+        try:
+            await workflow.execute_activity(
+                "people_engagement_refresh",
+                {"project_id": project_id},
+                start_to_close_timeout=timedelta(minutes=10),
+                heartbeat_timeout=timedelta(minutes=2),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError:
+            pass
+
+    async def _replies(self, call, run_id: str, prefix: str, *, whole: bool = False) -> str | None:
+        """Read the inbox for the campaigns' replies; the reason a read stopped, if one did.
+        With `whole`, an inbox with more to read than a run's reads is unread too, so no
+        follow-up goes to someone whose thread wasn't reached."""
+
+        left = "more to read than one run reads" if whole else None
 
         for index in range(self.conversation_reads):
             read = await call(
-                "linkedin_campaign_conversations", {"run_id": run_id, "read": index}, minutes=8
+                f"{prefix}_conversations", {"run_id": run_id, "read": index}, minutes=8
             )
             if read["outcome"] == "nothing":
                 return None
@@ -2029,14 +2113,17 @@ class LinkedInCampaignWorkflow:
                 return read.get("reason") or read["outcome"]
             if not read["more"]:
                 break
+        else:
+            if left:
+                return left
         for index in range(self.message_reads):
-            read = await call(
-                "linkedin_campaign_messages", {"run_id": run_id, "read": index}, minutes=8
-            )
+            read = await call(f"{prefix}_messages", {"run_id": run_id, "read": index}, minutes=8)
             if read["outcome"] != "read":
                 return read.get("reason") or read["outcome"]
             if not read["more"]:
                 break
+        else:
+            return left
         return None
 
 

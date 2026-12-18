@@ -1,0 +1,796 @@
+"use strict";
+
+// Leads (Paper "Leads + Campaigns · round 2", boards 1, 2 and 9): everyone in People as a lead,
+// open until someone hands them over or closes them. The list is filtered, sorted and paged by
+// the server, so tens of thousands of imported connections list as fast as a few. A lead opens
+// People's own panel with the lead's status, campaign and messages on top (`openLead`, which
+// Campaigns uses too).
+window.TinLeads = (() => {
+  const PAGE = 50;
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const STATUS = { open: "Open", handed_over: "Handed over", closed: "Closed" };
+  const CLOSED_FOR = { not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
+  // The status menu's choices: a status, and for closed its reason.
+  const STATUS_CHOICES = [
+    ["open", "Open"],
+    ["handed_over", "Handed over"],
+    ["closed:not_a_fit", "Closed: not a fit"],
+    ["closed:dont_contact", "Closed: do not contact"],
+    ["closed:lost", "Closed: lost"],
+    ["closed:excluded_company", "Closed: excluded company"],
+  ];
+  // A closing note is one line.
+  const NOTE_LENGTH = 200;
+  // Columns in the order they show. Lead always shows; the rest are the Columns menu.
+  const COLUMNS = [
+    { key: "title", label: "Title", sort: "title", on: true },
+    { key: "company", label: "Company", sort: "company", on: true },
+    { key: "fit", label: "Fit", sort: "fit", on: true },
+    { key: "added", label: "Added", sort: "added", on: true },
+    { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
+    { key: "source", label: "Source", sort: "source", on: true },
+    { key: "campaign", label: "Campaign", sort: "campaign", on: true },
+    { key: "engagement", label: "Engagement", sort: "engagement", on: false },
+    { key: "location", label: "Location", sort: "location", on: false },
+    { key: "via", label: "Degree", sort: "degree", on: false },
+    { key: "company_size", label: "Company size", sort: "company_size", on: false },
+    { key: "industry", label: "Industry", sort: "industry", on: false },
+    { key: "visit", label: "Last visit", on: false },
+  ];
+  // Beside an open lead the list keeps these (board 2).
+  const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
+  const BESIDE = new Set(["fit", "engaged", "campaign"]);
+  const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
+  const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
+  const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
+  const GLOBE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M1.5 7h11M7 1.5c-2 1.6-2 9.4 0 11M7 1.5c2 1.6 2 9.4 0 11" /></svg>';
+  const MAIL = '<svg aria-hidden="true" viewBox="0 0 14 14"><rect x="1.5" y="3" width="11" height="8" rx="1" /><path d="M1.8 3.6 7 7.6l5.2-4" /></svg>';
+  const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
+  const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
+
+  let view = null;
+  // The lead whose panel is open, from Leads or Campaigns: its host and its card.
+  let pane = null;
+
+  const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const base = (projectId) => `/api/projects/${encodeURIComponent(projectId)}`;
+
+  function day(value) {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return "";
+    const label = `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+    return date.getFullYear() === new Date().getFullYear() ? label : `${label}, ${date.getFullYear()}`;
+  }
+
+  // "2 days ago" for a fortnight, then the date.
+  function ago(value) {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return "";
+    const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    return days <= 14 ? `${days} days ago` : day(value);
+  }
+
+  function statusText(status, reason) {
+    return status === "closed" && CLOSED_FOR[reason] ? `Closed: ${CLOSED_FOR[reason]}` : STATUS[status] || "Open";
+  }
+
+  // The status with its closing note, for a hover.
+  function statusTitle(lead) {
+    return [statusText(lead.status, lead.close_reason), lead.status_note].filter(Boolean).join(" · ");
+  }
+
+  // Closing asks why, in one optional line: the form a "Closed: …" choice opens.
+  function closeFormHtml(closing, action, saving) {
+    return `<form class="lead-close-form" data-close-form>
+      <input type="text" data-close-note maxlength="${NOTE_LENGTH}" aria-label="Why, in a line (optional)" placeholder="Why, in a line (optional)" value="${escape(closing.note)}" />
+      <button class="leads-pill" type="submit" ${saving ? "disabled" : ""}>${escape(action)}</button>
+      <button class="leads-text-button" type="button" data-close-cancel>Cancel</button>
+    </form>`;
+  }
+
+  // Wires a close form: `done(note)` on submit, `cancel()` on Cancel or Escape.
+  function bindCloseForm(root, closing, done, cancel) {
+    const form = root.querySelector("[data-close-form]");
+    if (!form) return;
+    const input = form.querySelector("[data-close-note]");
+    input.addEventListener("input", () => {
+      closing.note = input.value;
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      cancel();
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      done(input.value.replace(/\s+/g, " ").trim());
+    });
+    form.querySelector("[data-close-cancel]").addEventListener("click", cancel);
+  }
+
+  function statusDot(status) {
+    return `<span class="lead-dot is-${escape(status || "open")}" aria-hidden="true"></span>`;
+  }
+
+  function linkedIn(url, name) {
+    if (!url) return "";
+    return `<a class="lead-in" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(name || "This lead")} on LinkedIn" data-stop>in</a>`;
+  }
+
+  // A sender's chip keeps one colour per name.
+  function senderChip(name) {
+    if (!name) return "";
+    let sum = 0;
+    for (const letter of name) sum += letter.charCodeAt(0);
+    return `<span class="sender-chip is-${sum % 4}">${escape(name)}</span>`;
+  }
+
+  function campaignSelect(campaigns, current, attribute, label) {
+    const mine = campaigns.find((item) => item.id === current);
+    // A tag campaign takes its tag's people: a lead can stay in one or leave it, not join it.
+    const options = campaigns
+      .filter((item) => item.id === current || item.status !== "finished")
+      .map((item) => `<option value="${escape(item.id)}" ${item.id === current ? "selected" : ""}>${escape(item.name)}</option>`)
+      .join("");
+    return `<span class="leads-select ${mine ? "" : "is-empty"}"><select ${attribute} aria-label="${escape(label)}">
+      <option value="none" ${mine ? "" : "selected"}>No campaign</option>${options}</select>${CHEVRON}</span>`;
+  }
+
+  // What happened to the leads a change named, as one toast line.
+  function outcomeText(results, done) {
+    const values = Object.values(results || {});
+    const refused = values.filter((value) => !["enrolled", "already", "no campaign", "unchanged", "open", "handed over", "closed"].includes(value));
+    if (!refused.length) return done;
+    const why = [...new Set(refused)].join(", ");
+    return values.length === 1 ? `Not added: ${why}.` : `${values.length - refused.length} changed. ${refused.length} left as they were: ${why}.`;
+  }
+
+  // The list.
+
+  function columnsKey() {
+    return `tin.leads.columns.${view.projectId}`;
+  }
+
+  function loadColumns() {
+    const shown = new Set(COLUMNS.filter((column) => column.on).map((column) => column.key));
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(columnsKey()) || "null");
+      if (Array.isArray(saved)) return new Set(saved.filter((key) => COLUMNS.some((column) => column.key === key)));
+    } catch {
+      // A browser without storage shows the usual columns.
+    }
+    return shown;
+  }
+
+  function mount(main, options) {
+    const fresh = !view || view.projectId !== options.projectId;
+    if (fresh) {
+      close();
+      view = {
+        ...options, rows: null, total: 0, everyone: 0, campaigns: [], sources: [], ratings: {}, error: null, loading: false,
+        filters: { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false },
+        sort: null, group: "none", limit: PAGE, picked: new Set(), menu: null, saving: false, request: 0, closing: null,
+      };
+      view.columns = loadColumns();
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("campaign")) view.filters.campaign = params.get("campaign");
+    } else {
+      Object.assign(view, options);
+    }
+    view.main = main;
+    view.active = true;
+    renderShell();
+    load();
+    // A link to one lead (?person=) opens them once.
+    const linked = fresh && new URLSearchParams(window.location.search).get("person");
+    if (linked) open(linked, { focus: false });
+  }
+
+  function close() {
+    if (view) view.active = false;
+    closeLead("leads");
+    document.removeEventListener("pointerdown", outside, true);
+  }
+
+  function query() {
+    const params = new URLSearchParams({ limit: String(view.limit) });
+    const filters = view.filters;
+    params.set("status", filters.status);
+    if (filters.query.trim()) params.set("query", filters.query.trim());
+    if (filters.campaign) params.set("campaign", filters.campaign);
+    if (filters.fit_min) params.set("fit_min", String(filters.fit_min));
+    if (filters.source) params.set("source", filters.source);
+    if (filters.degree) params.set("degree", String(filters.degree));
+    if (filters.engaged) params.set("engaged", "true");
+    if (filters.visited) params.set("visited", "true");
+    if (view.sort) {
+      params.set("sort", view.sort.key);
+      params.set("descending", String(view.sort.descending));
+    }
+    if (view.group !== "none") params.set("group", view.group);
+    return params;
+  }
+
+  async function load() {
+    const current = view;
+    const request = ++current.request;
+    current.loading = true;
+    try {
+      const listed = await current.api(`${base(current.projectId)}/leads?${query()}`);
+      if (view !== current || request !== current.request) return;
+      Object.assign(current, {
+        rows: listed.leads, total: listed.total, everyone: listed.everyone, campaigns: listed.campaigns,
+        sources: listed.sources, ratings: listed.ratings, error: null,
+      });
+      const shown = new Set(listed.leads.map((lead) => lead.id));
+      current.picked = new Set([...current.picked].filter((id) => shown.has(id)));
+    } catch (error) {
+      if (view !== current || request !== current.request) return;
+      current.error = error.message;
+    }
+    current.loading = false;
+    if (current.active) renderBody();
+  }
+
+  function renderShell() {
+    const main = view.main;
+    if (!main.querySelector("#leads-search")) {
+      main.innerHTML = `<section class="product-view workspace-view leads-view">
+        <header class="workspace-header system-header"><h1>Leads</h1></header>
+        <div class="leads-bar">
+          <label class="leads-search">${SEARCH}<input id="leads-search" type="search" aria-label="Search leads" placeholder="Search leads" /></label>
+          <div class="leads-chips"></div>
+          <span class="header-spacer"></span>
+          <div class="leads-tools"></div>
+        </div>
+        <div class="leads-body"></div>
+      </section>`;
+      const search = main.querySelector("#leads-search");
+      search.value = view.filters.query;
+      let timer = null;
+      search.addEventListener("input", () => {
+        view.filters.query = search.value;
+        view.limit = PAGE;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(load, 220);
+      });
+      document.addEventListener("pointerdown", outside, true);
+    }
+    renderBar();
+    renderBody();
+  }
+
+  // A press outside an open menu closes it.
+  function outside(event) {
+    if (!view?.active || !view.menu || event.target.closest(".leads-menu-anchor")) return;
+    view.menu = null;
+    renderBar();
+  }
+
+  function chip(text, key) {
+    return `<span class="leads-chip">${escape(text)}<button type="button" data-drop-filter="${key}" aria-label="Remove the filter ${escape(text)}">✕</button></span>`;
+  }
+
+  function menuItem(text, attributes, selected = false) {
+    return `<button class="leads-menu-item ${selected ? "is-selected" : ""}" type="button" role="menuitem" ${attributes}>${escape(text)}</button>`;
+  }
+
+  function filterMenu() {
+    const filters = view.filters;
+    const fits = Object.keys(view.ratings).map(Number).filter((rating) => rating > 1).sort((a, b) => b - a);
+    const statuses = [["open", "Open"], ["handed_over", "Handed over"], ["closed", "Closed"], ["all", "Any status"]];
+    const group = (title, items) => (items ? `<div class="leads-menu-group"><p>${title}</p>${items}</div>` : "");
+    return `<div class="leads-menu is-filters" role="menu" aria-label="Filters">
+      ${group("Status", statuses.map(([key, label]) => menuItem(label, `data-filter="status" data-value="${key}"`, filters.status === key)).join(""))}
+      ${group("Fit", fits.map((rating) => menuItem(`${view.ratings[rating]} or better`, `data-filter="fit_min" data-value="${rating}"`, filters.fit_min === rating)).join(""))}
+      ${group("Campaign", [["none", "No campaign"], ["any", "In a campaign"], ...view.campaigns.map((item) => [item.id, item.name])]
+        .map(([key, label]) => menuItem(label, `data-filter="campaign" data-value="${escape(key)}"`, filters.campaign === key)).join(""))}
+      ${group("Source", view.sources.map((source) => menuItem(source, `data-filter="source" data-value="${escape(source)}"`, filters.source === source)).join(""))}
+      ${group("Degree", [1, 2, 3].map((degree) => menuItem(`${ORDINAL[degree]} degree`, `data-filter="degree" data-value="${degree}"`, filters.degree === degree)).join(""))}
+      ${group("Activity", menuItem("Has engaged", 'data-filter="engaged" data-value="true"', filters.engaged) + menuItem("Visited the site", 'data-filter="visited" data-value="true"', filters.visited))}
+    </div>`;
+  }
+
+  function renderBar() {
+    const filters = view.filters;
+    const chips = [];
+    if (filters.status !== "all") chips.push(chip(`Status: ${STATUS[filters.status].toLowerCase()}`, "status"));
+    if (filters.fit_min) chips.push(chip(`${view.ratings[filters.fit_min] || `Fit ${filters.fit_min}`} or better`, "fit_min"));
+    if (filters.campaign) {
+      const named = view.campaigns.find((item) => item.id === filters.campaign)?.name;
+      chips.push(chip(filters.campaign === "none" ? "No campaign" : filters.campaign === "any" ? "In a campaign" : `Campaign: ${named || "…"}`, "campaign"));
+    }
+    if (filters.source) chips.push(chip(`Source: ${filters.source}`, "source"));
+    if (filters.degree) chips.push(chip(`${ORDINAL[filters.degree]} degree`, "degree"));
+    if (filters.engaged) chips.push(chip("Has engaged", "engaged"));
+    if (filters.visited) chips.push(chip("Visited the site", "visited"));
+    view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
+      <span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>`;
+    view.main.querySelector(".leads-tools").innerHTML = `
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${view.group === "company" ? "company" : "none"}${CHEVRON}</button>
+        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}</div>` : ""}</span>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
+        ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
+    bindBar();
+  }
+
+  function bindBar() {
+    const bar = view.main.querySelector(".leads-bar");
+    bar.querySelectorAll("[data-menu]").forEach((button) => button.addEventListener("click", () => {
+      view.menu = view.menu === button.dataset.menu ? null : button.dataset.menu;
+      renderBar();
+    }));
+    bar.querySelectorAll("[data-drop-filter]").forEach((button) => button.addEventListener("click", () => {
+      const key = button.dataset.dropFilter;
+      view.filters[key] = key === "status" ? "all" : key === "engaged" || key === "visited" ? false : null;
+      refilter();
+    }));
+    bar.querySelectorAll("[data-filter]").forEach((button) => button.addEventListener("click", () => {
+      const key = button.dataset.filter;
+      const raw = button.dataset.value;
+      const value = key === "fit_min" || key === "degree" ? Number(raw) : key === "engaged" || key === "visited" ? true : raw;
+      // Choosing the chosen one again takes it off.
+      const same = view.filters[key] === value;
+      view.filters[key] = !same ? value : key === "status" ? "all" : key === "engaged" || key === "visited" ? false : null;
+      view.menu = null;
+      refilter();
+    }));
+    bar.querySelectorAll("[data-group]").forEach((button) => button.addEventListener("click", () => {
+      view.group = button.dataset.group;
+      view.menu = null;
+      refilter();
+    }));
+    bar.querySelectorAll("[data-column]").forEach((box) => box.addEventListener("change", () => {
+      if (box.checked) view.columns.add(box.dataset.column);
+      else view.columns.delete(box.dataset.column);
+      try {
+        window.localStorage.setItem(columnsKey(), JSON.stringify([...view.columns]));
+      } catch {
+        // The choice lasts for this visit.
+      }
+      renderBody();
+    }));
+  }
+
+  function refilter() {
+    view.limit = PAGE;
+    renderBar();
+    load();
+  }
+
+  function shownColumns() {
+    const beside = Boolean(window.TinPeople.openId());
+    return COLUMNS.filter((column) => view.columns.has(column.key) && (!beside || BESIDE.has(column.key)));
+  }
+
+  function heading(column) {
+    if (!column.sort) return `<th class="is-${column.key}" scope="col">${column.label}</th>`;
+    const active = view.sort?.key === column.sort;
+    const direction = active ? (view.sort.descending ? "descending" : "ascending") : "none";
+    return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
+  }
+
+  function fitCell(lead) {
+    if (lead.fit == null) return "";
+    return `<span class="lead-fit" title="${escape([view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "))}">${lead.fit}</span>`;
+  }
+
+  // Whose degree it is and who they know in common, for a hover.
+  function degreeTitle(lead) {
+    if (!lead.degree) return "";
+    if (lead.degree_of) return `${lead.degree_of}: ${lead.via}`;
+    return lead.connected_to.length ? `Connected to ${lead.connected_to.join(", ")}` : "";
+  }
+
+  function cell(column, lead) {
+    if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
+    if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
+    if (column.key === "fit") return fitCell(lead);
+    if (column.key === "added") return `<span class="lead-mono">${escape(day(lead.added_at))}</span>`;
+    if (column.key === "engaged") {
+      if (!lead.engaged_at) return "";
+      return `<span class="lead-mono" title="${escape([lead.engaged, day(lead.engaged_at)].filter(Boolean).join(" · "))}">${escape(ago(lead.engaged_at))}</span>`;
+    }
+    if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
+    if (column.key === "engagement") {
+      if (lead.engagement == null) return "";
+      return `<span class="lead-meter" title="${escape(lead.engagement_reason)}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
+    }
+    if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
+    if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
+    if (column.key === "company_size") return `<span class="lead-mono">${escape(lead.company_size || "")}</span>`;
+    if (column.key === "industry") return `<span class="lead-clip" title="${escape(lead.industry || "")}">${escape(lead.industry || "")}</span>`;
+    if (column.key === "visit") return lead.last_visit ? `<span class="lead-mono" title="${lead.visits} visit${lead.visits === 1 ? "" : "s"}">${escape(day(lead.last_visit))}</span>` : "";
+    if (column.key === "campaign") return campaignSelect(view.campaigns, lead.campaign_id, `data-row-campaign="${escape(lead.id)}" data-stop`, `Campaign for ${lead.name || "this lead"}`);
+    return "";
+  }
+
+  // The row's last cell: what Tin knows beyond the columns (their visits, an email), and, on
+  // hover or focus, taking the lead out of a campaign made here.
+  function detailCell(lead) {
+    const empty = "<span></span>";
+    const visits = lead.visits ? `${lead.visits} website visit${lead.visits === 1 ? "" : "s"}${lead.last_visit ? ` · last ${day(lead.last_visit)}` : ""}` : "";
+    const globe = visits ? `<span class="lead-icon" role="img" aria-label="${escape(visits)}" title="${escape(visits)}">${GLOBE}</span>` : empty;
+    const mail = lead.has_email ? `<span class="lead-icon" role="img" aria-label="Has a verified email" title="Has a verified email">${MAIL}</span>` : empty;
+    const remove = lead.campaign_id
+      ? `<button class="campaign-icon lead-remove" type="button" data-row-remove="${escape(lead.id)}" data-stop aria-label="Remove ${escape(lead.name || "this lead")} from ${escape(lead.campaign || "the campaign")}" title="Remove from campaign">${REMOVE}</button>`
+      : empty;
+    return `<span class="lead-detail">${globe}${mail}${remove}</span>`;
+  }
+
+  function row(lead) {
+    const opened = window.TinPeople.openId() === lead.id;
+    const picked = view.picked.has(lead.id);
+    const beside = Boolean(window.TinPeople.openId());
+    return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened ? "is-selected" : ""} ${picked ? "is-picked" : ""}">
+      <td class="is-pick"><input type="checkbox" data-pick-lead="${escape(lead.id)}" data-stop aria-label="Select ${escape(lead.name || "this lead")}" ${picked ? "checked" : ""} /></td>
+      <td class="is-lead"><span class="lead-name">${statusDot(lead.status)}<span class="lead-clip" title="${escape(statusTitle(lead))}">${escape(lead.name || "Unnamed")}</span>${linkedIn(lead.profile_url, lead.name)}${lead.degree ? `<span class="lead-degree" title="${escape(degreeTitle(lead))}">${ORDINAL[lead.degree] || ""}</span>` : ""}</span></td>
+      ${shownColumns().map((column) => `<td class="is-${column.key}">${cell(column, lead)}</td>`).join("")}
+      ${beside ? "" : `<td class="is-detail">${detailCell(lead)}</td>`}
+    </tr>`;
+  }
+
+  function bulkBar() {
+    const count = view.picked.size;
+    if (!count) return "";
+    const closing = view.closing;
+    return `<div class="leads-bulk" role="region" aria-label="Selected leads">
+      <strong>${count} selected</strong>
+      <span class="leads-select"><select data-bulk-status aria-label="Set status" ${view.saving ? "disabled" : ""}><option value="">Set status…</option>${STATUS_CHOICES.map(([key, label]) => `<option value="${key}" ${closing && key === `closed:${closing.reason}` ? "selected" : ""}>${label}</option>`).join("")}</select>${CHEVRON}</span>
+      ${closing ? closeFormHtml(closing, `Close ${count} lead${count === 1 ? "" : "s"}`, view.saving) : ""}
+      <span class="leads-select"><select data-bulk-campaign aria-label="Set campaign" ${view.saving ? "disabled" : ""}><option value="">Set campaign…</option><option value="none">No campaign</option>${view.campaigns.filter((item) => item.status !== "finished").map((item) => `<option value="${escape(item.id)}">${escape(item.name)}</option>`).join("")}</select>${CHEVRON}</span>
+      <button class="leads-text-button" type="button" data-bulk-clear>Clear</button>
+    </div>`;
+  }
+
+  function emptyHtml() {
+    const filters = view.filters;
+    const narrowed = filters.query.trim() || filters.campaign || filters.fit_min || filters.source || filters.degree || filters.engaged || filters.visited || filters.status !== "open";
+    if (!view.everyone) {
+      return `<div class="leads-empty"><h2>No leads yet</h2><p>People Tin finds come here: who engages with your LinkedIn posts, views your profile, visits your site, and the connections you import.</p></div>`;
+    }
+    if (!narrowed) return `<div class="leads-empty"><h2>No open leads</h2><p>Every lead is handed over or closed.</p><button class="leads-pill" type="button" data-show-all>Show every status</button></div>`;
+    return `<div class="leads-empty"><h2>No leads match</h2><p>Nobody fits these filters.</p><button class="leads-pill" type="button" data-clear-filters>Clear filters</button></div>`;
+  }
+
+  function renderBody() {
+    const body = view.main.querySelector(".leads-body");
+    if (!body) return;
+    if (view.error && !view.rows) {
+      body.innerHTML = `<p class="leads-quiet">${escape(view.error)}</p>`;
+      return;
+    }
+    if (!view.rows) {
+      body.innerHTML = '<p class="leads-quiet">Loading…</p>';
+      return;
+    }
+    if (!view.rows.length) {
+      body.innerHTML = emptyHtml();
+      body.querySelector("[data-show-all]")?.addEventListener("click", () => {
+        view.filters.status = "all";
+        refilter();
+      });
+      body.querySelector("[data-clear-filters]")?.addEventListener("click", () => {
+        Object.assign(view.filters, { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false });
+        view.main.querySelector("#leads-search").value = "";
+        refilter();
+      });
+      return;
+    }
+    const columns = shownColumns();
+    const beside = Boolean(window.TinPeople.openId());
+    const all = view.rows.every((lead) => view.picked.has(lead.id));
+    let rows = "";
+    let company = null;
+    for (const lead of view.rows) {
+      if (view.group === "company" && lead.company !== company) {
+        company = lead.company;
+        rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(company || "No company")}</th></tr>`;
+      }
+      rows += row(lead);
+    }
+    const more = view.total - view.rows.length;
+    body.innerHTML = `${bulkBar()}
+      <div class="leads-grid"><table class="leads-table">
+        <thead><tr>
+          <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
+          ${heading({ key: "lead", label: "Lead", sort: "name" })}
+          ${columns.map(heading).join("")}
+          ${beside ? "" : '<th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>'}
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <p class="leads-count">${view.rows.length.toLocaleString()} of ${view.total.toLocaleString()} lead${view.total === 1 ? "" : "s"}${more > 0 ? ` <button class="leads-text-button" type="button" data-more>Show ${Math.min(more, PAGE)} more</button>` : ""}${view.error ? ` · ${escape(view.error)}` : ""}</p>`;
+    bindBody(body);
+  }
+
+  function bindBody(body) {
+    body.querySelectorAll("[data-sort]").forEach((button) => button.addEventListener("click", () => {
+      const key = button.dataset.sort;
+      // First press sorts the way the column reads best, the second turns it, the third lets go.
+      const first = !["name", "title", "company", "source", "campaign", "location", "industry"].includes(key);
+      if (view.sort?.key !== key) view.sort = { key, descending: first };
+      else if (view.sort.descending === first) view.sort = { key, descending: !first };
+      else view.sort = null;
+      view.limit = PAGE;
+      load();
+    }));
+    body.querySelector("[data-more]")?.addEventListener("click", () => {
+      view.limit += PAGE;
+      load();
+    });
+    body.querySelector("[data-pick-all]")?.addEventListener("change", (event) => {
+      view.picked = new Set(event.target.checked ? view.rows.map((lead) => lead.id) : []);
+      if (!view.picked.size) view.closing = null;
+      renderBody();
+    });
+    body.querySelectorAll("[data-pick-lead]").forEach((box) => box.addEventListener("change", () => {
+      if (box.checked) view.picked.add(box.dataset.pickLead);
+      else view.picked.delete(box.dataset.pickLead);
+      if (!view.picked.size) view.closing = null;
+      renderBody();
+    }));
+    body.querySelectorAll("[data-row-campaign]").forEach((select) => select.addEventListener("change", () => {
+      change([select.dataset.rowCampaign], { campaign: select.value }, select.value === "none" ? "Taken out of the campaign." : "Added to the campaign.");
+    }));
+    body.querySelectorAll("[data-row-remove]").forEach((button) => button.addEventListener("click", () => {
+      change([button.dataset.rowRemove], { campaign: "none" }, "Taken out of the campaign.");
+    }));
+    body.querySelector("[data-bulk-status]")?.addEventListener("change", (event) => {
+      const [status, reason] = event.target.value.split(":");
+      // Closing asks why first; the other statuses change at once.
+      view.closing = status === "closed" ? { reason, note: "" } : null;
+      if (view.closing || !status) {
+        renderBody();
+        view.main.querySelector(".leads-bulk [data-close-note]")?.focus();
+        return;
+      }
+      change([...view.picked], { status }, `${view.picked.size} lead${view.picked.size === 1 ? "" : "s"} set to ${statusText(status).toLowerCase()}.`);
+    });
+    if (view.closing) {
+      const closing = view.closing;
+      bindCloseForm(body, closing, (note) => {
+        const count = view.picked.size;
+        view.closing = null;
+        change([...view.picked], { status: "closed", close_reason: closing.reason, ...(note ? { note } : {}) }, `${count} lead${count === 1 ? "" : "s"} set to ${statusText("closed", closing.reason).toLowerCase()}.`);
+      }, () => {
+        view.closing = null;
+        renderBody();
+      });
+    }
+    body.querySelector("[data-bulk-campaign]")?.addEventListener("change", (event) => {
+      if (!event.target.value) return;
+      change([...view.picked], { campaign: event.target.value }, event.target.value === "none" ? "Taken out of their campaigns." : "Added to the campaign.");
+    });
+    body.querySelector("[data-bulk-clear]")?.addEventListener("click", () => {
+      view.picked.clear();
+      view.closing = null;
+      renderBody();
+    });
+    body.querySelectorAll("tbody tr[data-person]").forEach((tr) => {
+      tr.addEventListener("click", (event) => {
+        if (event.target.closest("[data-stop], .leads-select, .is-pick")) return;
+        open(tr.dataset.person);
+      });
+      tr.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || event.target !== tr) return;
+        open(tr.dataset.person);
+      });
+    });
+  }
+
+  // Change leads from the list, then read the list again: a closed lead leaves the open list.
+  async function change(people, body, done) {
+    const current = view;
+    if (current.saving || !people.length) return;
+    current.saving = true;
+    try {
+      const answer = await current.api(`${base(current.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people, ...body }) });
+      current.toast?.(outcomeText(answer.results, done));
+      current.picked.clear();
+    } catch (error) {
+      current.toast?.(error.message);
+    }
+    current.saving = false;
+    if (view !== current) return;
+    await load();
+    if (pane && people.includes(pane.id)) loadCard();
+  }
+
+  function open(id, options) {
+    openLead({
+      owner: "leads",
+      api: view.api, projectId: view.projectId, projectName: view.projectName, main: view.main, toast: view.toast,
+      requests: view.requests, refreshRequests: view.refreshRequests,
+      changed: () => view.active && load(),
+      selected: () => view.active && renderBody(),
+    }, id, options);
+  }
+
+  // A lead's panel, from Leads or Campaigns: People's panel with the lead's card on top.
+
+  function openLead(host, id, options) {
+    pane = { host, id, card: null, error: null, saving: false, closing: null };
+    const opened = pane;
+    window.TinPeople.openPanel({
+      api: host.api, projectId: host.projectId, projectName: host.projectName, main: host.main, toast: host.toast,
+      requests: host.requests || (() => null), refreshRequests: host.refreshRequests,
+      leadLayout: true,
+      titleExtra: (person) => (pane === opened ? titleHtml(person) : ""),
+      headExtra: () => (pane === opened ? headHtml() : ""),
+      extra: () => (pane === opened ? engagementHtml(pane.card?.engagement) : ""),
+      extraAfterVisits: () => (pane === opened ? campaignHtml() : ""),
+      visitSource: (event) => (pane === opened ? visitSource(event) : ""),
+      bindExtra: (panel) => pane === opened && bindPane(panel),
+      onSelect: () => host.selected?.(),
+      onClose: () => {
+        if (pane === opened) pane = null;
+        host.selected?.();
+      },
+      onChange: () => host.changed?.(),
+      onForget: () => host.changed?.(),
+    }, id, options);
+    loadCard();
+  }
+
+  // The view that opened a lead's panel is leaving.
+  function closeLead(owner) {
+    if (pane?.host.owner !== owner) return;
+    pane = null;
+    window.TinPeople?.close();
+  }
+
+  async function loadCard() {
+    const opened = pane;
+    if (!opened) return;
+    try {
+      const card = await opened.host.api(`${base(opened.host.projectId)}/leads/${encodeURIComponent(opened.id)}`);
+      if (pane !== opened) return;
+      opened.card = card;
+      opened.error = null;
+    } catch (error) {
+      if (pane !== opened) return;
+      opened.error = error.message;
+    }
+    window.TinPeople.refreshPanel();
+  }
+
+  function stepsHtml(campaign) {
+    // A step that happened has a filled dot and its day; one still to come a hollow dot and,
+    // where Tin can tell, the day it is planned for.
+    return `<ul class="lead-steps">${campaign.steps.map((step) => `<li class="${step.done ? "is-done" : step.planned ? "is-planned" : ""}"><span class="lead-step-dot" aria-hidden="true"></span><span>${escape(step.label)}</span><code ${step.planned ? 'title="Planned"' : ""}>${escape(step.done || step.planned ? day(step.at) : "")}</code></li>`).join("")}</ul>`;
+  }
+
+  function messagesHtml(campaign) {
+    if (!campaign.messages.length && !campaign.thread_url) return "";
+    const link = campaign.thread_url ? `<a href="${escape(campaign.thread_url)}" target="_blank" rel="noopener noreferrer">Open in LinkedIn${OUT}</a>` : "";
+    const cards = campaign.messages.map((message) => `<div class="lead-message ${message.ours ? "is-ours" : "is-theirs"} ${message.planned ? "is-planned" : ""}">
+        <p class="lead-message-by"><strong>${escape(message.ours ? message.by : "Them")}</strong><code>${escape([message.what, message.at ? day(message.at) : ""].filter(Boolean).join(", "))}</code></p>
+        <p>${escape(message.body)}</p>
+      </div>`).join("");
+    return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
+  }
+
+  function seconds(value) {
+    const total = Math.round(value || 0);
+    if (total < 60) return `${total} s`;
+    const minutes = Math.floor(total / 60);
+    return total % 60 ? `${minutes} min ${total % 60} s` : `${minutes} min`;
+  }
+
+  // What they did on the site, as code counted it. Left out for someone with no visits.
+  function engagementHtml(found) {
+    if (!found || !found.visits) return "";
+    const buying = found.buying_pages || [];
+    const facts = [
+      ["Active time", seconds(found.active_seconds)],
+      ["Page open", seconds(found.open_seconds)],
+      ["Buying pages", buying.length ? buying.join(", ") : "None"],
+      ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
+    ];
+    return `<section class="person-section lead-engagement">
+        <h3>Engagement<code title="${escape(found.reason)}">${found.score}</code></h3>
+        <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
+      </section>`;
+  }
+
+  // Beside the name: their LinkedIn, and how close the team is to them (the campaign sender's
+  // degree first when they are in one).
+  function titleHtml(person) {
+    const closest = pane.card?.degrees?.[0];
+    const badge = closest
+      ? `<span class="lead-degree" title="${escape(`${closest.member === "you" ? "You" : closest.member}: ${closest.via}`)}">${ORDINAL[closest.degree] || ""}</span>`
+      : "";
+    return `<span class="lead-title-marks">${linkedIn(person.profile_url, person.name)}${badge}</span>`;
+  }
+
+  // The header's lead lines: where they came from, who on the team knows them and how, then
+  // their status with who set it and why.
+  function headHtml() {
+    const card = pane.card;
+    if (!card) return `<p class="leads-quiet">${escape(pane.error || "Loading…")}</p>`;
+    const closing = pane.closing;
+    const chosen = closing ? `closed:${closing.reason}` : card.status === "closed" ? `closed:${card.close_reason}` : card.status;
+    const choices = STATUS_CHOICES.some(([key]) => key === chosen) ? STATUS_CHOICES : [...STATUS_CHOICES, [chosen, statusText(card.status, card.close_reason)]];
+    const by = card.status_by ? `${card.status_by}, ${day(card.status_at)}` : "";
+    return `${card.source ? `<p class="lead-source">Source: ${escape(card.source)}</p>` : ""}
+      ${(card.degrees || []).map((degree) => `<p class="lead-via"><span>${escape(degree.member === "you" ? "You" : degree.member)}</span>${escape(degree.via)}</p>`).join("")}
+      <div class="lead-status-line">
+        <span class="leads-select is-status">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status" ${pane.saving ? "disabled" : ""}>${choices.map(([key, label]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${label}</option>`).join("")}</select>${CHEVRON}</span>
+        ${by && !closing ? `<code>${escape(by)}</code>` : ""}
+      </div>
+      ${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
+      ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}`;
+  }
+
+  // How one of their visits arrived, from the card: the visit at the same moment.
+  function visitSource(event) {
+    const at = new Date(event.at).getTime();
+    return (pane.card?.visit_sources || []).find((visit) => new Date(visit.at).getTime() === at)?.source || "";
+  }
+
+  function campaignHtml() {
+    const card = pane.card;
+    if (!card) return "";
+    const campaign = card.campaign;
+    const inOne = campaign?.in_it ? campaign.id : null;
+    const left = campaign && !campaign.in_it ? `<p class="leads-quiet">Was in ${escape(campaign.name)}.</p>` : "";
+    return `<section class="person-section lead-campaign">
+        <h3>Campaign${campaign?.in_it ? senderChip(campaign.sender) : ""}</h3>
+        ${card.status === "open" ? campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, "Campaign") : ""}
+        ${campaign?.in_it && campaign.why ? `<p class="leads-quiet">${escape(campaign.why)}</p>` : ""}
+        ${left}
+        ${campaign ? stepsHtml(campaign) : ""}
+      </section>
+      ${campaign ? messagesHtml(campaign) : ""}`;
+  }
+
+  function bindPane(panel) {
+    panel.querySelector("[data-lead-status]")?.addEventListener("change", (event) => {
+      const [status, reason] = event.target.value.split(":");
+      // Closing asks why first; the other statuses change at once.
+      if (status === "closed") {
+        pane.closing = { reason, note: "" };
+        window.TinPeople.refreshPanel();
+        document.querySelector("#person-panel [data-close-note]")?.focus();
+        return;
+      }
+      pane.closing = null;
+      changeOpen({ status }, `Set to ${statusText(status).toLowerCase()}.`);
+    });
+    if (pane.closing) {
+      const closing = pane.closing;
+      bindCloseForm(panel, closing, (note) => {
+        pane.closing = null;
+        changeOpen({ status: "closed", close_reason: closing.reason, ...(note ? { note } : {}) }, `Set to ${statusText("closed", closing.reason).toLowerCase()}.`);
+      }, () => {
+        pane.closing = null;
+        window.TinPeople.refreshPanel();
+      });
+    }
+    panel.querySelector("[data-lead-campaign]")?.addEventListener("change", (event) => {
+      changeOpen({ campaign: event.target.value }, event.target.value === "none" ? "Taken out of the campaign." : "Added to the campaign.");
+    });
+  }
+
+  async function changeOpen(body, done) {
+    const opened = pane;
+    if (!opened || opened.saving) return;
+    opened.saving = true;
+    window.TinPeople.refreshPanel();
+    try {
+      const answer = await opened.host.api(`${base(opened.host.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people: [opened.id], ...body }) });
+      opened.host.toast?.(outcomeText(answer.results, done));
+    } catch (error) {
+      opened.host.toast?.(error.message);
+    }
+    opened.saving = false;
+    if (pane !== opened) return;
+    await loadCard();
+    opened.host.changed?.();
+  }
+
+  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago };
+})();

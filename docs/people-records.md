@@ -6,6 +6,9 @@ in [the People view](#the-people-view). Custom fields, saved segments, a commit 
 copies (`pull_records`, `commit_record_changes`) come later.
 `src/tin_lite/people_records.py` is the only writer.
 
+Every person is also a lead with a status, and can be in a campaign: see
+[Leads and Campaigns](leads-campaigns.md).
+
 ## Tables
 
 | Table | Holds |
@@ -14,8 +17,9 @@ copies (`pull_records`, `commit_record_changes`) come later.
 | `record_identifiers` | How a record is recognized: a LinkedIn member ID or profile slug, or an email, unique per project |
 | `record_fields` | Field definitions: built-in today, custom later without a migration |
 | `record_values` | One current value per record and field, with its lineage |
-| `record_events` | The timeline: `reacted`, `commented`, `viewed`, `invited`, `accepted`, `withdrawn`, `visited` |
+| `record_events` | The timeline: `reacted`, `commented`, `viewed`, `invited`, `accepted`, `withdrawn`, `visited`, and a lead's `status_changed` |
 | `record_suppressions` | A hash of each identifier of a person the founder asked Tin to forget |
+| `record_posthog` | The PostHog person and distinct ids of a person RB2B named, and when Tin last read all their visits |
 
 ## Recognizing a person
 
@@ -73,6 +77,16 @@ The built-in fields are:
 - `phone`: the numbers ContactOut has on file for a good or strong lead, comma-separated, with
   their count as the reason (`lead_phones`, see [RB2B webhook](rb2b-webhook.md#phone-numbers-for-leads)).
   People's panel shows each as a call link.
+- `engagement` (0 to 100): how much attention they are paying now, worked out in code from
+  their visits and what they did on LinkedIn, with its parts as the reason ("active 20 ·
+  visits 25 · buying 0 · depth 0 · recent 5"). See [Engagement](#engagement). No model sets
+  it, and the rater doesn't read it.
+- `company_staff` and `company_revenue` (numbers), `industry` and `company_owner` (text):
+  their company as a source names it. RB2B's "Employee Count" fills `company_staff` (a
+  range such as "11-50" is kept as its lower end, with RB2B's words as the reason) and its
+  "Industry" fills `industry`, both with the visitor run's lineage and only where nothing
+  is set yet. Nothing writes `company_revenue` or `company_owner` yet. The rater reads none
+  of the four. `get_person` and `get_lead` return them under `fields`.
 
 A person no source gave a company gets one from what Tin has (`records.fill_company`): their
 headline's "Title at Company" or "Title @ Company" (the part before a `|`, `·` or `•`; not a
@@ -92,6 +106,39 @@ writes its starter's, from each reaction's degree; a connection request writes i
 A merge keeps the survivor's row for each member, else the newest. The `linkedin_relationship`
 field from before is no longer written or read; migration 071 moved each run's value to the
 member who started the run.
+
+## Degree and who they know in common
+
+`record_degrees` holds how far each member is from a person on LinkedIn: one row per person and
+member with the degree (1, 2 or 3), the count of mutual connections and up to ten of them by
+name (with their profile link when the read gave one and their record when they are in People).
+`record_degrees.set_degree` is the only writer, and nothing reads LinkedIn for it: each row
+comes from a read that already saw the degree.
+
+| Source | Written by | What it says |
+| --- | --- | --- |
+| `connections_collect` | `connections.collect`, when it publishes | 2nd degree: the friend whose connections listed the person, then the names on their card |
+| `rb2b_warm` | an RB2B run's warm-path search | 2nd degree: the found card's count and names |
+| `linkedin_connections` | the connections export, and a person added from a connections list | 1st degree |
+| `request_accepted` | an accepted connection request | 1st degree |
+| `profile_read` | a reaction's or profile view's badge, a profile lookup, a request LinkedIn answered "already connected" | the degree it showed |
+| `tag` | migration 120 and `record_degrees.from_tags`, once | the degree a hand-written tag named |
+
+- A 1st degree mirrors `record_relationships`: `people_records.set_relationship` writes it with
+  every `connected`, and removes it when a later read says the member is no longer connected.
+- The newest read wins and an older one changes nothing. A read of the same degree that brings
+  no count or no names keeps what an earlier read found; a changed degree drops them.
+- A merge keeps, per member, the closer degree and then the newer read. Forgetting a person
+  drops their rows and their name from other people's mutual connections.
+- `connections.collect` writes each person it found to People with a name, headline and
+  location, up to `RECORDED_PEOPLE` (1,000) a run, those with the most mutual connections
+  first. They have no events, so nothing rates them. A collection that fails to reach People
+  still delivers its files.
+- Reads: `for_records` gives a page of people their degree and "via" (the campaign sender's
+  row when one is given, else the closest across members), `for_record` every member's,
+  `mutual_name` the first mutual connection of a sender and a lead, and `closest_sql` the SQL
+  to filter or sort by. A teammate is named first, then a customer: "2nd · via Mark Metzgar
+  and 11 others".
 
 ## Notes
 
@@ -214,8 +261,8 @@ the same tag.
   - **Way in:** the same 🤝 line the [RB2B Slack message](rb2b-webhook.md) uses, computed
     server-side with `warm_paths.known` and `line`: who on the team is connected to them, or
     knows someone at their company, by first name, "You" for the viewer, "Your team" without a
-    name. A second-degree path a past RB2B run of this project found (its `{run_id}:rb2b:warm`
-    receipt) shows when there's no direct connection. It reads People and receipts only, never
+    name. A second-degree path kept on the person (`record_degrees`, else a past RB2B
+    run's `{run_id}:rb2b:warm` receipt) shows when there's no direct connection. It reads People and receipts only, never
     LinkedIn, and only this project's members and runs. No path, no row.
   - From 1240px wide the grid narrows beside the panel; below that the panel floats over the grid,
     so opening someone moves nothing, and on a phone it fills the screen.
@@ -259,12 +306,70 @@ MCP gives a member's coding agent the same: `list_people` (segments including `v
 `add_person_note`, `delete_person_note` (the caller's own) and `forget_person`, which needs the
 person's exact name.
 
+## Engagement
+
+`visit_engagement.engagement(events, now=, buying=)` is a pure function over a person's events
+(`posthog_visits.events_of`). It answers the `score`, its `parts`, the `reason`, whether the
+score was capped as a bot's, and the `numbers` a pane shows. The same events always give the
+same number:
+
+| Part | Points |
+|---|---|
+| Active time, up to 40 | 10 s 0, 30 s 12, 1 min 22, 2 min 30, 5 min 40, on a log scale between. In a visit whose recording shows more than 10 s of activity, a third of the time its pages were open (at most ten minutes of it) counts where that is more |
+| Separate visits, up to 25 | 2 visits 12, 3 or 4 visits 20, 5 or more 25 |
+| Buying pages, up to 20 | One 12; two or more, or a contact page, 20 |
+| Depth, up to 10 | 75% scroll on any page 5; three pages in one visit 5 |
+| Seen in the last 14 days | 5 |
+| LinkedIn, last 30 days, each kind once | Replied 30, commented 15, viewed a member's profile 10, reacted 5 |
+
+Visits count for 90 days. The total stops at 100, and at 5 when the recordings show no mouse or
+key activity and under 10 s of activity in all. A visit that was only their company's counts
+for nothing. Without session recordings a project's visits add no active time.
+
+The pane's numbers: `active_seconds` and `open_seconds` (sums over the visits),
+`pages_read` and `pages_read_to_end` (scrolled 90% or more), `buying_pages`, `visits` and
+`last_visit`.
+
+Buying pages are `/pricing`, `/demo`, `/contact`, `/book` and `/signup`: the path, anything
+under it, or the same word with more after a hyphen (`/book-a-demo`). A project names its own
+in `strategy/buying-pages.md`, one path a line; `posthog_visits.buying_pages` reads it.
+
+### Where the numbers come from
+
+Each `visited` event of a session PostHog has keeps `session_id`, `open_seconds`,
+`active_seconds`, `clicks`, `keys`, `mouse` (the recording's activity, null with no recording),
+`city`, `region`, `country`, `device` and `browser`, and each of its `stops` a `scroll`
+percentage where PostHog measured one. People's panel shows a visit's place, device and times
+under its pages.
+
+`posthog_visits.read_person` reads every visit of a person: the session RB2B matched carries
+their PostHog ids, kept in `record_posthog` (off the timeline: a distinct id can be an
+address), and with them Tin lists their sessions of the last 90 days and reads each one's page
+views and recording. One session is one event. A session already kept is found by its
+`session_id`, by its recording's link, or, for an RB2B visit kept before sessions were, by
+RB2B's time falling inside the session, and its numbers are updated in place; any other is
+added under `posthog:<session id>` with `source: posthog`. When RB2B later names a session
+the refresh already kept, RB2B's event replaces that one. A visit PostHog has no session for
+stays as RB2B left it.
+
+The RB2B run does this in its enrich step and then writes `engagement`
+(`posthog_visits.score`, written as `people.engagement`). `posthog_visits.refresh_project`
+does the same for a project's open leads that have PostHog ids, the longest unread first, up
+to 200 people or eight minutes a run, so the number moves when they come back and RB2B
+doesn't fire, and falls as visits age. It is registered as the `people_engagement_refresh`
+activity (`{project_id, run_id?}` in, counts out) and no workflow calls it yet. A refresh
+reads a session again only when it has no numbers yet or ended within an hour of the last
+read; a person with nothing new costs one query.
+
+Every read is bounded HogQL through the project's connection. A query PostHog refuses leaves
+what Tin has: the recording query has its own try, so a visit keeps its pages without it.
+
 ## Forgetting and deletion
 
 `forget` deletes the person and every record merged into them, with their values, events,
-notes and identifiers. It keeps a SHA-256 of each identifier, salted with the project ID, so the next
+notes, identifiers and PostHog ids. It keeps a SHA-256 of each identifier, salted with the project ID, so the next
 read refuses them; `upsert_person` returns `None` for that person. Forgetting is per project.
 
-Deleting a project purges all seven tables (`purge_project_data`).
+Deleting a project purges all eight tables (`purge_project_data`).
 `tests/test_project_purge.py` fails if a new table that holds project data is missing from
 the purge.

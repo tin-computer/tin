@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import linkedin_requests as requests
-from tin_lite import people_icp, warm_paths
+from tin_lite import people_icp, record_degrees, warm_paths
 from tin_lite import people_records as records
 
 logger = logging.getLogger(__name__)
@@ -121,9 +121,25 @@ async def first_names(profiles, members: set[str]) -> dict[str, str]:
 
 
 async def _second_degree(conn, project_id: UUID, record_id: UUID) -> dict | None:
-    """The newest second-degree path an RB2B run of this project found for the person, from the
-    run's warm-path receipt; only a path with mutual connections."""
+    """The person's second-degree path with mutual connections: the member's degree kept on
+    the person (`record_degrees`: an RB2B warm path or a connections collection), the one
+    with the most mutual connections. Runs from before degrees were kept left theirs only in
+    the warm-path receipt, which is read when no row has one."""
 
+    kept = await conn.fetchrow(
+        """SELECT member, mutual_count, mutuals FROM record_degrees
+           WHERE project_id = $1 AND record_id = $2 AND degree = 2 AND mutual_count > 0
+           ORDER BY mutual_count DESC, read_at DESC, member LIMIT 1""",
+        project_id,
+        record_id,
+    )
+    if kept is not None:
+        names = [m["name"] for m in record_degrees.mutuals_of(kept["mutuals"])]
+        return {
+            "member": kept["member"],
+            "mutual_count": kept["mutual_count"],
+            "mutual_names": names[: warm_paths.NAMED],
+        }
     row = await conn.fetchrow(
         """SELECT er.result->'second' AS second FROM effect_receipts er
            WHERE er.status = 'completed' AND er.execution_key IN (

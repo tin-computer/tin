@@ -11,6 +11,7 @@ from temporalio.worker import Worker
 
 from tin_lite import (
     ai_visibility_run,
+    campaign_run,
     content_plan,
     content_plan_editorial,
     growth_plan,
@@ -33,6 +34,7 @@ from tin_lite.activity_lanes import (
 )
 from tin_lite.agent_api_relay import GeminiAgentRelay
 from tin_lite.awesome_submit_activities import AwesomeSubmitActivities
+from tin_lite.campaign_run_activities import CampaignsActivities
 from tin_lite.catalog import sync_builtin_workflows
 from tin_lite.character_design import MODEL_ROUTE as CHARACTER_MODEL_ROUTE
 from tin_lite.character_design import CharacterDesigner
@@ -206,6 +208,10 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     # So does filing a call's tasks (meeting_tasks): without a key, a call's run files nothing.
     if meeting_tasks.ROUTE.provider in code_providers:
         model_routes += (meeting_tasks.ROUTE,)
+    # A campaigns run places leads, reads replies and adapts messages on its own route; without
+    # a key it enrolls nobody, hands every reply over and sends messages as saved.
+    if campaign_run.ROUTE.provider in code_providers:
+        model_routes += (campaign_run.ROUTE,)
     # And Growth Channel Reports (growth_report): without a key, the run stops at triage.
     if growth_report.ROUTE.provider in code_providers:
         model_routes += (growth_report.ROUTE,)
@@ -472,6 +478,16 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         cloud=LinkedInCloud(database, settings),
         cipher=integrations._cipher,
     )
+    campaigns_activities = CampaignsActivities(
+        database=database,
+        storage=storage,
+        settings=settings,
+        cloud=LinkedInCloud(database, settings),
+        cipher=integrations._cipher,
+        router=model_router,
+        integrations=integrations,
+        temporal=temporal,
+    )
     messages_activities = LinkedInMessagesActivities(
         database=database,
         storage=storage,
@@ -656,6 +672,16 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         campaign_activities.campaign_messages,
         campaign_activities.campaign_publish,
         campaign_activities.campaign_failure,
+        campaigns_activities.campaigns_enroll,
+        campaigns_activities.campaigns_top_up,
+        campaigns_activities.campaigns_accepted,
+        campaigns_activities.campaigns_conversations,
+        campaigns_activities.campaigns_messages,
+        campaigns_activities.campaigns_replies,
+        campaigns_activities.campaigns_draft,
+        campaigns_activities.campaigns_next,
+        campaigns_activities.campaigns_send,
+        campaigns_activities.campaigns_publish,
         rb2b_activities.record,
         rb2b_activities.enrich,
         rb2b_activities.rate,
@@ -663,6 +689,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         rb2b_activities.notify,
         rb2b_activities.publish,
         rb2b_activities.failure,
+        rb2b_activities.refresh_engagement,
         people_rate_activities.score,
         people_rate_activities.phones,
         people_rate_activities.publish,

@@ -76,8 +76,9 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "social.linkedin_inbox": "tin-funded-linkedin-inbox-v1",
     # Tin pays the LinkedIn sandbox calls that send approved requests and read who accepted.
     "social.linkedin_requests": "tin-funded-linkedin-requests-v1",
-    # Tin pays the LinkedIn sandbox reads of who accepted a campaign's requests; the requests
-    # themselves go out in the member's social.linkedin_requests run.
+    # Tin pays a campaigns run: the LinkedIn sandbox calls that read accepts and replies and
+    # send its messages, and the model calls that place leads, read replies and adapt words.
+    # The requests themselves go out in the member's social.linkedin_requests run.
     "outreach.linkedin_campaign": "tin-funded-linkedin-campaign-v1",
     # Tin pays the LinkedIn sandbox calls that send a member's messages to people they name.
     "social.linkedin_messages": "tin-funded-linkedin-messages-v1",

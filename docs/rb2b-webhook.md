@@ -78,6 +78,11 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    `$prev_pageview_duration`, else the time to the next page view or the session's last event), and the
    person's "On the site", summary and "Came from". Without PostHog, or when it
    doesn't answer, the event says so; the visit is kept either way.
+   The event also keeps the session and its numbers (time open and active, clicks, keys and
+   mouse activity from `session_replay_events`, place, device, scroll on each page); a refused
+   recording query leaves the visit its pages. The step then reads the person's other visits
+   from PostHog, one event a session, and writes their `engagement`
+   ([People records](people-records.md#engagement)). None of that can fail the step.
 4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 1 to 4, intent hot,
    warm or cold), with web search. Skipped without an ICP file or `GEMINI_API_KEY`.
 5. **Post** (`rb2b_notify`): a visitor rated 4, or rated 3 with a visit that read a page that

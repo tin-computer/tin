@@ -175,15 +175,31 @@ def event_key(project: UUID, ids: dict[str, str], at: datetime) -> str:
     return f"rb2b:{digest}:{at.astimezone(UTC):%Y%m%dT%H%M}"
 
 
+def staff(value: str | None) -> int | None:
+    """RB2B's "Employee Count" as a number: "11-50" and "10,001+" read as their lower end,
+    None for anything without a number in it."""
+
+    match = re.search(r"\d[\d,]*", value or "")
+    if not match:
+        return None
+    count = int(match[0].replace(",", ""))
+    return count if 0 < count <= 10_000_000 else None
+
+
 def person_values(found: dict[str, Any]) -> list[records.Value]:
     headline = " at ".join(x for x in (found["title"], found["company"]) if x)
     company_reason = f"From RB2B, website {found['website']}" if found["website"] else "From RB2B"
+    count = staff(found.get("employees"))
     values = [
         ("name", found["name"], "From RB2B"),
         ("headline", headline or None, "From RB2B"),
         ("company", found["company"], company_reason),
         ("position", found["title"], "From RB2B"),
         ("location", found["location"], "From RB2B, where the visit came from"),
+        # Their company, as RB2B names it. The count is a range's lower end; the reason
+        # keeps RB2B's own words.
+        ("company_staff", count, f"From RB2B: {found.get('employees')} employees"),
+        ("industry", found.get("industry"), "From RB2B"),
     ]
     return [records.Value(key, value, reason) for key, value, reason in values if value]
 
@@ -235,11 +251,22 @@ def matched(found: dict[str, Any], rows: list[list[Any]]) -> list[Any] | None:
     return same[0] if len(same) == 1 else None
 
 
-def session_query(session_id: str) -> str:
-    return f"""SELECT timestamp, event, properties.$pathname, properties.$prev_pageview_pathname,
+# What Tin reads of each event, in this order: `stops`, `visit` and `numbers` read rows by
+# position, and a person's other sessions are read with the same columns (posthog_visits).
+EVENT_COLUMNS = """timestamp, event, properties.$pathname, properties.$prev_pageview_pathname,
                    properties.$prev_pageview_duration, properties.utm_source,
                    properties.utm_medium, properties.utm_campaign, properties.utm_term,
-                   properties.$referring_domain, properties.$current_url, properties.title
+                   properties.$referring_domain, properties.$current_url, properties.title,
+                   properties.$prev_pageview_max_scroll_percentage,
+                   properties.$geoip_city_name, properties.$geoip_subdivision_1_name,
+                   properties.$geoip_country_name, properties.$device_type, properties.$browser,
+                   properties.$session_id, person_id, distinct_id"""
+# Positions in a row of EVENT_COLUMNS past the twelve the visit always had.
+SCROLL, CITY, REGION, COUNTRY, DEVICE, BROWSER, SESSION, PERSON, DISTINCT = range(12, 21)
+
+
+def session_query(session_id: str) -> str:
+    return f"""SELECT {EVENT_COLUMNS}
             FROM events
             WHERE properties.$session_id = {_q(session_id)}
               AND timestamp >= now() - INTERVAL 31 DAY
@@ -247,12 +274,37 @@ def session_query(session_id: str) -> str:
             LIMIT 500"""
 
 
+# A recording's activity, from session_replay_events (raw_session_replay_events is refused on
+# some connections): active milliseconds, clicks, key presses and mouse activity.
+REPLAY_COLUMNS = """session_id, sum(active_milliseconds), sum(click_count), sum(keypress_count),
+                   sum(mouse_activity_count)"""
+
+
 def replay_query(session_id: str) -> str:
-    return f"""SELECT session_id, sum(active_milliseconds)
-            FROM raw_session_replay_events
+    return f"""SELECT {REPLAY_COLUMNS}
+            FROM session_replay_events
             WHERE session_id = {_q(session_id)}
             GROUP BY session_id
             LIMIT 1"""
+
+
+def activity(row: list[Any] | None) -> dict[str, Any]:
+    """A replay row as {active_seconds, clicks, keys, mouse}; each None without a recording,
+    or where PostHog's answer isn't a number."""
+
+    def count(n: int) -> int | None:
+        value = row[n] if row and len(row) > n else None
+        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+            return None
+        return int(value)
+
+    active = count(1)
+    return {
+        "active_seconds": None if active is None else round(active / 1000),
+        "clicks": count(2),
+        "keys": count(3),
+        "mouse": count(4),
+    }
 
 
 def device(session: list[Any]) -> dict[str, Any]:
@@ -325,11 +377,11 @@ def _number(value: Any) -> int | None:
 
 
 def active_query(session_ids: list[str]) -> str:
-    """Seconds of activity in each of these visits' recordings."""
+    """Each of these visits' recorded activity (REPLAY_COLUMNS)."""
 
     ids = ", ".join(_q(session_id) for session_id in session_ids)
-    return f"""SELECT session_id, sum(active_milliseconds)
-            FROM raw_session_replay_events
+    return f"""SELECT {REPLAY_COLUMNS}
+            FROM session_replay_events
             WHERE session_id IN ({ids})
             GROUP BY session_id
             LIMIT {OTHERS_READ}"""
@@ -495,9 +547,16 @@ def _time(value: Any) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict[str, Any]:
+def visit(
+    found: dict[str, Any],
+    info: dict[str, Any],
+    replay_base: str,
+    *,
+    by: str = "identified by RB2B",
+) -> dict[str, Any]:
     """The visit as People keeps it, from the session's events: summary, where they stopped,
-    how they arrived, how they first arrived and a replay link."""
+    how they arrived, how they first arrived, a replay link and its numbers. `by` ends the
+    summary; a visit read from PostHog alone has none."""
 
     events = info["events"]
     if not events:
@@ -518,7 +577,10 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
     bits = [f"{len(pages)} page{'s' if len(pages) != 1 else ''}"]
     # Time they were active in the recording, not first to last event: a tab left open, or
     # picked up hours later, would count its idle time. No recording, no time.
-    active = (info.get("active_ms") or 0) / 1000
+    recorded = activity(info.get("replay"))
+    if recorded["active_seconds"] is None and info.get("active_ms"):
+        recorded["active_seconds"] = round(info["active_ms"] / 1000)
+    active = recorded["active_seconds"] or 0
     if active >= 1:
         bits.append(f"{_duration(active)} active")
     first_touch = info.get("first_touch")
@@ -528,20 +590,67 @@ def visit(found: dict[str, Any], info: dict[str, Any], replay_base: str) -> dict
     again = others_line(info.get("others") or [], info.get("device_type"))
     if again:
         parts.append(again)
+    read = stops(events, found["url"])
     return {
-        "summary": " · ".join([*parts, "identified by RB2B"])[:500],
+        "summary": " · ".join([*parts, *([by] if by else [])])[:500],
         "stopped_at": pages[-1] if pages else page(found)[1],
-        "replay_url": replay_base + info["session_id"] if info["active_ms"] else "",
+        "replay_url": replay_base + info["session_id"] if active else "",
+        # The PostHog session the visit was: a later read of the same session is this visit.
+        "session_id": info["session_id"],
         "channel": how,
         "first_touch": first_touch,
         # Every page of the visit, in order, for the alert's meaningful-page check and line.
         "pages": list(dict.fromkeys(pages))[:PAGES_KEPT],
         "titles": {page: titles[page] for page in list(titles)[:PAGES_KEPT]},
         # Each page in the order they read it, with its address and seconds on it, for People.
-        "stops": stops(events, found["url"]),
+        "stops": read,
+        # The visit's numbers, for engagement: time open and active, activity in the
+        # recording, where they were and on what.
+        **numbers(events, read, recorded),
     }
 
 
+def _said(events: list[list[Any]], column: int) -> str | None:
+    """The first value an event of the session gave for a column (its city, its browser)."""
+
+    for event in events:
+        value = event[column] if len(event) > column else None
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())[:100]
+    return None
+
+
+def numbers(
+    events: list[list[Any]], read: list[dict[str, Any]], recorded: dict[str, Any]
+) -> dict[str, Any]:
+    """What a visit's `visited` event keeps as numbers: `open_seconds` (the time its pages
+    were open), the recording's `active_seconds`, `clicks`, `keys` and `mouse` (None with no
+    recording), and `city`, `region`, `country`, `device` and `browser` where PostHog had
+    them."""
+
+    return {
+        "open_seconds": sum(stop["seconds"] or 0 for stop in read),
+        **recorded,
+        "city": _said(events, CITY),
+        "region": _said(events, REGION),
+        "country": _said(events, COUNTRY),
+        "device": _said(events, DEVICE),
+        "browser": _said(events, BROWSER),
+    }
+
+
+NUMBERS = (
+    "open_seconds",
+    "active_seconds",
+    "clicks",
+    "keys",
+    "mouse",
+    "city",
+    "region",
+    "country",
+    "device",
+    "browser",
+)
 DEVICE_WORDS = {"mobile": "phone", "tablet": "tablet", "desktop": "computer"}
 
 
@@ -615,7 +724,8 @@ def page_url(current: Any, path: str, landing: str | None) -> str:
 
 
 def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
-    """Each page of the session as they read it: path, address and seconds on the page.
+    """Each page of the session as they read it: path, address, seconds on the page and how
+    far down they scrolled (`scroll`, a percentage, only where PostHog measured it).
 
     PostHog's own measure comes first: the next page view, or the page leave, carries how long
     the page before it was in view ($prev_pageview_duration). Without it, the time to the next
@@ -630,8 +740,13 @@ def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
         following = views[at + 1] if at + 1 < len(views) else None
         upto = following + 1 if following is not None else len(events)
         seconds: float | None = None
+        scroll: int | None = None
         for later in events[n + 1 : upto]:
             if later[1] in ("$pageview", "$pageleave") and (later[3] or "/") == path:
+                # The same row that says how long the page was in view says how far it went.
+                went = _scroll(later[SCROLL] if len(later) > SCROLL else None)
+                if went is not None:
+                    scroll = max(went, scroll or 0)
                 if isinstance(later[4], int | float) and later[4] >= 0:
                     seconds = float(later[4])
                     break
@@ -642,15 +757,27 @@ def stops(events: list[list[Any]], landing: str | None) -> list[dict[str, Any]]:
         if found and found[-1]["path"] == path:
             if seconds is not None:
                 found[-1]["seconds"] = (found[-1]["seconds"] or 0) + round(seconds)
+            if scroll is not None:
+                found[-1]["scroll"] = max(scroll, found[-1].get("scroll") or 0)
             continue
         found.append(
             {
                 "path": path[:200],
                 "url": page_url(event[10] if len(event) > 10 else None, path, landing),
                 "seconds": round(seconds) if seconds is not None else None,
+                **({"scroll": scroll} if scroll is not None else {}),
             }
         )
     return found[:PAGES_KEPT]
+
+
+def _scroll(value: Any) -> int | None:
+    """PostHog's furthest scroll on a page as a percentage. It sends a fraction of the page
+    (0 to 1); a value above 1 is read as already a percentage."""
+
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return min(100, round(value * 100 if value <= 1 else value))
 
 
 def unmatched(found: dict[str, Any], sessions: int, *, why: str | None = None) -> dict[str, Any]:

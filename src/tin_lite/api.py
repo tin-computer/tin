@@ -92,6 +92,7 @@ from tin_lite.integrations import (
     registered_integrations,
 )
 from tin_lite.keyword_plan_control import stop_keyword_plan as stop_keyword_plan_service
+from tin_lite.leads_api import router as leads_router
 from tin_lite.linkedin_posting import member_view as linkedin_member_view
 from tin_lite.linkedin_posting import visible as linkedin_visible
 from tin_lite.linkedin_posts import POST_ID as LINKEDIN_POST_ID
@@ -185,6 +186,7 @@ router.include_router(organic_system_router)
 router.include_router(project_connections_router)
 router.include_router(project_authors_router)
 router.include_router(people_router)
+router.include_router(leads_router)
 router.include_router(linkedin_requests_router)
 
 router.include_router(collection_router)
@@ -535,6 +537,8 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/activity",
                 "/decisions",
                 "/people",
+                "/leads",
+                "/campaigns",
                 "/work",
                 "/analytics",
                 "/ai-visibility",
@@ -545,7 +549,7 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/file",
             }
             or request.url.path.startswith(
-                ("/document/", "/task/", "/compare/", "/work/", "/agent-recs/")
+                ("/document/", "/task/", "/compare/", "/work/", "/agent-recs/", "/campaigns/")
             )
             or filename == "viewer.html"
         )
@@ -1659,6 +1663,9 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/activity", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/decisions", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/people", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/leads", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/campaigns", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/campaigns/{campaign}", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/work", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/work/{client}", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/work/{client}/{stream}", methods=["GET", "HEAD"], include_in_schema=False)

@@ -52,6 +52,10 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_campaign_conversations",
         "linkedin_campaign_messages",
         "linkedin_messages_send",
+        "campaigns_accepted",
+        "campaigns_conversations",
+        "campaigns_messages",
+        "campaigns_send",
     }
 )
 
@@ -108,6 +112,12 @@ TRUSTED_ACTIVITIES = frozenset(
         "linkedin_campaign_top_up",
         "linkedin_campaign_publish",
         "linkedin_campaign_failure",
+        "campaigns_enroll",
+        "campaigns_top_up",
+        "campaigns_replies",
+        "campaigns_draft",
+        "campaigns_next",
+        "campaigns_publish",
         "linkedin_messages_prepare",
         "linkedin_messages_next",
         "linkedin_messages_finish",
@@ -167,6 +177,7 @@ TRUSTED_ACTIVITIES = frozenset(
         "rb2b_warm",
         "rb2b_publish",
         "rb2b_failure",
+        "people_engagement_refresh",
         "rb2b_company_judge",
         "rb2b_company_find",
         "rb2b_company_rate",

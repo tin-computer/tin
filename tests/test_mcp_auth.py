@@ -252,7 +252,7 @@ async def test_mcp_exposes_personal_project_bootstrap_explicitly() -> None:
     assert "confirm" in update_work.description and "log_work" in update_work.description
     read_log = next(tool for tool in tools if tool.name == "read_log")
     assert read_log.annotations.read_only_hint is True
-    assert len(tools) == 156
+    assert len(tools) == 168
     assert "refund_billing_payment" not in {tool.name for tool in tools}
     start = next(tool for tool in tools if tool.name == "start_workflow")
     assert "instruction and title are only for project.task" in start.description

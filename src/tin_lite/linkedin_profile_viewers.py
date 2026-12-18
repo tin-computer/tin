@@ -27,7 +27,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import linkedin_engagers as engagers
-from tin_lite import people_rating
+from tin_lite import people_rating, record_degrees
 from tin_lite import people_records as records
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME
@@ -152,6 +152,7 @@ async def record_viewers(
                 set_by=str(run_id),
                 reason=f"{viewer['degree']} on LinkedIn",
                 keep_pending=True,
+                degree=record_degrees.BADGES.get(viewer["degree"]),
             )
         counts["people"] += 1
         when, window = viewed_when(viewer, read_at)

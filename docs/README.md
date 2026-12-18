@@ -79,6 +79,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   and over MCP; tracker files live in the team project's client-work/ folder.
 - [People records](people-records.md): one lasting record per person, identifiers, values with
   lineage, the event timeline and forgetting.
+- [Leads and Campaigns](leads-campaigns.md): People as leads with a status, the list read in SQL,
+  and LinkedIn campaigns with a sequence, people and replies. Sending isn't built yet.
 - [CRM lists in People](crm-sync.md): the Attio connection and the daily sync that brings the
   lists `crm/universes.yaml` maps into People, each person tagged with their universe.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a

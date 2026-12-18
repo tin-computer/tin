@@ -68,11 +68,11 @@ function configuredOrigin(value) {
 }
 // The saved workflow that holds a page's posting times (linkedin_slots.py).
 const LINKEDIN_SLOTS_KEY = "social.linkedin_post_slots";
-const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "people", "analytics", "ai-visibility", "agent-recs", "files", "integrations"]);
+const ALLOWED_VIEWS = new Set(["workflows", "activity", "decisions", "work", "people", "leads", "campaigns", "analytics", "ai-visibility", "agent-recs", "files", "integrations"]);
 if (BILLING_ENABLED) ALLOWED_VIEWS.add("billing");
 // One small History API router. Legacy bookmarks are input-only compatibility;
 // new links use paths. Document heading fragments are not application routes.
-const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work(?:\/[a-z0-9-]{1,60}){0,2}|people|analytics|ai-visibility|agent-recs(?:\/[a-z0-9-]{1,60})?|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
+const DASHBOARD_ROUTE = /^(?:system|workflows|chat|activity|decisions|work(?:\/[a-z0-9-]{1,60}){0,2}|people|leads|campaigns(?:\/[0-9a-f-]{36})?|analytics|ai-visibility|agent-recs(?:\/[a-z0-9-]{1,60})?|files|integrations|connect|billing|file|(?:document|task|compare)\/[^/?]+)(?:\?|$)/;
 // `carry` names the only current query parameters that survive; null keeps the rest.
 function routeUrl(route, base = window.location.href, carry = null) {
   const url = new URL(base);
@@ -343,6 +343,8 @@ function viewFromLocation() {
   const path = window.location.pathname.slice(1);
   // Work's pages: /work, /work/<client>, /work/<client>/<stream>.
   if (/^work\/[a-z0-9-]{1,60}(?:\/[a-z0-9-]{1,60})?$/.test(path)) return "work";
+  // One campaign: /campaigns/<id>.
+  if (/^campaigns\/[0-9a-f-]{36}$/.test(path)) return "campaigns";
   // Agent Recs' pages: /agent-recs/<page>.
   if (/^agent-recs\/[a-z0-9-]{1,60}$/.test(path)) return "agent-recs";
   const view = path === "system" ? "workflows" : path;
@@ -1346,8 +1348,11 @@ function updateRail() {
   decisionCount.textContent = waiting ? String(waiting) : "";
   // People shows where a workflow that finds people is offered: LinkedIn engagers and profile
   // viewers (gated per project) or visitor journeys.
-  document.querySelector('.nav-item[data-view="people"]').hidden =
-    state.view !== "people" && !state.workflows.some((workflow) => PEOPLE_WORKFLOWS.has(workflow.key));
+  const hasPeople = state.workflows.some((workflow) => PEOPLE_WORKFLOWS.has(workflow.key));
+  document.querySelector('.nav-item[data-view="people"]').hidden = state.view !== "people" && !hasPeople;
+  // Leads and Campaigns are People's records as leads, so they show where People does.
+  document.querySelector('.nav-item[data-view="leads"]').hidden = state.view !== "leads" && !hasPeople;
+  document.querySelector('.nav-item[data-view="campaigns"]').hidden = state.view !== "campaigns" && !hasPeople;
   // Analytics shows once the project has set it up; before that its card in Integrations leads.
   document.querySelector('.nav-item[data-view="analytics"]').hidden =
     state.view !== "analytics" && !state.integrations.some((item) => item.key === ANALYTICS_KEY && item.connection_id);
@@ -1973,7 +1978,10 @@ function render() {
     window.TinXPosts?.close();
     window.TinLinkedInPosts?.close();
   }
-  if (state.view !== "people" || state.projectAccess !== "ready") window.TinPeople?.close();
+  // Leads and Campaigns open People's panel for a lead, so it stays open on those views.
+  if (!["people", "leads", "campaigns"].includes(state.view) || state.projectAccess !== "ready") window.TinPeople?.close();
+  if (state.view !== "leads" || state.projectAccess !== "ready") window.TinLeads?.close();
+  if (state.view !== "campaigns" || state.projectAccess !== "ready") window.TinCampaigns?.close();
   if (state.view !== "work" || state.projectAccess !== "ready" || !workShown()) window.TinWork?.close();
   document.querySelector('.nav-item[data-view="work"]').hidden = !workShown();
   if (state.view !== "analytics" || state.projectAccess !== "ready") window.TinAnalytics?.close();
@@ -2009,6 +2017,8 @@ function render() {
   if (state.view === "activity") renderActivity();
   if (state.view === "decisions") renderDecisions();
   if (state.view === "people") renderPeople();
+  if (state.view === "leads") window.TinLeads.mount(main, leadsOptions());
+  if (state.view === "campaigns") window.TinCampaigns.mount(main, leadsOptions());
   if (state.view === "work") {
     if (workShown()) window.TinWork.mount(main, { api, fetch: authorizedFetch, go: goToRoute, toast: showToast });
     else navigate("workflows");
@@ -2045,6 +2055,21 @@ function renderPeople() {
     openLinkedInCard: requests.openLinkedInCard,
     refreshRequests: requests.refresh,
   });
+}
+
+// What Leads and Campaigns need: the API, and what People's panel uses for a lead.
+function leadsOptions() {
+  const requests = requestsContext();
+  return {
+    api,
+    projectId: state.project.id,
+    projectName: state.project.name,
+    toast: showToast,
+    go: goToRoute,
+    requests: () => state.linkedInRequests,
+    openLinkedInCard: requests.openLinkedInCard,
+    refreshRequests: requests.refresh,
+  };
 }
 
 function renderAIVisibility() {

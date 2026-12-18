@@ -18,15 +18,17 @@ from zoneinfo import ZoneInfo
 
 from temporalio import activity
 
+from tin_lite import campaigns, run_summaries
 from tin_lite import linkedin_campaign as campaign
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
-from tin_lite import run_summaries
 from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_inbox_activities import LinkedInInboxActivities
 from tin_lite.organic_audit_publication import publish_artifacts
 
 STEPS = 4
+# The steps of a run over campaign rows (campaign_run_activities).
+ROW_STEPS = 6
 FALLBACK = "Tin couldn't finish today's LinkedIn campaign run. Try again later."
 
 
@@ -42,12 +44,40 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
         return campaign.campaign_of(run, account_of(run), self._tag(run))
 
     @activity.defn(name="linkedin_campaign_prepare")
-    async def campaign_prepare(self, run_id: str) -> None:
+    async def campaign_prepare(self, run_id: str) -> dict:
+        """Start the run over the account's campaign rows. A run saved before 2.0.0 names a
+        People tag: its campaign row is made here if it isn't there yet, with the tag as where
+        its people come from and the note as its connection request, and is then run like every
+        other row of the account's."""
+
         run = await self._active(run_id)
         # The account's saved session: a run that can't reach it stops here, before queueing.
         await self._session(run)
         await self.db.mark_run_running(run.id)
-        await self._progress(run.id, "top_up", 0, STEPS, "Queueing today's connection requests")
+        sender = account_of(run)
+        async with self.db.pool.acquire() as conn:
+            if (run.input or {}).get("tag"):
+                await campaigns.adopt(
+                    conn,
+                    run.project_id,
+                    self._campaign(run),
+                    tag=self._tag(run),
+                    member=sender,
+                    note=(run.input or {}).get("note") or None,
+                )
+            # The sender's other saved tag campaigns too: this run goes over all their rows,
+            # so a second saved run of theirs can be archived without losing its campaign.
+            for saved in await campaign.saved_tags(conn, run.project_id, sender):
+                await campaigns.adopt(
+                    conn,
+                    run.project_id,
+                    saved["id"],
+                    tag=records.clean_tag(saved["tag"]),
+                    member=sender,
+                    note=saved["note"],
+                )
+        await self._progress(run.id, "enroll", 0, ROW_STEPS, "Choosing who joins which campaign")
+        return {"rows": True, "project_id": str(run.project_id)}
 
     @activity.defn(name="linkedin_campaign_top_up")
     async def campaign_top_up(self, run_id: str) -> dict:
@@ -71,6 +101,15 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
             note=(run.input or {}).get("note") or None,
             request_id=uuid5(NAMESPACE_URL, f"tin:linkedin-campaign:{run.id}"),
         )
+        # The Campaigns view lists this campaign and who it asked.
+        async with self.db.pool.acquire() as conn:
+            await campaigns.adopt(
+                conn,
+                run.project_id,
+                self._campaign(run),
+                tag=self._tag(run),
+                member=account_of(run),
+            )
         return {"queued": answer["queued"], "refused": answer.get("refused")}
 
     @activity.defn(name="linkedin_campaign_accepted")
@@ -226,4 +265,11 @@ class LinkedInCampaignActivities(LinkedInInboxActivities):
 
     @activity.defn(name="linkedin_campaign_failure")
     async def campaign_failure(self, argument: str | dict) -> None:
+        from tin_lite import linkedin_messages_store as messages
+        from tin_lite.failures import split_failure_input
+
+        run_id, _passed = split_failure_input(argument)
+        # Nothing still waiting goes once the run has failed.
+        async with self.db.pool.acquire() as conn:
+            await messages.lapse(conn, UUID(str(run_id)))
         await self._failure(argument)

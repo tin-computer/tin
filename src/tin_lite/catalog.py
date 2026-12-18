@@ -9,6 +9,7 @@ from uuid import UUID
 from tin_lite import (
     ai_visibility_run,
     awesome_submit,
+    campaign_run,
     connection_collection,
     content_draft,
     content_plan,
@@ -231,6 +232,9 @@ RETIRED_BUILTIN_WORKFLOW_IDS = {
     UUID("00000000-0000-4000-8000-000000000009"): "content.public_article",
     UUID("00000000-0000-4000-8000-000000000028"): "organic.technical_fix",
     UUID("00000000-0000-4000-8000-000000000036"): "content.deliver",
+    # A second campaign workflow that lived on a branch for a day (staging only); its run is
+    # outreach.linkedin_campaign 2.0.0 (migration 121 archives the row).
+    UUID("3d9a1c64-52be-4f0a-8c1e-7b6f2d4a9e15"): "outreach.campaigns",
 }
 
 
@@ -2637,68 +2641,78 @@ BUILTIN_WORKFLOWS = (
     BuiltinWorkflow(
         id=linkedin_campaign.WORKFLOW_ID,
         key=linkedin_campaign.KEY,
-        title="Run a LinkedIn campaign for a People tag",
+        title="Run your LinkedIn campaigns",
         description=(
-            "Send a connection request to everyone in People with one tag, best fit first, a "
-            "few each weekday, with an optional note, and count the campaign each day: requests "
-            "sent, accepted and the acceptance rate, who replied and the reply rate, in total "
-            "and by day, what waits and how much of the tag is left, in "
-            "people/linkedin-campaigns/ in Files. Each run queues one "
-            "day of your sending; your connection requests run sends them under its usual caps "
-            "and hours. Runs on your LinkedIn, or on a teammate's you pick as the account."
+            "Once a day, run every active campaign in Campaigns whose sender is one LinkedIn "
+            "account: put open leads into the campaign that fits them or leave them out, queue "
+            "the connection requests due, read who accepted and who replied, hand over or close "
+            "the leads who replied, and send the messages and follow-ups due, each written from "
+            "the step's saved words. Requests go out in your connection requests run and "
+            "messages under your account's message pacing; the day's numbers are in "
+            "people/linkedin-campaigns/ in Files. Runs on your LinkedIn, or on a teammate's you "
+            "pick as the account. One saved run per account covers all of its campaigns."
         ),
         executor=linkedin_campaign.KEY,
-        version_label="1.0.0",
+        version_label="2.0.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
+                DiagramNode("leads", "store", "Open leads in no campaign", "best fit first"),
                 DiagramNode(
-                    "tag", "store", "People with the tag", "best fit first, not asked before"
+                    "enroll", "step", "Place each lead", "one campaign or none, with a reason"
                 ),
                 DiagramNode(
-                    "queue",
+                    "requests",
                     "step",
-                    "Queue a day of requests",
-                    "the account's daily cap, less what already waits",
+                    "Queue connection requests",
+                    "each with its note, sent by your requests run",
                 ),
                 DiagramNode(
-                    "send",
+                    "read",
                     "surface",
-                    "Your connection requests run",
-                    "sends them, with the note, in your hours",
-                ),
-                DiagramNode(
-                    "accepted",
-                    "surface",
-                    "Read who accepted",
-                    "about once a day, with your other LinkedIn reads",
+                    "Read who accepted and replied",
+                    "only the campaigns' people",
                 ),
                 DiagramNode(
                     "replies",
+                    "step",
+                    "Read each reply",
+                    "handed over, or closed with a reason",
+                ),
+                DiagramNode(
+                    "write",
+                    "step",
+                    "Write the messages due",
+                    "saved words, fitted to the person",
+                ),
+                DiagramNode(
+                    "messages",
                     "surface",
-                    "Read who replied",
-                    "your inbox, only the campaign people's threads",
+                    "Send them",
+                    "one at a time, under your caps",
                 ),
                 DiagramNode(
                     "files",
                     "receipt",
-                    "The campaign's numbers in Files",
-                    "sent, accepted, replied and the rates, by day",
+                    "The day's numbers in Files",
+                    "who joined, who replied, what went",
                 ),
             ),
             edges=(
-                DiagramEdge("tag", "queue"),
-                DiagramEdge("queue", "send"),
-                DiagramEdge("queue", "accepted"),
-                DiagramEdge("accepted", "replies"),
-                DiagramEdge("replies", "files"),
-                DiagramEdge("send", "tag", label="next run, the next day's people"),
+                DiagramEdge("leads", "enroll"),
+                DiagramEdge("enroll", "requests"),
+                DiagramEdge("requests", "read"),
+                DiagramEdge("read", "replies"),
+                DiagramEdge("replies", "write"),
+                DiagramEdge("write", "messages"),
+                DiagramEdge("messages", "files"),
             ),
         ),
         schedule_modes=("on_demand", "daily"),
         default_schedule={"cadence": "daily", "local_time": "08:00"},
         system=LINKEDIN_SYSTEM,
-        input_schema=linkedin_campaign.INPUT_SCHEMA,
+        input_schema=campaign_run.INPUT_SCHEMA,
+        model_route=campaign_run.ROUTE,
         integration_requirements=(
             IntegrationRequirement(
                 provider_key=connection_collection.PROVIDER,
