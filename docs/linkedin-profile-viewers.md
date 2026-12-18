@@ -4,10 +4,9 @@
 with their saved session. It keeps each named viewer as a [People record](people-records.md)
 and rates the new ones against the project's ICP file with the shared
 [ICP rating](linkedin-engagers.md), as its `rating` input says.
-Viewers who fit and aren't connected get a
-[connection request](linkedin-requests.md) from the member, sent a few each weekday, unless the
-run's `connection_requests` input is off: then it only counts views and lists the viewers. The
-list goes to project Files. It runs daily by default (08:00 in the founder's time zone), or on
+It asks nobody to connect: to send the viewers who fit a
+[connection request](linkedin-requests.md#a-read-asks-nobody), put them in a
+[campaign](leads-campaigns.md). The list goes to project Files. It runs daily by default (08:00 in the founder's time zone), or on
 demand.
 
 ## Who can run it
@@ -23,12 +22,11 @@ The same as engagers:
   views, relationships, profile views count and requests are that member's. Each member saves
   one copy per account; its daily schedule runs as them, and only they can change it
   ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
-- **Counting only:** with `connection_requests: false` a run reads the viewers (and rates them
-  as `rating` says) and
-  records LinkedIn's count of views for the member's [weekly analytics](linkedin-posting.md#week-over-week),
-  but looks up no profile IDs, reads no acceptances and queues no requests. A run on another
-  member's `account` always counts only, whatever the input says: requests, and turning their
-  sending on, are the member's own to start.
+- **Counting only:** a run on another member's `account` reads the viewers (and rates them as
+  `rating` says) and records LinkedIn's count of views for the member's
+  [weekly analytics](linkedin-posting.md#week-over-week), but looks up no profile IDs and reads
+  no acceptances. A run on the starter's own LinkedIn does both. The `connection_requests`
+  input is still accepted, so saved workflows that set it run, and changes nothing.
 
 ## What LinkedIn shows
 
@@ -88,7 +86,7 @@ The same as engagers:
    whom the `rating` input names:
    - `newcomers` (the default): the people this run read who have no current rating.
    - `none`: nobody. The list keeps earlier ratings, and no model is called, so the run takes
-     about a minute. With requests on, only people already rated as a fit are asked.
+     about a minute.
    - `backlog`: also everyone else in People who has no current rating, whichever workflow
      found them, until the 14-minute guard. The `people.rate` workflow is the usual way
      to work through a backlog.
@@ -96,8 +94,9 @@ The same as engagers:
    A workflow saved before 1.5.0 has no `rating` input; its runs rate the backlog, as they
    always did, until it is saved again with one. A person is rated once, and again when they
    do something new.
-5. **Look up profile IDs** (`linkedin_profile_ids`): sending a request needs a profile ID.
-   With `connection_requests` off, steps 5 and 6 and the queueing in step 7 are skipped.
+5. **Look up profile IDs** (`linkedin_profile_ids`): sending a request needs a profile ID, so
+   a campaign can ask them without a lookup first. A run on another member's account skips
+   steps 5 and 6.
    - Who: viewers who fit (3 or more), aren't connected, aren't customers and are known only
      by their slug.
    - How: up to 20 per run, one read each of LinkedIn's profile for that slug, paced like the
@@ -108,8 +107,8 @@ The same as engagers:
    whose [connection requests](linkedin-requests.md#who-accepted) wait for an answer. The
    summary says how many accepted. This daily run is what reads it, so the sending run can
    finish once its requests are out. It doesn't run after LinkedIn objected.
-7. **Queue and publish.** Viewers who newly fit get a connection request from the member, queued
-   under the same rules as people who reacted. Then it rewrites:
+7. **Publish.** When the member is the project's alert sender, the strong and good fits who
+   viewed in the last week are posted in its Slack channel. Then it rewrites:
    - `people/linkedin-profile-viewers.csv`: everyone who viewed the member, best fit first, with
      when they last looked and how many times;
    - `people/linkedin-profile-viewers.md`: counts, LinkedIn's total of views, private viewers,

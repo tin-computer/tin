@@ -461,9 +461,11 @@ async def test_a_linkedin_read_of_the_sender_posts_new_strong_fits(collection_db
     lines = text_of(body).splitlines()
     assert lines[0].startswith("👋 <https://www.linkedin.com/in/ACoAAPerson0002")
     assert lines[1] == "Liked Jake's post"
-    # Their request is the one the read queued; posted once.
+    # The read asks nobody, so the alert has no request to follow; posted once.
     alert = await f.db.pool.fetchrow("SELECT * FROM rb2b_alerts")
-    assert alert["request_id"] is not None
+    assert alert["request_id"] is None
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    assert "Connection request" not in text_of(body)
     assert await rb2b_alerts.linkedin(f.db, settings(), slack, run) == 0
     # Someone else's read posts nothing.
     await f.db.pool.execute("UPDATE rb2b_hooks SET alert_member = 'user_someone_else'")

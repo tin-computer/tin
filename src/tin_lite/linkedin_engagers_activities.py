@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from uuid import UUID
 
 from temporalio import activity
@@ -240,26 +239,12 @@ class LinkedInEngagersActivities:
         )
         _heartbeat({"step": step})
 
-    async def _queue(self, run, notes: dict) -> None:
-        """Queue a request from the run's member (account_of) to everyone who fits and isn't
-        connected, and say how many in the run's line."""
+    async def _alert(self, run) -> None:
+        """Post the strong and good fits this read found in the project's channel, when the
+        reader is its alert sender (rb2b_alerts). A read asks nobody to connect: connection
+        requests to the people who engaged go through a campaign. A post that can't go never
+        stops the read."""
 
-        from tin_lite.linkedin_requests_service import ConnectionRequests
-
-        runtime = SimpleNamespace(
-            database=self.db,
-            storage=self.storage,
-            integrations=self.integrations,
-            temporal=self.temporal,
-        )
-        queued = await ConnectionRequests(runtime, self.settings).queue(
-            run.project_id, account_of(run), run_id=run.id
-        )
-        notes["queued"] = queued["queued"]
-        if queued.get("refused"):
-            notes["queue_refused"] = queued["refused"]
-        # The strong and good fits this read found, posted in the project's channel when the
-        # reader is its alert sender (rb2b_alerts). A post that can't go never stops the read.
         try:
             from tin_lite import rb2b_alerts
 
@@ -512,7 +497,7 @@ class LinkedInEngagersActivities:
             run.project_id,
             run.id,
         )
-        await self._queue(run, notes)
+        await self._alert(run)
         await self._progress(run.id, "publish", 3, 4, "Writing the list")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:engagers:files"

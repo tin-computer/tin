@@ -1,9 +1,8 @@
 """Connection requests from a member's LinkedIn, sent one at a time on Tin's schedule (#450).
 
-After each of the member's LinkedIn reads, everyone who fits an ICP, engaged with the member's
-own posts or viewed their profile, and isn't connected, invited before, a customer or asked by
-anyone else on the project is queued, best fit first. A member can also choose people in
-People. Either way, a member's requests on a project wait in one line, sent by one run: a batch
+Requests are queued by a member's choice in People, a visitor alert or a campaign; a LinkedIn
+read (profile viewers, engagers) asks nobody on its own. Whatever queued them, a member's
+requests on a project wait in one line, sent by one run: a batch
 queued while a run still sends theirs joins it, behind what it already holds. A
 `social.linkedin_requests` run sends them one at a time from the member's saved session:
 
@@ -20,7 +19,8 @@ until the next week. A queued request waits in the line, however long, until it 
 member cancels it, or the person can't be asked any more (connected, invited, a customer or
 forgotten); only a failed run lets go of what it held. The run finishes once nothing is left to
 send. Who accepted is read by the member's own LinkedIn reads (profile viewers, daily, and
-engagers): about once a day, for three weeks after each request went out.
+engagers) and their campaign runs: about once a day, for three weeks after each request went
+out.
 """
 
 from __future__ import annotations
@@ -30,11 +30,10 @@ import json
 import math
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from tin_lite import people_records as records
-from tin_lite.people_icp import FIT_SHOWN
 from tin_lite.schedules import supported_timezone
 
 KEY = "social.linkedin_requests"
@@ -49,7 +48,6 @@ INPUT_SCHEMA = {
     "required": ["project_id", "batch_id"],
 }
 CONSENT_VERSION = 1
-FIT = FIT_SHOWN
 # People a member can choose at once in People or over MCP: a runaway guard well above a
 # prospect list. The caps set the pace; chosen requests wait in the line until they go.
 MAX_PICKED = 1000
@@ -460,56 +458,6 @@ async def waiting(conn, project_id: UUID, member: str) -> set[UUID]:
         member,
     )
     return {row["person"] for row in rows}
-
-
-async def queue(conn, project_id: UUID, member: str, *, run_id: UUID) -> dict | None:
-    """Queue a request from the member to everyone their LinkedIn reads found who fits: they
-    reacted to or commented on the member's own posts or viewed their profile (events from runs
-    the member began), their ICP fit is FIT or more, the member's own read found them not
-    connected, and the member can ask them and never cancelled a request to them. Best fit
-    first, in a batch of their own; the same run repeats the same batch."""
-
-    request_id = uuid5(NAMESPACE_URL, f"tin:linkedin-requests:{run_id}")
-    async with conn.transaction():
-        await _asks_lock(conn, project_id)
-        repeated = await _repeated(conn, project_id, member, request_id)
-        if repeated is not None:
-            return repeated
-        rows = await conn.fetch(
-            """SELECT r.id FROM records r
-               JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
-               WHERE r.project_id = $1 AND r.merged_into IS NULL AND fit.value_number >= $3
-                 AND EXISTS (
-                     SELECT 1 FROM record_events e
-                     JOIN records m ON m.id = e.record_id
-                     JOIN workflow_runs w ON w.id = e.run_id
-                     WHERE e.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
-                       AND e.kind = ANY($4::text[])
-                       -- The member's own reads: theirs, or a teammate's on their `account`.
-                       AND COALESCE(NULLIF(w.input->>'account', ''),
-                                    w.started_by_clerk_user_id) = $2)
-                 AND EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
-                             AND x.member = $2 AND x.state = 'none')
-                 AND NOT EXISTS (
-                     SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
-                     WHERE q.project_id = $1 AND q.member = $2
-                       AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
-               ORDER BY fit.value_number DESC, r.created_at, r.id""",
-            project_id,
-            member,
-            FIT,
-            list(records.SIGNALS),
-        )
-        candidates = [row["id"] for row in rows]
-        targets = await pickable(conn, project_id, member, only=candidates) if candidates else {}
-        # Tin asks on its own only people whose profile ID a read found; a member's own choice
-        # (pick) may name someone by their profile link alone.
-        chosen = [person for person in candidates if (targets.get(person) or {}).get("target")]
-        if not chosen:
-            return None
-        return await _new_batch(
-            conn, project_id, member, chosen, targets, request_id=request_id, run_id=run_id
-        )
 
 
 async def pick(

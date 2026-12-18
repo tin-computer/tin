@@ -232,7 +232,7 @@ async def test_a_run_keeps_who_viewed_scores_them_finds_their_ids_and_asks_them(
     one = people["Person One"]
     assert one["identifiers"] == {"linkedin_member": member(1), "linkedin_slug": "person-one"}
     assert one["events"] == {"viewed": 1}
-    # A viewer who fits and is known only by slug got their profile ID, so they can be asked.
+    # A viewer who fits and is known only by slug got their profile ID, so a campaign can ask them.
     assert people["Ada Lovelace"]["identifiers"]["linkedin_member"] == member(10)
     assert "linkedin_member" not in people["Carol Shannon"]["identifiers"]
     lookups = [c for c in cloud.calls if c["kind"] == "linkedin_profile_ids"]
@@ -247,15 +247,10 @@ async def test_a_run_keeps_who_viewed_scores_them_finds_their_ids_and_asks_them(
     )
     assert abs(when - (NOW - timedelta(weeks=2))) < timedelta(minutes=1)
 
-    # Those who fit, aren't connected and have a profile ID are asked.
-    asked = await f.db.pool.fetch(
-        """SELECT v.value_text AS name FROM linkedin_requests q
-           JOIN record_values v ON v.record_id = q.record_id AND v.field = 'name'
-           WHERE q.member = $1 AND q.status = 'queued'""",
-        USER,
-    )
-    assert {row["name"] for row in asked} == {"Ada Lovelace", "Person One"}
-    assert [started[2] for started in STARTED] == [USER]
+    # Nobody is asked to connect: viewers are asked through a campaign.
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 0
+    assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_sending") == 0
+    assert STARTED == []
 
     rows, summary = listed(f.storage)
     assert [r["Name"] for r in rows][:3] == ["Ada Lovelace", "Person One", "Carol Shannon"]
@@ -269,9 +264,7 @@ async def test_a_run_keeps_who_viewed_scores_them_finds_their_ids_and_asks_them(
         UUID(run_id),
     )
     assert state["status"] == "succeeded" and state["artifact_path"] == viewers.SUMMARY_PATH
-    assert state["result_summary"] == (
-        "4 new profile views, 4 people new to Tin. 2 connection requests queued for people who fit."
-    )
+    assert state["result_summary"] == "4 new profile views, 4 people new to Tin."
     # LinkedIn's count is views, not people: said beside it, so the list doesn't look short.
     assert (
         "LinkedIn counts 455 views in the last 90 days. Someone who views twice counts twice, so "
@@ -418,9 +411,8 @@ async def test_a_list_tin_cant_read_keeps_the_overview_and_says_so(collection_db
     summary = await f.db.pool.fetchval(
         "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
     )
-    assert summary.startswith(
-        "1 new profile view, 1 person new to Tin. 1 connection request queued for someone who fits."
-    )
+    assert summary.startswith("1 new profile view, 1 person new to Tin.")
+    assert "queued" not in summary
     # Tin's own problem to fix: said in the list, not put to the founder as a step. Whether the
     # account has Premium isn't known yet, so the list names both causes.
     text = listed(f.storage)[1]
@@ -579,17 +571,18 @@ async def test_a_teammate_counts_a_founders_views_without_asking_anyone(collecti
     ]
 
 
-def test_only_a_run_on_its_starters_own_linkedin_asks():
+def test_only_a_run_on_its_starters_own_linkedin_looks_up_ids_and_reads_acceptances():
     def run(by="founder", **inputs):
         return SimpleNamespace(executor=viewers.KEY, started_by_clerk_user_id=by, input=inputs)
 
-    # Runs from before the input still ask.
-    assert viewers.asks(run()) and viewers.asks(run(connection_requests=True))
-    assert viewers.asks(run(account="founder"))
-    assert not viewers.asks(run(connection_requests=False))
-    # On a teammate's LinkedIn a run only counts, even when it asks for requests.
-    assert not viewers.asks(run(by="teammate", account="founder", connection_requests=True))
-    assert not viewers.asks(run(by="teammate", account="founder"))
+    # The old input changes nothing: a run on the starter's own LinkedIn reads acceptances
+    # whatever it says, so a saved workflow that turned requests off still sees who accepted.
+    assert viewers.own(run()) and viewers.own(run(connection_requests=True))
+    assert viewers.own(run(account="founder"))
+    assert viewers.own(run(connection_requests=False))
+    # On a teammate's LinkedIn a run only counts.
+    assert not viewers.own(run(by="teammate", account="founder", connection_requests=True))
+    assert not viewers.own(run(by="teammate", account="founder"))
 
 
 async def test_a_teammates_run_never_asks_from_the_founders_linkedin(collection_db):

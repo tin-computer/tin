@@ -43,7 +43,7 @@ from tin_lite.catalog import BUILTIN_WORKFLOWS
 from tin_lite.connection_collection import CollectionError
 from tin_lite.linkedin_requests_activities import LinkedInRequestsActivities
 from tin_lite.linkedin_requests_api import router
-from tin_lite.linkedin_requests_service import CONSENT_TEXT, ConnectionRequests
+from tin_lite.linkedin_requests_service import CONSENT_TEXT, ConnectionRequests, RequestsRefused
 from tin_lite.people_api import router as people_router
 
 # Monday 19 October 2026, 10:00 in the project's time zone (UTC).
@@ -140,14 +140,17 @@ async def test_sending_is_on_by_default_and_the_first_requests_record_it(collect
         "SELECT enabled, consent_version, consented_at FROM linkedin_sending "
         "WHERE project_id = $1 AND member = $2"
     )
-    # A read that finds nobody who fits records nothing.
+    # A read records nothing.
     await ran(f, [person(3, headline="Designer")])
     assert await f.db.pool.fetchrow(setting, f.project.id, USER) is None
     async with client(f) as http:
         state = (await http.get(f"/api/projects/{f.project.id}/linkedin-requests")).json()
     assert state["sending"]["on"] is True and state["next_open"]
-    # A pause at LinkedIn's first warning needs a setting to hold, so the first requests write it.
+    # A read that finds someone who fits asks nobody, so it records nothing either.
     await ran(f, [person(1)], n=2)
+    assert await f.db.pool.fetchrow(setting, f.project.id, USER) is None
+    # A pause at LinkedIn's first warning needs a setting to hold, so the first requests write it.
+    await choose(f, [(await ids(f))[member(1)]])
     row = await f.db.pool.fetchrow(setting, f.project.id, USER)
     assert row["enabled"] and row["consent_version"] == 1 and row["consented_at"]
 
@@ -169,55 +172,42 @@ async def asked(f, by=USER) -> dict[UUID, str]:
     )
 
 
-async def test_people_who_fit_and_engaged_with_your_posts_are_asked_once(collection_db):
+async def test_a_read_asks_nobody_to_connect(collection_db):
+    """People who engaged or viewed are asked through a campaign: a read queues nobody and
+    starts no sending run, whoever fits."""
+
     f = await fixture(collection_db)
     await add_teammate(f)
     # 1 and 4 fit and aren't connected; 2 is connected; 3 doesn't fit.
     await ran(f, [person(1), person(2, degree="1st"), person(3, headline="Designer"), person(4)])
-    assert "2 connection requests queued for people who fit." in await read_summary(f)
-    known = await ids(f)
-    assert await asked(f) == {known[member(1)]: "queued", known[member(4)]: "queued"}
-    # The read started the member's sending run, as their own.
-    assert [(m, source) for _p, _b, m, source in STARTED] == [(USER, "manual")]
+    assert "queued" not in await read_summary(f)
+    assert await asked(f) == {} and STARTED == []
     async with client(f) as http:
         state = (await http.get(f"/api/projects/{f.project.id}/linkedin-requests")).json()
     assert state["offered"] is True and state["reading"] is True
     assert state["sending"]["on"] is True and "batches" not in state
     assert state["consent"] == {"version": 1, "text": CONSENT_TEXT}
     assert "anyone I choose" in CONSENT_TEXT and "terms" not in CONSENT_TEXT
-    assert state["week"]["queued"] == 2 and state["week"]["next_send"]
-
-    # Someone who reacted to a teammate's post is asked by the teammate, not by you, and
-    # nobody you asked hears from the teammate too.
+    assert "engaged" not in CONSENT_TEXT and "viewed" not in CONSENT_TEXT
+    assert state["week"]["queued"] == 0
+    # Nor a teammate's read of their own posts.
     await ran(f, [person(8), person(1)], by=TEAMMATE, n=2)
+    assert await asked(f, TEAMMATE) == {} and STARTED == []
+    async with client(f, "user_outsider") as http:
+        outside = await http.get(f"/api/projects/{f.project.id}/linkedin-requests")
+    assert outside.status_code == 404
+    # The member can still choose them in People.
     known = await ids(f)
-    assert await asked(f, TEAMMATE) == {known[member(8)]: "queued"}
-    assert known[member(8)] not in await asked(f)
-
-    # A later read asks nobody twice.
-    await ran(f, [person(1), person(4)], n=3)
-    assert len(await asked(f)) == 2
-
-    # Nor a customer, nor someone whose request you cancelled.
-    async with f.db.pool.acquire() as conn:
-        await conn.execute("DELETE FROM linkedin_request_batches WHERE member = $1", USER)
-        await records.set_by_member(
-            conn, f.project.id, known[member(4)], [records.Value("customer", "yes")], member=USER
-        )
-        again = await requests.queue(conn, f.project.id, USER, run_id=await engagers_run(f))
-        assert again["queued"] == 1
-        await requests.cancel(conn, f.project.id, USER, known[member(1)])
-        assert await requests.queue(conn, f.project.id, USER, run_id=await engagers_run(f)) is None
+    await choose(f, [known[member(1)], known[member(4)]])
+    assert await asked(f) == {known[member(1)]: "queued", known[member(4)]: "queued"}
+    assert [(m, source) for _p, _b, m, source in STARTED] == [(USER, "manual")]
 
 
-async def test_people_proposed_before_are_queued_by_the_next_read(collection_db):
-    """Members used to approve requests in Decisions; anyone still waiting there is queued by the
-    member's next read, from the same row."""
+async def test_a_read_leaves_requests_proposed_before_where_they_are(collection_db):
+    """Members used to approve requests in Decisions. A read no longer queues anyone still
+    proposed there; the row stays as it was."""
 
     f = await fixture(collection_db)
-    base = f"/api/projects/{f.project.id}/linkedin-requests"
-    async with client(f) as http:
-        await http.put(f"{base}/sending", json={"enabled": False})
     await ran(f, [person(1)])
     known = await ids(f)
     old, proposed = uuid4(), uuid4()
@@ -237,33 +227,13 @@ async def test_people_proposed_before_are_queued_by_the_next_read(collection_db)
         USER,
         member(1),
     )
-    async with client(f) as http:
-        await turn_on(http, f)
     await ran(f, [person(1)], n=2)
     [row] = await f.db.pool.fetch("SELECT * FROM linkedin_requests WHERE member = $1", USER)
-    assert row["id"] == proposed and row["status"] == "queued" and row["batch_id"] != old
+    assert row["id"] == proposed and row["status"] == "proposed" and row["batch_id"] == old
+    assert STARTED == []
 
 
-async def test_nothing_is_queued_while_sending_is_off(collection_db):
-    f = await fixture(collection_db)
-    base = f"/api/projects/{f.project.id}/linkedin-requests"
-    async with client(f) as http:
-        # Sending is on by default; a member who turns it off stays off.
-        turned_off = await http.put(f"{base}/sending", json={"enabled": False})
-        assert turned_off.json()["sending"]["on"] is False
-    await ran(f, [person(1), person(4)])
-    assert await asked(f) == {} and STARTED == []
-    assert "queued" not in await read_summary(f)
-    async with client(f, "user_outsider") as http:
-        assert (await http.get(base)).status_code == 404
-    # Once they turn it back on, the next read asks the people who fit.
-    async with client(f) as http:
-        await turn_on(http, f)
-    await ran(f, [person(1), person(4)], n=2)
-    assert sorted((await asked(f)).values()) == ["queued", "queued"]
-
-
-async def test_a_read_starts_one_real_run_and_a_failed_start_queues_nothing(
+async def test_a_choice_starts_one_real_run_and_a_failed_start_queues_nothing(
     collection_db, monkeypatch
 ):
     f = await fixture(collection_db)
@@ -283,40 +253,42 @@ async def test_a_read_starts_one_real_run_and_a_failed_start_queues_nothing(
     temporal = SimpleNamespace(start_workflow=AsyncMock())
     integrations = SimpleNamespace(ensure_requirements=AsyncMock())
     settings = SimpleNamespace(**vars(f.store.settings), task_queue="tin-test")
+    runtime = SimpleNamespace(
+        database=f.db, storage=f.storage, temporal=temporal, integrations=integrations
+    )
+    await ran(f, [person(1), person(4)])
+    known = await ids(f)
+    people = [known[member(1)], known[member(4)]]
 
-    async def read(n):
-        item = post(n, 3)
-        reader = work(f, Cloud([item], {item["thread_urn"]: [person(1), person(4)]}))
-        reader.settings, reader.temporal, reader.integrations = settings, temporal, integrations
-        run_id = await engagers_run(f)
-        await run_through(reader, run_id)
-        return UUID(str(run_id))
-
-    # Starting fails before any run exists: nothing stays queued, and the read's line says so.
+    # Starting fails before any run exists: nothing stays queued, and the member reads why.
     async def broken(*_args):
         raise RuntimeError("no start")
 
     monkeypatch.setattr(ConnectionRequests, "_start", broken)
-    first = await read(1)
+    with pytest.raises(RequestsRefused) as refused:
+        await ConnectionRequests(runtime, settings).send(
+            f.project.id, USER, request_id=uuid4(), people=people
+        )
+    assert "nothing was queued" in refused.value.message
     assert await asked(f) == {}
-    assert "Tin couldn't start sending; the next read tries again." in (
-        (await f.db.get_run(first)).result_summary
-    )
 
-    # The real start: the next read starts the member's sending run, recorded on its batch.
+    # The real start: the choice starts the member's sending run, recorded on its batch.
     monkeypatch.setattr(ConnectionRequests, "_start", REAL_START)
-    second = await read(2)
+    choice = uuid4()
+    sent = await ConnectionRequests(runtime, settings).send(
+        f.project.id, USER, request_id=choice, people=people
+    )
+    assert sent["queued"] == 2
     [batch] = await f.db.pool.fetch("SELECT * FROM linkedin_request_batches")
-    assert batch["source_run_id"] == second and batch["status"] == "approved"
+    assert batch["source_run_id"] is None and batch["status"] == "approved"
     run = await f.db.get_run(batch["send_run_id"])
     assert run.executor == requests.KEY and run.trigger_source == "manual"
     assert run.started_by_clerk_user_id == USER and run.input == {"batch_id": str(batch["id"])}
-    # Asking again for the same read repeats its batch and its run.
-    runtime = SimpleNamespace(
-        database=f.db, storage=f.storage, temporal=temporal, integrations=integrations
+    # The same choice again repeats its batch and its run.
+    again = await ConnectionRequests(runtime, settings).send(
+        f.project.id, USER, request_id=choice, people=people
     )
-    again = await ConnectionRequests(runtime, settings).queue(f.project.id, USER, run_id=second)
-    assert again == {"queued": 2}
+    assert again["repeated"]
     assert (
         await f.db.pool.fetchval(
             "SELECT count(*) FROM workflow_runs WHERE executor = $1", requests.KEY
@@ -377,15 +349,27 @@ class Clock:
 
 
 async def read_and_queue(f, *people_indexes):
-    """A read of a post these people reacted to: everyone who fits is queued at once."""
+    """A read of a post these people reacted to, then the member chooses them in People: a read
+    asks nobody on its own, so the member's choice queues them, in that order."""
 
     await ran(f, [person(i) for i in people_indexes])
+    known = await ids(f)
+    await choose(f, [known[member(i)] for i in people_indexes])
     batch = await f.db.pool.fetchval(
         "SELECT id FROM linkedin_request_batches WHERE member = $1 ORDER BY decided_at DESC "
         "LIMIT 1",
         USER,
     )
-    return batch, await ids(f)
+    return batch, known
+
+
+async def choose(f, people: list[UUID], *, by=USER) -> dict:
+    """The member's choice in People, as the "Send N requests" bar sends it."""
+
+    runtime = SimpleNamespace(database=f.db, storage=f.storage)
+    return await ConnectionRequests(runtime, f.store.settings).send(
+        f.project.id, by, request_id=uuid4(), people=people
+    )
 
 
 async def requests_run(f, batch_id: UUID, *, by=USER) -> str:
@@ -823,8 +807,8 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
     collection_db, monkeypatch
 ):
     f = await fixture(collection_db)
-    # 1 fits and isn't connected, so the read asks them; 2 is your connection; 3 and 5 don't
-    # fit, and you can still choose them.
+    # You chose 1 first; 2 is your connection; 3 and 5 don't fit, and you can still choose
+    # them.
     await ran(
         f,
         [
@@ -835,6 +819,7 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
         ],
     )
     known = await ids(f)
+    await choose(f, [known[member(1)]])
     people_path = f"/api/projects/{f.project.id}/people"
     base = f"/api/projects/{f.project.id}/linkedin-requests"
     choice = {"request_id": str(uuid4()), "people": [str(known[member(5)]), str(known[member(3)])]}
@@ -867,10 +852,10 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
         "SELECT record_id, batch_id FROM linkedin_requests WHERE status = 'queued' "
         "ORDER BY queued_at, id"
     )
-    # Behind the one the read queued, in the order you chose them.
+    # Behind the one chosen first, in the order you chose them.
     assert [row["record_id"] for row in rows] == [known[member(n)] for n in (1, 5, 3)]
     assert {row["batch_id"] for row in rows[1:]} == {UUID(sent["batch_id"])}
-    # They join the run the read started.
+    # They join the run the first choice started.
     assert len(STARTED) == 1 and STARTED[0][2:] == (USER, "manual")
     run_id = await requests_run(f, UUID(sent["batch_id"]))
     assert await sent_by(f, rows[0]["batch_id"]) == run_id
@@ -898,9 +883,10 @@ async def test_each_member_sees_their_own_linkedin_and_nobody_hears_from_two_of_
 ):
     f = await fixture(collection_db)
     await add_teammate(f)
-    # Person 1 fits, so you ask them; Person 2 is your connection.
+    # You ask Person 1; Person 2 is your connection.
     await ran(f, [person(1), person(2, degree="1st")])
     known = await ids(f)
+    await choose(f, [known[member(1)]])
     path = f"/api/projects/{f.project.id}/people"
     async with client(f, TEAMMATE) as http:
         theirs = {p["name"]: p for p in (await http.get(path)).json()["people"]}
@@ -1027,7 +1013,7 @@ async def test_someone_marked_a_customer_after_they_were_queued_isnt_asked(colle
     await ran(f, [person(1), person(4)])
     known = await ids(f)
     one, four = known[member(1)], known[member(4)]
-    # The read queued both.
+    await choose(f, [one, four])
     async with client(f) as http:
         # Marking them a customer in People takes their request out of the queue at once.
         marked = await http.patch(

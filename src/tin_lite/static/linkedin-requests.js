@@ -1,9 +1,9 @@
 "use strict";
 
 // Connection requests (#450, Paper INVITE-A to INVITE-C, REQ-A): the Sending row on the LinkedIn
-// card, and what People says when people are ticked. Tin queues the people a LinkedIn read finds
-// who fit, and those the member chooses, and sends them one at a time on its own schedule from
-// the member's own session. Sending is on by default once reading runs in the cloud; off stays
+// card, and what People says when people are ticked. Tin queues the people a campaign or a
+// visitor alert asks, and those the member chooses, and sends them one at a time on its own
+// schedule from the member's own session; a LinkedIn read asks nobody. Sending is on by default once reading runs in the cloud; off stays
 // off.
 window.TinRequests = (() => {
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
