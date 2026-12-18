@@ -22,8 +22,9 @@ Who accepted is also read faster than the daily read, for every member of a proj
 request waiting for an answer, whatever asked (a campaign, an alert, People): Tin reads the
 newest connections on their list (one page of LinkedIn's own "recently added" list) every four
 hours from 9:00 to 17:00 in the founder's time zone, and anyone there Tin asked is accepted
-(`read_recent`). The daily read still settles everything else, and only checks the 20 oldest
-waiting requests a day, so at a campaign's pace this read is the one that keeps up.
+(`read_recent`). The daily read still settles everything else (declines and withdrawals): 20
+waiting requests a day, the least recently read first, so at a campaign's pace this read is the
+one that catches accepts within hours. If it stops working, ops_watch says so.
 """
 
 from __future__ import annotations
@@ -552,8 +553,11 @@ async def read_recent(
                 requests.KEY,
                 member,
             )
-        if run_id is None:
-            continue
+            if run_id is None:
+                # Nothing to bill the read to: say so, or accepts would stop being seen
+                # without anyone knowing.
+                await requests.read_went(conn, project_id, member, "quick", "no_run")
+                continue
         key = f"linkedin:recent:{project_id}:{member}:{slot}"
         if await db.get_effect(key) is not None:
             continue
@@ -570,6 +574,7 @@ async def read_recent(
                 await db.complete_effect(
                     conn, execution_key=key, result={"outcome": "unread", "reason": "session"}
                 )
+                await requests.read_went(conn, project_id, member, "quick", "session")
                 continue
             try:
                 raw = await cloud.engagement(
@@ -585,6 +590,7 @@ async def read_recent(
                 await db.complete_effect(
                     conn, execution_key=key, result={"outcome": "error", "reason": code}
                 )
+                await requests.read_went(conn, project_id, member, "quick", code)
                 if code in STOPS:
                     async with db.pool.acquire() as other:
                         await requests.pause(other, member, code)
@@ -598,4 +604,5 @@ async def read_recent(
                     execution_key=key,
                     result={"outcome": "read", "listed": len(listed), "accepted": accepted},
                 )
+                await requests.read_went(conn, project_id, member, "quick")
     return reads

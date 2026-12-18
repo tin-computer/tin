@@ -16,11 +16,13 @@ from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_leads import lead
 from test_linkedin_campaign import member
-from test_linkedin_engagers import fixture
+from test_linkedin_engagers import engagers_run, fixture
 from test_rb2b_slack import POSTER, Slack, buttons, text_of
 
-from tin_lite import campaigns, linkedin_accepts
+from tin_lite import campaigns, linkedin_accepts, ops_watch
+from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite.integrations import IntegrationDeliveryRefusedError
 
 pytestmark = pytest.mark.asyncio
 
@@ -246,3 +248,118 @@ async def test_the_post_names_no_sender_when_tin_can_t_read_their_name(collectio
     assert text_of(body).split("\n")[0].endswith("accepted the connection request")
     assert text_of(body).endswith("✍️ No campaign message follows: the sender writes to them")
     assert body["text"] == "🟡 Lee Chan accepted the connection request"
+
+
+# Nothing fails quietly: every waiting request is read in turn, and a read that stops working,
+# an accept with nowhere to go or a post Slack refused reaches Tin's ops channel.
+
+
+async def waiting(f, index, attempted) -> UUID:
+    record_id = await lead(f, 100 + index)
+    batch_id = uuid4()
+    await f.db.pool.execute(
+        "INSERT INTO linkedin_request_batches (id, project_id, member, status) "
+        "VALUES ($1, $2, $3, 'approved')",
+        batch_id,
+        f.project.id,
+        USER,
+    )
+    request_id = uuid4()
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_requests (id, project_id, batch_id, record_id, member, target,
+               status, queued_at, attempted_at, sent_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'sent', $7, $7, $7)""",
+        request_id,
+        f.project.id,
+        batch_id,
+        record_id,
+        USER,
+        member(100 + index),
+        attempted,
+    )
+    return request_id
+
+
+async def test_the_daily_read_asks_about_every_waiting_request_in_turn(collection_db):
+    f = await fixture(collection_db)
+    now = datetime.now(UTC)
+    # 25 wait, the oldest sent ten days ago: more than one read takes.
+    for n in range(25):
+        await waiting(f, n, now - timedelta(days=10) + timedelta(hours=n))
+    run_id = UUID(await engagers_run(f))
+    async with f.db.pool.acquire() as conn:
+        first = await requests.checking(conn, f.project.id, USER, now)
+        assert [r["target"] for r in first] == [member(100 + n) for n in range(20)]
+        states = {r["target"]: "invited" for r in first}
+        states[member(100)] = "connected"
+        counts = await requests.checked(conn, f.project.id, USER, states, now, run_id=run_id)
+        assert counts == {"accepted": 1, "pending": 19, "ended": 0}
+        # The five never read come first now, then the longest unread of the rest.
+        later = now + timedelta(days=1)
+        second = await requests.checking(conn, f.project.id, USER, later)
+        assert [r["target"] for r in second][:5] == [member(100 + n) for n in range(20, 25)]
+        assert member(100) not in {r["target"] for r in second}
+        await requests.checked(
+            conn,
+            f.project.id,
+            USER,
+            {r["target"]: "invited" for r in second},
+            later,
+            run_id=uuid4(),
+        )
+        # By the third day every waiting request has been asked about at least once.
+        asked = await conn.fetchval(
+            "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND checked_at IS NULL",
+            f.project.id,
+        )
+        assert asked == 0
+
+
+async def test_a_quick_read_that_stops_working_reaches_the_ops_channel(collection_db):
+    f = await fixture(collection_db)
+    now = datetime.now(UTC)
+    await waiting(f, 1, now - timedelta(days=2))
+    # Never read in two days.
+    [late] = await ops_watch.accept_reads(f.db, settings())
+    assert late.check == "accept_read" and "hasn't read who accepted" in late.title
+    assert "no read has run" in late.detail
+    async with f.db.pool.acquire() as conn:
+        await requests.read_went(conn, f.project.id, USER, "quick")
+    assert await ops_watch.accept_reads(f.db, settings()) == []
+    # A day later its session has lapsed.
+    await f.db.pool.execute(
+        "UPDATE linkedin_accept_reads SET quick_ok_at = now() - interval '30 hours'"
+    )
+    async with f.db.pool.acquire() as conn:
+        await requests.read_went(conn, f.project.id, USER, "quick", "session")
+        await requests.read_went(conn, f.project.id, USER, "daily", "unsupported_contract")
+    late, daily = await ops_watch.accept_reads(f.db, settings())
+    assert "session" in late.detail and "reconnects LinkedIn" in late.fix
+    assert daily.check == "accept_daily" and "unsupported_contract" in daily.detail
+    # A daily read that couldn't run for want of a session is the quick read's alert alone.
+    async with f.db.pool.acquire() as conn:
+        await requests.read_went(conn, f.project.id, USER, "quick")
+        await requests.read_went(conn, f.project.id, USER, "daily", "session")
+    assert await ops_watch.accept_reads(f.db, settings()) == []
+
+
+async def test_accepts_with_no_channel_and_refused_posts_reach_the_ops_channel(collection_db):
+    f = await fixture(collection_db)
+    person = await lead(f, 7, name="Jane Doe")
+    await accepted(f, person, 7)
+    # Not a managed client: its accepts are its own business.
+    assert await ops_watch.accepts_unposted(f.db, settings()) == []
+    await f.db.pool.execute(
+        """INSERT INTO billing_accounts (workspace_id, mode, admin_clerk_user_id, funding)
+           VALUES ($1, 'test', 'user_test', 'invoiced')""",
+        f.project.workspace_id,
+    )
+    [unposted] = await ops_watch.accepts_unposted(f.db, settings())
+    assert unposted.title.startswith("1 LinkedIn accepts on") and str(f.project.id) in unposted.fix
+    await channel(f)
+    assert await ops_watch.accepts_unposted(f.db, settings()) == []
+    # Slack refuses the post: the channel was archived.
+    slack = Slack(f.db, fail=IntegrationDeliveryRefusedError("is_archived", status=200))
+    await linkedin_accepts.post_accepted(runtime(f, slack), settings(), profiles=None)
+    [refused] = await ops_watch.notifications_refused(f.db, settings())
+    assert CHANNEL in refused.title

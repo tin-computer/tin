@@ -582,21 +582,24 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
         except Exception:  # noqa: BLE001 - one bad pass never stops the next
             logger.exception("RB2B digests could not be posted this time.")
         # The alerts' follow-ups (a request went out, someone is already connected), the quick
-        # reads of who accepted and the posts about each accept ride on the same pass.
-        try:
-            await rb2b_alerts.follow_up(runtime, settings)
-            await rb2b_alerts.read_recent(runtime, settings)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - one bad pass never stops the next
-            logger.exception("RB2B alert follow-ups could not run this time.")
-        try:
-            from tin_lite import linkedin_accepts
+        # reads of who accepted and the posts about each accept ride on the same pass, each on
+        # its own so one that breaks never stops the others. A read that keeps failing reaches
+        # Tin's ops channel (ops_watch.accept_reads).
+        from tin_lite import linkedin_accepts
 
-            await linkedin_accepts.post_accepted(runtime, settings)
-            await linkedin_accepts.follow_posts(runtime, settings)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - one bad pass never stops the next
-            logger.exception("Accepted connection requests could not be posted this time.")
+        for step, failed in (
+            (rb2b_alerts.follow_up, "RB2B alert follow-ups could not run this time."),
+            (rb2b_alerts.read_recent, "Who accepted could not be read this time."),
+            (
+                linkedin_accepts.post_accepted,
+                "Accepted connection requests could not be posted this time.",
+            ),
+            (linkedin_accepts.follow_posts, "Accepted posts could not be followed this time."),
+        ):
+            try:
+                await step(runtime, settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad pass never stops the next
+                logger.exception(failed)
         await asyncio.sleep(LOOP_SECONDS)
