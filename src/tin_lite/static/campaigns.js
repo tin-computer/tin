@@ -16,7 +16,7 @@ window.TinCampaigns = (() => {
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const BACK = '<svg aria-hidden="true" viewBox="0 0 6 10"><path d="M5 1 1 5l4 4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
-  const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 10"><path d="M4 1v8M1.2 6.2 4 9l2.8-2.8" /></svg>';
+  const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
   const TRASH = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2.5 4h9M5.5 4V2.5h3V4M3.5 4l.6 7.5h5.8L10.5 4M6 6.2v3.4M8 6.2v3.4" /></svg>';
   const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
   const DOTS = '<svg aria-hidden="true" viewBox="0 0 14 4"><circle cx="2" cy="2" r="1.2" /><circle cx="7" cy="2" r="1.2" /><circle cx="12" cy="2" r="1.2" /></svg>';
@@ -143,7 +143,7 @@ window.TinCampaigns = (() => {
     const sort = view[table];
     const active = sort?.key === key;
     const direction = active ? (sort.descending ? "descending" : "ascending") : "none";
-    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${label}${active ? SORT : ""}</button></th>`;
+    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${label}${SORT}</button></th>`;
   }
 
   // First press sorts the way the column reads best, the second turns it, the third lets go.

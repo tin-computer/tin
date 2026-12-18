@@ -327,18 +327,21 @@
   cursor: pointer;
 }
 
+/* Every sortable column shows both chevrons; the sorted one darkens the way it runs. */
 .leads-sort {
-  width: 8px;
-  height: 10px;
-  flex: 0 0 8px;
+  width: 7px;
+  height: 11px;
+  flex: 0 0 7px;
+  align-self: center;
   fill: none;
-  stroke: var(--ink-secondary);
+  stroke: rgb(var(--ink-rgb) / 30%);
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.2px;
+  stroke-width: 1.3px;
 }
 
-.leads-table button.is-ascending .leads-sort { transform: rotate(180deg); }
+.leads-table button.is-ascending .leads-sort .is-up,
+.leads-table button.is-descending .leads-sort .is-down { stroke: var(--ink); }
 
 .leads-table tbody tr { cursor: pointer; }
 
