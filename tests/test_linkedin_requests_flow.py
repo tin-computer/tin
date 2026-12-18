@@ -807,8 +807,8 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
     collection_db, monkeypatch
 ):
     f = await fixture(collection_db)
-    # 1 fits and isn't connected, so the read asks them; 2 is your connection; 3 and 5 don't
-    # fit, and you can still choose them.
+    # You chose 1 first; 2 is your connection; 3 and 5 don't fit, and you can still choose
+    # them.
     await ran(
         f,
         [
@@ -819,6 +819,7 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
         ],
     )
     known = await ids(f)
+    await choose(f, [known[member(1)]])
     people_path = f"/api/projects/{f.project.id}/people"
     base = f"/api/projects/{f.project.id}/linkedin-requests"
     choice = {"request_id": str(uuid4()), "people": [str(known[member(5)]), str(known[member(3)])]}
@@ -851,10 +852,10 @@ async def test_people_you_choose_in_people_are_queued_and_sent_by_the_same_run(
         "SELECT record_id, batch_id FROM linkedin_requests WHERE status = 'queued' "
         "ORDER BY queued_at, id"
     )
-    # Behind the one the read queued, in the order you chose them.
+    # Behind the one chosen first, in the order you chose them.
     assert [row["record_id"] for row in rows] == [known[member(n)] for n in (1, 5, 3)]
     assert {row["batch_id"] for row in rows[1:]} == {UUID(sent["batch_id"])}
-    # They join the run the read started.
+    # They join the run the first choice started.
     assert len(STARTED) == 1 and STARTED[0][2:] == (USER, "manual")
     run_id = await requests_run(f, UUID(sent["batch_id"]))
     assert await sent_by(f, rows[0]["batch_id"]) == run_id
@@ -882,9 +883,10 @@ async def test_each_member_sees_their_own_linkedin_and_nobody_hears_from_two_of_
 ):
     f = await fixture(collection_db)
     await add_teammate(f)
-    # Person 1 fits, so you ask them; Person 2 is your connection.
+    # You ask Person 1; Person 2 is your connection.
     await ran(f, [person(1), person(2, degree="1st")])
     known = await ids(f)
+    await choose(f, [known[member(1)]])
     path = f"/api/projects/{f.project.id}/people"
     async with client(f, TEAMMATE) as http:
         theirs = {p["name"]: p for p in (await http.get(path)).json()["people"]}
@@ -1011,7 +1013,7 @@ async def test_someone_marked_a_customer_after_they_were_queued_isnt_asked(colle
     await ran(f, [person(1), person(4)])
     known = await ids(f)
     one, four = known[member(1)], known[member(4)]
-    # The read queued both.
+    await choose(f, [one, four])
     async with client(f) as http:
         # Marking them a customer in People takes their request out of the queue at once.
         marked = await http.patch(
