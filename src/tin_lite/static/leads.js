@@ -53,7 +53,8 @@ window.TinLeads = (() => {
   const GLOBE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M1.5 7h11M7 1.5c-2 1.6-2 9.4 0 11M7 1.5c2 1.6 2 9.4 0 11" /></svg>';
   const MAIL = '<svg aria-hidden="true" viewBox="0 0 14 14"><rect x="1.5" y="3" width="11" height="8" rx="1" /><path d="M1.8 3.6 7 7.6l5.2-4" /></svg>';
   const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
-  const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
+  // People's arrow, shown on the sorted column only: down for descending, turned for ascending.
+  const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 10"><path d="M4 1v8M1.2 6.2 4 9l2.8-2.8" /></svg>';
 
   let view = null;
   // The lead whose panel is open, from Leads or Campaigns: its host and its card.
@@ -376,7 +377,7 @@ window.TinLeads = (() => {
     if (!column.sort) return `<th class="is-${column.key}" scope="col">${column.label}</th>`;
     const active = view.sort?.key === column.sort;
     const direction = active ? (view.sort.descending ? "descending" : "ascending") : "none";
-    return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
+    return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${active ? SORT : ""}</button></th>`;
   }
 
   function groupTitle(lead) {
