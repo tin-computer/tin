@@ -108,6 +108,26 @@ async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db
         assert names(by_name)[0] == "Person 4"
         grouped = (await http.get(base, params={"group": "company"})).json()
         assert [row["company"] for row in grouped["leads"]] == ["Acme", "Acme", "Beta", ""]
+        # By source as the list names it: every kind of website visitor is one group.
+        for index, source in enumerate(
+            ("rb2b", "social.linkedin_engagers", "product.visitor_journeys", "people.crm_sync"),
+            start=1,
+        ):
+            await f.db.pool.execute(
+                "UPDATE records SET source = $1 WHERE id = (SELECT record_id FROM record_values "
+                "WHERE project_id = $2 AND field = 'name' AND value_text = $3)",
+                source,
+                f.project.id,
+                f"Person {index}",
+            )
+        by_source = (await http.get(base, params={"group": "source"})).json()["leads"]
+        assert [row["source"] for row in by_source] == [
+            "CRM",
+            "Post engagers",
+            "Website visitors",
+            "Website visitors",
+        ]
+        assert (await http.get(base, params={"group": "nope"})).status_code == 422
         assert (await http.get(base, params={"sort": "nope"})).status_code == 422
         assert (await http.get(base, params={"campaign": "nope"})).status_code == 422
 

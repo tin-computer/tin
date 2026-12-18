@@ -316,8 +316,8 @@ window.TinLeads = (() => {
     view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
       <span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>`;
     view.main.querySelector(".leads-tools").innerHTML = `
-      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
-        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
+        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
         ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
     bindBar();
@@ -381,6 +381,7 @@ window.TinLeads = (() => {
 
   function groupTitle(lead) {
     if (view.group === "company") return lead.company || "No company";
+    if (view.group === "source") return lead.source || "No source";
     if (lead.icp === "none") return "No ICP";
     return lead.icp || "Not rated";
   }
@@ -508,7 +509,7 @@ window.TinLeads = (() => {
     let rows = "";
     let shownGroup = null;
     for (const lead of view.rows) {
-      const key = view.group === "company" ? lead.company : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
+      const key = view.group === "company" ? lead.company : view.group === "source" ? lead.source : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
       if (view.group !== "none" && key !== shownGroup) {
         shownGroup = key;
         rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;

@@ -297,6 +297,13 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     await page.locator(".leads-group").first().waitFor();
     assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["ICP 1: founders who need growth done", "No ICP", "Not rated"]);
     assert.match(await page.locator('[data-menu="group"]').textContent(), /Group by: ICP/);
+    // Group by source: one heading per source the list names.
+    await page.locator('[data-menu="group"]').click();
+    const bySource = page.waitForResponse(response => response.url().includes("group=source"));
+    await page.locator('[data-group="source"]').click();
+    await bySource;
+    await page.waitForFunction(() => document.querySelector('[data-menu="group"]')?.textContent.includes("source"));
+    assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["Post engagers"]);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.done();

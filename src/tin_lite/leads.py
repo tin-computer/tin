@@ -66,6 +66,13 @@ SOURCES = {
     records.ADD_SOURCE: "Added",
     "social.linkedin_requests": "Connection requests",
 }
+# A lead's source as the list names it, in SQL, so sources one label covers (three kinds of
+# website visitor) sort and group as one. Labels and keys are code's own constants.
+SOURCE_LABEL = (
+    "lower(CASE r.source "
+    + " ".join(f"WHEN '{key}' THEN '{label}'" for key, label in SOURCES.items())
+    + " ELSE r.source END)"
+)
 # Archived campaigns are deleted ones: never listed.
 LISTED_STATUSES = ("active", "paused", "finished")
 # What a sort key orders by. Every order ends on the record's id, so pages never overlap.
@@ -77,7 +84,7 @@ SORTS = {
     "icp": "lower(icp.value_text)",
     "added": "r.created_at",
     "engaged": "r.last_engaged_at",
-    "source": "r.source",
+    "source": SOURCE_LABEL,
     "campaign": "lower(k.name)",
     "location": "lower(loc.value_text)",
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
@@ -241,11 +248,13 @@ def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
     parts = []
     if group == "company":
         parts.append("lower(comp.value_text) ASC NULLS LAST")
+    elif group == "source":
+        parts.append(f"{SOURCE_LABEL} ASC NULLS LAST")
     elif group == "icp":
         # ICP 1, ICP 2, ..., then "none" (outside every ICP), then the not yet rated.
         parts.append("lower(icp.value_text) ASC NULLS LAST")
     elif group not in (None, "", "none"):
-        raise PeopleError(422, "Leads group by company or ICP, or not at all.")
+        raise PeopleError(422, "Leads group by company, source or ICP, or not at all.")
     if sort:
         if sort not in SORTS:
             raise PeopleError(422, f"Leads sort by {', '.join(SORTS)}.")
