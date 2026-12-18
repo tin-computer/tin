@@ -702,6 +702,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "client.weekly_update_writer",
         # Choosing a managed client's sources; started by an operator, agent only.
         "intel.sources_seed",
+        # Writing a managed client's AI Visibility panel; started by an operator, agent only.
+        "organic.ai_visibility_panel",
         # Started from the dashboard or a schedule; no dedicated public tool yet.
         "content.blog_post",
         # Email outreach is not offered through the public plugin.
