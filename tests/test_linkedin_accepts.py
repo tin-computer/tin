@@ -319,6 +319,13 @@ async def test_a_quick_read_that_stops_working_reaches_the_ops_channel(collectio
     f = await fixture(collection_db)
     now = datetime.now(UTC)
     await waiting(f, 1, now - timedelta(days=2))
+    # Reads only began being recorded when Tin was updated: until a day after that, a member
+    # never read isn't late, however old their requests.
+    assert await ops_watch.accept_reads(f.db, settings()) == []
+    await f.db.pool.execute(
+        "UPDATE tin_schema_migrations SET applied_at = now() - interval '3 days' "
+        "WHERE version = '124_linkedin_request_checked_at.sql'"
+    )
     # Never read in two days.
     [late] = await ops_watch.accept_reads(f.db, settings())
     assert late.check == "accept_read" and "hasn't read who accepted" in late.title
