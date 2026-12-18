@@ -1663,8 +1663,8 @@ def create_mcp_app(
     LEAD_COLUMNS = (
         "id", "name", "title", "company", "location", "profile_url", "has_email", "status",
         "close_reason", "status_note", "fit", "fit_reason", "icp", "engagement",
-        "engagement_reason", "added_at", "source", "engaged_at", "engaged", "visits", "last_visit", "degree", "via",
-        "connected_to", "campaign_id", "campaign", "sender",
+        "engagement_reason", "added_at", "source", "engaged_at", "engaged", "visits",
+        "last_visit", "degree", "via", "connected_to", "campaign_id", "campaign", "sender",
     )  # fmt: skip
     LEAD_COLUMNS_SHOWN = (
         "id", "name", "title", "company", "status", "close_reason", "fit", "fit_reason", "icp",
