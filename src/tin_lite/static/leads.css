@@ -370,6 +370,9 @@
 .leads-table th.is-title { width: 13%; }
 .leads-table th.is-company { width: 15%; }
 .leads-table th.is-fit { width: 52px; }
+.leads-table th.is-icp { width: 88px; }
+.leads-table th.is-via { width: 180px; }
+.leads-table th.is-engagement { width: 124px; }
 .leads-table th.is-added { width: 76px; }
 .leads-table th.is-engaged { width: 112px; }
 .leads-table th.is-source { width: 12%; }
@@ -395,6 +398,7 @@
 }
 
 .lead-name .lead-clip { flex: 0 1 auto; }
+.lead-clip.is-muted { color: var(--ink-muted); }
 
 .lead-dot,
 .campaign-dot {

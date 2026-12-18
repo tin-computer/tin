@@ -224,7 +224,8 @@ window.TinPeople = (() => {
   }
 
   function mount(main, options) {
-    const fresh = !view || view.projectId !== options.projectId;
+    // A lead's panel (Leads, Campaigns) keeps no list, search or sort: People starts afresh.
+    const fresh = !view || view.panelOnly || view.projectId !== options.projectId;
     if (fresh) {
       close();
       view = {
@@ -1345,5 +1346,11 @@ window.TinPeople = (() => {
 
   window.addEventListener("scroll", hideHover, { passive: true });
 
-  return { mount, close, openPanel, refreshPanel, closePanel: () => view?.panelOnly && closePerson(), openId };
+  // Leaving People's list for another view. A lead's panel, which Leads and Campaigns keep
+  // open, stays; the list's load still on its way no longer draws over the new view.
+  function leaveList() {
+    if (view && !view.panelOnly) close();
+  }
+
+  return { mount, close, leaveList, openPanel, refreshPanel, closePanel: () => view?.panelOnly && closePerson(), openId };
 })();

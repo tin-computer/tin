@@ -26,6 +26,7 @@ window.TinLeads = (() => {
     { key: "title", label: "Title", sort: "title", on: true },
     { key: "company", label: "Company", sort: "company", on: true },
     { key: "fit", label: "Fit", sort: "fit", on: true },
+    { key: "icp", label: "ICP", sort: "icp", on: true },
     { key: "added", label: "Added", sort: "added", on: true },
     { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
     { key: "source", label: "Source", sort: "source", on: true },
@@ -40,6 +41,12 @@ window.TinLeads = (() => {
   // Beside an open lead the list keeps these (board 2).
   const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
   const BESIDE = new Set(["fit", "engaged", "campaign"]);
+  // The least each column needs to be read. When the shown columns need more than the page
+  // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
+  const LEAST = {
+    pick: 38, lead: 220, title: 140, company: 140, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
+    campaign: 176, engagement: 124, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
+  };
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
@@ -309,8 +316,8 @@ window.TinLeads = (() => {
     view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
       <span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>`;
     view.main.querySelector(".leads-tools").innerHTML = `
-      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${view.group === "company" ? "company" : "none"}${CHEVRON}</button>
-        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}</div>` : ""}</span>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
+        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
         ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
     bindBar();
@@ -372,6 +379,21 @@ window.TinLeads = (() => {
     return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
   }
 
+  function groupTitle(lead) {
+    if (view.group === "company") return lead.company || "No company";
+    if (lead.icp === "none") return "No ICP";
+    return lead.icp || "Not rated";
+  }
+
+  // As People's ICP column: "ICP 1: founders who need growth done" reads "ICP 1", the whole
+  // profile on hover; "none" (outside every ICP) reads None.
+  function icpCell(value) {
+    if (!value) return "";
+    if (value === "none") return `<span class="lead-clip is-muted">None</span>`;
+    const numbered = value.match(/^(ICP\s*\d+)\s*[:–—-]/i);
+    return `<span class="lead-clip" title="${escape(value)}">${escape(numbered ? numbered[1] : value)}</span>`;
+  }
+
   function fitCell(lead) {
     if (lead.fit == null) return "";
     return `<span class="lead-fit" title="${escape([view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "))}">${lead.fit}</span>`;
@@ -388,6 +410,7 @@ window.TinLeads = (() => {
     if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
     if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
     if (column.key === "fit") return fitCell(lead);
+    if (column.key === "icp") return icpCell(lead.icp);
     if (column.key === "added") return `<span class="lead-mono">${escape(day(lead.added_at))}</span>`;
     if (column.key === "engaged") {
       if (!lead.engaged_at) return "";
@@ -483,17 +506,18 @@ window.TinLeads = (() => {
     const beside = Boolean(window.TinPeople.openId());
     const all = view.rows.every((lead) => view.picked.has(lead.id));
     let rows = "";
-    let company = null;
+    let shownGroup = null;
     for (const lead of view.rows) {
-      if (view.group === "company" && lead.company !== company) {
-        company = lead.company;
-        rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(company || "No company")}</th></tr>`;
+      const key = view.group === "company" ? lead.company : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
+      if (view.group !== "none" && key !== shownGroup) {
+        shownGroup = key;
+        rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;
       }
       rows += row(lead);
     }
     const more = view.total - view.rows.length;
     body.innerHTML = `${bulkBar()}
-      <div class="leads-grid"><table class="leads-table">
+      <div class="leads-grid"><table class="leads-table" style="min-width:${["pick", "lead", ...columns.map((column) => column.key), ...(beside ? [] : ["detail"])].reduce((sum, key) => sum + (LEAST[key] || 100), 0)}px">
         <thead><tr>
           <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
           ${heading({ key: "lead", label: "Lead", sort: "name" })}

@@ -257,3 +257,84 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await app.done();
   }
 });
+
+test("Leads: every column a member turns on has room, ICP reads short, and grouping by ICP", {timeout: 120000}, async () => {
+  const app = await open("leads");
+  const {page} = app;
+  const groups = [];
+  const rows = [
+    lead("p-maya", "Maya Lindqvist", {icp: "ICP 1: founders who need growth done", degree: 2, via: "2nd · via Mark Metzgar and 11 others", degree_of: "Jake", engagement: 62}),
+    lead("p-ana", "Ana Souza", {icp: "none"}),
+    lead("p-sofia", "Sofia Marchetti", {icp: ""}),
+  ];
+  await page.route(url => /\/api\/projects\/[^/]+\/leads(\/|$)/.test(url.pathname), async route => {
+    const url = new URL(route.request().url());
+    groups.push(url.searchParams.get("group"));
+    return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
+  });
+  try {
+    await page.setViewportSize({width: 1280, height: 900});
+    await app.go();
+    await page.locator(".leads-table tbody tr").first().waitFor();
+    // ICP is on by default: "ICP 1" with the whole profile on hover, None for outside every ICP.
+    const icp = page.locator('tr[data-person="p-maya"] td.is-icp span');
+    assert.equal(await icp.textContent(), "ICP 1");
+    assert.equal(await icp.getAttribute("title"), "ICP 1: founders who need growth done");
+    assert.equal(await page.locator('tr[data-person="p-ana"] td.is-icp').textContent(), "None");
+    // Turn every column on: each one, Degree included, is wide enough to read.
+    await page.locator('[data-menu="columns"]').click();
+    for (const box of await page.locator("[data-column]").all()) if (!(await box.isChecked())) await box.check();
+    const widths = await page.locator(".leads-table thead th").evaluateAll(cells => cells.map(cell => [cell.className, cell.getBoundingClientRect().width]));
+    for (const [name, width] of widths) assert.ok(width >= 36, `${name} is ${width}px wide`);
+    assert.equal(await page.locator('tr[data-person="p-maya"] td.is-via').textContent(), "2nd · via Mark Metzgar and 11 others");
+    assert.ok(await page.locator('tr[data-person="p-maya"] td.is-via span').evaluate(node => node.getBoundingClientRect().width > 60));
+    // Group by ICP: the list asks for it, and each ICP gets its heading.
+    await page.keyboard.press("Escape");
+    await page.locator('[data-menu="group"]').click();
+    const reread = page.waitForResponse(response => response.url().includes("group=icp"));
+    await page.locator('[data-group="icp"]').click();
+    await reread;
+    await page.locator(".leads-group").first().waitFor();
+    assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["ICP 1: founders who need growth done", "No ICP", "Not rated"]);
+    assert.match(await page.locator('[data-menu="group"]').textContent(), /Group by: ICP/);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.done();
+  }
+});
+
+test("People and Leads: a lead's pane leaves People whole, and a late People list stays off Leads", {timeout: 120000}, async () => {
+  const app = await open("leads");
+  const {page} = app;
+  const rows = [lead("p-ana", "Ana Souza")];
+  await page.route(url => /\/api\/projects\/[^/]+\/leads(\/|$)/.test(url.pathname), async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: 1, everyone: 1, limit: 50, offset: 0, next: null, ratings: {}, campaigns: campaigns(), sources: []});
+    return json(route, {id: "p-ana", status: "open", close_reason: null, status_note: "", source: "Post engagers", visit_sources: [], engagement: null, degrees: [], campaigns: campaigns(), campaign: null});
+  });
+  try {
+    await app.go();
+    await page.locator('tr[data-person="p-ana"]').click();
+    await page.locator("#person-panel").waitFor();
+    // People after a lead's pane: its own search, empty, and its list.
+    await page.locator('.nav-item[data-view="people"]').click();
+    await page.locator(".people-view").waitFor();
+    assert.equal(await page.locator("#people-search").inputValue(), "");
+    await page.locator(".people-view tbody tr").first().waitFor();
+    // People's list still loading when the member moves to Leads doesn't replace Leads.
+    await page.route(url => /\/api\/projects\/[^/]+\/people$/.test(url.pathname), async route => {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      return route.fallback();
+    });
+    await page.locator('.nav-item[data-view="campaigns"]').click();
+    await page.locator('.nav-item[data-view="people"]').click();
+    await page.locator('.nav-item[data-view="leads"]').click();
+    await page.locator(".leads-view").waitFor();
+    await page.waitForTimeout(2500);
+    assert.equal(await page.locator(".leads-view").count(), 1);
+    assert.equal(await page.locator(".people-view").count(), 0);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.done();
+  }
+});

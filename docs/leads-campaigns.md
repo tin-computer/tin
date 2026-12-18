@@ -43,7 +43,10 @@ still loads everyone; Leads does not.
   `degree` (1, 2 or 3), `engagement_min` (0 to 100), `company` (part of its name) and
   `visited_since` (a date: a visit by them or their company on or after it).
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
-  columns. `group=company` keeps a company's people together.
+  columns. `group=company` keeps a company's people together, `group=icp` each ICP's
+  (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated).
+- ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's
+  `icp` field, "None" when the rating found them outside every one.
 - Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
   Company size and Industry read People's `company_staff` and `industry` fields; a project
   that keeps neither shows empty cells.
