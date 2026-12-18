@@ -64,7 +64,7 @@ def report(people: list[dict], *, rated: int, left: int) -> str:
                 f"{_cell(person.get('intent')) or '—'} | {_cell(person.get('reason'))} |"
             )
         if len(people) > LISTED:
-            lines += ["", f"And {len(people) - LISTED} more, in People."]
+            lines += ["", f"And {len(people) - LISTED} more, in Leads."]
     if left:
         lines += ["", f"{left} more still need a rating; starting it again continues with them."]
     return "\n".join(lines) + "\n"

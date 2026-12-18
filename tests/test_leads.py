@@ -219,7 +219,7 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         results = enrolled.json()["results"]
         assert results[str(one)] == results[str(two)] == "enrolled"
         assert results[str(customer)] == "a customer"
-        assert "not in People" in results.values()
+        assert "not in Leads" in results.values()
 
         preview = await http.post(
             f"{base}/campaigns/{cid}/sequence/preview",

@@ -534,7 +534,7 @@ async def pick(
         if set(chosen) - set(targets):
             raise RequestError(
                 "invalid",
-                "Someone you chose can't get a request from you now. Choose again in People.",
+                "Someone you chose can't get a request from you now. Choose again.",
             )
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
 

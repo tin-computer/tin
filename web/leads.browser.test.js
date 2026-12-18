@@ -310,7 +310,7 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
   }
 });
 
-test("People and Leads: a lead's pane leaves People whole, and a late People list stays off Leads", {timeout: 120000}, async () => {
+test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000}, async () => {
   const app = await open("leads");
   const {page} = app;
   const rows = [lead("p-ana", "Ana Souza")];
@@ -320,24 +320,14 @@ test("People and Leads: a lead's pane leaves People whole, and a late People lis
     return json(route, {id: "p-ana", status: "open", close_reason: null, status_note: "", source: "Post engagers", visit_sources: [], engagement: null, degrees: [], campaigns: campaigns(), campaign: null});
   });
   try {
+    assert.equal(await page.locator('.nav-item[data-view="people"]').count(), 0);
     await app.go();
     await page.locator('tr[data-person="p-ana"]').click();
     await page.locator("#person-panel").waitFor();
-    // People after a lead's pane: its own search, empty, and its list.
-    await page.locator('.nav-item[data-view="people"]').click();
-    await page.locator(".people-view").waitFor();
-    assert.equal(await page.locator("#people-search").inputValue(), "");
-    await page.locator(".people-view tbody tr").first().waitFor();
-    // People's list still loading when the member moves to Leads doesn't replace Leads.
-    await page.route(url => /\/api\/projects\/[^/]+\/people$/.test(url.pathname), async route => {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      return route.fallback();
-    });
+    // Campaigns keeps the lead's pane; Leads after it is still Leads alone.
     await page.locator('.nav-item[data-view="campaigns"]').click();
-    await page.locator('.nav-item[data-view="people"]').click();
     await page.locator('.nav-item[data-view="leads"]').click();
     await page.locator(".leads-view").waitFor();
-    await page.waitForTimeout(2500);
     assert.equal(await page.locator(".leads-view").count(), 1);
     assert.equal(await page.locator(".people-view").count(), 0);
     assert.deepEqual(app.errors, []);

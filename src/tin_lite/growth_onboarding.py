@@ -666,7 +666,7 @@ WORKFLOW_EXPECTATIONS: dict[str, dict[str, str]] = {
     },
     "product.visitor_journeys": {
         "first": "about fifteen minutes; the first run maps your events",
-        "lands": "Files, reports/visitors/<run>.md, and People for those who signed up",
+        "lands": "Files, reports/visitors/<run>.md, and Leads for those who signed up",
         "watch": "the people to act on today and the frictions that cost you signups",
     },
 }

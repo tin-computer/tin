@@ -632,12 +632,12 @@ def registered_integrations() -> tuple[IntegrationDefinition, ...]:
             name="Attio",
             badge="AT",
             description=(
-                "Bring the people on the Attio lists you map in crm/universes.yaml into People, "
+                "Bring the people on the Attio lists you map in crm/universes.yaml into Leads, "
                 "each in their universe, and keep them in step every day. Tin only reads."
             ),
             access_label="Read only · mapped lists",
             capabilities=("lists.read",),
-            unlocks=("CRM lists in People",),
+            unlocks=("CRM lists in Leads",),
         ),
         IntegrationDefinition(
             key=LINKEDIN_POSTING_PROVIDER,

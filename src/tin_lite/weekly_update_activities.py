@@ -422,7 +422,7 @@ class WeeklyUpdateActivities:
         start = date.fromisoformat(pinned["week_start"])
         from tin_lite.product_urls import dashboard_url
 
-        people = f"{dashboard_url(self.settings)}/people?project={run.project_id}"
+        people = f"{dashboard_url(self.settings)}/leads?project={run.project_id}"
         people_url = people + "&person={person}"
 
         async def compute(conn) -> dict:

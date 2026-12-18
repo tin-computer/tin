@@ -232,7 +232,7 @@ async def test_a_request_from_people_is_posted_too_and_old_or_unplaced_ones_are_
     asked = datetime.now(UTC) - timedelta(days=3)
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-4|Kim Park> accepted Jake's connection request\n"
-        f"Asked from People · {day(asked)}\n"
+        f"Asked by hand · {day(asked)}\n"
         "✍️ No campaign message follows: Jake writes to them"
     )
 

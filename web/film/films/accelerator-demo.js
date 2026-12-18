@@ -229,9 +229,9 @@ export const scenes = [
     {wait: [2.6, 1.0]},
   ]},
   {name: "people", beats: [
-    {click: '[data-view="people"]'},
+    // People is off the menu (Leads replaced it), so the scene opens its address.
+    {open: "/people", ready: "[data-people-pick]"},
     {address: "app.tin.computer/people"},
-    {ready: "[data-people-pick]"},
     {say: "People ranks everyone who engaged with your LinkedIn posts by how well they fit your ICP.", brisk: true},
     {wait: [1.6, 1.0]},
     {when: "full", beats: [

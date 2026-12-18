@@ -1,7 +1,9 @@
 // Packaged dashboard with synthetic APIs. No live credentials or projects.
 // People (Paper PEOPLE-A1, C1, C1b, E1–E3, N1, N1b): a grid of everyone the project keeps,
 // segments, the reason behind a score, a person beside the grid, a member's corrections and
-// notes, and Forget confirmed in place.
+// notes, and Forget confirmed in place. Leads replaced People in the menu, and the server sends
+// /people to /leads; the grid stays for Tin's feature films, which open it on a demo world, and
+// the person beside it is the panel Leads and Campaigns open for a lead.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -12,19 +14,16 @@ const title = page => page.locator("#main h1").first().evaluate(node => {
   return {family: style.fontFamily, weight: style.fontWeight, size: style.fontSize, tracking: style.letterSpacing, leading: style.lineHeight};
 });
 
-test("People shows in the menu only where a workflow that finds people is offered", {timeout: 120000}, async () => {
+test("Leads and Campaigns, not People, show in the menu where a workflow that finds people is offered", {timeout: 120000}, async () => {
   for (const engagers of [true, false]) {
     const {server, base} = await serveApp({engagers});
     const browser = await chromium.launch({headless: true});
     try {
       const {page, context, errors} = await openApp(browser, base, {url: "/system"});
       await page.locator(".system-header h1").waitFor();
-      assert.equal(await page.locator('.nav-item[data-view="people"]').isVisible(), engagers);
-      if (engagers) {
-        await page.locator('.nav-item[data-view="people"]').click();
-        await page.locator(".people-table").waitFor();
-        assert.equal(new URL(page.url()).pathname, "/people");
-      }
+      assert.equal(await page.locator('.nav-item[data-view="people"]').count(), 0);
+      assert.equal(await page.locator('.nav-item[data-view="leads"]').isVisible(), engagers);
+      assert.equal(await page.locator('.nav-item[data-view="campaigns"]').isVisible(), engagers);
       assert.deepEqual(errors, []);
       await context.close();
     } finally {
@@ -61,7 +60,6 @@ test("the grid lists people best fit first, by segment, with the reason behind a
   try {
     const {page, context, errors} = await openApp(browser, base, {url: "/people"});
     await page.locator(".people-table").waitFor();
-    assert.equal(await page.locator('.nav-item[data-view="people"]').getAttribute("class"), "nav-item is-active");
     const names = () => page.locator(".people-table tbody td.is-name").allTextContents();
     assert.deepEqual(await names(), ["Maya Lindqvist", "Daniel Okafor", "Sofia Marchetti", "Lea Fischer", "Hannah Kim"]);
     // Without visitors the tab opens on All people; Hot shows once anyone is hot.
@@ -361,10 +359,7 @@ test("someone a visitor journeys run named reads by their email, their visit and
   const {server, base} = await serveApp({visitors: true, people: [...syntheticPeople(), visitorPerson()]});
   const browser = await chromium.launch({headless: true});
   try {
-    const {page, context, errors} = await openApp(browser, base, {url: "/system"});
-    await page.locator(".system-header h1").waitFor();
-    // Visitor journeys finds people too, so People shows in the menu without LinkedIn.
-    await page.locator('.nav-item[data-view="people"]').click();
+    const {page, context, errors} = await openApp(browser, base, {url: "/people"});
     await page.locator(".people-table").waitFor();
     // Anyone who visited makes Visitors the tab People opens on.
     assert.deepEqual(

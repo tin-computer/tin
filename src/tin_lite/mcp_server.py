@@ -1480,7 +1480,7 @@ def create_mcp_app(
         cold after 30) with who set them and why, whether they are a
         customer, their newest note, and way_in: who on the team is connected to them or knows
         someone at their company ("🤝 Emre knows Mira Chen (Treasury) at Valley Bank"), read
-        from People alone, or null when there's no path.
+        from Leads alone, or null when there's no path.
 
         segment: "all", "visitors" (anyone RB2B or a visitor journeys run named, including
         people found for a visit only their company made: company_visit), "hot" (intent hot),
@@ -1584,7 +1584,7 @@ def create_mcp_app(
             "fit_shown": listed["fit_shown"],
             "ratings": listed["ratings"],
             "profiles": listed["profiles"],
-            "links": {"people": f"{dashboard_url(settings)}/people?project={parsed}"},
+            "links": {"people": f"{dashboard_url(settings)}/leads?project={parsed}"},
         }
 
     @server.tool()
@@ -1594,11 +1594,11 @@ def create_mcp_app(
         tags: list[str] | None = None,
         connections: bool = False,
     ) -> dict[str, Any]:
-        """Add people the founder gave you to the project's People, up to 1,000 a call: a list
+        """Add people the founder gave you to the project's Leads, up to 1,000 a call: a list
         they pasted, a CSV or sheet you read, prospects for outreach. Each person is an object
         with `linkedin_url` (a profile link, with or without https://, or an ACo… profile ID)
         and/or `email`, and optionally `name`, `headline`, `company`, `position`, `location`
-        and `tags`. Someone already in People is matched by their link or email, never
+        and `tags`. Someone already in Leads is matched by their link or email, never
         duplicated, and keeps what Tin already has; only empty fields are filled. `tags` here
         go on everyone in the call, beside each person's own: use a tag to name a group (an
         outreach batch, an event, a source) and compare groups with
@@ -1621,7 +1621,7 @@ def create_mcp_app(
         remove: list[str] | None = None,
     ) -> dict[str, Any]:
         """Add or remove tags on people (up to 1,000 at a time): short labels the team uses, such
-        as the outreach group someone is in. Everyone on the project sees them in People;
+        as the outreach group someone is in. Everyone on the project sees them in Leads;
         list_people filters by one, and connection_request_results compares groups."""
         parsed, viewer, service = await people_service(project_id, "tag_people")
         ids = [_mcp_uuid(item, field="person_ids") for item in person_ids]
@@ -1727,7 +1727,7 @@ def create_mcp_app(
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """List the project's leads: everyone in People, with each one's status (open,
+        """List the project's leads: everyone the project keeps, with each one's status (open,
         handed_over or closed with close_reason), ICP fit (1 to 4), what they last did and
         when, where they came from, and the campaign they are in with its sender. Open leads
         by default; `status` may be handed_over, closed or all. Filter by `query` (name,
@@ -1834,7 +1834,7 @@ def create_mcp_app(
         if left:
             found["truncated"] = {
                 **left,
-                "note": "Older ones are left out; the person's page in People has them all.",
+                "note": "Older ones are left out; the lead's panel in Leads has them all.",
             }
         return found
 
@@ -1858,7 +1858,7 @@ def create_mcp_app(
         `campaign`: an id from list_campaigns to put them in it, with `reason` saying why
         they belong (a lead is in one campaign at a time), or "none" to take them out;
         add_to_campaign and remove_from_campaign do the same for one campaign.
-        `customer`: true marks them a customer as People does (they leave their campaign
+        `customer`: true marks them a customer as Leads does (they leave their campaign
         and no request to them still waiting goes out), false unmarks them.
         Returns `results`, what happened to each person, with `done`, `refused` and `counts`:
         a lead who is closed, handed over, a customer, has no LinkedIn profile or can't be
@@ -1890,7 +1890,7 @@ def create_mcp_app(
         were in; `reason` says in a sentence why they belong and shows on each lead. Tin
         checks each one as it does before a connection request: not added are a lead who is
         closed or handed over, a customer, someone with no LinkedIn profile, someone forgotten
-        or no longer in People, and someone the campaign's sender can't reach (not their
+        or no longer in Leads, and someone the campaign's sender can't reach (not their
         connection when the campaign opens with a message; already asked to connect by
         someone on the project, or already invited by the sender, when it opens with a
         connection request). Returns `results` (each person: enrolled, already, or why not),
@@ -1919,7 +1919,7 @@ def create_mcp_app(
         still waiting in the sender's line doesn't go, what already went stays on their
         timeline, and Tin won't put them in a campaign again on its own. Someone in another
         campaign stays there. Returns `results` (each person: removed, not in this campaign
-        or not in People), with `done`, `refused` and `counts`."""
+        or not in Leads), with `done`, `refused` and `counts`."""
         parsed, viewer, service = await leads_service(project_id, "remove_from_campaign")
         ids = [_mcp_uuid(item, field="person_ids") for item in person_ids]
         return _bulk_answer(
@@ -1940,7 +1940,7 @@ def create_mcp_app(
         reason: str | None = None,
     ) -> dict[str, Any]:
         """Add people as leads, up to 1,000 a call, with add_people's matching: someone
-        already in People is matched by their LinkedIn link or email, never duplicated, and
+        already in Leads is matched by their LinkedIn link or email, never duplicated, and
         keeps what Tin has; only empty fields are filled. Give one of `people` (LinkedIn
         profile links, or objects with `linkedin_url` and/or `email` and optionally `name`,
         `company`, `title`, `headline`, `location`) or `csv`: the path of a CSV in the
@@ -2041,7 +2041,7 @@ def create_mcp_app(
         reached, and the share who accepted and replied. Filter by `sender` (a teammate's id
         from `senders`), `status` (active, paused or finished; archived campaigns are deleted
         and never listed) or `query` (part of the name). `tag` is set on a campaign that
-        also takes everyone with that People tag, best fit first, on its own.
+        also takes everyone with that tag, best fit first, on its own.
         `senders` are the teammates a new campaign can send from."""
         parsed, viewer, service = await leads_service(project_id, "list_campaigns")
         return jsonable_encoder(
@@ -2115,7 +2115,7 @@ def create_mcp_app(
         the variables filled. An active campaign sends only while its sender has a daily
         "Run your LinkedIn campaigns" workflow (outreach.linkedin_campaign, `account` = the sender);
         `daily_run` in the answer says whether there is one. A campaign that runs from a
-        People tag is paused and resumed from its saved workflow instead."""
+        tag is paused and resumed from its saved workflow instead."""
         parsed, viewer, service = await leads_service(project_id, "update_campaign")
         if status is not None and status not in ("active", "paused", "archived"):
             raise ToolError("invalid: status is active, paused or archived.")
@@ -2152,7 +2152,7 @@ def create_mcp_app(
         campaign, so a follow_up with it false is refused (`invalid`), never saved as true;
         on the other kinds it means nothing. People already in the campaign get the new
         words from their next step on.
-        With `preview_person_id` (anyone in People) nothing is saved: the answer is the
+        With `preview_person_id` (anyone in Leads) nothing is saved: the answer is the
         steps with their words filled for that person, each with `missing` (the variables
         Tin has nothing for), and `saved` false."""
         parsed, viewer, service = await leads_service(project_id, "update_sequence")
@@ -2197,7 +2197,7 @@ def create_mcp_app(
         use_tin_score: bool = False,
         customer: bool | None = None,
     ) -> dict[str, Any]:
-        """Correct one person the way a member does in People, only as the founder asked.
+        """Correct one person the way a member does in Leads, only as the founder asked.
 
         Give at most one of: rating, a fit of 1 to 4 as list_people's `ratings` name them (1 not
         a fit, 4 strong fit); use_tin_score=true (drop the member's rating and use Tin's own).

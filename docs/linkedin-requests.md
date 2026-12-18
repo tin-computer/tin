@@ -34,7 +34,9 @@ queued by the member's next read, from the same row.
 
 ## Chosen in People
 
-A member can tick people in People and press "Send N requests" in the bar that lies over the
+The People list is off the dashboard's menu (Leads replaced it), so members choose people over MCP
+(`send_connection_requests`) or through a campaign; the route and the bar below remain. A member
+can tick people in People and press "Send N requests" in the bar that lies over the
 grid's header row while anyone is ticked (Paper "People · asking without the jump", PJ-A: same
 height, pinned with the header, so nothing under the cursor moves)
 (`POST /api/projects/{project_id}/linkedin-requests/send`, or `send_connection_requests`).

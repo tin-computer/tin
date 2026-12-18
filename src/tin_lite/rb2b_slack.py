@@ -552,7 +552,7 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
         body = digest_message(
             people,
             companies=companies,
-            people_url=f"{dashboard_url(settings)}/people?project={hook['project_id']}",
+            people_url=f"{dashboard_url(settings)}/leads?project={hook['project_id']}",
         )
         if body is None or place is None:
             continue
