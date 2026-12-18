@@ -7,7 +7,8 @@ sender's own queue (linkedin_requests): its consent, caps and sending window all
 post says the request was sent only once it has gone out: it is posted at once and edited
 (chat.update) when the request goes out. When the person accepts, a 🟡 post mentions the
 sender's Slack user, with a button to open a chat. Someone already connected to the sender gets
-the 🟡 post instead of the 👋 one.
+the 🟡 post instead of the 👋 one. When an alert's request is accepted, linkedin_accepts posts it,
+as it does every accepted request.
 
 Who counts: a strong fit RB2B named always does. A good fit, and anyone at a company RB2B
 matched without naming the visitor, counts only when the visit read a page that starts with one
@@ -17,10 +18,13 @@ evening digest (rb2b_slack). Nobody is posted twice in a project (`rb2b_alerts`)
 The sender is per project, on the RB2B hook (`tin-lite rb2b-alerts`). With no sender nothing is
 queued and the 👋 post says nothing about a request.
 
-Who accepted is also read faster than the daily read: while any request of the sender waits for
-an answer, Tin reads the newest connections on the sender's list (one page of LinkedIn's own
-"recently added" list) every two hours from 9:00 to 17:00 in the founder's time zone, and anyone
-there Tin asked is accepted (`read_recent`). The daily read still settles everything else.
+Who accepted is also read faster than the daily read, for every member of a project with a
+request waiting for an answer, whatever asked (a campaign, an alert, People): Tin reads the
+newest connections on their list (one page of LinkedIn's own "recently added" list) every four
+hours from 9:00 to 17:00 in the founder's time zone, and anyone there Tin asked is accepted
+(`read_recent`). The daily read still settles everything else (declines and withdrawals): 20
+waiting requests a day, the least recently read first, so at a campaign's pace this read is the
+one that catches accepts within hours. If it stops working, ops_watch says so.
 """
 
 from __future__ import annotations
@@ -51,8 +55,8 @@ LINKEDIN_POSTS_PER_READ = 10
 # A LinkedIn signal older than this is history, not news: no post.
 LINKEDIN_FRESH = timedelta(days=7)
 SIGNALS = ("viewed", "reacted", "commented")
-# The quick read of who accepted: every two hours from 9:00 to 17:00, the founder's time.
-RECENT_FROM, RECENT_TO, RECENT_EVERY = 9, 17, 2
+# The quick read of who accepted: every four hours from 9:00 to 17:00, the founder's time.
+RECENT_FROM, RECENT_TO, RECENT_EVERY = 9, 17, 4
 # What sets a site's name off a page title: a bar, an en or em dash, or a hyphen.
 SITE_SUFFIX = (" | ", " \u2013 ", " \u2014 ", " - ")
 # A title is what the visitor's browser sent PostHog, so a visitor can write their own. One that
@@ -400,17 +404,18 @@ def signal_words(kind: str, detail: dict, sender: str | None) -> str:
     return f"Reacted to {whose} post"
 
 
-# Following up: the request went out, someone accepted, someone was connected already.
+# Following up: the request went out, someone was connected already. Accepts are
+# linkedin_accepts's.
 
 
 async def follow_up(runtime: Any, settings: Any) -> dict[str, int]:
-    """Edit each 👋 post whose requests went out since, and post 🟡 for each request of an
-    alert that was accepted, or found already connected when Tin went to send it. Each 🟡
-    post is recorded before Slack is called and never sent twice."""
+    """Edit each 👋 post whose requests went out since, and post 🟡 for each alert whose
+    person was found already connected when Tin went to send it. Each 🟡 post is recorded
+    before Slack is called and never sent twice. An accepted request is linkedin_accepts's."""
 
     db, slack = runtime.database, runtime.integrations.slack
     poster = getattr(settings, "rb2b_slack_project_id", None)
-    done = {"edited": 0, "accepted": 0, "connected": 0}
+    done = {"edited": 0, "connected": 0}
     if poster is None:
         return done
     since = datetime.now(UTC) - timedelta(days=FOLLOW_DAYS)
@@ -451,12 +456,11 @@ async def follow_up(runtime: Any, settings: Any) -> dict[str, int]:
         )
         done["edited"] += 1
     answered = await db.pool.fetch(
-        """SELECT a.project_id, a.record_id, a.member, a.person, q.id AS request_id, q.status
+        """SELECT a.project_id, a.record_id, a.member, a.person
            FROM rb2b_alerts a JOIN linkedin_requests q ON q.id = a.request_id
-           WHERE q.status IN ('accepted', 'connected') AND a.created_at > $1
+           WHERE q.status = 'connected' AND a.created_at > $1
              AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts p WHERE p.project_id = a.project_id
-                             AND p.post_key IN ('accepted:' || q.id::text,
-                                                'connected:' || a.record_id::text))""",
+                             AND p.post_key = 'connected:' || a.record_id::text)""",
         since,
     )
     for row in answered:
@@ -467,19 +471,22 @@ async def follow_up(runtime: Any, settings: Any) -> dict[str, int]:
         person = row["person"]
         person = json.loads(person) if isinstance(person, str) else dict(person)
         mine = alerts.member and alerts.member == row["member"]
-        accepted = row["status"] == "accepted"
         body = rb2b_slack.follow_message(
             person,
             sender=alerts.sender if mine else None,
             slack_user=alerts.slack_user if mine else None,
-            accepted=accepted,
+            accepted=False,
         )
-        key = f"accepted:{row['request_id']}" if accepted else f"connected:{row['record_id']}"
         outcome = await rb2b_slack.send(
-            db, slack, project_id=row["project_id"], key=key, place=place, body=body
+            db,
+            slack,
+            project_id=row["project_id"],
+            key=f"connected:{row['record_id']}",
+            place=place,
+            body=body,
         )
         if outcome == "sent":
-            done["accepted" if accepted else "connected"] += 1
+            done["connected"] += 1
     return done
 
 
@@ -487,7 +494,7 @@ async def follow_up(runtime: Any, settings: Any) -> dict[str, int]:
 
 
 def recent_slot(now: datetime, zone: str) -> str | None:
-    """The two-hour slot of the quick read due now in the founder's time zone ('2026-12-01T11'),
+    """The four-hour slot of the quick read due now in the founder's time zone ('2026-12-01T11'),
     or None outside 9:00 to 17:00."""
 
     try:
@@ -504,9 +511,9 @@ def recent_slot(now: datetime, zone: str) -> str | None:
 async def read_recent(
     runtime: Any, settings: Any, *, now: datetime | None = None, cloud=None, cipher=None
 ) -> int:
-    """For each project's alert sender with a request waiting for an answer, read the newest
-    connections on their LinkedIn list once per two-hour slot, and accept every request of
-    theirs to someone there. Returns how many reads ran."""
+    """For each member of a project with a request waiting for an answer, whatever asked,
+    read the newest connections on their LinkedIn list once per four-hour slot, and accept
+    every request of theirs to someone there. Returns how many reads ran."""
 
     from tin_lite.connection_collection import CollectionError
     from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION, LinkedInCloud
@@ -515,36 +522,42 @@ async def read_recent(
 
     db = runtime.database
     now = now or datetime.now(UTC)
-    hooks = await db.pool.fetch(
-        "SELECT project_id, alert_member FROM rb2b_hooks WHERE alert_member IS NOT NULL"
+    waiting = await db.pool.fetch(
+        """SELECT DISTINCT project_id, member FROM linkedin_requests
+           WHERE status IN ('sent', 'uncertain') AND settled_at IS NULL AND attempted_at >= $1
+           ORDER BY project_id, member""",
+        now - timedelta(days=requests.CHECK_DAYS),
     )
     reads = 0
-    for hook in hooks:
-        project_id, member = hook["project_id"], hook["alert_member"]
+    for row in waiting:
+        project_id, member = row["project_id"], row["member"]
         async with db.pool.acquire() as conn:
             zone = await requests.founder_timezone(conn, project_id)
             slot = recent_slot(now, zone)
             if slot is None:
                 continue
-            waiting = await conn.fetchval(
-                """SELECT EXISTS (SELECT 1 FROM linkedin_requests
-                   WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
-                     AND settled_at IS NULL AND attempted_at >= $3)""",
+            # The read is the member's sending run's: Tin pays it as it pays reading who
+            # accepted (billing), and the sandbox is observed under that run. The run that
+            # sent their newest batch, whoever started it (a teammate may run a campaign on
+            # their account), else the newest run they started.
+            run_id = await conn.fetchval(
+                """SELECT send_run_id FROM linkedin_request_batches
+                   WHERE project_id = $1 AND member = $2 AND send_run_id IS NOT NULL
+                   ORDER BY created_at DESC LIMIT 1""",
                 project_id,
                 member,
-                now - timedelta(days=requests.CHECK_DAYS),
-            )
-            # The read is the member's sending run's: Tin pays it as it pays reading who
-            # accepted (billing), and the sandbox is observed under that run.
-            run_id = await conn.fetchval(
+            ) or await conn.fetchval(
                 """SELECT id FROM workflow_runs WHERE project_id = $1 AND executor = $2
                      AND started_by_clerk_user_id = $3 ORDER BY created_at DESC LIMIT 1""",
                 project_id,
                 requests.KEY,
                 member,
             )
-        if not waiting or run_id is None:
-            continue
+            if run_id is None:
+                # Nothing to bill the read to: say so, or accepts would stop being seen
+                # without anyone knowing.
+                await requests.read_went(conn, project_id, member, "quick", "no_run")
+                continue
         key = f"linkedin:recent:{project_id}:{member}:{slot}"
         if await db.get_effect(key) is not None:
             continue
@@ -561,6 +574,7 @@ async def read_recent(
                 await db.complete_effect(
                     conn, execution_key=key, result={"outcome": "unread", "reason": "session"}
                 )
+                await requests.read_went(conn, project_id, member, "quick", "session")
                 continue
             try:
                 raw = await cloud.engagement(
@@ -576,6 +590,7 @@ async def read_recent(
                 await db.complete_effect(
                     conn, execution_key=key, result={"outcome": "error", "reason": code}
                 )
+                await requests.read_went(conn, project_id, member, "quick", code)
                 if code in STOPS:
                     async with db.pool.acquire() as other:
                         await requests.pause(other, member, code)
@@ -589,4 +604,5 @@ async def read_recent(
                     execution_key=key,
                     result={"outcome": "read", "listed": len(listed), "accepted": accepted},
                 )
+                await requests.read_went(conn, project_id, member, "quick")
     return reads

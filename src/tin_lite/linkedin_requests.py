@@ -1281,8 +1281,9 @@ async def _relationship(
 
 
 async def checking(conn, project_id: UUID, member: str, now: datetime) -> list[dict]:
-    """The member's requests on the project still waiting for an answer, at most 20, oldest
-    first; those past three weeks stop being read."""
+    """The member's requests on the project still waiting for an answer, at most 20: never read
+    first, then the least recently read, so every waiting request comes round however many
+    wait. Those past three weeks stop being read."""
 
     await conn.execute(
         """UPDATE linkedin_requests SET settled_at = now()
@@ -1296,7 +1297,7 @@ async def checking(conn, project_id: UUID, member: str, now: datetime) -> list[d
         """SELECT id, target, status FROM linkedin_requests
            WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
              AND settled_at IS NULL
-           ORDER BY attempted_at, id LIMIT 20""",
+           ORDER BY checked_at NULLS FIRST, attempted_at, id LIMIT 20""",
         project_id,
         member,
     )
@@ -1326,6 +1327,32 @@ async def reading_due(conn, project_id: UUID, member: str, now: datetime) -> boo
     )
 
 
+READS = ("quick", "daily")
+
+
+async def read_went(
+    conn, project_id: UUID, member: str, read: str, reason: str | None = None
+) -> None:
+    """Note how a read of who accepted went for the member on the project: the quick read or
+    the daily one, and why it couldn't read when it couldn't (a lapsed session, an error code,
+    no run to bill). ops_watch reads these."""
+
+    if read not in READS:
+        raise ValueError(read)
+    if reason is None:
+        sql = f"""INSERT INTO linkedin_accept_reads (project_id, member, {read}_ok_at)
+                  VALUES ($1, $2, now())
+                  ON CONFLICT (project_id, member) DO UPDATE SET {read}_ok_at = now()"""  # noqa: S608
+        await conn.execute(sql, project_id, member)
+        return
+    sql = f"""INSERT INTO linkedin_accept_reads
+                  (project_id, member, {read}_failed_at, {read}_reason)
+              VALUES ($1, $2, now(), $3)
+              ON CONFLICT (project_id, member) DO UPDATE
+                  SET {read}_failed_at = now(), {read}_reason = $3"""  # noqa: S608
+    await conn.execute(sql, project_id, member, reason[:60])
+
+
 async def read_at(conn, project_id: UUID, member: str, now: datetime) -> None:
     """Note that Tin read who accepted, or tried to, at the time the read was decided."""
 
@@ -1342,10 +1369,21 @@ async def checked(
     conn, project_id: UUID, member: str, states: dict[str, str], now: datetime, *, run_id: UUID
 ) -> dict:
     """Record a relationship read by the run `run_id`: accepted, still pending, or no longer
-    pending."""
+    pending. Each waiting request the read asked about is stamped read (`checked_at`), so the
+    next read asks about others first."""
 
     counts = {"accepted": 0, "pending": 0, "ended": 0}
-    for row in await checking(conn, project_id, member, now):
+    rows = await conn.fetch(
+        """UPDATE linkedin_requests SET checked_at = $4
+           WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
+             AND settled_at IS NULL AND target = ANY($3::text[])
+           RETURNING id, target, status""",
+        project_id,
+        member,
+        sorted(states),
+        now,
+    )
+    for row in rows:
         state = states.get(row["target"])
         request = await conn.fetchrow("SELECT * FROM linkedin_requests WHERE id = $1", row["id"])
         if state == "connected":

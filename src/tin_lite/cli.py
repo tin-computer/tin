@@ -388,6 +388,46 @@ async def _rb2b_channel(project_id: UUID, channel: str, name: str) -> None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _notifications_channel(project_id: UUID, channel: str, name: str) -> None:
+    """Operator-only: a managed client's notifications channel in Tin's own Slack workspace
+    (tin-<client>-notifications), where accepted connection requests are posted, and its RB2B
+    visitors too; or `none` to clear it."""
+    import re
+
+    channel = channel.strip()
+    clear = channel.lower() == "none"
+    if not clear and not re.fullmatch(r"[A-Z0-9]{1,32}", channel):
+        raise SystemExit(f"{channel} is not a Slack channel ID (like C0CH02TLTQ8), or none")
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        if await database.pool.fetchval("SELECT 1 FROM projects WHERE id = $1", project_id) is None:
+            raise SystemExit(f"project {project_id} does not exist")
+        if clear:
+            await database.pool.execute(
+                "DELETE FROM notification_channels WHERE project_id = $1", project_id
+            )
+        else:
+            await database.pool.execute(
+                """INSERT INTO notification_channels (project_id, channel_id, channel_name)
+                   VALUES ($1, $2, $3)
+                   ON CONFLICT (project_id) DO UPDATE SET channel_id = EXCLUDED.channel_id,
+                       channel_name = EXCLUDED.channel_name, updated_at = now()""",
+                project_id,
+                channel,
+                name.strip().removeprefix("#")[:100],
+            )
+    finally:
+        await database.close()
+    if clear:
+        print(f"project {project_id} has no notifications channel; its RB2B channel, if any, stays")
+        return
+    print(f"project {project_id} posts its notifications to {name or channel}")
+    if settings.rb2b_slack_project_id is None:
+        print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
+
+
 async def _circleback(args) -> None:
     """Operator-only: a project's Circleback webhook address, its signing secret, or how its
     meetings are filing (circleback.py)."""
@@ -1127,6 +1167,13 @@ def main() -> None:
     rb2b_channel.add_argument("project_id", type=UUID)
     rb2b_channel.add_argument("channel", help="the Slack channel ID, or none to stop posting")
     rb2b_channel.add_argument("--name", default="", help="the channel's name, for reading")
+    notifications_channel = commands.add_parser(
+        "notifications-channel",
+        help="a managed client's notifications channel in Tin's Slack (or none)",
+    )
+    notifications_channel.add_argument("project_id", type=UUID)
+    notifications_channel.add_argument("channel", help="the Slack channel ID, or none to clear")
+    notifications_channel.add_argument("--name", default="", help="the channel's name, for reading")
     rb2b_alerts = commands.add_parser(
         "rb2b-alerts",
         help="who sends a managed client's visitor alert requests, and which pages count",
@@ -1266,6 +1313,8 @@ def main() -> None:
         asyncio.run(_circleback(args))
     elif args.command == "rb2b-channel":
         asyncio.run(_rb2b_channel(args.project_id, args.channel, args.name))
+    elif args.command == "notifications-channel":
+        asyncio.run(_notifications_channel(args.project_id, args.channel, args.name))
     elif args.command == "rb2b-alerts":
         asyncio.run(
             _rb2b_alerts(

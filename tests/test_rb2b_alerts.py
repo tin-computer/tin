@@ -17,9 +17,9 @@ from test_linkedin_requests_flow import run_row
 from test_rb2b import rb2b_fixture
 from test_rb2b_slack import Slack, settings, text_of, visitor_run
 
+from tin_lite import linkedin_accepts, rb2b_alerts, rb2b_slack
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
-from tin_lite import rb2b_alerts, rb2b_slack
 from tin_lite.linkedin_requests_service import ConnectionRequests
 from tin_lite.rb2b_activities import RB2BActivities
 
@@ -132,7 +132,6 @@ async def test_a_strong_fit_gets_a_request_and_the_post_follows_it(collection_db
     configured = settings()
     assert await rb2b_alerts.follow_up(runtime(f, slack), configured) == {
         "edited": 0,
-        "accepted": 0,
         "connected": 0,
     }
     # It goes out: the same post is edited to say so, once.
@@ -149,19 +148,23 @@ async def test_a_strong_fit_gets_a_request_and_the_post_follows_it(collection_db
     await rb2b_alerts.follow_up(runtime(f, slack), configured)
     assert len(slack.edits) == 1
 
-    # Accepted: a new post that mentions Jake, with the one button, once.
-    await f.db.pool.execute("UPDATE linkedin_requests SET status = 'accepted'")
-    assert (await rb2b_alerts.follow_up(runtime(f, slack), configured))["accepted"] == 1
+    # Accepted: linkedin_accepts posts it, naming Jake without mentioning him, once.
+    await f.db.pool.execute("UPDATE linkedin_requests SET status = 'accepted', settled_at = now()")
+    assert (await rb2b_alerts.follow_up(runtime(f, slack), configured))["connected"] == 0
+    assert await linkedin_accepts.post_accepted(runtime(f, slack), configured, profiles=None) == 1
     accepted = slack.bodies[-1]
     day = datetime.now(UTC)
     assert text_of(accepted) == (
-        f"🟡 <@{SLACK_USER}>  <https://www.linkedin.com/in/jane-doe-1234|Jane Doe> accepted\n"
-        f"Founder · Acme Software · read /pricing {day:%b} {day.day}"
+        "🟡 <https://www.linkedin.com/in/jane-doe-1234|Jane Doe> accepted Jake's connection "
+        "request\n"
+        "Founder · Acme Software · Strong fit\n"
+        f"Asked after they read /pricing · {day:%b} {day.day}\n"
+        "✍️ No campaign message follows: Jake writes to them"
     )
-    assert accepted["text"].startswith(f"🟡 <@{SLACK_USER}>  Jane Doe accepted")
+    assert "<@" not in json.dumps(accepted)
     (action,) = [block for block in accepted["blocks"] if block["type"] == "actions"]
-    assert [e["text"]["text"] for e in action["elements"]] == ["Open chat"]
-    await rb2b_alerts.follow_up(runtime(f, slack), configured)
+    assert [e["text"]["text"] for e in action["elements"]] == ["Open chat", "Open in Tin"]
+    await linkedin_accepts.post_accepted(runtime(f, slack), configured, profiles=None)
     assert len(slack.bodies) == 2
 
 
@@ -357,7 +360,7 @@ class ListCloud:
         }
 
 
-async def test_the_quick_read_accepts_from_the_newest_connections_every_two_hours(
+async def test_the_quick_read_accepts_from_the_newest_connections_every_four_hours(
     collection_db, monkeypatch
 ):
     from tin_lite import linkedin_engagers_activities
@@ -395,14 +398,14 @@ async def test_the_quick_read_accepts_from_the_newest_connections_every_two_hour
     assert request["status"] == "accepted"
     person = (await records.people(f.db.pool, f.project.id))[0]
     assert person["events"].get("accepted") == 1
-    # Once per two-hour slot, whatever the loop's pace.
-    later = at + timedelta(minutes=50)
+    # Once per four-hour slot, whatever the loop's pace.
+    later = at + timedelta(hours=2)
     assert await rb2b_alerts.read_recent(run, settings(), now=later, cloud=cloud) == 0
     assert rb2b_alerts.recent_slot(at, "UTC") == "2026-12-01T09"
-    assert rb2b_alerts.recent_slot(at + timedelta(hours=1), "UTC") == "2026-12-01T11"
+    assert rb2b_alerts.recent_slot(at + timedelta(hours=3), "UTC") == "2026-12-01T13"
     assert rb2b_alerts.recent_slot(datetime(2026, 12, 1, 17, tzinfo=UTC), "UTC") is None
     # The acceptance becomes the 🟡 post.
-    assert (await rb2b_alerts.follow_up(run, settings()))["accepted"] == 1
+    assert await linkedin_accepts.post_accepted(run, settings(), now=at, profiles=None) == 1
     assert "accepted" in slack.bodies[-1]["text"]
 
 

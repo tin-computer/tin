@@ -135,9 +135,9 @@ async def saved_session(db, settings, cipher, project_id, member) -> tuple[dict,
 
 async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
     """Read who accepted the connection requests of the run's member (account_of) on its
-    project that still wait for an answer: one receipted read of up to 20, oldest first. A read
-    that can't run counts as done for today; LinkedIn objecting pauses their sending, as a send
-    would."""
+    project that still wait for an answer: one receipted read of up to 20, least recently read
+    first. A read that can't run counts as done for today; LinkedIn objecting pauses their
+    sending, as a send would."""
 
     member = account_of(run)
     now = datetime.now(UTC)
@@ -151,11 +151,14 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
     except (IntegrationAuthorizationError, WorkflowInputError, IntegrationUpstreamError):
         async with db.pool.acquire() as conn:
             await requests.read_at(conn, run.project_id, member, now)
+            await requests.read_went(conn, run.project_id, member, "daily", "session")
         return {"outcome": "unread"}
+    failed = None
     async with db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, receipt):
         states = None
         if receipt is not None and receipt.status == "completed":
             states = (receipt.result or {}).get("states")
+            failed = None if states is not None else (receipt.result or {}).get("reason")
         elif receipt is None:
             await db.start_effect(conn, execution_key=key, operation=ENGAGEMENT_OPERATION)
             try:
@@ -175,6 +178,7 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
                 await db.complete_effect(conn, execution_key=key, result={"states": states})
             except (CollectionError, ValueError) as error:
                 code = getattr(error, "code", "unsupported_contract")
+                failed = code
                 await db.complete_effect(
                     conn, execution_key=key, result={"outcome": "error", "reason": code}
                 )
@@ -182,6 +186,7 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
                     async with db.pool.acquire() as other:
                         await requests.pause(other, member, code)
         elif (receipt.result or {}).get("sandbox_id"):
+            failed = "interrupted"
             await cloud.cleanup(receipt.result["sandbox_id"])
             await db.complete_effect(
                 conn, execution_key=key, result={"outcome": "error", "reason": "interrupted"}
@@ -189,8 +194,10 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
     async with db.pool.acquire() as conn, conn.transaction():
         if states is None:
             await requests.read_at(conn, run.project_id, member, now)
+            await requests.read_went(conn, run.project_id, member, "daily", str(failed or "unread"))
             return {"outcome": "unread"}
         counts = await requests.checked(conn, run.project_id, member, states, now, run_id=run.id)
+        await requests.read_went(conn, run.project_id, member, "daily")
     return {"outcome": "read", **counts}
 
 
