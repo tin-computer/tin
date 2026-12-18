@@ -283,11 +283,15 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
                GROUP BY project_id, member)
            SELECT w.project_id, w.member, p.name, w.since, r.quick_ok_at, r.quick_failed_at,
                   r.quick_reason, r.daily_ok_at, r.daily_failed_at, r.daily_reason,
-                  coalesce(r.quick_ok_at, w.since) < now() - make_interval(hours => $1)
-                      AS quick_late
+                  coalesce(r.quick_ok_at, greatest(w.since, m.applied_at))
+                      < now() - make_interval(hours => $1) AS quick_late
            FROM waiting w JOIN projects p ON p.id = w.project_id
            LEFT JOIN linkedin_accept_reads r
                ON r.project_id = w.project_id AND r.member = w.member
+           -- Reads have been recorded since this migration: a member never read counts from
+           -- then, not from their oldest request, so a deploy doesn't alert for everyone.
+           LEFT JOIN tin_schema_migrations m
+               ON m.version = '124_linkedin_request_checked_at.sql'
            ORDER BY p.name, w.member""",
         hours,
         linkedin_requests.CHECK_DAYS,
