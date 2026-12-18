@@ -3,7 +3,7 @@
 When someone accepts a connection request from a teammate's LinkedIn, Tin posts it to the
 client's notifications channel (`linkedin_accepts.py`). Every request counts, whatever asked:
 a campaign's ([Leads and Campaigns](leads-campaigns.md)), a visitor alert's
-([RB2B](rb2b-webhook.md#slack)), one the profile viewers or engagers reads queued, and one a
+([RB2B](rb2b-webhook.md#slack)), one the profile viewers or engagers reads queued before they stopped asking, and one a
 member picked in People or an agent sent over MCP.
 
 ```

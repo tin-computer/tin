@@ -80,7 +80,7 @@ request of theirs waits to go out (`request`, `request_queued`). The requests st
 Sending is per member and project. It is on by default for a member whose LinkedIn reading
 runs in the cloud, whose saved session it sends with; reading in this browser only keeps it
 off. Members agree to sending when they join Tin, so a member who never set it reads as on,
-and their first requests (queued by a read, or chosen in People or over MCP) record it with
+and their first requests (from a campaign, a visitor alert, or chosen in People or over MCP) record it with
 `consent_version` 1, so a pause has a setting to hold. A member who turns it off on the LinkedIn
 card stays off until they turn it on again there (`PUT …/linkedin-requests/sending` with
 `consent_version` 1; the consent box starts ticked). MCP can't turn it back on. The consent

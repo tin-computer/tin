@@ -1,8 +1,8 @@
 """A Slack post when someone accepts a connection request, whatever asked them.
 
 Every request a teammate's LinkedIn sent counts: a campaign's (`outreach.linkedin_campaign`),
-a visitor alert's (rb2b_alerts), one a profile viewers or engagers read queued, and one a
-member picked in People or an agent sent over MCP. When Tin reads that it was accepted (the
+a visitor alert's (rb2b_alerts), one a profile viewers or engagers read queued before reads
+stopped asking, and one a member picked in People or an agent sent over MCP. When Tin reads that it was accepted (the
 quick read in rb2b_alerts.read_recent, or the daily read), the project's notifications channel
 gets one 🟡 post:
 
