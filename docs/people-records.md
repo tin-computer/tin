@@ -326,6 +326,11 @@ Visits count for 90 days. The total stops at 100, and at 5 when the recordings s
 key activity and under 10 s of activity in all. A visit that was only their company's counts
 for nothing. Without session recordings a project's visits add no active time.
 
+A visit's active time is one number, `active_seconds` on its `visited` event, from PostHog's
+recording. The visit's summary words never carry a time (migration 122 moved the times that
+visits kept before 2026-12-18 had only in their words into that number), so the timeline, the
+Visits section and Engagement show the same seconds.
+
 The pane's numbers: `active_seconds` and `open_seconds` (sums over the visits),
 `pages_read` and `pages_read_to_end` (scrolled 90% or more), `buying_pages`, `visits` and
 `last_visit`.

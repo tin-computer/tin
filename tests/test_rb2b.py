@@ -162,12 +162,13 @@ def test_a_visit_from_posthog_reads_as_one_line():
     }
     seen = rb2b.visit(found, info, "https://us.posthog.com/project/1/replay/")
     assert seen["summary"].startswith("Ad: Google Ads, keyword “data platform” · read /pricing")
-    # Active time from the recording, not the 90 s between the first and last event.
-    assert "(2 pages, 30s active, first came via" in seen["summary"]
-    assert "1m 30s" not in seen["summary"]
+    # Active time from the recording, not the 90 s between the first and last event, kept as
+    # the visit's number only: the words carry no time.
+    assert seen["active_seconds"] == 30
+    assert "(2 pages, first came via" in seen["summary"]
+    assert "active" not in seen["summary"] and "1m 30s" not in seen["summary"]
     assert (
-        " · 2 other visits in 90 days from the same phone: / ×2, /demo/ (16s active in all)"
-        " · identified by RB2B"
+        " · 2 other visits in 90 days from the same phone: / ×2, /demo/ · identified by RB2B"
     ) in seen["summary"]
     assert "first came via Organic search: Google" in seen["summary"]
     assert seen["replay_url"] == "https://us.posthog.com/project/1/replay/s1"
@@ -202,10 +203,9 @@ def test_other_visits_read_as_what_they_were():
     one = {"session_id": "s9", "pages": ["/customers/"], "active_seconds": None}
     assert rb2b.others_line([*homepage, one], "Mobile") == (
         "8 other visits in 90 days from the same phone: / ×7, /customers/"
-        " (35s active in the 7 recorded)"
     )
     assert rb2b.others_line(homepage[:1], "Desktop") == (
-        "1 other visit in 90 days from the same computer: / (5s active in all)"
+        "1 other visit in 90 days from the same computer: /"
     )
     many = [{"session_id": f"p{n}", "pages": [f"/p{n}/"]} for n in range(5)]
     assert rb2b.others_line(many, None).endswith(": /p0/, /p1/, /p2/ …")

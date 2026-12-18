@@ -66,6 +66,13 @@ SOURCES = {
     records.ADD_SOURCE: "Added",
     "social.linkedin_requests": "Connection requests",
 }
+# A lead's source as the list names it, in SQL, so sources one label covers (three kinds of
+# website visitor) sort and group as one. Labels and keys are code's own constants.
+SOURCE_LABEL = (
+    "lower(CASE r.source "
+    + " ".join(f"WHEN '{key}' THEN '{label}'" for key, label in SOURCES.items())
+    + " ELSE r.source END)"
+)
 # Archived campaigns are deleted ones: never listed.
 LISTED_STATUSES = ("active", "paused", "finished")
 # What a sort key orders by. Every order ends on the record's id, so pages never overlap.
@@ -74,9 +81,10 @@ SORTS = {
     "title": "lower(COALESCE(pos.value_text, head.value_text))",
     "company": "lower(comp.value_text)",
     "fit": "fit.value_number",
+    "icp": "lower(icp.value_text)",
     "added": "r.created_at",
     "engaged": "r.last_engaged_at",
-    "source": "r.source",
+    "source": SOURCE_LABEL,
     "campaign": "lower(k.name)",
     "location": "lower(loc.value_text)",
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
@@ -92,6 +100,7 @@ SORTS = {
 }
 ASCENDING = (
     "name",
+    "icp",
     "title",
     "company",
     "source",
@@ -110,6 +119,7 @@ _FROM = """
     LEFT JOIN record_values comp ON comp.record_id = r.id AND comp.field = 'company'
     LEFT JOIN record_values loc ON loc.record_id = r.id AND loc.field = 'location'
     LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+    LEFT JOIN record_values icp ON icp.record_id = r.id AND icp.field = 'icp'
     LEFT JOIN record_values eng ON eng.record_id = r.id AND eng.field = 'engagement'
     LEFT JOIN record_values staff ON staff.record_id = r.id AND staff.field = 'company_staff'
     LEFT JOIN record_values ind ON ind.record_id = r.id AND ind.field = 'industry'
@@ -238,8 +248,13 @@ def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
     parts = []
     if group == "company":
         parts.append("lower(comp.value_text) ASC NULLS LAST")
+    elif group == "source":
+        parts.append(f"{SOURCE_LABEL} ASC NULLS LAST")
+    elif group == "icp":
+        # ICP 1, ICP 2, ..., then "none" (outside every ICP), then the not yet rated.
+        parts.append("lower(icp.value_text) ASC NULLS LAST")
     elif group not in (None, "", "none"):
-        raise PeopleError(422, "Leads group by company, or not at all.")
+        raise PeopleError(422, "Leads group by company, source or ICP, or not at all.")
     if sort:
         if sort not in SORTS:
             raise PeopleError(422, f"Leads sort by {', '.join(SORTS)}.")
@@ -271,7 +286,7 @@ async def page(
                 name.value_text AS name, pos.value_text AS position,
                 head.value_text AS headline, comp.value_text AS company,
                 loc.value_text AS location, fit.value_number AS fit, fit.reason AS fit_reason,
-                fit.set_by_kind AS fit_set_by_kind,
+                fit.set_by_kind AS fit_set_by_kind, icp.value_text AS icp,
                 eng.value_number AS engagement, eng.reason AS engagement_reason,
                 staff.value_text AS staff_text, staff.value_number AS staff_number,
                 ind.value_text AS industry,
@@ -494,6 +509,9 @@ class Leads:
                     "fit": int(lead["fit"]) if lead["fit"] is not None else None,
                     "fit_reason": lead["fit_reason"] or "",
                     "fit_by_member": lead["fit_set_by_kind"] == "member",
+                    # Which of the project's ICPs they match, as People's ICP column shows it;
+                    # "none" when the rating found them outside every one.
+                    "icp": lead["icp"] or "",
                     # 0 to 100, from their site visits and what they did on LinkedIn; the
                     # reason lists its parts.
                     "engagement": (

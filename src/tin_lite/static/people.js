@@ -224,7 +224,8 @@ window.TinPeople = (() => {
   }
 
   function mount(main, options) {
-    const fresh = !view || view.projectId !== options.projectId;
+    // A lead's panel (Leads, Campaigns) keeps no list, search or sort: People starts afresh.
+    const fresh = !view || view.panelOnly || view.projectId !== options.projectId;
     if (fresh) {
       close();
       view = {
@@ -902,7 +903,11 @@ window.TinPeople = (() => {
     // A connection made after Tin first read the member's list.
     if (event.kind === "new_connection") return who && who !== "you" ? `Became ${possessive(who)} new connection on LinkedIn` : "Became your new connection on LinkedIn";
     if (event.kind === "starred") return event.repository ? `Starred ${event.repository} on GitHub` : "Starred on GitHub";
-    if (event.kind === "visited") return event.summary ? `Visited: ${event.summary}` : "Visited the site";
+    // A visit's active time is its number from PostHog, the same one Engagement adds up.
+    if (event.kind === "visited") {
+      const active = typeof event.active_seconds === "number" ? ` · active ${stay(event.active_seconds)}` : "";
+      return `${event.summary ? `Visited: ${event.summary}` : "Visited the site"}${active}`;
+    }
     if (event.kind === "status_changed") {
       const reason = CLOSED_FOR[event.close_reason];
       const status = event.status === "closed" ? `Closed${reason ? `: ${reason}` : ""}` : event.status === "handed_over" ? "Handed over" : "Reopened";
@@ -1345,5 +1350,11 @@ window.TinPeople = (() => {
 
   window.addEventListener("scroll", hideHover, { passive: true });
 
-  return { mount, close, openPanel, refreshPanel, closePanel: () => view?.panelOnly && closePerson(), openId };
+  // Leaving People's list for another view. A lead's panel, which Leads and Campaigns keep
+  // open, stays; the list's load still on its way no longer draws over the new view.
+  function leaveList() {
+    if (view && !view.panelOnly) close();
+  }
+
+  return { mount, close, leaveList, openPanel, refreshPanel, closePanel: () => view?.panelOnly && closePerson(), openId };
 })();

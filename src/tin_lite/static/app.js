@@ -1980,6 +1980,7 @@ function render() {
   }
   // Leads and Campaigns open People's panel for a lead, so it stays open on those views.
   if (!["people", "leads", "campaigns"].includes(state.view) || state.projectAccess !== "ready") window.TinPeople?.close();
+  else if (state.view !== "people") window.TinPeople?.leaveList();
   if (state.view !== "leads" || state.projectAccess !== "ready") window.TinLeads?.close();
   if (state.view !== "campaigns" || state.projectAccess !== "ready") window.TinCampaigns?.close();
   if (state.view !== "work" || state.projectAccess !== "ready" || !workShown()) window.TinWork?.close();

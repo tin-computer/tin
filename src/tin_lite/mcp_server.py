@@ -1662,12 +1662,12 @@ def create_mcp_app(
     # What a list_leads row may carry, and what it carries when `columns` isn't given.
     LEAD_COLUMNS = (
         "id", "name", "title", "company", "location", "profile_url", "has_email", "status",
-        "close_reason", "status_note", "fit", "fit_reason", "engagement", "engagement_reason",
-        "added_at", "source", "engaged_at", "engaged", "visits", "last_visit", "degree", "via",
-        "connected_to", "campaign_id", "campaign", "sender",
+        "close_reason", "status_note", "fit", "fit_reason", "icp", "engagement",
+        "engagement_reason", "added_at", "source", "engaged_at", "engaged", "visits",
+        "last_visit", "degree", "via", "connected_to", "campaign_id", "campaign", "sender",
     )  # fmt: skip
     LEAD_COLUMNS_SHOWN = (
-        "id", "name", "title", "company", "status", "close_reason", "fit", "fit_reason",
+        "id", "name", "title", "company", "status", "close_reason", "fit", "fit_reason", "icp",
         "source", "added_at", "engaged_at", "engaged", "visits", "engagement", "degree",
         "via", "campaign_id", "campaign", "sender", "profile_url",
     )  # fmt: skip
@@ -1737,10 +1737,10 @@ def create_mcp_app(
         company on or after it), `degree` (1, 2 or 3: how close the nearest teammate is on
         LinkedIn; `via` names who they know in common) or `engagement_min` (0 to 100, from
         their site visits and what they did on LinkedIn).
-        Best fit first, then whoever engaged last; `sort` may be name, company, fit, added,
-        engaged, engagement, source, campaign or degree. `columns` picks what each row
+        Best fit first, then whoever engaged last; `sort` may be name, company, fit, icp,
+        added, engaged, engagement, source, campaign or degree. `columns` picks what each row
         carries (id and name always): any of title, company, location, profile_url,
-        has_email, status, close_reason, status_note, fit, fit_reason, engagement,
+        has_email, status, close_reason, status_note, fit, fit_reason, icp, engagement,
         engagement_reason, added_at, source, engaged_at, engaged, visits, last_visit,
         degree, via, connected_to, campaign_id, campaign, sender. Empty values are left out.
         `next` is the offset of the next page. get_lead reads one lead in full."""

@@ -108,6 +108,26 @@ async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db
         assert names(by_name)[0] == "Person 4"
         grouped = (await http.get(base, params={"group": "company"})).json()
         assert [row["company"] for row in grouped["leads"]] == ["Acme", "Acme", "Beta", ""]
+        # By source as the list names it: every kind of website visitor is one group.
+        for index, source in enumerate(
+            ("rb2b", "social.linkedin_engagers", "product.visitor_journeys", "people.crm_sync"),
+            start=1,
+        ):
+            await f.db.pool.execute(
+                "UPDATE records SET source = $1 WHERE id = (SELECT record_id FROM record_values "
+                "WHERE project_id = $2 AND field = 'name' AND value_text = $3)",
+                source,
+                f.project.id,
+                f"Person {index}",
+            )
+        by_source = (await http.get(base, params={"group": "source"})).json()["leads"]
+        assert [row["source"] for row in by_source] == [
+            "CRM",
+            "Post engagers",
+            "Website visitors",
+            "Website visitors",
+        ]
+        assert (await http.get(base, params={"group": "nope"})).status_code == 422
         assert (await http.get(base, params={"sort": "nope"})).status_code == 422
         assert (await http.get(base, params={"campaign": "nope"})).status_code == 422
 
@@ -505,11 +525,13 @@ async def test_a_row_says_what_its_icons_and_optional_columns_show(collection_db
         assert first["campaign_tag"] is False
         # A project whose People keeps neither field shows empty cells, and still sorts.
         assert first["company_size"] == first["industry"] == ""
-        for key in ("company_size", "industry"):
+        assert first["icp"] == ""
+        for key in ("company_size", "industry", "icp"):
             assert (await http.get(base, params={"sort": key})).status_code == 200
         for key, kind, label in (
             ("company_staff", "text", "Company size"),
             ("industry", "text", "Industry"),
+            ("icp", "text", "ICP"),
         ):
             await f.db.pool.execute(
                 "INSERT INTO record_fields (project_id, key, type, label, built_in) "
@@ -524,6 +546,8 @@ async def test_a_row_says_what_its_icons_and_optional_columns_show(collection_db
                 (one, "company_staff", "11-50", None),
                 (two, "company_staff", None, 1200.0),
                 (one, "industry", "Software", None),
+                (one, "icp", "ICP 2: agencies", None),
+                (two, "icp", "ICP 1: founders", None),
             ):
                 await conn.execute(
                     "INSERT INTO record_values (project_id, record_id, field, value_text, "
@@ -541,6 +565,8 @@ async def test_a_row_says_what_its_icons_and_optional_columns_show(collection_db
         ]
         by_industry = (await http.get(base, params={"sort": "industry"})).json()["leads"]
         assert [r["industry"] for r in by_industry] == ["Software", ""]
+        by_icp = (await http.get(base, params={"sort": "icp"})).json()["leads"]
+        assert [r["icp"] for r in by_icp] == ["ICP 1: founders", "ICP 2: agencies"]
         # The pane names how a visit arrived, where the visit says.
         card = (await http.get(f"{base}/{one}")).json()
         assert [visit["source"] for visit in card["visit_sources"]] == ["Google search"]

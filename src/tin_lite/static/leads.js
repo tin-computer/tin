@@ -26,11 +26,12 @@ window.TinLeads = (() => {
     { key: "title", label: "Title", sort: "title", on: true },
     { key: "company", label: "Company", sort: "company", on: true },
     { key: "fit", label: "Fit", sort: "fit", on: true },
+    { key: "icp", label: "ICP", sort: "icp", on: true },
     { key: "added", label: "Added", sort: "added", on: true },
     { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
     { key: "source", label: "Source", sort: "source", on: true },
     { key: "campaign", label: "Campaign", sort: "campaign", on: true },
-    { key: "engagement", label: "Engagement", sort: "engagement", on: false },
+    { key: "engagement", label: "Engagement score", sort: "engagement", on: false },
     { key: "location", label: "Location", sort: "location", on: false },
     { key: "via", label: "Degree", sort: "degree", on: false },
     { key: "company_size", label: "Company size", sort: "company_size", on: false },
@@ -39,7 +40,12 @@ window.TinLeads = (() => {
   ];
   // Beside an open lead the list keeps these (board 2).
   const ORDINAL = { 1: "1st", 2: "2nd", 3: "3rd" };
-  const BESIDE = new Set(["fit", "engaged", "campaign"]);
+  // The least each column needs to be read. When the shown columns need more than the page
+  // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
+  const LEAST = {
+    pick: 38, lead: 220, title: 140, company: 140, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
+    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
+  };
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
@@ -309,8 +315,8 @@ window.TinLeads = (() => {
     view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
       <span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>`;
     view.main.querySelector(".leads-tools").innerHTML = `
-      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${view.group === "company" ? "company" : "none"}${CHEVRON}</button>
-        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}</div>` : ""}</span>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
+        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
         ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
     bindBar();
@@ -361,8 +367,7 @@ window.TinLeads = (() => {
   }
 
   function shownColumns() {
-    const beside = Boolean(window.TinPeople.openId());
-    return COLUMNS.filter((column) => view.columns.has(column.key) && (!beside || BESIDE.has(column.key)));
+    return COLUMNS.filter((column) => view.columns.has(column.key));
   }
 
   function heading(column) {
@@ -370,6 +375,22 @@ window.TinLeads = (() => {
     const active = view.sort?.key === column.sort;
     const direction = active ? (view.sort.descending ? "descending" : "ascending") : "none";
     return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
+  }
+
+  function groupTitle(lead) {
+    if (view.group === "company") return lead.company || "No company";
+    if (view.group === "source") return lead.source || "No source";
+    if (lead.icp === "none") return "No ICP";
+    return lead.icp || "Not rated";
+  }
+
+  // As People's ICP column: "ICP 1: founders who need growth done" reads "ICP 1", the whole
+  // profile on hover; "none" (outside every ICP) reads None.
+  function icpCell(value) {
+    if (!value) return "";
+    if (value === "none") return `<span class="lead-clip is-muted">None</span>`;
+    const numbered = value.match(/^(ICP\s*\d+)\s*[:–—-]/i);
+    return `<span class="lead-clip" title="${escape(value)}">${escape(numbered ? numbered[1] : value)}</span>`;
   }
 
   function fitCell(lead) {
@@ -388,6 +409,7 @@ window.TinLeads = (() => {
     if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
     if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
     if (column.key === "fit") return fitCell(lead);
+    if (column.key === "icp") return icpCell(lead.icp);
     if (column.key === "added") return `<span class="lead-mono">${escape(day(lead.added_at))}</span>`;
     if (column.key === "engaged") {
       if (!lead.engaged_at) return "";
@@ -396,7 +418,7 @@ window.TinLeads = (() => {
     if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
     if (column.key === "engagement") {
       if (lead.engagement == null) return "";
-      return `<span class="lead-meter" title="${escape(lead.engagement_reason)}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
+      return `<span class="lead-meter" title="${escape(scoreTitle(lead.engagement, partsOf(lead.engagement_reason), lead.engagement_reason))}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
     }
     if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
     if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
@@ -423,12 +445,11 @@ window.TinLeads = (() => {
   function row(lead) {
     const opened = window.TinPeople.openId() === lead.id;
     const picked = view.picked.has(lead.id);
-    const beside = Boolean(window.TinPeople.openId());
     return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened ? "is-selected" : ""} ${picked ? "is-picked" : ""}">
       <td class="is-pick"><input type="checkbox" data-pick-lead="${escape(lead.id)}" data-stop aria-label="Select ${escape(lead.name || "this lead")}" ${picked ? "checked" : ""} /></td>
       <td class="is-lead"><span class="lead-name">${statusDot(lead.status)}<span class="lead-clip" title="${escape(statusTitle(lead))}">${escape(lead.name || "Unnamed")}</span>${linkedIn(lead.profile_url, lead.name)}${lead.degree ? `<span class="lead-degree" title="${escape(degreeTitle(lead))}">${ORDINAL[lead.degree] || ""}</span>` : ""}</span></td>
       ${shownColumns().map((column) => `<td class="is-${column.key}">${cell(column, lead)}</td>`).join("")}
-      ${beside ? "" : `<td class="is-detail">${detailCell(lead)}</td>`}
+      <td class="is-detail">${detailCell(lead)}</td>
     </tr>`;
   }
 
@@ -480,25 +501,25 @@ window.TinLeads = (() => {
       return;
     }
     const columns = shownColumns();
-    const beside = Boolean(window.TinPeople.openId());
     const all = view.rows.every((lead) => view.picked.has(lead.id));
     let rows = "";
-    let company = null;
+    let shownGroup = null;
     for (const lead of view.rows) {
-      if (view.group === "company" && lead.company !== company) {
-        company = lead.company;
-        rows += `<tr class="leads-group"><th colspan="${columns.length + (beside ? 2 : 3)}" scope="colgroup">${escape(company || "No company")}</th></tr>`;
+      const key = view.group === "company" ? lead.company : view.group === "source" ? lead.source : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
+      if (view.group !== "none" && key !== shownGroup) {
+        shownGroup = key;
+        rows += `<tr class="leads-group"><th colspan="${columns.length + 3}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;
       }
       rows += row(lead);
     }
     const more = view.total - view.rows.length;
     body.innerHTML = `${bulkBar()}
-      <div class="leads-grid"><table class="leads-table">
+      <div class="leads-grid"><table class="leads-table" style="min-width:${["pick", "lead", ...columns.map((column) => column.key), "detail"].reduce((sum, key) => sum + (LEAST[key] || 100), 0)}px">
         <thead><tr>
           <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
           ${heading({ key: "lead", label: "Lead", sort: "name" })}
           ${columns.map(heading).join("")}
-          ${beside ? "" : '<th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>'}
+          <th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
@@ -673,6 +694,33 @@ window.TinLeads = (() => {
     return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
   }
 
+  // What the engagement score counts, each part with the points it gave and the most it can
+  // give (visit_engagement.py), for the score's hover.
+  const SCORE_PARTS = [
+    ["active", "Time active on the site", "of 40"],
+    ["visits", "Separate visits (2, 3 or 5+)", "of 25"],
+    ["buying", "Buying pages read (pricing, demo, contact…)", "of 20"],
+    ["depth", "Read deeply (scrolled 75%, or 3 pages in a visit)", "of 10"],
+    ["recent", "Visited in the last 14 days", "of 5"],
+    ["linkedin", "LinkedIn in the last 30 days (replied 30, commented 15, viewed a profile 10, reacted 5)", ""],
+  ];
+
+  // The list keeps the parts as words ("active 28 · visits 0 · recent 5"); the pane has them.
+  function partsOf(reason) {
+    const parts = {};
+    for (const bit of String(reason || "").split(" · ")) {
+      const found = bit.match(/^(\w+) (\d+)$/);
+      if (found) parts[found[1]] = Number(found[2]);
+    }
+    return parts;
+  }
+
+  function scoreTitle(score, parts, reason = "") {
+    const lines = SCORE_PARTS.map(([key, label, most]) => `${label}: ${parts?.[key] || 0}${most ? ` ${most}` : ""}`);
+    const capped = /capped at \d+[^·]*/.exec(reason || "")?.[0];
+    return [`Engagement score: ${score} out of 100, from their visits and LinkedIn activity.`, "", ...lines, ...(capped ? ["", `${capped[0].toUpperCase()}${capped.slice(1)}`] : [])].join("\n");
+  }
+
   function seconds(value) {
     const total = Math.round(value || 0);
     if (total < 60) return `${total} s`;
@@ -691,7 +739,7 @@ window.TinLeads = (() => {
       ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
     ];
     return `<section class="person-section lead-engagement">
-        <h3>Engagement<code title="${escape(found.reason)}">${found.score}</code></h3>
+        <h3>Engagement score<code title="${escape(scoreTitle(found.score, found.parts, found.reason))}">${found.score} / 100</code></h3>
         <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
       </section>`;
   }

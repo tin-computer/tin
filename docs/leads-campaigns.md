@@ -43,7 +43,11 @@ still loads everyone; Leads does not.
   `degree` (1, 2 or 3), `engagement_min` (0 to 100), `company` (part of its name) and
   `visited_since` (a date: a visit by them or their company on or after it).
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
-  columns. `group=company` keeps a company's people together.
+  columns. `group=company` keeps a company's people together, `group=source` each source's
+  (by the name the list shows, so every kind of website visitor is one group), `group=icp` each ICP's
+  (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated).
+- ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's
+  `icp` field, "None" when the rating found them outside every one.
 - Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
   Company size and Industry read People's `company_staff` and `industry` fields; a project
   that keeps neither shows empty cells.
@@ -78,7 +82,8 @@ happened to each. `GET …/leads/{person_id}` is the lead's card for the panel.
 A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
 `leadLayout`); nothing of the People panel is left out. The header has the name with their
 LinkedIn and degree, where they came from, each teammate's "via", and the status dropdown.
-Then, in order: Fit, Engagement, Visits (each visit with its day, how it arrived, its pages
+Then, in order: Fit, Engagement score ("33 / 100"; hovering it lists each part's points
+out of its most), Visits (each visit with its day, how it arrived, its pages
 with the time on each, where and on what, time open and active, and its recording), the
 campaign with its steps, Messages, and People's fields, notes and timeline. A step that
 hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from

@@ -275,7 +275,7 @@ def test_a_session_keeps_its_numbers_place_device_and_scroll_on_each_page():
     }
     assert detail["session_id"] == "s-0001-aaaa" and detail["source"] == "posthog"
     assert detail["replay_url"] == BASE + "s-0001-aaaa"
-    assert detail["summary"] == "Direct · read / → /pricing → / (3 pages, 53s active)"
+    assert detail["summary"] == "Direct · read / → /pricing → / (3 pages)"
     assert records.visit_numbers(detail) == {
         "open_seconds": 85,
         "active_seconds": 53,
