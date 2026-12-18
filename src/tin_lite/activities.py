@@ -3812,6 +3812,16 @@ class TinActivities:
                             **(workspace_context or {}),
                             "repositories": repositories,
                         }
+                from tin_lite import ai_visibility_panel
+
+                if procedure.workflow_key == ai_visibility_panel.KEY:
+                    # How each question of the live panel did in the stored weeks, for a revision.
+                    workspace_context = {
+                        **(workspace_context or {}),
+                        "ai_visibility_results": await ai_visibility_panel.results(
+                            self._db, run.project_id
+                        ),
+                    }
                 procedure_inputs: dict[str, object] = dict(run.input or {})
                 from tin_lite import content_draft
                 from tin_lite.brand_capture import active_brand_files

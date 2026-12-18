@@ -143,6 +143,9 @@ PROCEDURE_KEY_MAXIMUMS: dict[str, int] = {
         # run (2026-12-03) had validated both configs and seeded its X List when the $10 default
         # stopped its last turn, before the summary.
         "intel.sources_seed": 50,
+        # Writing a client's AI Visibility panel: an hour of Neon reading the client, its site and
+        # a few dozen web searches; a runaway guard.
+        "organic.ai_visibility_panel": 20,
         "product.deep_dive": 12,
         "qa.product_audit": 12,
         "research.deep_dive": 8,

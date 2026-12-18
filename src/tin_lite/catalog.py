@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import (
+    ai_visibility_panel,
     ai_visibility_run,
     awesome_submit,
     campaign_run,
@@ -2409,6 +2410,42 @@ BUILTIN_WORKFLOWS = (
             # the client's Slack channel, on one grant (intel_sources_tools).
             intel_probes=intel_sources_seed.MAX_PROBES,
             x_searches=intel_sources_seed.MAX_X_SEARCHES,
+        ),
+    ),
+    BuiltinWorkflow(
+        id=ai_visibility_panel.WORKFLOW_ID,
+        key=ai_visibility_panel.KEY,
+        title=ai_visibility_panel.TITLE,
+        description=ai_visibility_panel.DESCRIPTION,
+        executor=CODEX_PROCEDURE_EXECUTOR,
+        version_label=ai_visibility_panel.VERSION_LABEL,
+        presentation=ai_visibility_panel.PRESENTATION,
+        schedule_modes=("on_demand",),
+        agent_only=True,
+        input_schema=ai_visibility_panel.INPUT_SCHEMA,
+        prerequisites=(
+            WorkflowPrerequisite(
+                kind="artifact",
+                level="required",
+                path="company.md",
+                reason="The panel is written for the client company.md describes; write it at "
+                "the root of the project files first.",
+            ),
+        ),
+        procedure=CodexProcedureSource(
+            root=Path(__file__).resolve().parents[2] / "codex_procedures" / ai_visibility_panel.KEY,
+            entry_skill=ai_visibility_panel.ENTRY_SKILL,
+            output_path_template=ai_visibility_panel.OUTPUT_TEMPLATE,
+            output_max_bytes=ai_visibility_panel.OUTPUT_MAX_BYTES,
+            # The panel itself, beside the account of it that links it.
+            output_assets=AssetPolicy(
+                max_files=len(ai_visibility_panel.ASSET_FILES),
+                max_bytes=ai_visibility_panel.ASSETS_MAX_BYTES,
+                kinds=("json",),
+            ),
+            # E2B refuses a sandbox over one hour.
+            sandbox=SandboxProfile(profile=ISOLATED_SANDBOX_PROFILE, timeout_seconds=3600),
+            agent=AgentSelection(ANTIGRAVITY, "gemini-4-neon", "high"),
         ),
     ),
     BuiltinWorkflow(

@@ -48,6 +48,9 @@ that names the project or one that only checks citations.
 
 ## Measuring a week
 
+The panel itself is written by [`organic.ai_visibility_panel`](ai-visibility-panel.md).
+
+
 `organic.ai_visibility` (`src/tin_lite/ai_visibility_run.py`) measures a week and stores it. It
 reads the panel from the project's Files at `ai-visibility/panel.json`: the brand and its domain,
 the market (US, GB, CA or AU), a description the judge reads, other domains that count as the
