@@ -256,6 +256,20 @@ def _member(member: str) -> str:
     return member if len(member) <= 12 else f"{member[:12]}…"
 
 
+async def _names(settings, members: set[str]) -> dict[str, str]:
+    """The members' first names from Clerk, as the accept posts say them; none when Clerk
+    can't be read, and the alert names the member's ID instead."""
+
+    if not members:
+        return {}
+    try:
+        from tin_lite import linkedin_accepts
+
+        return await linkedin_accepts._names(linkedin_accepts._profiles(settings), members)
+    except Exception:  # noqa: BLE001 - a name is a nicety; the alert goes without it
+        return {}
+
+
 async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[Problem]:
     """Members with requests waiting whose quick read of who accepted hasn't worked for a day
     (or never has), and daily reads that failed in the last day."""
@@ -278,9 +292,11 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
         hours,
         linkedin_requests.CHECK_DAYS,
     )
+    names = await _names(settings, {row["member"] for row in rows})
     problems = []
     for row in rows:
-        who = f"{_member(row['member'])} on {row['name']}"
+        whose = names.get(row["member"]) or _member(row["member"])
+        who = f"{whose}'s connection requests on {row['name']}"
         subject = f"{str(row['project_id'])[:8]}:{row['member']}"
         if row["quick_late"]:
             reason = row["quick_reason"] or "no read has run"
