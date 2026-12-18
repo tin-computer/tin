@@ -59,9 +59,9 @@ INPUT_SCHEMA: dict[str, Any] = {
             "type": "string",
             "minLength": 1,
             "maxLength": TAG_LENGTH,
-            "title": "People tag",
+            "title": "Lead tag",
             "description": (
-                "Everyone in People with this tag gets a connection request, best fit first, "
+                "Everyone in Leads with this tag gets a connection request, best fit first, "
                 "a few each weekday. For example: universe: In-house TA/Frac-TA."
             ),
         },
@@ -353,7 +353,7 @@ def render(
         f"# LinkedIn campaign: {_cell(tag)}",
         "",
         f"Updated {now.astimezone(zone):%-d %b %Y, %H:%M} ({zone.key}). Connection requests to "
-        "everyone in People with this tag, best fit first, a few each weekday.",
+        "everyone in Leads with this tag, best fit first, a few each weekday.",
         "",
         headline(numbers, tagged, found["left"]),
     ]
@@ -406,7 +406,7 @@ def _people(requests: list[dict]) -> list[dict]:
 
     return [
         {
-            "text": r["name"] or "Someone without a name in People",
+            "text": r["name"] or "Someone without a name in Leads",
             **(
                 {"url": f"https://www.linkedin.com/in/{r['slug']}", "label": "Profile"}
                 if r.get("slug") and re.fullmatch(r"[A-Za-z0-9%_-]{1,200}", r["slug"])

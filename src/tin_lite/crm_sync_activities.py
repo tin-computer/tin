@@ -68,7 +68,7 @@ class CrmSyncActivities:
         client = await self.integrations.attio.client(run.project_id)
         plan = await crm_sync.plan_attio(mapping, client)
         await self._progress(
-            run, "write", 2, f"Writing {len(plan.people):,} people from Attio into People"
+            run, "write", 2, f"Writing {len(plan.people):,} people from Attio into Leads"
         )
         connection = await self.integrations.attio.connection(run.project_id)
         member = run.started_by_clerk_user_id or connection.connected_by_clerk_user_id or KEY

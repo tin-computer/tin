@@ -1346,11 +1346,9 @@ function updateRail() {
   workflowCount.textContent = runningCount ? String(runningCount) : "";
   const waiting = decisionItems().length;
   decisionCount.textContent = waiting ? String(waiting) : "";
-  // People shows where a workflow that finds people is offered: LinkedIn engagers and profile
-  // viewers (gated per project) or visitor journeys.
+  // Leads and Campaigns show where a workflow that finds people is offered: LinkedIn engagers and
+  // profile viewers (gated per project) or visitor journeys.
   const hasPeople = state.workflows.some((workflow) => PEOPLE_WORKFLOWS.has(workflow.key));
-  document.querySelector('.nav-item[data-view="people"]').hidden = state.view !== "people" && !hasPeople;
-  // Leads and Campaigns are People's records as leads, so they show where People does.
   document.querySelector('.nav-item[data-view="leads"]').hidden = state.view !== "leads" && !hasPeople;
   document.querySelector('.nav-item[data-view="campaigns"]').hidden = state.view !== "campaigns" && !hasPeople;
   // Analytics shows once the project has set it up; before that its card in Integrations leads.

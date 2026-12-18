@@ -833,7 +833,7 @@ def report(people: list[dict[str, Any]], *, now: datetime) -> str:
         "",
         f"Updated {now.astimezone(UTC):%-d %b %Y, %H:%M} UTC. The {LISTED} most recent "
         "visitors RB2B named on your site, newest first, with how they rate against "
-        "`strategy/ICP.md`. Every visitor is in People too.",
+        "`strategy/ICP.md`. Every visitor is in Leads too.",
         "",
     ]
     if not people:

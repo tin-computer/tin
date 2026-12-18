@@ -540,7 +540,7 @@ def test_the_events_query_stays_within_posthogs_row_limit():
 
 PERSON_A = "8e2309d1-5389-4ecb-962b-8035ad1257e4"
 PERSON_B = "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84"
-PEOPLE_URL = "https://app.test/people?project=3efa7055-03bb-5043-b803-97ecc1d66ddd&person={person}"
+PEOPLE_URL = "https://app.test/leads?project=3efa7055-03bb-5043-b803-97ecc1d66ddd&person={person}"
 
 
 def top_lead(person: str, **fields) -> dict:

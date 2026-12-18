@@ -392,8 +392,8 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
         joined = notes["joined"]
         lines.append(
             f"- {joined} new connection{'s' if joined != 1 else ''} this run: they connected "
-            "with you after Tin first read your list, so People lists them with everyone who "
-            "engaged with you, not under Connections."
+            "with you after Tin first read your list, so Leads counts them as someone who "
+            "engaged with you, not as an imported connection."
         )
     if notes.get("capped"):
         lines.append(

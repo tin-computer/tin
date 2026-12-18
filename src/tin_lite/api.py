@@ -536,7 +536,6 @@ def _static_page(filename: str, request: Request) -> Response:
                 "/chat",
                 "/activity",
                 "/decisions",
-                "/people",
                 "/leads",
                 "/campaigns",
                 "/work",
@@ -1662,7 +1661,6 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/chat", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/activity", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/decisions", methods=["GET", "HEAD"], include_in_schema=False)
-@router.api_route("/people", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/leads", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/campaigns", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/campaigns/{campaign}", methods=["GET", "HEAD"], include_in_schema=False)
@@ -1682,6 +1680,19 @@ class GoogleAdsLinkRequest(BaseModel):
 @router.api_route("/compare/{run_id:uuid}", methods=["GET", "HEAD"], include_in_schema=False)
 async def product_ui(request: Request) -> HTMLResponse:
     return _static_page("index.html", request)
+
+
+# People left the dashboard for Leads, which lists the same people. Links already sent (Slack
+# digests, weekly updates, MCP answers) still open: the project and person go along, and
+# Leads opens the person named. The path stays relative, so the host is never echoed.
+@router.api_route("/people", methods=["GET", "HEAD"], include_in_schema=False)
+async def people_moved(request: Request) -> RedirectResponse:
+    query = request.url.query
+    return RedirectResponse(
+        f"/leads{'?' + query if query else ''}",
+        status_code=302,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.api_route(

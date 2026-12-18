@@ -396,7 +396,7 @@ async def test_mcp_reads_and_corrects_people_like_a_member(collection_db, monkey
     listed = structured(await server.call_tool("list_people", {"project_id": project}))
     assert [p["name"] for p in listed["people"]] == ["Person 1", "Person 2"]
     assert listed["profiles"] == ["Software founders", "Service agencies"]
-    assert listed["links"]["people"].endswith(f"/people?project={project}")
+    assert listed["links"]["people"].endswith(f"/leads?project={project}")
     designer = listed["people"][1]["id"]
 
     fitting = structured(

@@ -30,8 +30,8 @@
     return {
       key: KEY,
       name: "RB2B",
-      description: "Website visitors RB2B identifies, kept in People and rated against your ICP.",
-      unlocks: ["visitors in People", "rated against your ICP"],
+      description: "Website visitors RB2B identifies, kept in Leads and rated against your ICP.",
+      unlocks: ["visitors in Leads", "rated against your ICP"],
       connection_id: view?.set_up ? "rb2b" : null,
       status: view?.start_error ? "needs_attention" : view?.set_up ? "connected" : "available",
     };
@@ -54,7 +54,7 @@
         <span class="integration-state-mark is-${view?.start_error ? "needs_attention" : view?.set_up ? "connected" : "available"}" aria-hidden="true"></span>
         ${said
           ? `<span class="integration-primary">${escape(said[0])}</span><span class="integration-health">${escape(said[1])}</span>`
-          : `<span class="integration-unlocks">would unlock visitors in People · rated against your ICP</span>`}
+          : `<span class="integration-unlocks">would unlock visitors in Leads · rated against your ICP</span>`}
         ${action}
       </div>
       ${ui.error ? `<div class="analytics-prompt" role="status">${escape(ui.error)}</div>` : ""}
@@ -81,7 +81,7 @@
          <button class="integration-row-action" type="button" data-rb2b-rotate${busy}>Make a new address</button>
          <button class="integration-row-action is-quiet" type="button" data-rb2b-cancel>Keep this one</button>`
       : ui.confirm === "remove"
-        ? `<p class="linkedin-part-needs" role="status">RB2B's posts stop reaching Tin. People and ratings already read stay.</p>
+        ? `<p class="linkedin-part-needs" role="status">RB2B's posts stop reaching Tin. Leads and ratings already read stay.</p>
            <button class="integration-row-action" type="button" data-rb2b-remove${busy}>Remove</button>
            <button class="integration-row-action is-quiet" type="button" data-rb2b-cancel>Keep it</button>`
         : `<button class="integration-row-action" type="button" data-rb2b-confirm="rotate"${busy}>New address</button>

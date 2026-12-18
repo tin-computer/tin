@@ -151,7 +151,8 @@ async def test_new_origin_shell_and_no_host_header_redirect_target():
         "/chat",
         "/activity",
         "/decisions",
-        "/people",
+        "/leads",
+        "/campaigns",
         "/work",
         "/work/acme",
         "/work/acme/aeo-seo",
@@ -179,6 +180,24 @@ async def test_dashboard_and_clerk_paths_support_direct_load(path):
     assert result.status_code == 200
     assert 'id="app-shell"' in result.text
     assert "no-store" in result.headers["cache-control"]
+
+
+@pytest.mark.parametrize(
+    ("path", "target"),
+    [
+        ("/people", "/leads"),
+        ("/people?project=p1", "/leads?project=p1"),
+        ("/people?project=p1&person=a1", "/leads?project=p1&person=a1"),
+    ],
+)
+async def test_people_links_open_leads(path, target):
+    app = FastAPI()
+    app.state.settings = SETTINGS
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=APP) as client:
+        result = await client.get(path, headers={"Host": "evil.test"})
+    assert result.status_code == 302
+    assert result.headers["location"] == target
 
 
 @pytest.mark.parametrize(
