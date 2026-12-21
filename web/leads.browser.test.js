@@ -359,6 +359,13 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     await bySource;
     await page.waitForFunction(() => document.querySelector('[data-menu="group"]')?.textContent.includes("source"));
     assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["Post engagers"]);
+    // Group by added date: one band per day the leads were added.
+    await page.locator('[data-menu="group"]').click();
+    const byDay = page.waitForResponse(response => response.url().includes("group=added"));
+    await page.locator('[data-group="added"]').click();
+    await byDay;
+    await page.waitForFunction(() => document.querySelector('[data-menu="group"]')?.textContent.includes("added date"));
+    assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["Added Oct 15"]);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.done();

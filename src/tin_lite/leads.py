@@ -253,8 +253,11 @@ def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
     elif group == "icp":
         # ICP 1, ICP 2, ..., then "none" (outside every ICP), then the not yet rated.
         parts.append("lower(icp.value_text) ASC NULLS LAST")
+    elif group == "added":
+        # Newest day first. Days are UTC days, as the list's day bands read them.
+        parts.append("date_trunc('day', r.created_at AT TIME ZONE 'UTC') DESC")
     elif group not in (None, "", "none"):
-        raise PeopleError(422, "Leads group by company, source or ICP, or not at all.")
+        raise PeopleError(422, "Leads group by company, source, ICP or added date, or not at all.")
     if sort:
         if sort not in SORTS:
             raise PeopleError(422, f"Leads sort by {', '.join(SORTS)}.")

@@ -110,6 +110,18 @@ async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db
         assert names(by_name)[0] == "Person 4"
         grouped = (await http.get(base, params={"group": "company"})).json()
         assert [row["company"] for row in grouped["leads"]] == ["Acme", "Acme", "Beta", ""]
+        # By the day they were added: the newest day first, best fit first within a day.
+        for name, days in (("Person 1", 2), ("Person 2", 0), ("Person 3", 2), ("Person 4", 0)):
+            await f.db.pool.execute(
+                "UPDATE records SET created_at = date_trunc('day', now()) - $2 * interval '1 day'"
+                " + interval '1 hour' WHERE id IN (SELECT record_id FROM record_values"
+                " WHERE field = 'name' AND value_text = $1)",
+                name,
+                days,
+            )
+        by_day = (await http.get(base, params={"group": "added"})).json()
+        assert names(by_day) == ["Person 2", "Person 4", "Person 3", "Person 1"]
+        assert (await http.get(base, params={"group": "week"})).status_code == 422
         # By source as the list names it: every kind of website visitor is one group.
         for index, source in enumerate(
             ("rb2b", "social.linkedin_engagers", "product.visitor_journeys", "people.crm_sync"),

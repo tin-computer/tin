@@ -316,8 +316,8 @@ window.TinLeads = (() => {
     view.main.querySelector(".leads-chips").innerHTML = `<span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>
       ${chips.join("")}`;
     view.main.querySelector(".leads-tools").innerHTML = `
-      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
-        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP", added: "added date"}[view.group] || "none"}${CHEVRON}</button>
+        ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}${menuItem("Added date", 'data-group="added"', view.group === "added")}</div>` : ""}</span>
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
         ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
     bindBar();
@@ -378,7 +378,14 @@ window.TinLeads = (() => {
     return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
   }
 
+  // The UTC day a lead was added, as the server groups them: "2026-12-18".
+  const addedDay = (lead) => String(lead.added_at || "").slice(0, 10);
+
   function groupTitle(lead) {
+    if (view.group === "added") {
+      const at = addedDay(lead);
+      return at ? `Added ${day(`${at}T12:00:00Z`)}` : "No date";
+    }
     if (view.group === "company") return lead.company || "No company";
     if (view.group === "source") return lead.source || "No source";
     if (lead.icp === "none") return "No ICP";
@@ -506,7 +513,7 @@ window.TinLeads = (() => {
     let rows = "";
     let shownGroup = null;
     for (const lead of view.rows) {
-      const key = view.group === "company" ? lead.company : view.group === "source" ? lead.source : view.group === "icp" ? (lead.icp || "").toLowerCase() : null;
+      const key = view.group === "company" ? lead.company : view.group === "source" ? lead.source : view.group === "icp" ? (lead.icp || "").toLowerCase() : view.group === "added" ? addedDay(lead) : null;
       if (view.group !== "none" && key !== shownGroup) {
         shownGroup = key;
         rows += `<tr class="leads-group"><th colspan="${columns.length + 3}" scope="colgroup">${escape(groupTitle(lead))}</th></tr>`;
