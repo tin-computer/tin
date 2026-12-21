@@ -296,8 +296,11 @@ async def test_linkedin_s_weekly_limit_on_requests_doesn_t_hold_messages(collect
     run_id = await messages_run(f, ["linkedin.com/in/someone"])
     await acts.prepare(run_id)
     # LinkedIn said enough connection requests for this week: requests wait for next week.
+    # `sending` reads the real clock, so the pause runs a week from now, not from the
+    # frozen MONDAY (from which it would have ended on 2026-12-21).
     async with f.db.pool.acquire() as conn:
-        await requests.pause(conn, USER, "limit", until=clock.now + timedelta(days=7))
+        week = max(clock.now, datetime.now(UTC)) + timedelta(days=7)
+        await requests.pause(conn, USER, "limit", until=week)
         assert (await requests.sending(conn, f.project.id, USER))["paused"] is True
     await drive(acts, run_id, clock)
     found = await rows(f, run_id)
