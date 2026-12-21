@@ -417,3 +417,60 @@ async def test_the_workflow_finds_phones_for_leads_after_rating(steps, expected_
 def test_the_summary_says_how_many_leads_got_phones():
     said = people_rate.summary(rated=4, good=2, left=0, available=True, has_icp=True, phones=2)
     assert said == "Rated 4 people, 2 a good or strong fit. Found phone numbers for 2 leads."
+
+
+async def tagged(f, record_id, tag):
+    async with f.db.pool.acquire() as conn:
+        await records.add_tags(conn, f.project.id, [record_id], [tag], member="member-1")
+
+
+async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(collection_db):
+    f = await fixture(collection_db)
+    # Pulled for a campaign: nothing but a connection, which a plain run never rates.
+    pulled = await person(f, "Dee Link", "Founder at Elsewhere", event="connected")
+    await tagged(f, pulled, "2nd-degree · Ege")
+    kept = await person(f, "Cy Ray", "Founder at Kept", event="connected", member_fit=2)
+    await tagged(f, kept, "2nd-degree · Ege")
+    # A visitor without the tag waits for a run without one.
+    visitor = await person(f, "Ada Byron", "Founder at Acme")
+    router = Router()
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+
+    run_id = await rate_run(f)
+    await f.db.pool.execute(
+        "UPDATE workflow_runs SET input = input || $2::jsonb WHERE id=$1",
+        UUID(run_id),
+        json.dumps({"tag": " 2nd-degree  · Ege "}),
+    )
+    counts = await work.score(run_id)
+    assert counts["left"] == 0 and len(router.requests) == 1
+    phones = await work.phones(run_id)
+    assert phones["looked_up"] == 0 and phones["left"] == 0
+    await work.publish({"run_id": run_id, **counts, "phones": 0})
+
+    people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
+    assert people[pulled]["fields"]["icp_fit"]["number"] == 4
+    assert people[kept]["fields"]["icp_fit"]["number"] == 2
+    assert "icp_fit" not in people[visitor]["fields"]
+    listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
+    assert "tagged 2nd-degree · Ege" in listed and "Dee Link" in listed
+
+    again = await rate_run(f)
+    await f.db.pool.execute(
+        "UPDATE workflow_runs SET input = input || $2::jsonb WHERE id=$1",
+        UUID(again),
+        json.dumps({"tag": "2nd-degree · Ege"}),
+    )
+    await through(work, again)
+    assert len(router.requests) == 1
+    summary = await f.db.pool.fetchval(
+        "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(again)
+    )
+    assert summary == "Everyone tagged 2nd-degree · Ege already has a current rating."
+
+
+def test_a_blank_tag_means_everyone_who_did_something():
+    assert people_rate.tag_of({}) is None
+    assert people_rate.tag_of({"tag": "  "}) is None
+    assert people_rate.tag_of({"tag": " a  b "}) == "a b"
+    assert people_rate.INPUT_SCHEMA["properties"]["tag"]["maxLength"] == 60

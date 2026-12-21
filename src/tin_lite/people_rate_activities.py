@@ -78,6 +78,7 @@ class PeopleRateActivities:
         if today >= people_rate.RATED_PER_DAY:
             return {**counts, "held": "daily"}
         await self._progress(run, "rate", 1, "Rating your people against your ICP")
+        tag = people_rate.tag_of(run.input)
         definition = people_rating.definition_for(icp)
         before = await settled(self.db.pool, run.id)
         counts["rated"] = await people_rating.rate_unrated(
@@ -89,11 +90,12 @@ class PeopleRateActivities:
             definition=definition,
             operation=KEY,
             step="people_rate",
+            tag=tag,
             heartbeat=_heartbeat,
         )
         async with self.db.pool.acquire() as conn:
             left = await people_icp.unscored(
-                conn, run.project_id, definition, limit=people_icp.MAX_SCORED
+                conn, run.project_id, definition, limit=people_icp.MAX_SCORED, tag=tag
             )
         counts["left"] = len(left)
         # Whom this round gave a current rating; a round that settles nobody ends the run.
@@ -106,6 +108,9 @@ class PeopleRateActivities:
         for up to PHONE_SECONDS. Returns counts."""
 
         run = await self._active(run_id)
+        if people_rate.tag_of(run.input):
+            # A tagged list is rated for a campaign; its numbers aren't wanted, nor paid for.
+            return {"looked_up": 0, "found": 0, "left": 0, "held": False, "later": 0}
         await self._progress(run, "phones", 2, "Finding phone numbers for your best leads")
         return await lead_phones.look_up_wanted(
             self.db,
@@ -131,6 +136,7 @@ class PeopleRateActivities:
                 if receipt is None:
                     await self.db.start_effect(conn, execution_key=key, operation=KEY)
                 people = await rated_by(conn, run.project_id, run.id)
+                tag = people_rate.tag_of(run.input)
                 good = sum(1 for person in people if (person.get("fit") or 0) >= 3)
                 summary = people_rate.summary(
                     rated=len(people),
@@ -140,9 +146,10 @@ class PeopleRateActivities:
                     has_icp=bool(control.get("has_icp")),
                     held=str(control.get("held") or ""),
                     phones=int(control.get("phones") or 0),
+                    tag=tag,
                 )
                 document = people_rate.report(
-                    people, rated=len(people), left=int(control.get("left") or 0)
+                    people, rated=len(people), left=int(control.get("left") or 0), tag=tag
                 )
                 async with self.db.project_state_lock(conn, project.id):
 
