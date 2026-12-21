@@ -87,6 +87,10 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     // The toolbar: + Filter first, then the filters it set, Group by, Columns, and search last.
     const bar = await page.locator(".leads-bar").evaluate(node => [...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], #leads-search")].map(item => item.matches("#leads-search") ? "search" : item.textContent.replace(/\s+/g, " ").trim()));
     assert.deepEqual(bar, ["+ Filter", "Status: open✕", "Group by: none", "Columns", "search"]);
+    // Compact rows with 13px text, and an icon beside each column's name.
+    const row = await page.locator(".leads-table tbody tr").first().locator("td").nth(1).evaluate(node => [Math.round(node.getBoundingClientRect().height), getComputedStyle(node).fontSize]);
+    assert.deepEqual(row, [32, "13px"]);
+    for (const key of ["lead", "title", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
     assert.equal(titles.length, 2);
@@ -128,6 +132,9 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     await page.locator("#person-panel .lead-campaign").waitFor();
     const after = await page.locator(".leads-bar").boundingBox();
     assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
+    // The row with the panel open is grey, never a colour.
+    assert.equal(await page.locator('tr[data-person="p-ana"]').evaluate(node => node.classList.contains("is-selected")), true);
+    assert.match(await page.locator('tr[data-person="p-ana"] td.is-title').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
     assert.equal(after.height, before.height);
     assert.equal((await page.locator(".leads-table").boundingBox()).y, tableBefore.y);
     const tops = await page.locator(".leads-bar").evaluate(node => [...new Set([...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], .leads-search")].map(item => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)))]);
@@ -249,6 +256,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(".campaign-people tbody tr").first().waitFor();
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
     assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
+    assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
+    assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
     // Company and title in one cell, and the Lead column no longer covers it.
     const sofia = page.locator('.campaign-people tr[data-person="p-sofia"]');
     assert.equal(await sofia.locator("td.is-company").textContent(), "Paywise, Founder");

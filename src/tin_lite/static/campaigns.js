@@ -156,7 +156,7 @@ window.TinCampaigns = (() => {
     const sort = view[table];
     const active = sort?.key === key;
     const direction = active ? (sort.descending ? "descending" : "ascending") : "none";
-    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${label}${SORT}</button></th>`;
+    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${leads().headIcon(key)}${label}${SORT}</button></th>`;
   }
 
   // First press sorts the way the column reads best, the second turns it, the third lets go.
@@ -287,7 +287,7 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col">Sequence</th>${heading("sender", "Sender")}<th class="is-daily" scope="col">Requests a day</th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>

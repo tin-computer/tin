@@ -341,6 +341,22 @@
 
 .leads-table thead th:last-child { border-top-right-radius: 3px; }
 
+.leads-head { display: inline-flex; align-items: center; gap: 6px; }
+
+.leads-head-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  align-self: center;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.2px;
+}
+
+.leads-head-icon .is-fill { fill: var(--ink-muted); stroke: none; }
+
 .leads-table thead button {
   display: inline-flex;
   align-items: baseline;
@@ -375,6 +391,11 @@
   height: 44px;
   border-bottom: 1px solid rgb(var(--ink-rgb) / 8%);
 }
+
+/* Leads is the long list: compact rows (32px, 13px text) so more of it fits on a screen. */
+.leads-view:not(.campaigns-view) .leads-table { font-size: 13px; line-height: 17px; }
+.leads-view:not(.campaigns-view) .leads-table tbody td { height: 32px; }
+.leads-view:not(.campaigns-view) .leads-table td.is-campaign .leads-select select { height: 26px; font-size: 12.5px; }
 
 .leads-table td:is(.is-title, .is-company, .is-source, .is-location, .is-industry, .is-company_size, .is-via, .is-campaign) {
   color: var(--ink-secondary);

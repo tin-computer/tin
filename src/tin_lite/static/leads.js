@@ -54,6 +54,42 @@ window.TinLeads = (() => {
   const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
 
+  // A small icon beside each column's name (Paper "Campaigns UX fixes", frames 1, 2 and 4), so
+  // a wide table reads at a glance. Keys are the columns of Leads and of Campaigns' tables.
+  const HEAD_PATHS = {
+    person: '<circle cx="7" cy="4.6" r="2.4" /><path d="M2.6 12.4c0-2.5 2-4.2 4.4-4.2s4.4 1.7 4.4 4.2" />',
+    briefcase: '<rect x="1.8" y="4.2" width="10.4" height="7.6" rx="1.2" /><path d="M5 4.2V2.6h4v1.6M1.8 7.6h10.4" />',
+    building: '<rect x="2.6" y="1.8" width="8.8" height="10.4" rx="0.8" /><path d="M5 4.6h1.2M7.8 4.6H9M5 7h1.2M7.8 7H9M6 12.2V9.8h2v2.4" />',
+    target: '<circle cx="7" cy="7" r="5.2" /><circle cx="7" cy="7" r="2.2" />',
+    calendar: '<rect x="1.8" y="2.8" width="10.4" height="9.4" rx="1.2" /><path d="M1.8 5.8h10.4M4.6 1.6v2.4M9.4 1.6v2.4" />',
+    pulse: '<path d="M1.4 7.4h2.6l1.6-4 2.6 7.6 1.6-3.6h2.8" />',
+    source: '<path d="M2 7h7.4M6.6 4.2 9.4 7l-2.8 2.8M11.8 2.4v9.2" />',
+    megaphone: '<path d="M2 5.6v2.8h2.2l5 2.8V2.8l-5 2.8zM4.4 8.4l.8 3.2M11.4 5.6v2.8" />',
+    meter: '<path d="M2 12h10M3.4 12V8.4M6.2 12V5.6M9 12V7.2M11.6 12V3" />',
+    pin: '<path d="M7 12.4s4-3.6 4-6.8a4 4 0 0 0-8 0c0 3.2 4 6.8 4 6.8z" /><circle cx="7" cy="5.6" r="1.4" />',
+    link: '<circle cx="4" cy="7" r="2.2" /><circle cx="10" cy="7" r="2.2" /><path d="M6.2 7h1.6" />',
+    people: '<circle cx="5" cy="5" r="2" /><circle cx="10" cy="5.6" r="1.6" /><path d="M1.6 12c0-2.2 1.5-3.8 3.4-3.8S8.4 9.8 8.4 12M8.8 8.6c1.9-.4 3.6.9 3.6 3.4" />',
+    factory: '<path d="M1.8 12.2V6.4l3.2 2V6.4l3.2 2V3.2h2.6v9z" />',
+    globe: '<circle cx="7" cy="7" r="5.2" /><path d="M1.8 7h10.4M7 1.8c-1.8 1.6-1.8 8.8 0 10.4M7 1.8c1.8 1.6 1.8 8.8 0 10.4" />',
+    lines: '<path d="M2 3.6h10M2 7h7M2 10.4h4.4" />',
+    send: '<path d="M1.8 6.6 12.2 2 8.2 12.2 6.6 7.6z" />',
+    check: '<path d="M2.4 7.4 5.6 10.4 11.6 3.6" />',
+    bubble: '<path d="M2 2.8h10v6.8H6.4l-3 2.4V9.6H2z" />',
+    half: '<circle cx="7" cy="7" r="5.2" /><path class="is-fill" d="M7 1.8a5.2 5.2 0 0 1 0 10.4z" />',
+  };
+  const HEAD_ICON = {
+    lead: "person", title: "briefcase", company: "building", fit: "target", icp: "target", added: "calendar",
+    engaged: "pulse", source: "source", campaign: "megaphone", engagement: "meter", location: "pin", via: "link",
+    company_size: "people", industry: "factory", visit: "globe", name: "megaphone", sequence: "lines",
+    sender: "person", daily: "calendar", reached: "send", accepted: "check", replied: "bubble",
+    state: "half", reply: "bubble", date: "calendar", status: "half",
+  };
+
+  function headIcon(key) {
+    const path = HEAD_PATHS[HEAD_ICON[key]];
+    return path ? `<svg class="leads-head-icon" aria-hidden="true" viewBox="0 0 14 14">${path}</svg>` : "";
+  }
+
   let view = null;
   // The lead whose panel is open, from Leads or Campaigns: its host and its card.
   let pane = null;
@@ -372,10 +408,10 @@ window.TinLeads = (() => {
   }
 
   function heading(column) {
-    if (!column.sort) return `<th class="is-${column.key}" scope="col">${column.label}</th>`;
+    if (!column.sort) return `<th class="is-${column.key}" scope="col"><span class="leads-head">${headIcon(column.key)}${column.label}</span></th>`;
     const active = view.sort?.key === column.sort;
     const direction = active ? (view.sort.descending ? "descending" : "ascending") : "none";
-    return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${column.label}${SORT}</button></th>`;
+    return `<th class="is-${column.key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${column.sort}" class="${active ? `is-${direction}` : ""}">${headIcon(column.key)}${column.label}${SORT}</button></th>`;
   }
 
   // The UTC day a lead was added, as the server groups them: "2026-12-18".
@@ -848,5 +884,5 @@ window.TinLeads = (() => {
     opened.host.changed?.();
   }
 
-  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago };
+  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago, headIcon };
 })();
