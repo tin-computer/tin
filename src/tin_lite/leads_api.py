@@ -52,6 +52,7 @@ class CampaignChange(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     status: Literal["active", "paused"] | None = None
     personalize: bool | None = None
+    description: str | None = Field(default=None, max_length=4000)
 
 
 class Sequence(BaseModel):
@@ -213,6 +214,7 @@ async def change_campaign(
             name=change.name,
             status=change.status,
             personalize=change.personalize,
+            description=change.description,
         )
     )
 

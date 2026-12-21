@@ -18,7 +18,10 @@ window.TinCampaigns = (() => {
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
   const TRASH = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2.5 4h9M5.5 4V2.5h3V4M3.5 4l.6 7.5h5.8L10.5 4M6 6.2v3.4M8 6.2v3.4" /></svg>';
-  const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
+  // A sequence's first step on the list: a connection request, one with a note, or a message.
+  const CONNECT = '<svg aria-hidden="true" viewBox="0 0 16 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 3.5v4M11 5.5h4" /></svg>';
+  const CONNECT_NOTE = '<svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 1.5v3M11.5 3h3" /><path class="is-fill" d="M11.5 7.5h5.5v3.6h-2.6l-1.6 1.4v-1.4h-1.3z" /></svg>';
+  const MESSAGE = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2 2.5h10v7H6.5L3.5 12V9.5H2z" /></svg>';
   const DOTS = '<svg aria-hidden="true" viewBox="0 0 14 4"><circle cx="2" cy="2" r="1.2" /><circle cx="7" cy="2" r="1.2" /><circle cx="12" cy="2" r="1.2" /></svg>';
 
   let view = null;
@@ -42,7 +45,7 @@ window.TinCampaigns = (() => {
         ...options, list: null, senders: [], error: null, query: "", sender: "", sort: null, creating: null,
         id: null, campaign: null, detailError: null, tab: "people", draft: null, dirty: false, saving: false,
         preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, request: 0,
-        peopleSort: null, repliesSort: null,
+        peopleSort: null, repliesSort: null, describing: null,
       };
     } else {
       Object.assign(view, options);
@@ -54,7 +57,7 @@ window.TinCampaigns = (() => {
     view.tab = at.tab;
     if (moved) {
       leads().closeLead("campaigns");
-      Object.assign(view, { id: at.id, campaign: null, detailError: null, draft: null, dirty: false, preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, peopleSort: null, repliesSort: null });
+      Object.assign(view, { id: at.id, campaign: null, detailError: null, draft: null, dirty: false, preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, peopleSort: null, repliesSort: null, describing: null });
     }
     // The app mounts the view again whenever its own state moves: what is on screen stays
     // (a step being written, an open menu) unless the page changed.
@@ -129,6 +132,16 @@ window.TinCampaigns = (() => {
 
   // The list.
 
+  // The sequence as icons: its first step, then "+2" for the steps after it.
+  function sequenceCell(shape) {
+    if (!shape || (!shape.request && !shape.messages)) return "";
+    const after = shape.request ? shape.messages : shape.messages - 1;
+    const first = shape.request ? (shape.note ? "Connect with a note" : "Connect, no note") : "A message";
+    const words = after ? `${first}, then ${after} message${after === 1 ? "" : "s"}` : first;
+    const icon = shape.request ? (shape.note ? CONNECT_NOTE : CONNECT) : MESSAGE;
+    return `<span class="campaign-sequence-icons" role="img" aria-label="${escape(words)}" title="${escape(words)}">${icon}${after ? `<b>+${after}</b>` : ""}</span>`;
+  }
+
   const SORTS = {
     name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
     sender: (a, b) => a.sender.localeCompare(b.sender),
@@ -143,7 +156,7 @@ window.TinCampaigns = (() => {
     const sort = view[table];
     const active = sort?.key === key;
     const direction = active ? (sort.descending ? "descending" : "ascending") : "none";
-    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${label}${SORT}</button></th>`;
+    return `<th class="is-${key}" scope="col" aria-sort="${direction}"><button type="button" data-sort="${key}" data-sort-table="${table}" class="${active ? `is-${direction}` : ""}">${leads().headIcon(key)}${label}${SORT}</button></th>`;
   }
 
   // First press sorts the way the column reads best, the second turns it, the third lets go.
@@ -274,11 +287,13 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}${heading("sender", "Sender")}${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
+          <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
-          <td class="is-reached"><span class="campaign-reach"><span class="campaign-bar"><span style="width:${item.people ? Math.round((item.reached / item.people) * 100) : 0}%"></span></span><code>${item.reached} of ${item.people}</code></span></td>
+          <td class="is-daily">${item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : ""}</td>
+          <td class="is-reached">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.round((item.reached / item.people) * 100)}%"></span></span><code>${item.reached} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
           <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>
           <td class="is-replied"><code>${percent(item.replied_rate)}</code></td>
           <td class="is-more"><span class="leads-menu-anchor" data-stop><button class="campaign-icon is-dots" type="button" data-menu="campaign:${escape(item.id)}" aria-haspopup="menu" aria-expanded="${view.menu === `campaign:${item.id}`}" aria-label="More for ${escape(item.name)}">${DOTS}</button>${menuHtml(item)}</span></td>
@@ -363,32 +378,42 @@ window.TinCampaigns = (() => {
 
   // One campaign.
 
+  // The campaign's line: how many it reached, accepted and replied, then the one fact about
+  // sending that changes: the pace and the day the last request goes, or why nothing goes out.
   function numbersHtml(campaign) {
     const parts = [`<code>${campaign.reached} of ${campaign.people}</code> reached`];
     if (campaign.accepted_rate != null) parts.push(`<code>${percent(campaign.accepted_rate)}</code> accepted`);
     if (campaign.replied_rate != null) parts.push(`<code>${percent(campaign.replied_rate)}</code> replied`);
+    const sending = sendingText(campaign);
+    if (sending) parts.push(sending);
+    if (campaign.tag) parts.push(`takes everyone tagged “${escape(campaign.tag)}”`);
     return `<p class="campaign-numbers">${parts.map((part) => `<span>${part}</span>`).join("")}</p>`;
   }
 
-  function noticeHtml(campaign) {
-    const tagged = campaign.tag
-      ? ` It also takes everyone tagged “${escape(campaign.tag)}” in Leads, best fit first.`
-      : "";
+  function sendingText(campaign) {
     const run = campaign.daily_run;
-    if (!run) {
-      return `<p class="campaign-notice">Nothing goes out yet. ${escape(campaign.sender)}’s campaigns are sent by a daily run on their LinkedIn: in System, add “Run your LinkedIn campaigns” with ${escape(campaign.sender)} as the account and a daily schedule.${tagged}</p>`;
-    }
-    if (run.status !== "active" || !run.scheduled) {
-      return `<p class="campaign-notice">Nothing goes out for now: ${escape(campaign.sender)}’s “Run your LinkedIn campaigns” workflow in System ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}.${tagged}</p>`;
-    }
+    const sender = escape(campaign.sender);
+    if (!run) return `<span title="In System, add “Run your LinkedIn campaigns” with ${sender} as the account and a daily schedule.">Nothing goes out: ${sender} has no daily campaigns run</span>`;
+    if (run.status !== "active" || !run.scheduled) return `Nothing goes out: ${sender}’s daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`;
     if (campaign.status !== "active") return "";
-    return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.${tagged}</p>`;
+    const pace = campaign.pace;
+    if (!pace) return run.next_run_at ? `next run ${escape(leads().day(run.next_run_at))}` : "";
+    if (!pace.waiting) return `next run ${escape(leads().day(pace.from))}`;
+    const title = `At ${sender}’s daily cap. The run can send fewer when the week’s target or ${sender}’s other campaigns take the room.`;
+    return `<span title="${escape(title)}">${pace.daily} a day from ${escape(leads().day(pace.from))}</span>${pace.ends ? ` · ends ${escape(leads().day(pace.ends))}` : ""}`;
+  }
+
+  // Whoever made the campaign writes its context here: only the words, saved on leaving the box.
+  function descriptionHtml(campaign) {
+    const value = view.describing ?? campaign.description ?? "";
+    return `<textarea class="campaign-description" data-description rows="${Math.min(8, Math.max(2, value.split("\n").length))}" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
   }
 
   const text = (a, b) => (a || "").localeCompare(b || "", undefined, { sensitivity: "base", numeric: true });
   const time = (value) => (value ? new Date(value).getTime() || 0 : 0);
   // A campaign's people and replies sort in the browser: the page holds them all.
   const PEOPLE_SORTS = {
+    order: (a, b) => (a.order ?? Infinity) - (b.order ?? Infinity),
     lead: (a, b) => text(a.name, b.name),
     company: (a, b) => text(a.company, b.company),
     fit: (a, b) => (a.fit ?? -1) - (b.fit ?? -1),
@@ -410,6 +435,14 @@ window.TinCampaigns = (() => {
     return `<span class="lead-degree" title="${escape(`${whose}: ${lead.via || ORDINAL[lead.degree]}`)}">${ORDINAL[lead.degree] || ""}</span>`;
   }
 
+  // Where they work and what they do there, in one cell: "Spike Technologies, Co-founder & CEO".
+  function companyTitle(lead) {
+    if (!lead.company && !lead.title) return "";
+    const company = lead.company ? `<span class="lead-company-part">${escape(lead.company)}</span>` : "";
+    const title = lead.title ? `<span class="lead-title-part">${lead.company ? ", " : ""}${escape(lead.title)}</span>` : "";
+    return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
+  }
+
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
       return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
@@ -417,18 +450,17 @@ window.TinCampaigns = (() => {
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
     return `<div class="leads-grid"><table class="leads-table campaign-people">
-      <thead><tr>${h("lead", "Lead")}${h("company", "Company")}${h("fit", "Fit")}${h("state", "Status")}${h("date", "Date")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
+      <thead><tr>${h("order", "#")}${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}</tr></thead>
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
         const label = ended && lead.state !== "replied" ? leads().statusText(lead.status, lead.close_reason) : word;
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
+          <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
-          <td class="is-company"><span class="lead-clip">${escape(lead.company)}</span></td>
+          <td class="is-company">${companyTitle(lead)}</td>
           <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
-          <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
-          <td class="is-date"><span class="lead-mono">${escape(leads().day(lead.state_at))}</span></td>
-          <td class="is-remove">${ended ? "" : `<button class="campaign-icon" type="button" data-remove="${escape(lead.id)}" data-stop aria-label="Take ${escape(lead.name || "this lead")} out of the campaign" title="Take out of the campaign">${REMOVE}</button>`}</td>
+          <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}" title="${escape(`${label} · ${leads().day(lead.state_at)}`)}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
         </tr>`;
       }).join("")}</tbody>
     </table></div>`;
@@ -474,14 +506,16 @@ window.TinCampaigns = (() => {
     const add = view.menu === "add"
       ? `<div class="leads-menu is-up" role="menu" aria-label="Add step">${can.map(([kind, label]) => `<button class="leads-menu-item" type="button" role="menuitem" data-add-step="${kind}">${label}</button>`).join("")}</div>`
       : "";
+    // Preview as sits beside Save, so the steps start where Replies' table does.
+    const previewAs = people.length && steps.length ? `<div class="campaign-preview-as"><span>Preview as</span><span class="leads-select is-pill"><select data-preview-as aria-label="Preview as"><option value="" ${view.previewFor ? "" : "selected"}>Nobody</option>${people.map((lead) => `<option value="${escape(lead.id)}" ${lead.id === view.previewFor ? "selected" : ""}>${escape(lead.name || "Unnamed")}</option>`).join("")}</select>${CHEVRON}</span></div>` : "";
     return `<div class="campaign-sequence">
-      ${people.length && steps.length ? `<div class="campaign-preview-as"><span>Preview as</span><span class="leads-select is-pill"><select data-preview-as aria-label="Preview as"><option value="" ${view.previewFor ? "" : "selected"}>Nobody</option>${people.map((lead) => `<option value="${escape(lead.id)}" ${lead.id === view.previewFor ? "selected" : ""}>${escape(lead.name || "Unnamed")}</option>`).join("")}</select>${CHEVRON}</span></div>` : ""}
       ${steps.length ? `<ol class="campaign-steps">${steps.map((step, index) => stepHtml(step, index, campaign)).join("")}</ol>` : '<div class="leads-empty"><h2>No steps yet</h2><p>Start with a connection request, or with a message for people the sender is already connected to.</p></div>'}
       ${view.stepError ? `<p class="campaign-missing">${escape(view.stepError)}</p>` : ""}
       ${locked ? "" : `<div class="campaign-sequence-foot">
         <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="add" aria-haspopup="menu" aria-expanded="${view.menu === "add"}" ${steps.length >= 10 ? "disabled" : ""}>Add step</button>${add}</span>
         <label class="campaign-adapt"><input type="checkbox" data-personalize ${campaign.personalize ? "checked" : ""} />Let Tin adapt each message to the person</label>
         <span class="header-spacer"></span>
+        ${previewAs}
         <button class="campaign-primary" type="button" data-save ${view.saving || !view.dirty ? "disabled" : ""}>${view.saving ? "Saving…" : view.dirty ? "Save" : "Saved"}</button>
       </div>`}
     </div>`;
@@ -511,8 +545,8 @@ window.TinCampaigns = (() => {
       view.main.querySelector("[data-back]").addEventListener("click", () => view.go("campaigns"));
       return;
     }
-    const kept = view.main.querySelector(".campaign-sequence textarea:focus");
-    const focus = kept ? { index: kept.dataset.stepBody, start: kept.selectionStart, end: kept.selectionEnd } : null;
+    const kept = view.main.querySelector(".campaign-sequence textarea:focus, [data-description]:focus");
+    const focus = kept ? { selector: kept.matches("[data-description]") ? "[data-description]" : `[data-step-body="${kept.dataset.stepBody}"]`, start: kept.selectionStart, end: kept.selectionEnd } : null;
     const tab = (key, label, count = "") => `<button class="campaign-tab ${view.tab === key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.tab === key}" data-tab="${key}">${label}${count ? `<span>${count}</span>` : ""}</button>`;
     const title = view.renaming?.id === campaign.id
       ? renameHtml()
@@ -526,13 +560,13 @@ window.TinCampaigns = (() => {
       </div>
       ${confirm}
       ${view.detailError ? `<p class="campaign-missing">${escape(view.detailError)}</p>` : ""}
-      ${noticeHtml(campaign)}
+      ${descriptionHtml(campaign)}
       <div class="campaign-tabs" role="tablist">${tab("people", "People")}${tab("sequence", "Sequence")}${tab("replies", "Replies", campaign.replies.length || "")}</div>
       <div class="leads-body">${view.tab === "sequence" ? sequenceHtml(campaign) : view.tab === "replies" ? repliesHtml(campaign) : peopleHtml(campaign)}</div>
     </section>`;
     bindCampaign(campaign);
     if (focus) {
-      const again = view.main.querySelector(`[data-step-body="${focus.index}"]`);
+      const again = view.main.querySelector(focus.selector);
       again?.focus();
       again?.setSelectionRange(focus.start, focus.end);
     }
@@ -546,8 +580,7 @@ window.TinCampaigns = (() => {
     on("[data-open-leads]", "click", () => view.go("leads"));
     on("[data-tab]", "click", (button) => view.go(`campaigns/${campaign.id}${button.dataset.tab === "people" ? "" : `?tab=${button.dataset.tab}`}`));
     bindActions(main);
-    bindSorts(main, ["lead", "company", "reply", "status"]);
-    on("[data-remove]", "click", (button) => takeOut(button.dataset.remove));
+    bindSorts(main, ["order", "lead", "company", "reply", "status"]);
     on("tr[data-person]", "click", (tr, event) => {
       if (event.target.closest("[data-stop]")) return;
       openLead(tr.dataset.person);
@@ -602,6 +635,14 @@ window.TinCampaigns = (() => {
       } else previewNow();
     });
     on("[data-save]", "click", save);
+    on("[data-description]", "input", (box) => {
+      view.describing = box.value;
+    });
+    on("[data-description]", "blur", (box) => {
+      const value = box.value.trim();
+      view.describing = null;
+      if (value !== (campaign.description || "").trim()) update(campaign.id, { description: value }, "Description saved.");
+    });
     on("[data-personalize]", "change", (box) => update(campaign.id, { personalize: box.checked }));
   }
 
@@ -724,18 +765,6 @@ window.TinCampaigns = (() => {
       current.list = (current.list || []).filter((item) => item.id !== id);
       render();
     }
-  }
-
-  async function takeOut(person) {
-    const current = view;
-    const id = current.id;
-    try {
-      await current.api(`/api/projects/${encodeURIComponent(current.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people: [person], campaign: "none" }) });
-      current.toast?.("Taken out of the campaign.");
-    } catch (error) {
-      current.toast?.(error.message);
-    }
-    if (view === current && current.id === id) loadCampaign();
   }
 
   function openLead(id) {

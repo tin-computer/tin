@@ -253,8 +253,11 @@ def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
     elif group == "icp":
         # ICP 1, ICP 2, ..., then "none" (outside every ICP), then the not yet rated.
         parts.append("lower(icp.value_text) ASC NULLS LAST")
+    elif group == "added":
+        # Newest day first. Days are UTC days, as the list's day bands read them.
+        parts.append("date_trunc('day', r.created_at AT TIME ZONE 'UTC') DESC")
     elif group not in (None, "", "none"):
-        raise PeopleError(422, "Leads group by company, source or ICP, or not at all.")
+        raise PeopleError(422, "Leads group by company, source, ICP or added date, or not at all.")
     if sort:
         if sort not in SORTS:
             raise PeopleError(422, f"Leads sort by {', '.join(SORTS)}.")
@@ -880,16 +883,29 @@ class Leads:
                 for c in await campaigns.listed(conn, project.id)
                 if not status or c["status"] == status
             ]
-            counted = {
-                c["id"]: campaigns.numbers(await campaigns.people(conn, project.id, c["id"]))
-                for c in listed
+            # Every listed campaign's people in one query, counted as each campaign's page
+            # counts them.
+            everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
+            shapes = await campaigns.shapes(conn, listed)
+            # The only cap on requests today is the sender's, shared by all their campaigns.
+            caps = {
+                member: (await requests.sending(conn, project.id, member))["daily_cap"]
+                for member in {c["sender"] for c in listed}
             }
+        grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
+        for person in everyone:
+            grouped[person["campaign_id"]].append(person)
+        counted = {key: campaigns.numbers(rows) for key, rows in grouped.items()}
         members = await self._members(project.id, viewer)
         names = {m["id"]: m["name"] for m in members}
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
         words = query.casefold().strip()
         rows = [
-            self._campaign_row(c, names, counted[c["id"]])
+            {
+                **self._campaign_row(c, names, counted[c["id"]]),
+                "sequence": shapes[c["id"]],
+                "daily_cap": caps[c["sender"]],
+            }
             for c in listed
             if (not sender or c["sender"] == sender)
             and (not words or words in c["name"].casefold())
@@ -926,9 +942,11 @@ class Leads:
                 senders={person["record_id"]: found["sender"] for person in people},
             )
             daily = await campaigns.run_of(conn, project.id, found["sender"])
+            cap = (await requests.sending(conn, project.id, found["sender"]))["daily_cap"]
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
+        order = _send_order(people)
         rows = [
             {
                 "id": person["record_id"],
@@ -949,6 +967,7 @@ class Leads:
                 # else the closest anyone on the team is, named in `degree_of`.
                 **_sender_degree(person, degrees.get(person["record_id"]), names),
                 "fit": int(person["fit"]) if person["fit"] is not None else None,
+                "order": order.get(person["enrollment_id"]),
                 "state": person["state"],
                 "state_at": person["state_at"],
                 "in_it": person["ended_at"] is None,
@@ -960,8 +979,14 @@ class Leads:
             }
             for person in people
         ]
+        # Who is next first, in the order the daily run takes them; then everyone else.
+        rows.sort(key=lambda row: (row["order"] is None, row["order"] or 0))
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
+            "description": found["description"] or "",
+            "pace": _pace(found, sequence, people, cap, daily),
+            "sequence": campaigns.shape(sequence),
+            "daily_cap": cap,
             "steps": sequence,
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.
@@ -1007,10 +1032,12 @@ class Leads:
         status: str | None = None,
         personalize: bool | None = None,
         sender: Any = None,
+        description: Any = None,
     ) -> dict[str, Any] | None:
         """Rename, pause, resume or archive (the screen's Delete), say whether Tin adapts
-        each message to the person, or change whose LinkedIn sends it (`change_sender`: only
-        a paused campaign nothing went out from yet). Archived answers None."""
+        each message to the person, change whose LinkedIn sends it (`change_sender`: only
+        a paused campaign nothing went out from yet), or write its description ("" clears
+        it). Archived answers None."""
 
         project = await self._project(project_id, viewer)
         if sender is not None:
@@ -1028,6 +1055,8 @@ class Leads:
                     await campaigns.rename(conn, project.id, campaign_id, name)
                 if personalize is not None:
                     await campaigns.set_personalize(conn, project.id, campaign_id, personalize)
+                if description is not None:
+                    await campaigns.describe(conn, project.id, campaign_id, description)
                 if status is not None:
                     await campaigns.set_status(conn, project.id, campaign_id, status)
         except campaigns.CampaignError as error:
@@ -1198,10 +1227,10 @@ class Leads:
                 if found is None:
                     raise PeopleError(404, "This campaign is no longer here.")
                 listed = [found]
+            by_id = {campaign["id"]: campaign for campaign in listed}
             people = [
-                (campaign, person)
-                for campaign in listed
-                for person in await campaigns.people(conn, project.id, campaign["id"])
+                (by_id[person["campaign_id"]], person)
+                for person in await campaigns.people_of(conn, project.id, list(by_id))
                 if person["replied_at"] is not None
                 and (after is None or person["replied_at"] >= after)
                 and (not status or person["lead_status"] == status)
@@ -1498,6 +1527,59 @@ def _planned(
     elif dates["followed_up"] is None:
         planned["followed_up"] = at
     return planned
+
+
+def _send_order(people: list[dict[str, Any]]) -> dict[Any, int]:
+    """Each person still waiting in a campaign, numbered from 1 in the order its sender's
+    daily run takes them (`campaign_run.enrolled`: best fit first, then who joined first)."""
+
+    waiting = [p for p in people if p["ended_at"] is None and p["state"] == "queued"]
+    waiting.sort(
+        key=lambda p: (
+            p["fit"] is None,
+            -(p["fit"] or 0),
+            p["enrolled_at"],
+            p["enrollment_id"],
+        )
+    )
+    return {p["enrollment_id"]: number for number, p in enumerate(waiting, start=1)}
+
+
+def _pace(
+    campaign: dict[str, Any],
+    sequence: list[dict[str, Any]],
+    people: list[dict[str, Any]],
+    cap: int,
+    daily: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """How a campaign's connection requests go out, for its header: how many people still
+    wait for theirs, at the sender's daily cap from the daily run's next run, and the day the
+    last one would go. None when nothing is going out (paused, no daily run, or a sequence
+    that sends no request). The cap is the most a day; the run can send fewer when the week's
+    target or the sender's other campaigns take the room."""
+
+    if (
+        campaign["status"] != "active"
+        or not daily
+        or daily["status"] != "active"
+        or not daily["scheduled"]
+        or not daily["next_run_at"]
+        or not sequence
+        or sequence[0]["kind"] != "connection_request"
+        or cap < 1
+    ):
+        return None
+    waiting = sum(
+        1 for person in people if person["ended_at"] is None and person["state"] == "queued"
+    )
+    start = daily["next_run_at"]
+    days = -(-waiting // cap)
+    return {
+        "waiting": waiting,
+        "daily": cap,
+        "from": start,
+        "ends": start + timedelta(days=days - 1) if waiting else None,
+    }
 
 
 def _staff(text: str | None, number: Any) -> str:

@@ -686,6 +686,25 @@ body.has-person-panel .main {
   font: 13px/18px var(--sans);
 }
 
+.person-panel-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.person-panel > header p.person-panel-role { color: var(--ink); font: 400 14px/19px var(--sans); }
+.person-panel > header p.person-panel-role strong { font-weight: 700; }
+
+.person-panel > header p.person-panel-headline {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink-muted);
+  font: 12.5px/17px var(--sans);
+}
+
 .person-panel-linkedin {
   display: inline-flex;
   align-items: center;

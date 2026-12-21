@@ -45,7 +45,13 @@ still loads everyone; Leads does not.
 - Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
   columns. `group=company` keeps a company's people together, `group=source` each source's
   (by the name the list shows, so every kind of website visitor is one group), `group=icp` each ICP's
-  (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated).
+  (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated), and `group=added` each day
+  leads were added, newest day first ("Added Oct 15").
+- The toolbar is one row: "+ Filter" first, then the filters it set, Group by, Columns, and
+  search at the far right. It stays one row when a lead's panel opens; the search box gets
+  narrower first.
+- Rows are 32px with 13px text, and each column's name has a small icon beside it. The row
+  whose panel is open is grey.
 - ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's
   `icp` field, "None" when the rating found them outside every one.
 - Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
@@ -74,18 +80,20 @@ visitor.
 A row ends with what Tin knows beyond the columns: a globe for a lead with visits of their
 own ("3 website visits · last Dec 14") and a mail icon for one with an email. On hover or
 focus it offers "Remove from campaign" for a lead in a campaign made here; a tag campaign's
-people leave it from the campaign's own page or the lead's pane.
+people leave it from the lead's pane.
 
 `PATCH …/leads` changes many leads at once (their status or their campaign) and answers what
 happened to each. `GET …/leads/{person_id}` is the lead's card for the panel.
 
 A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
-`leadLayout`); nothing of the People panel is left out. The header has the name with their
-LinkedIn and degree, where they came from, each teammate's "via", and the status dropdown.
-Then, in order: Fit, Engagement score ("33 / 100"; hovering it lists each part's points
-out of its most), Visits (each visit with its day, how it arrived, its pages
-with the time on each, where and on what, time open and active, and its recording), the
-campaign with its steps, Messages, and People's fields, notes and timeline. A step that
+`leadLayout`); nothing of the People panel is left out. The header reads who they are: the
+status as the Leads table's circle left of the name (a click opens the statuses), their
+LinkedIn and degree right of it, title at company, the headline in two grey lines, the
+location, then one small line with each teammate's "via" and where they came from. Then, in
+order: Fit, the campaign with its steps, Messages, Notes, Timeline, Engagement score ("33 /
+100"; hovering it lists each part's points out of its most), Visits (each visit with its
+day, how it arrived, its pages with the time on each, where and on what, time open and
+active, and its recording), and People's fields. A step that
 hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from
 `campaigns.next_step` and the steps' delays); one waiting on something else, such as a
 request nobody answered yet, shows none.
@@ -94,7 +102,7 @@ request nobody answered yet, shows none.
 
 | Table | Holds |
 |---|---|
-| `campaigns` | Name, the member whose LinkedIn sends it, status (`paused`, `active`, `finished`, `archived`), and `tag` for a tag campaign |
+| `campaigns` | Name, a description of up to 2,000 characters, the member whose LinkedIn sends it, status (`paused`, `active`, `finished`, `archived`), and `tag` for a tag campaign |
 | `campaign_steps` | The sequence, one row per step and saved version |
 | `campaign_enrollments` | Who is or was in a campaign, who put them there and why, and why they left |
 
@@ -114,6 +122,21 @@ after the step before. A follow-up is only for someone who hasn't replied. Words
 `{first_name}`, `{company}`, `{title}` and `{mutual_name}`; the preview fills them for one
 lead and names what Tin has nothing for. Saving writes a new version; nothing is edited in
 place.
+
+The list shows each campaign's sequence as icons (connect, connect with a note, message, "+2"
+for more), its sender, requests a day (the sender's `daily_cap` from `linkedin_sending`, for
+a campaign that opens with a connection request), and Reached, Accepted and Replied, or "No
+people yet". `Leads.campaigns()` counts every campaign in one query (`campaigns.people_of`),
+with the same numbers each campaign's own page shows.
+
+A campaign's page has a description under its name, saved when the box loses focus
+(`PATCH …/campaigns/{id}` with `description`). The numbers line beside the name says the
+sending facts: "10 a day from Dec 19 · ends Apr 13" while the daily run is on (the end date
+is the queued people divided by the sender's daily cap), or why nothing goes out (no daily
+campaigns run, the run paused, not running or with no schedule). The People tab numbers the
+queued people in the order they get a request (best fit first, then who joined first) and
+shows Lead, "Company, title", Fit and Status; the day sits in the status hover. A person
+leaves a campaign from their pane. "Preview as" sits beside Save under the sequence.
 
 The list's rows and a campaign's page share one menu: Rename, Pause (Resume for a paused or
 finished campaign) and Delete, which asks first. A campaign's People and Replies sort by
@@ -151,7 +174,7 @@ what an agent changes carries a member's lineage and no run undoes it.
 | `add_to_campaign`, `remove_from_campaign` | Enroll leads in one campaign with a `reason`, or end their enrollments in that campaign only (`removed_by_member`) |
 | `import_leads` | `add_people`'s matching for a list or a CSV in the project's Files, with `tags`, and optionally a `campaign` to enroll them in |
 | `list_campaigns` | The Campaigns screen's rows, by `sender`, `status` or `query` |
-| `get_campaign`, `create_campaign`, `update_campaign` | Read, make, rename, pause, resume, archive, or change the `sender` |
+| `get_campaign`, `create_campaign`, `update_campaign` | Read, make, rename, pause, resume, archive, change the `sender`, or set the `description` |
 | `update_sequence` | Saves the whole sequence; with `preview_person_id` it fills the words for that person and saves nothing |
 | `list_replies` | Who wrote back, across campaigns or in one, by `since` and the lead's `status` |
 

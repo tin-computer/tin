@@ -5,6 +5,7 @@ Real migrations and SQL in a disposable database; no LinkedIn.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -15,12 +16,13 @@ from fastapi import FastAPI
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_campaign import MONDAY, NOTE, TAG, sending_on, tagged, top_up
-from test_linkedin_engagers import fixture
+from test_linkedin_engagers import fixture, member
 from test_linkedin_per_member import TEAMMATE, add_teammate
 
 from tin_lite import campaigns
 from tin_lite import people_records as records
 from tin_lite.auth import AuthContext, require_user
+from tin_lite.leads import Leads, _pace, _send_order
 from tin_lite.leads_api import router
 from tin_lite.people_records import Value
 
@@ -108,6 +110,18 @@ async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db
         assert names(by_name)[0] == "Person 4"
         grouped = (await http.get(base, params={"group": "company"})).json()
         assert [row["company"] for row in grouped["leads"]] == ["Acme", "Acme", "Beta", ""]
+        # By the day they were added: the newest day first, best fit first within a day.
+        for name, days in (("Person 1", 2), ("Person 2", 0), ("Person 3", 2), ("Person 4", 0)):
+            await f.db.pool.execute(
+                "UPDATE records SET created_at = date_trunc('day', now()) - $2 * interval '1 day'"
+                " + interval '1 hour' WHERE id IN (SELECT record_id FROM record_values"
+                " WHERE field = 'name' AND value_text = $1)",
+                name,
+                days,
+            )
+        by_day = (await http.get(base, params={"group": "added"})).json()
+        assert names(by_day) == ["Person 2", "Person 4", "Person 3", "Person 1"]
+        assert (await http.get(base, params={"group": "week"})).status_code == 422
         # By source as the list names it: every kind of website visitor is one group.
         for index, source in enumerate(
             ("rb2b", "social.linkedin_engagers", "product.visitor_journeys", "people.crm_sync"),
@@ -211,6 +225,13 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         assert saved.status_code == 200, saved.text
         assert [s["kind"] for s in saved.json()["steps"]] == [s["kind"] for s in steps]
         assert saved.json()["steps"][2]["only_if_no_reply"] is True
+        # The list draws the sequence as icons: a request with a note, then two messages.
+        shape = {"request": True, "note": True, "messages": 2}
+        assert saved.json()["sequence"] == shape
+        first = (await http.get(f"{base}/campaigns")).json()["campaigns"][0]
+        assert first["sequence"] == shape
+        # Requests a day: the sender's own cap, the default while they never set one.
+        assert first["daily_cap"] == saved.json()["daily_cap"] == 15
 
         enrolled = await http.post(
             f"{base}/campaigns/{cid}/people",
@@ -237,6 +258,12 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
 
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
         assert detail["people"] == 2 and detail["reached"] == 0
+        # Who waits for their request is numbered in the order the run takes them: best fit
+        # first, then who joined first. The list shows them in that order.
+        assert [(p["name"], p["order"]) for p in detail["leads"]] == [
+            ("Person 1", 1),
+            ("Person 2", 2),
+        ]
         listed = (await http.get(f"{base}/leads", params={"campaign": cid})).json()
         assert sorted(names(listed)) == ["Person 1", "Person 2"]
         assert listed["leads"][0]["campaign"] == "Founders Q1"
@@ -255,6 +282,15 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         assert [p["name"] for p in after["leads"]] == ["Person 1"]
         assert after["leads"][0]["in_it"] is False
 
+        # A description: plain text kept as written, trimmed; "" clears it.
+        assert detail["description"] == ""
+        words = "Founders in Emre's 2nd degree.\nBest fit first."
+        described = await http.patch(f"{base}/campaigns/{cid}", json={"description": f" {words} "})
+        assert described.json()["description"] == words
+        too_long = await http.patch(f"{base}/campaigns/{cid}", json={"description": "x" * 2001})
+        assert too_long.status_code == 422
+        cleared = await http.patch(f"{base}/campaigns/{cid}", json={"description": ""})
+        assert cleared.json()["description"] == ""
         renamed = await http.patch(f"{base}/campaigns/{cid}", json={"name": "Founders Q2"})
         assert renamed.json()["name"] == "Founders Q2"
         assert (await http.delete(f"{base}/campaigns/{cid}")).status_code == 200
@@ -298,6 +334,7 @@ async def test_a_tag_campaign_shows_as_a_campaign_with_who_it_asked(collection_d
         listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
         assert [(c["name"], c["tag"], c["status"]) for c in listed] == [(TAG, TAG, "active")]
         assert (listed[0]["people"], listed[0]["reached"], listed[0]["accepted"]) == (2, 1, 1)
+        assert listed[0]["daily_cap"] == 4
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
         assert {p["name"]: p["state"] for p in detail["leads"]} == {
             "Person 1": "sent",
@@ -682,3 +719,146 @@ async def test_a_campaign_s_people_show_their_degree_with_its_sender(collection_
         assert gone.json()["results"] == {str(two): "no campaign"}
         left = (await http.get(f"{base}/campaigns/{cid}")).json()["leads"]
         assert [p["name"] for p in left] == ["Person 1"]
+
+
+async def test_the_campaigns_list_counts_as_each_campaign_s_page_does(collection_db):
+    """The list reads every campaign's people in one query (`campaigns.people_of`); its
+    people, states, first replies and numbers are the ones each campaign's page reads."""
+
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=25)
+    people = [await lead(f, i, fit=4, tag=TAG) for i in range(1, 7)]
+    cid = uuid4()
+    await top_up(f, cid)
+    async with f.db.pool.acquire() as conn:
+        await campaigns.adopt(conn, f.project.id, cid, tag=TAG, member=USER)
+    sent_at = MONDAY + timedelta(hours=1)
+    for record_id, status in zip(
+        people, ("accepted", "sent", "accepted", "queued", "accepted", "sent"), strict=True
+    ):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET status = $2, "
+            "sent_at = CASE WHEN $2 <> 'queued' THEN $3::timestamptz END, "
+            "settled_at = CASE WHEN $2 = 'accepted' THEN $3::timestamptz END "
+            "WHERE record_id = $1",
+            record_id,
+            status,
+            sent_at,
+        )
+
+    async def said(cid_, index, body, when, *, group=False, slug=None, by_member=True):
+        person = {"member": member(index) if by_member else None, "slug": slug or f"person-{index}"}
+        await f.db.pool.execute(
+            """INSERT INTO linkedin_inbox_conversations (project_id, member, conversation_id,
+                   url, group_chat, participants, last_activity_at)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)""",
+            f.project.id,
+            USER,
+            cid_,
+            f"https://www.linkedin.com/messaging/thread/{cid_}/",
+            group,
+            json.dumps([person, {"member": member(998), "slug": "other"}] if group else [person]),
+            when,
+        )
+        await f.db.pool.execute(
+            """INSERT INTO linkedin_inbox_messages (project_id, member, conversation_id,
+                   message_id, created_at, direction, body)
+               VALUES ($1, $2, $3, $4, $5, 'inbound', $6)""",
+            f.project.id,
+            USER,
+            cid_,
+            f"m-{cid_}",
+            when,
+            body,
+        )
+
+    later = sent_at + timedelta(days=1)
+    await said("t1", 1, "Happy to talk", later)
+    # Matched by slug alone, written in other case.
+    await said("t2", 2, "Sure", later, slug="Person-2", by_member=False)
+    # The accepted request's note shows as their message: not a reply.
+    await said("t3", 3, f"  {NOTE} ", later)
+    # A group chat is not a reply, nor a message from before the request went out.
+    await said("t5", 5, "Hi all", later, group=True)
+    await said("t6", 6, "Earlier", sent_at - timedelta(days=1))
+    async with f.db.pool.acquire() as conn:
+        await campaigns.leave(conn, f.project.id, [people[2]], "handed_over")
+        other = await campaigns.create(conn, f.project.id, name="Plain", sender=USER, member=USER)
+        await campaigns.save_steps(
+            conn, f.project.id, other, [{"kind": "connection_request", "body": ""}], member=USER
+        )
+        extra = [await lead(f, i, fit=3) for i in (7, 8)]
+        await campaigns.enroll(conn, f.project.id, other, extra, by_kind="member", by=USER)
+        empty = await campaigns.create(conn, f.project.id, name="Empty", sender=USER, member=USER)
+
+    def seen(rows):
+        return sorted(
+            (str(r["record_id"]), r["state"], r["replied_at"], r["reply_body"], r["reply_url"])
+            for r in rows
+        )
+
+    async with f.db.pool.acquire() as conn:
+        together = await campaigns.people_of(conn, f.project.id, [cid, other, empty])
+        expected = {}
+        for campaign_id in (cid, other, empty):
+            alone = await campaigns.people(conn, f.project.id, campaign_id)
+            mine = [r for r in together if r["campaign_id"] == campaign_id]
+            assert seen(mine) == seen(alone)
+            assert campaigns.numbers(mine) == campaigns.numbers(alone)
+            expected[str(campaign_id)] = campaigns.numbers(alone)
+    assert expected[str(cid)]["replied"] == 2 and expected[str(cid)]["people"] == 6
+    assert expected[str(other)]["people"] == 2 and expected[str(empty)]["people"] == 0
+    base = f"/api/projects/{f.project.id}"
+    async with client(f) as http:
+        listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
+        keys = ("people", "reached", "accepted", "accepted_rate", "replied", "replied_rate")
+        assert {row["id"]: {k: row[k] for k in keys} for row in listed} == expected
+    replies = await Leads(f.db, f.storage).replies(f.project.id, USER)
+    assert sorted(row["reply"] for row in replies["replies"]) == ["Happy to talk", "Sure"]
+
+
+async def test_a_campaign_s_header_says_its_pace_and_when_the_last_request_goes():
+    start = datetime(2026, 12, 19, 14, tzinfo=UTC)
+    run = {"status": "active", "scheduled": True, "next_run_at": start}
+    request = [{"kind": "connection_request", "body": ""}]
+    waiting = [{"ended_at": None, "state": "queued"}] * 1151
+    done = [{"ended_at": None, "state": "sent"}, {"ended_at": start, "state": "queued"}]
+    active = {"status": "active"}
+    # 1,151 people at 10 a day: 116 days of sending, the last on Apr 13.
+    pace = _pace(active, request, waiting + done, 10, run)
+    assert pace == {
+        "waiting": 1151,
+        "daily": 10,
+        "from": start,
+        "ends": datetime(2027, 4, 13, 14, tzinfo=UTC),
+    }
+    assert _pace(active, request, done, 10, run)["ends"] is None
+    # Nothing goes out: paused, no daily run, a paused run, or no request in the sequence.
+    assert _pace({"status": "paused"}, request, waiting, 10, run) is None
+    assert _pace(active, request, waiting, 10, None) is None
+    assert _pace(active, request, waiting, 10, {**run, "status": "paused"}) is None
+    message = [{"kind": "message_after_accept", "body": "Hi"}]
+    assert _pace(active, message, waiting, 10, run) is None
+
+
+async def test_the_send_order_is_best_fit_first_then_who_joined_first():
+    start = datetime(2026, 12, 18, tzinfo=UTC)
+
+    def person(key, fit, minutes, state="queued", ended=None):
+        return {
+            "enrollment_id": key,
+            "fit": fit,
+            "enrolled_at": start + timedelta(minutes=minutes),
+            "state": state,
+            "ended_at": ended,
+        }
+
+    people = [
+        person("a", 3, 0),
+        person("b", 4, 5),
+        person("c", None, 1),
+        person("d", 4, 2),
+        person("e", 4, 0, state="sent"),
+        person("f", 4, 0, ended=start),
+    ]
+    assert _send_order(people) == {"d": 1, "b": 2, "a": 3, "c": 4}

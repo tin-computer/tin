@@ -10,6 +10,7 @@ import { openApp, serveApp, syntheticPeople, visitorPerson } from "./app-fixture
 const C1 = "11111111-1111-1111-1111-111111111111";
 const C2 = "22222222-2222-2222-2222-222222222222";
 const C3 = "33333333-3333-3333-3333-333333333333";
+const C4 = "44444444-4444-4444-4444-444444444444";
 
 const lead = (id, name, more = {}) => ({
   id, name, title: "Founder", company: "Paywise", location: "", company_size: "", industry: "", profile_url: `https://www.linkedin.com/in/${id}`,
@@ -80,8 +81,16 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     return json(route, card);
   });
   try {
+    await page.setViewportSize({width: 1280, height: 900});
     await app.go();
     await page.locator(".leads-table tbody tr").first().waitFor();
+    // The toolbar: + Filter first, then the filters it set, Group by, Columns, and search last.
+    const bar = await page.locator(".leads-bar").evaluate(node => [...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], #leads-search")].map(item => item.matches("#leads-search") ? "search" : item.textContent.replace(/\s+/g, " ").trim()));
+    assert.deepEqual(bar, ["+ Filter", "Status: open✕", "Group by: none", "Columns", "search"]);
+    // Compact rows with 13px text, and an icon beside each column's name.
+    const row = await page.locator(".leads-table tbody tr").first().locator("td").nth(1).evaluate(node => [Math.round(node.getBoundingClientRect().height), getComputedStyle(node).fontSize]);
+    assert.deepEqual(row, [32, "13px"]);
+    for (const key of ["lead", "title", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
     assert.equal(titles.length, 2);
@@ -116,16 +125,37 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     await page.waitForFunction(() => !document.querySelector(".leads-bulk"));
     assert.deepEqual(writes.pop(), {people: ["p-maya"], status: "closed", close_reason: "excluded_company", note: "A competitor of ours"});
 
-    // The pane: status in the header, then Fit, Engagement, Visits, Campaign, Messages, and People's own.
+    // Opening a lead narrows the list, and the toolbar stays on one row: nothing below it moves.
+    const before = await page.locator(".leads-bar").boundingBox();
+    const tableBefore = await page.locator(".leads-table").boundingBox();
     await page.locator('tr[data-person="p-ana"] .lead-clip').first().click();
     await page.locator("#person-panel .lead-campaign").waitFor();
+    const after = await page.locator(".leads-bar").boundingBox();
+    assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
+    // The row with the panel open is grey, never a colour.
+    assert.equal(await page.locator('tr[data-person="p-ana"]').evaluate(node => node.classList.contains("is-selected")), true);
+    assert.match(await page.locator('tr[data-person="p-ana"] td.is-title').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
+    assert.equal(after.height, before.height);
+    assert.equal((await page.locator(".leads-table").boundingBox()).y, tableBefore.y);
+    const tops = await page.locator(".leads-bar").evaluate(node => [...new Set([...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], .leads-search")].map(item => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)))]);
+    assert.equal(tops.length, 1, `one row of controls, not ${tops.join(", ")}`);
+    const searchBox = await page.locator(".leads-search").boundingBox();
+    assert.ok(searchBox.x + searchBox.width <= after.x + after.width + 1, "search stays inside the list");
+
+    // The pane (Paper frame 5): the status circle left of the name, LinkedIn and the degree right
+    // of it, the role, then one line with the connection and the source. Below: Fit, Campaign,
+    // Messages, Notes, Timeline, then Engagement, Visits and People's fields.
     await page.locator("#person-panel .person-visits").waitFor();
     assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
+    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
+    assert.deepEqual(nameRow.map(([name]) => name), ["lead-name-status", "H2", "lead-degree"]);
+    assert.ok(nameRow.every(([, left], index) => index === 0 || left > nameRow[index - 1][1]), JSON.stringify(nameRow));
+    assert.equal(await page.locator("#person-panel").getByRole("link", {name: "Open on LinkedIn"}).count(), 0);
+    assert.equal(await page.locator("#person-panel > header .lead-meta").count(), 1);
     assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
     assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
     const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
-    assert.deepEqual(sections.slice(0, 6), ["Fit", "Engagement score", "Visits", "Campaign", "Messages", "Fields"]);
-    assert.ok(sections.includes("Timeline"));
+    assert.deepEqual(sections, ["Fit", "Campaign", "Messages", "Notes", "Timeline", "Engagement score", "Visits", "Fields"]);
     const visits = page.locator("#person-panel .person-visits");
     assert.match(await visits.textContent(), /Google search/);
     assert.match(await visits.textContent(), /\/pricing/);
@@ -153,8 +183,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
   const app = await open("campaigns");
   const {page} = app;
   const writes = [];
-  const row = (id, name, status, tag = null) => ({id, name, status, sender: "Jake", sender_id: "member", tag, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
-  let list = [row(C1, "Mutual Intros", "active"), row(C2, "Carlyle outreach", "finished"), row(C3, "Tagged founders", "active", "founders")];
+  const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, daily_cap: 10, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
+  let list = [row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), row(C3, "Tagged founders", "active", "founders"), {...row(C4, "Ege's 2nd degree", "paused"), people: 0, reached: 0, accepted: null, accepted_rate: null, replied: 0, replied_rate: null}];
   const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 3, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
   const people = [
     person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
@@ -162,7 +192,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     person("p-maya", "Maya Lindqvist", {degree: 3, via: "3rd", degree_of: "Mira", state: "replied", state_at: "2026-12-11T09:00:00Z", reply: "Not now.", replied_at: "2026-12-11T09:00:00Z"}),
   ];
   const steps = [{position: 1, kind: "connection_request", delay_days: null, only_if_no_reply: false, body: "Hi {first_name}"}];
-  const detail = id => ({...list.find(item => item.id === id), steps, personalize: false, daily_run: null, variables: ["first_name", "company", "title", "mutual_name"], leads: people, replies: people.filter(item => item.replied_at)});
+  const detail = id => ({description: "", ...list.find(item => item.id === id), steps, personalize: false, daily_run: id === C1 ? {status: "active", scheduled: true, next_run_at: "2026-12-19T14:00:00Z"} : null, pace: id === C1 ? {waiting: 25, daily: 10, from: "2026-12-19T14:00:00Z", ends: "2026-12-21T14:00:00Z"} : null, variables: ["first_name", "company", "title", "mutual_name"], leads: people, replies: people.filter(item => item.replied_at)});
   await page.route(url => /\/api\/projects\/[^/]+\/campaigns(\/|$)/.test(url.pathname), async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -190,7 +220,14 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await app.go();
     await page.locator(".campaigns-table tbody tr").first().waitFor();
     const dots = await page.locator(".campaigns-table .campaign-dot").evaluateAll(nodes => nodes.map(node => [node.className, node.getAttribute("title")]));
-    assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"]]);
+    assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"], ["campaign-dot is-paused", "Paused"]]);
+    // A campaign made before it has people reads "No people yet", not "0 of 0".
+    assert.equal(await page.locator(`tr[data-campaign="${C4}"] td.is-reached`).textContent(), "No people yet");
+    // The sequence as icons: the first step, then "+2" for the messages after it.
+    const sequences = await page.locator(".campaigns-table td.is-sequence").evaluateAll(cells => cells.map(cell => [cell.querySelector("[role=img]")?.getAttribute("aria-label") || "", cell.textContent.trim()]));
+    assert.deepEqual(sequences, [["Connect with a note, then 2 messages", "+2"], ["A message", ""], ["Connect, no note", ""], ["Connect, no note", ""]]);
+    // Requests a day: the sender's cap, for a sequence that sends requests.
+    assert.deepEqual(await page.locator(".campaigns-table td.is-daily").allTextContents(), ["10", "", "10", "10"]);
 
     // A campaign that takes a tag has the same menu; a finished one resumes.
     await page.locator(`[data-menu="campaign:${C3}"]`).click();
@@ -224,18 +261,45 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(`tr[data-campaign="${C1}"] .lead-clip`).click();
     await page.locator(".campaign-people tbody tr").first().waitFor();
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
-    assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["Lead", "Company", "Fit", "Status", "Date"]);
+    assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
+    assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
+    assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
+    // Company and title in one cell, and the Lead column no longer covers it.
+    const sofia = page.locator('.campaign-people tr[data-person="p-sofia"]');
+    assert.equal(await sofia.locator("td.is-company").textContent(), "Paywise, Founder");
+    const [leadBox, companyBox] = await Promise.all([sofia.locator("td.is-lead").boundingBox(), sofia.locator("td.is-company").boundingBox()]);
+    assert.ok(leadBox.x + leadBox.width <= companyBox.x + 1, "the Lead column ends where Company, title starts");
+    const [tabsBox, orderBox] = await Promise.all([page.locator(".campaign-tabs").boundingBox(), sofia.locator("td.is-order").boundingBox()]);
+    assert.ok(Math.abs(orderBox.x - tabsBox.x) <= 1, "the table starts where the tabs start");
+    assert.ok(orderBox.x + orderBox.width <= leadBox.x + 1, "the Lead column starts after the order number");
     assert.deepEqual(await names(), ["Sofia Marchetti", "Daniel Okafor", "Maya Lindqvist"]);
     await page.locator('.campaign-people [data-sort="lead"]').click();
     assert.deepEqual(await names(), ["Daniel Okafor", "Maya Lindqvist", "Sofia Marchetti"]);
-    await page.locator('.campaign-people [data-sort="date"]').click();
-    assert.deepEqual(await names(), ["Daniel Okafor", "Sofia Marchetti", "Maya Lindqvist"]);
+    await page.locator('.campaign-people [data-sort="state"]').click();
+    assert.deepEqual(await names(), ["Daniel Okafor", "Maya Lindqvist", "Sofia Marchetti"]);
+    // The day a lead reached their status is on its hover now that Date is gone.
+    assert.equal(await page.locator('.campaign-people tr[data-person="p-sofia"] .campaign-state').getAttribute("title"), "Sent · Dec 12");
     const badges = await page.locator(".campaign-people .lead-degree").evaluateAll(nodes => nodes.map(node => [node.textContent, node.getAttribute("title")]));
-    assert.deepEqual(badges, [["1st", "Jake: 1st"], ["2nd", "Jake: 2nd · via Mark Metzgar and 2 others"], ["3rd", "Mira: 3rd"]]);
-    assert.equal(await page.locator(".campaign-people [data-remove]").count(), 3);
+    assert.deepEqual(badges, [["1st", "Jake: 1st"], ["3rd", "Mira: 3rd"], ["2nd", "Jake: 2nd · via Mark Metzgar and 2 others"]]);
+    // A campaign's rows have no "remove from campaign" button; the Leads list keeps its own.
+    assert.equal(await page.locator(".campaign-people [data-remove], .campaign-people .is-remove").count(), 0);
     await page.locator(".campaign-title [data-menu]").click();
     assert.deepEqual((await page.locator(".campaign-title .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Pause", "Delete"]);
     await page.locator("h1").click();
+
+    // No grey box: the line beside the name carries the pace and the day the last request goes.
+    assert.equal(await page.locator(".campaign-notice").count(), 0);
+    assert.match(await page.locator(".campaign-numbers").textContent(), /2 of 3 reached.*10 a day from Dec 19 · ends Dec 21/);
+
+    // The description box holds only the words, and saves them when the box is left.
+    const box = page.locator("[data-description]");
+    assert.equal(await box.inputValue(), "");
+    await box.fill("Founders in Jake's 2nd degree, best fit first.");
+    const described = page.waitForResponse(response => response.request().method() === "PATCH");
+    await page.locator("h1").click();
+    await described;
+    assert.deepEqual(writes.pop(), {id: C1, description: "Founders in Jake's 2nd degree, best fit first."});
+    await page.waitForFunction(() => document.querySelector("[data-description]")?.value.startsWith("Founders"));
 
     await page.locator('[data-tab="replies"]').click();
     await page.locator(".campaign-replies tbody tr").first().waitFor();
@@ -247,6 +311,12 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator('[data-tab="sequence"]').click();
     await page.locator(".campaign-preview").waitFor();
     assert.equal(await page.locator("[data-preview-as]").inputValue(), "p-sofia");
+    // Preview as sits in the foot, left of Save; the steps start right under the tabs.
+    assert.equal(await page.locator(".campaign-sequence-foot [data-preview-as]").count(), 1);
+    const [preview, saveButton] = await Promise.all([page.locator(".campaign-preview-as").boundingBox(), page.locator("[data-save]").boundingBox()]);
+    assert.ok(preview.x + preview.width <= saveButton.x && Math.abs(preview.y + preview.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "Preview as is beside Save");
+    const [tabs, firstStep] = await Promise.all([page.locator(".campaign-tabs").boundingBox(), page.locator(".campaign-step").first().boundingBox()]);
+    assert.ok(firstStep.y - (tabs.y + tabs.height) < 40, "the first step starts right under the tabs");
     assert.match(await page.locator(".campaign-preview").textContent(), /Hi Sofia/);
     assert.deepEqual(writes.filter(write => "preview" in write), [{preview: null}]);
     await page.locator("[data-preview-as]").selectOption("");
@@ -304,6 +374,13 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     await bySource;
     await page.waitForFunction(() => document.querySelector('[data-menu="group"]')?.textContent.includes("source"));
     assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["Post engagers"]);
+    // Group by added date: one band per day the leads were added.
+    await page.locator('[data-menu="group"]').click();
+    const byDay = page.waitForResponse(response => response.url().includes("group=added"));
+    await page.locator('[data-group="added"]').click();
+    await byDay;
+    await page.waitForFunction(() => document.querySelector('[data-menu="group"]')?.textContent.includes("added date"));
+    assert.deepEqual(await page.locator(".leads-group th").allTextContents(), ["Added Oct 15"]);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.done();

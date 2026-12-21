@@ -1011,6 +1011,14 @@ window.TinPeople = (() => {
       .join(" · ");
   }
 
+  // "Founder at Paywise", with the company in bold, for a lead's pane.
+  function roleLine(person) {
+    const position = (person.position || "").trim();
+    const company = (person.company || "").trim();
+    if (position && company) return `${escape(position)} at <strong>${escape(company)}</strong>`;
+    return company ? `<strong>${escape(company)}</strong>` : escape(position);
+  }
+
   function renderPanel() {
     let panel = document.getElementById("person-panel");
     if (!view?.openId) {
@@ -1060,16 +1068,26 @@ window.TinPeople = (() => {
       // Leads and Campaigns show a lead: Fit, the host's engagement, Visits, the host's campaign
       // and messages, then the rest of People's own sections. People shows its own alone.
       const [fit, fields] = fieldSections(person);
+      // A lead's pane reads who they are first, then what to change (Fit, Campaign), then their
+      // history (Notes, Timeline), then the site and People's own fields (Paper frame 5).
       const body = view.leadLayout
-        ? [fit, view.extra?.(person) || "", visitsHtml(person), view.extraAfterVisits?.(person) || "", fields, notesHtml(person), timelineHtml(person)].join("")
+        ? [fit, view.extraAfterVisits?.(person) || "", notesHtml(person), timelineHtml(person), view.extra?.(person) || "", visitsHtml(person), fields].join("")
         : [view.extra?.(person) || "", fit, fields, notesHtml(person), timelineHtml(person)].join("");
+      const name = `<h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}${view.titleExtra?.(person) || ""}</h2>`;
+      const who = view.leadLayout
+        ? `${roleLine(person) ? `<p class="person-panel-role">${roleLine(person)}</p>` : ""}
+          ${person.headline ? `<p class="person-panel-headline" title="${escape(person.headline)}">${escape(person.headline)}</p>` : ""}
+          ${person.location ? `<p class="person-panel-work">${escape(person.location)}</p>` : ""}`
+        : `${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
+          ${workLine(person) ? `<p class="person-panel-work">${escape(workLine(person))}</p>` : ""}`;
+      // The lead's pane has LinkedIn beside the name, so the link below it goes.
+      const linkedin = profileUrl(person) && !view.leadLayout ? `<a class="person-panel-linkedin" href="${escape(profileUrl(person))}" target="_blank" rel="noopener noreferrer">Open on LinkedIn${OUT}</a>` : "";
       panel.innerHTML = `<header>
-          <div class="person-panel-title"><h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}${view.titleExtra?.(person) || ""}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
-          ${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
-          ${workLine(person) ? `<p class="person-panel-work">${escape(workLine(person))}</p>` : ""}
+          <div class="person-panel-title">${view.nameBefore ? `<div class="person-panel-name">${view.nameBefore(person)}${name}</div>` : name}<button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
+          ${who}
           ${person.company_visit ? '<p class="person-panel-found">Found for a company visit, not the actual visitor</p>' : ""}
           ${person.email ? `<p class="person-panel-email">${escape(person.email)}</p>` : ""}
-          ${profileUrl(person) ? `<a class="person-panel-linkedin" href="${escape(profileUrl(person))}" target="_blank" rel="noopener noreferrer">Open on LinkedIn${OUT}</a>` : ""}
+          ${linkedin}
           ${view.headExtra?.(person) || ""}
         </header>
         <div class="person-panel-body">${body}${view.personError ? `<p class="person-quiet">${escape(view.personError)}</p>` : ""}</div>
@@ -1324,9 +1342,9 @@ window.TinPeople = (() => {
   // One person's panel without the People list behind it, for Leads and Campaigns. `extra`
   // returns what the host shows above People's own sections and `bindExtra` wires it; the
   // host hears of changes through onChange, onForget, onSelect and onClose. With `leadLayout`
-  // the panel reads as a lead: `titleExtra` beside the name, `headExtra` closing the header,
-  // then Fit, `extra`, Visits (each named by `visitSource`), `extraAfterVisits` and People's
-  // other sections.
+  // the panel reads as a lead: `nameBefore` left of the name, `titleExtra` beside it,
+  // `headExtra` closing the header, then Fit, `extraAfterVisits`, Notes, Timeline, `extra`,
+  // Visits (each named by `visitSource`) and People's other fields.
   function openPanel(options, id, { focus = true } = {}) {
     if (!view?.panelOnly || view.projectId !== options.projectId || view.main !== options.main) {
       close();

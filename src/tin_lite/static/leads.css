@@ -27,6 +27,18 @@
   flex: 0 0 240px;
 }
 
+/* The Leads toolbar keeps one row when a lead's panel narrows the list: search gives up its
+   width first, so nothing below it jumps. Only a phone-width list wraps. */
+.leads-view:not(.campaigns-view) .leads-bar { flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex: 0 0 auto; flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-bar .header-spacer { flex: 1 1 0; min-width: 0; }
+.leads-view:not(.campaigns-view) .leads-search { flex: 0 1 240px; min-width: 64px; }
+
+@container view (max-width: 520px) {
+  .leads-view:not(.campaigns-view) .leads-bar,
+  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex-wrap: wrap; }
+}
+
 .leads-search svg {
   position: absolute;
   top: 9.5px;
@@ -112,7 +124,6 @@
   opacity: 0.7;
 }
 
-.leads-add-filter,
 .leads-text-button {
   padding: 4px 6px;
   background: none;
@@ -122,8 +133,23 @@
   cursor: pointer;
 }
 
-.leads-add-filter:hover,
 .leads-text-button:hover { color: var(--ink); }
+
+/* The Leads toolbar opens with Filter, dark so it is found first. */
+.leads-add-filter {
+  height: 28px;
+  padding: 0 12px;
+  background: var(--ink);
+  border: 0;
+  border-radius: 999px;
+  color: var(--paper-card);
+  font: 700 13px/16px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leads-add-filter:hover,
+.leads-add-filter[aria-expanded="true"] { background: rgb(var(--ink-rgb) / 82%); }
 
 .leads-text-button { text-decoration: underline; text-underline-offset: 2px; }
 
@@ -315,6 +341,22 @@
 
 .leads-table thead th:last-child { border-top-right-radius: 3px; }
 
+.leads-head { display: inline-flex; align-items: center; gap: 6px; }
+
+.leads-head-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  align-self: center;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.2px;
+}
+
+.leads-head-icon .is-fill { fill: var(--ink-muted); stroke: none; }
+
 .leads-table thead button {
   display: inline-flex;
   align-items: baseline;
@@ -349,6 +391,11 @@
   height: 44px;
   border-bottom: 1px solid rgb(var(--ink-rgb) / 8%);
 }
+
+/* Leads is the long list: compact rows (32px, 13px text) so more of it fits on a screen. */
+.leads-view:not(.campaigns-view) .leads-table { font-size: 13px; line-height: 17px; }
+.leads-view:not(.campaigns-view) .leads-table tbody td { height: 32px; }
+.leads-view:not(.campaigns-view) .leads-table td.is-campaign .leads-select select { height: 26px; font-size: 12.5px; }
 
 .leads-table td:is(.is-title, .is-company, .is-source, .is-location, .is-industry, .is-company_size, .is-via, .is-campaign) {
   color: var(--ink-secondary);
@@ -566,13 +613,39 @@
   cursor: pointer;
 }
 
-.campaigns-table th.is-name { width: 38%; }
-.campaigns-table th.is-sender { width: 15%; }
+.campaigns-table th.is-name { width: 34%; }
+.campaigns-table th.is-sequence { width: 96px; }
+.campaigns-table th.is-sender { width: 13%; }
+.campaigns-table th.is-daily { width: 144px; }
+
+.campaign-sequence-icons { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-secondary); }
+.campaign-sequence-icons svg { width: 17px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.campaign-sequence-icons svg .is-fill { fill: currentColor; stroke: none; }
+.campaign-sequence-icons b { color: var(--ink); font: 700 12.5px/16px var(--sans); }
 .campaigns-table th.is-accepted,
 .campaigns-table th.is-replied { width: 92px; }
 
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
+
+.campaign-description {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  resize: vertical;
+  background: var(--paper-card);
+  border: 1px solid rgb(var(--ink-rgb) / 12%);
+  border-radius: 8px;
+  color: var(--ink);
+  font: 400 14px/21px var(--sans);
+}
+
+.campaign-description::placeholder { color: var(--ink-muted); }
+.campaign-description:focus { outline: none; border-color: rgb(var(--ink-rgb) / 32%); }
+
+.leads-quiet-cell { color: var(--ink-muted); font: 400 13px/16px var(--sans); white-space: nowrap; }
 
 .campaign-reach { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 
@@ -676,13 +749,14 @@
 .campaign-numbers {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 4px 0;
   margin: 0 12px 0 0;
   color: var(--ink-secondary);
   font: 400 13px/16px var(--sans);
 }
 
 .campaign-numbers code { margin-right: 4px; color: var(--ink); font-weight: 700; }
+.campaign-numbers > span + span::before { content: "·"; margin: 0 8px; color: var(--ink-muted); }
 
 .campaign-more,
 .campaign-icon {
@@ -724,14 +798,6 @@
 .campaign-more:hover,
 .campaign-icon:hover { background: rgb(var(--ink-rgb) / 6%); color: var(--ink); }
 
-.campaign-notice {
-  margin: 0;
-  padding: 10px 14px;
-  background: rgb(var(--ink-rgb) / 4%);
-  border-radius: 6px;
-  color: var(--ink-secondary);
-  font: 400 13px/19px var(--sans);
-}
 
 .campaign-tabs {
   display: flex;
@@ -759,11 +825,19 @@
 
 .campaign-tab span { font-weight: 400; }
 
-.campaign-people th.is-lead { width: 30%; }
-.campaign-people th.is-fit { width: 56px; }
-.campaign-people th.is-state { width: 190px; }
-.campaign-people th.is-date { width: 84px; }
-.campaign-people th.is-remove { width: 54px; }
+/* A campaign's tables have no checkbox column: their sticky Lead column starts at the edge,
+   or it covers the column after it. */
+.leads-table:is(.campaign-people, .campaign-replies) :is(th, td).is-lead { left: 0; }
+
+.campaign-people th.is-order { width: 48px; }
+.campaign-people td.is-order { color: var(--ink-secondary); }
+
+.campaign-people th.is-lead { width: 26%; }
+.campaign-people th.is-company { width: auto; }
+.campaign-people th.is-fit { width: 64px; }
+.campaign-people th.is-state { width: 150px; }
+
+.lead-title-part { color: var(--ink-secondary); }
 
 .campaign-replies th.is-lead { width: 20%; }
 .campaign-replies th.is-date { width: 84px; }
@@ -902,19 +976,12 @@
   font: 400 13px/18px var(--sans);
 }
 
-.campaign-sequence-foot { display: flex; align-items: center; gap: 12px; }
+.campaign-sequence-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
 .campaign-sequence-foot .header-spacer { flex: 1; }
 
 /* The lead's parts of People's panel. */
 
-.lead-status-line {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.lead-status-line code,
 .lead-steps code,
 .lead-message-by code {
   color: var(--ink-muted);
@@ -989,18 +1056,6 @@
 .lead-message.is-planned p:last-child { color: rgb(var(--ink-rgb) / 62%); }
 .campaign-adapt { display: inline-flex; align-items: center; gap: 8px; font: 400 14px/20px var(--sans); cursor: pointer; }
 .campaign-adapt input { margin: 0; accent-color: var(--ink); }
-
-.lead-via {
-  display: flex;
-  gap: 8px;
-  margin: 6px 0 0;
-  color: var(--ink-secondary);
-  font: 400 12px/16px var(--mono);
-}
-
-.lead-via span {
-  color: var(--ink);
-}
 
 .lead-meter {
   display: inline-block;
@@ -1130,13 +1185,37 @@
   vertical-align: 2px;
 }
 
-.person-panel > header p.lead-via {
-  margin: 0;
+/* The status circle left of the name; the select over it opens the statuses. */
+.lead-name-status {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 23px;
+}
+
+.lead-name-status .lead-dot { transform: scale(1.3); }
+
+.lead-name-status select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.lead-name-status:has(select:focus-visible) { outline: 2px solid var(--focus, var(--ink)); outline-offset: 2px; border-radius: 4px; }
+
+.person-panel > header p.lead-meta {
+  margin: 2px 0 0;
   color: var(--ink-secondary);
   font: 400 12px/16px var(--mono);
 }
 
-.person-panel > header .lead-status-line { margin-top: 6px; }
+.person-panel > header p.lead-meta span + span::before { content: " · "; color: var(--ink-muted); }
+.person-panel > header p.lead-meta b { color: var(--ink); font-weight: 400; }
 
 .person-panel > header .lead-close-form { margin-top: 2px; }
 
