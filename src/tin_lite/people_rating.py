@@ -260,9 +260,11 @@ async def rate_unrated(
     step: str,
     only: UUID | None = None,
     among: list[UUID] | None = None,
+    tag: str | None = None,
     heartbeat: Callable[[dict], None] = lambda detail: None,
 ) -> int:
-    """Rate everyone (or `only` that person, or those `among`) without a current rating, a few
+    """Rate everyone (or `only` that person, those `among`, or those tagged `tag`) without a
+    current rating, a few
     at once, until nobody is left, the run's guard is reached or its time is up. Returns how
     many it tried.
 
@@ -295,6 +297,7 @@ async def rate_unrated(
                         skip=tried,
                         only=only,
                         among=among,
+                        tag=tag,
                     )
                 exhausted = len(batch) < room
                 tried += [person["id"] for person in batch]

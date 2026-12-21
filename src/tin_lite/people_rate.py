@@ -5,8 +5,10 @@ use) over the project's people who visited, reacted, commented, viewed a profile
 a member since Tin first read their connections, or starred a repository and have no rating
 under the current ICP file. It's how a project's earlier visitors get rated when it starts using
 the rater, and how everyone is re-rated after the ICP file changes. Imported connections with
-nothing but a `connected` event are never picked up. A member's own rating is
-never replaced.
+nothing but a `connected` event are never picked up on their own; a member who wants a list
+rated (a second-degree pull for a campaign, say) names its People tag, and the run then rates
+the people with that tag instead, whatever they did, and looks up no phone numbers. A member's
+own rating is never replaced.
 
 A run rates in rounds that each fit one activity, and keeps going until nobody is left, a round
 gives nobody a rating (the model failing for everyone it tried) or the project's daily guard
@@ -26,7 +28,20 @@ WORKFLOW_ID = UUID("4c7e2a91-d35b-4f08-a6e2-8b1f9c03d7a5")
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "properties": {"project_id": {"type": "string", "format": "uuid"}},
+    "properties": {
+        "project_id": {"type": "string", "format": "uuid"},
+        "tag": {
+            "type": "string",
+            "title": "People tag (optional)",
+            "minLength": 1,
+            "maxLength": 60,
+            "description": (
+                "Leave empty to rate everyone who visited or engaged. Or name a People tag to "
+                "rate the people with it instead, such as a list pulled for a campaign; that run "
+                "looks up no phone numbers."
+            ),
+        },
+    },
     "required": ["project_id"],
 }
 PATH = "people/ratings.md"
@@ -42,16 +57,26 @@ def _cell(value: Any) -> str:
     return " ".join(str(value or "").split()).replace("|", "/")
 
 
-def report(people: list[dict], *, rated: int, left: int) -> str:
+def tag_of(inputs: dict | None) -> str | None:
+    """The People tag a run rates, or None for everyone who did something."""
+
+    from tin_lite.people_records import clean_tag
+
+    tag = (inputs or {}).get("tag")
+    return clean_tag(tag) if isinstance(tag, str) and tag.strip() else None
+
+
+def report(people: list[dict], *, rated: int, left: int, tag: str | None = None) -> str:
     """The run's ratings, best fit first, with each reason."""
 
     lines = ["# People rated against your ICP", ""]
     if not people:
         lines.append("Nobody needed a rating this time.")
     else:
+        who = f"tagged {tag}" if tag else "who visited your site or engaged on LinkedIn or GitHub"
         lines += [
-            f"Tin rated {rated} {'person' if rated == 1 else 'people'} who visited your site or "
-            "engaged on LinkedIn or GitHub and had no rating under your current ICP file.",
+            f"Tin rated {rated} {'person' if rated == 1 else 'people'} {who} and had no rating "
+            "under your current ICP file.",
             "",
             "| Name | Headline | Fit | Intent | Why |",
             "| --- | --- | --- | --- | --- |",
@@ -79,6 +104,7 @@ def summary(
     has_icp: bool,
     held: str = "",
     phones: int = 0,
+    tag: str | None = None,
 ) -> str:
     if held == "running":
         return "Another rating run for this project is still going, so this one rated nobody."
@@ -92,6 +118,8 @@ def summary(
         f" Found phone numbers for {phones} {'lead' if phones == 1 else 'leads'}." if phones else ""
     )
     if not rated:
+        if tag:
+            return f"Everyone tagged {tag} already has a current rating."
         return "Everyone who did something already has a current rating." + found
     said = f"Rated {rated} {'person' if rated == 1 else 'people'}"
     said += f", {good} a good or strong fit" if good else ", none a good or strong fit"

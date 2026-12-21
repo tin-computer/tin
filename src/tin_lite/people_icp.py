@@ -338,11 +338,13 @@ async def unscored(
     skip: list[UUID] = (),
     only: UUID | None = None,
     among: list[UUID] | None = None,
+    tag: str | None = None,
 ) -> list[dict]:
     """People who did something worth rating and have no current rating, leaving out those
     this run already tried: site visitors first, then oldest first. A rating is current under
     the ICP definition and newer than the person's notes and what they did; a rating a member
-    set is never replaced. `only` limits it to one person, `among` to those people."""
+    set is never replaced. `only` limits it to one person, `among` to those people. `tag`
+    takes the people with that People tag instead of those who did something."""
 
     rows = await conn.fetch(
         """SELECT r.id,
@@ -362,8 +364,11 @@ async def unscored(
                       LIMIT $8) e) AS events
            FROM records r
            WHERE r.project_id = $1 AND r.merged_into IS NULL
-             AND EXISTS (SELECT 1 FROM record_events e WHERE e.project_id = $1
-                         AND e.record_id = r.id AND e.kind = ANY($6::text[]))
+             AND CASE WHEN $11::text IS NULL
+                      THEN EXISTS (SELECT 1 FROM record_events e WHERE e.project_id = $1
+                                   AND e.record_id = r.id AND e.kind = ANY($6::text[]))
+                      ELSE EXISTS (SELECT 1 FROM record_tags t WHERE t.project_id = $1
+                                   AND t.record_id = r.id AND t.tag = $11::text) END
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
                              AND v.field = 'icp_fit' AND v.set_by_kind = 'member')
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
@@ -392,6 +397,7 @@ async def unscored(
         EVENTS_READ,
         only,
         None if among is None else list(among),
+        tag,
     )
     people = []
     for row in rows:

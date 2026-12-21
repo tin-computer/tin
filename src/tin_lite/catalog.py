@@ -2032,20 +2032,30 @@ BUILTIN_WORKFLOWS = (
             "Leads, or after you change the ICP file. Your own ratings are kept. It goes on until "
             "everyone is rated, then finds the phone numbers on file for each good or strong lead "
             "with a LinkedIn profile (ContactOut, through Delegate), shown in their lead's panel. "
+            "Or name a People tag to rate the people with it instead, such as second-degree "
+            "connections pulled for a campaign, with no phone numbers looked up. "
             "Lists whom it rated in people/ratings.md."
         ),
         executor=people_rate.KEY,
-        version_label="1.1.0",
+        version_label="1.2.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
-                DiagramNode("people", "store", "Leads", "who visited or engaged, not yet rated"),
+                DiagramNode(
+                    "people",
+                    "store",
+                    "Leads",
+                    "visited, engaged or tagged, not yet rated",
+                ),
                 DiagramNode("icp", "store", "strategy/ICP.md", "the profiles to rate against"),
                 DiagramNode(
                     "rate", "step", "Rate fit and intent", "each person, with a web search"
                 ),
                 DiagramNode(
-                    "phones", "step", "Find phone numbers", "good and strong leads, once each"
+                    "phones",
+                    "step",
+                    "Find phone numbers",
+                    "good and strong leads, none for a tag",
                 ),
                 DiagramNode("files", "receipt", "Whom Tin rated, in Files", "people/ratings.md"),
             ),
