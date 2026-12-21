@@ -5,6 +5,7 @@ Real migrations and SQL in a disposable database; no LinkedIn.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -15,12 +16,13 @@ from fastapi import FastAPI
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_campaign import MONDAY, NOTE, TAG, sending_on, tagged, top_up
-from test_linkedin_engagers import fixture
+from test_linkedin_engagers import fixture, member
 from test_linkedin_per_member import TEAMMATE, add_teammate
 
 from tin_lite import campaigns
 from tin_lite import people_records as records
 from tin_lite.auth import AuthContext, require_user
+from tin_lite.leads import Leads
 from tin_lite.leads_api import router
 from tin_lite.people_records import Value
 
@@ -682,3 +684,99 @@ async def test_a_campaign_s_people_show_their_degree_with_its_sender(collection_
         assert gone.json()["results"] == {str(two): "no campaign"}
         left = (await http.get(f"{base}/campaigns/{cid}")).json()["leads"]
         assert [p["name"] for p in left] == ["Person 1"]
+
+
+async def test_the_campaigns_list_counts_as_each_campaign_s_page_does(collection_db):
+    """The list reads every campaign's people in one query (`campaigns.people_of`); its
+    people, states, first replies and numbers are the ones each campaign's page reads."""
+
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=25)
+    people = [await lead(f, i, fit=4, tag=TAG) for i in range(1, 7)]
+    cid = uuid4()
+    await top_up(f, cid)
+    async with f.db.pool.acquire() as conn:
+        await campaigns.adopt(conn, f.project.id, cid, tag=TAG, member=USER)
+    sent_at = MONDAY + timedelta(hours=1)
+    for record_id, status in zip(
+        people, ("accepted", "sent", "accepted", "queued", "accepted", "sent"), strict=True
+    ):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET status = $2, "
+            "sent_at = CASE WHEN $2 <> 'queued' THEN $3::timestamptz END, "
+            "settled_at = CASE WHEN $2 = 'accepted' THEN $3::timestamptz END "
+            "WHERE record_id = $1",
+            record_id,
+            status,
+            sent_at,
+        )
+
+    async def said(cid_, index, body, when, *, group=False, slug=None, by_member=True):
+        person = {"member": member(index) if by_member else None, "slug": slug or f"person-{index}"}
+        await f.db.pool.execute(
+            """INSERT INTO linkedin_inbox_conversations (project_id, member, conversation_id,
+                   url, group_chat, participants, last_activity_at)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)""",
+            f.project.id,
+            USER,
+            cid_,
+            f"https://www.linkedin.com/messaging/thread/{cid_}/",
+            group,
+            json.dumps([person, {"member": member(998), "slug": "other"}] if group else [person]),
+            when,
+        )
+        await f.db.pool.execute(
+            """INSERT INTO linkedin_inbox_messages (project_id, member, conversation_id,
+                   message_id, created_at, direction, body)
+               VALUES ($1, $2, $3, $4, $5, 'inbound', $6)""",
+            f.project.id,
+            USER,
+            cid_,
+            f"m-{cid_}",
+            when,
+            body,
+        )
+
+    later = sent_at + timedelta(days=1)
+    await said("t1", 1, "Happy to talk", later)
+    # Matched by slug alone, written in other case.
+    await said("t2", 2, "Sure", later, slug="Person-2", by_member=False)
+    # The accepted request's note shows as their message: not a reply.
+    await said("t3", 3, f"  {NOTE} ", later)
+    # A group chat is not a reply, nor a message from before the request went out.
+    await said("t5", 5, "Hi all", later, group=True)
+    await said("t6", 6, "Earlier", sent_at - timedelta(days=1))
+    async with f.db.pool.acquire() as conn:
+        await campaigns.leave(conn, f.project.id, [people[2]], "handed_over")
+        other = await campaigns.create(conn, f.project.id, name="Plain", sender=USER, member=USER)
+        await campaigns.save_steps(
+            conn, f.project.id, other, [{"kind": "connection_request", "body": ""}], member=USER
+        )
+        extra = [await lead(f, i, fit=3) for i in (7, 8)]
+        await campaigns.enroll(conn, f.project.id, other, extra, by_kind="member", by=USER)
+        empty = await campaigns.create(conn, f.project.id, name="Empty", sender=USER, member=USER)
+
+    def seen(rows):
+        return sorted(
+            (str(r["record_id"]), r["state"], r["replied_at"], r["reply_body"], r["reply_url"])
+            for r in rows
+        )
+
+    async with f.db.pool.acquire() as conn:
+        together = await campaigns.people_of(conn, f.project.id, [cid, other, empty])
+        expected = {}
+        for campaign_id in (cid, other, empty):
+            alone = await campaigns.people(conn, f.project.id, campaign_id)
+            mine = [r for r in together if r["campaign_id"] == campaign_id]
+            assert seen(mine) == seen(alone)
+            assert campaigns.numbers(mine) == campaigns.numbers(alone)
+            expected[str(campaign_id)] = campaigns.numbers(alone)
+    assert expected[str(cid)]["replied"] == 2 and expected[str(cid)]["people"] == 6
+    assert expected[str(other)]["people"] == 2 and expected[str(empty)]["people"] == 0
+    base = f"/api/projects/{f.project.id}"
+    async with client(f) as http:
+        listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
+        keys = ("people", "reached", "accepted", "accepted_rate", "replied", "replied_rate")
+        assert {row["id"]: {k: row[k] for k in keys} for row in listed} == expected
+    replies = await Leads(f.db, f.storage).replies(f.project.id, USER)
+    assert sorted(row["reply"] for row in replies["replies"]) == ["Happy to talk", "Sure"]

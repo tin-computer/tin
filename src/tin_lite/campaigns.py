@@ -406,6 +406,95 @@ _PEOPLE = f"""
     WHERE k.project_id = $1"""  # noqa: S608 - constant SQL
 
 
+async def people_of(conn, project_id: UUID, campaign_ids: list[UUID]) -> list[dict[str, Any]]:
+    """`people` for many campaigns in one query, for the Campaigns list and replies across
+    campaigns. Same people, same states and same first reply as `people`, but the sender's
+    one-to-one threads are matched to the people in them once for the whole answer, not once
+    per message for each enrollment: on a project with a synced inbox the list read every
+    inbound message of the sender for every person whose request went out."""
+
+    if not campaign_ids:
+        return []
+    rows = await conn.fetch(_LISTED, project_id, list(campaign_ids), list(COUNTED), list(SENT))
+    return [_person_row(row) for row in rows]
+
+
+# The project's one-to-one threads with the person each one is with: a participant is the
+# person by LinkedIn profile ID or slug, as in `_THREAD_OF`. Read once per query.
+_THREADS = """
+    WITH participants AS MATERIALIZED (
+        SELECT c.member, c.conversation_id, c.url, p.value AS p
+        FROM linkedin_inbox_conversations c
+        CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(c.participants) = 'array' THEN c.participants
+                 ELSE '[]'::jsonb END) p
+        WHERE c.project_id = $1 AND NOT c.group_chat),
+    threads AS MATERIALIZED (
+        SELECT t.member, t.conversation_id, t.url, COALESCE(x.merged_into, x.id) AS record_id
+        FROM participants t
+        JOIN record_identifiers i ON i.project_id = $1 AND i.kind = 'linkedin_member'
+         AND i.value = t.p->>'member'
+        JOIN records x ON x.id = i.record_id
+        UNION
+        SELECT t.member, t.conversation_id, t.url, COALESCE(x.merged_into, x.id)
+        FROM participants t
+        JOIN record_identifiers i ON i.project_id = $1 AND i.kind = 'linkedin_slug'
+         AND lower(i.value) = lower(t.p->>'slug')
+        JOIN records x ON x.id = i.record_id)"""
+
+_LISTED = f"""{_THREADS}
+    SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
+        e.end_reason, q.status AS request_status, q.queued_at, q.sent_at, q.settled_at,
+        msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
+        reply.created_at AS replied_at, reply.body AS reply_body,
+        reply.conversation_id AS reply_thread, reply.url AS reply_url,
+        r.lead_status, r.close_reason,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'name')
+            AS name,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'company')
+            AS company,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'position')
+            AS position,
+        (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'headline')
+            AS headline
+    FROM campaign_enrollments e
+    JOIN campaigns k ON k.id = e.campaign_id
+    JOIN records r ON r.id = e.record_id
+    LEFT JOIN LATERAL (
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        FROM linkedin_requests q
+        JOIN linkedin_request_batches b ON b.id = q.batch_id
+        JOIN records m ON m.id = q.record_id
+        WHERE b.campaign_id = e.campaign_id AND q.project_id = e.project_id
+          AND COALESCE(m.merged_into, m.id) = e.record_id
+          AND q.status NOT IN ('proposed', 'declined')
+        ORDER BY q.queued_at DESC NULLS LAST, q.id LIMIT 1) q ON true
+    LEFT JOIN LATERAL (
+        SELECT array_agg(COALESCE(m.sent_at, m.attempted_at, m.created_at) ORDER BY m.step)
+                   FILTER (WHERE m.status IN ('sent', 'uncertain')) AS message_times,
+               count(*) FILTER (WHERE m.status IN ('queued', 'sending')) AS messages_waiting,
+               count(*) FILTER (WHERE m.status IN ('refused', 'not_connected', 'unknown_person',
+                                                   'no_name')) AS messages_failed
+        FROM linkedin_messages m WHERE m.enrollment_id = e.id) msgs ON true
+    LEFT JOIN LATERAL (
+        SELECT msg.created_at, msg.body, t.conversation_id, t.url
+        FROM threads t
+        JOIN linkedin_inbox_messages msg ON msg.project_id = e.project_id
+         AND msg.member = t.member AND msg.conversation_id = t.conversation_id
+        WHERE t.record_id = e.record_id AND t.member = k.sender
+          AND COALESCE(q.sent_at, msgs.message_times[1]) IS NOT NULL
+          AND msg.direction = 'inbound'
+          AND msg.created_at > COALESCE(q.sent_at, msgs.message_times[1])
+          AND (q.note IS NULL
+               OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
+                  <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
+        ORDER BY msg.created_at LIMIT 1) reply ON true
+    WHERE k.project_id = $1 AND e.campaign_id = ANY($2::uuid[])
+      AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
+           OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
+    ORDER BY e.enrolled_at DESC, e.id"""  # noqa: S608 - constant SQL
+
+
 def state_of(row: dict[str, Any]) -> tuple[str, Any]:
     """Where a lead stands in its campaign, and since when: queued, sent (the request went
     out, or the first message to someone already connected), followed up (a later message

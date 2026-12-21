@@ -880,10 +880,13 @@ class Leads:
                 for c in await campaigns.listed(conn, project.id)
                 if not status or c["status"] == status
             ]
-            counted = {
-                c["id"]: campaigns.numbers(await campaigns.people(conn, project.id, c["id"]))
-                for c in listed
-            }
+            # Every listed campaign's people in one query, counted as each campaign's page
+            # counts them.
+            everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
+        grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
+        for person in everyone:
+            grouped[person["campaign_id"]].append(person)
+        counted = {key: campaigns.numbers(rows) for key, rows in grouped.items()}
         members = await self._members(project.id, viewer)
         names = {m["id"]: m["name"] for m in members}
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
@@ -1198,10 +1201,10 @@ class Leads:
                 if found is None:
                     raise PeopleError(404, "This campaign is no longer here.")
                 listed = [found]
+            by_id = {campaign["id"]: campaign for campaign in listed}
             people = [
-                (campaign, person)
-                for campaign in listed
-                for person in await campaigns.people(conn, project.id, campaign["id"])
+                (by_id[person["campaign_id"]], person)
+                for person in await campaigns.people_of(conn, project.id, list(by_id))
                 if person["replied_at"] is not None
                 and (after is None or person["replied_at"] >= after)
                 and (not status or person["lead_status"] == status)
