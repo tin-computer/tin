@@ -435,6 +435,14 @@ window.TinCampaigns = (() => {
     return `<span class="lead-degree" title="${escape(`${whose}: ${lead.via || ORDINAL[lead.degree]}`)}">${ORDINAL[lead.degree] || ""}</span>`;
   }
 
+  // Where they work and what they do there, in one cell: "Spike Technologies, Co-founder & CEO".
+  function companyTitle(lead) {
+    if (!lead.company && !lead.title) return "";
+    const company = lead.company ? `<span class="lead-company-part">${escape(lead.company)}</span>` : "";
+    const title = lead.title ? `<span class="lead-title-part">${lead.company ? ", " : ""}${escape(lead.title)}</span>` : "";
+    return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
+  }
+
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
       return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
@@ -442,14 +450,14 @@ window.TinCampaigns = (() => {
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
     return `<div class="leads-grid"><table class="leads-table campaign-people">
-      <thead><tr>${h("lead", "Lead")}${h("company", "Company")}${h("fit", "Fit")}${h("state", "Status")}${h("date", "Date")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
+      <thead><tr>${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}${h("date", "Date")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
         const label = ended && lead.state !== "replied" ? leads().statusText(lead.status, lead.close_reason) : word;
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
-          <td class="is-company"><span class="lead-clip">${escape(lead.company)}</span></td>
+          <td class="is-company">${companyTitle(lead)}</td>
           <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
           <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
           <td class="is-date"><span class="lead-mono">${escape(leads().day(lead.state_at))}</span></td>

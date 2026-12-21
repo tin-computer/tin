@@ -778,10 +778,17 @@
 
 .campaign-tab span { font-weight: 400; }
 
-.campaign-people th.is-lead { width: 30%; }
-.campaign-people th.is-fit { width: 56px; }
-.campaign-people th.is-state { width: 190px; }
-.campaign-people th.is-date { width: 84px; }
+/* A campaign's tables have no checkbox column: their sticky Lead column starts at the edge,
+   or it covers the column after it. */
+.leads-table:is(.campaign-people, .campaign-replies) :is(th, td).is-lead { left: 0; }
+
+.campaign-people th.is-lead { width: 26%; }
+.campaign-people th.is-company { width: auto; }
+.campaign-people th.is-fit { width: 64px; }
+.campaign-people th.is-state { width: 150px; }
+.campaign-people th.is-date { width: 92px; }
+
+.lead-title-part { color: var(--ink-secondary); }
 .campaign-people th.is-remove { width: 54px; }
 
 .campaign-replies th.is-lead { width: 20%; }

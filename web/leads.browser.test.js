@@ -232,7 +232,14 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(`tr[data-campaign="${C1}"] .lead-clip`).click();
     await page.locator(".campaign-people tbody tr").first().waitFor();
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
-    assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["Lead", "Company", "Fit", "Status", "Date"]);
+    assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["Lead", "Company, title", "Fit", "Status", "Date"]);
+    // Company and title in one cell, and the Lead column no longer covers it.
+    const sofia = page.locator('.campaign-people tr[data-person="p-sofia"]');
+    assert.equal(await sofia.locator("td.is-company").textContent(), "Paywise, Founder");
+    const [leadBox, companyBox] = await Promise.all([sofia.locator("td.is-lead").boundingBox(), sofia.locator("td.is-company").boundingBox()]);
+    assert.ok(leadBox.x + leadBox.width <= companyBox.x + 1, "the Lead column ends where Company, title starts");
+    const tabsBox = await page.locator(".campaign-tabs").boundingBox();
+    assert.ok(Math.abs(leadBox.x - tabsBox.x) <= 1, "the table starts where the tabs start");
     assert.deepEqual(await names(), ["Sofia Marchetti", "Daniel Okafor", "Maya Lindqvist"]);
     await page.locator('.campaign-people [data-sort="lead"]').click();
     assert.deepEqual(await names(), ["Daniel Okafor", "Maya Lindqvist", "Sofia Marchetti"]);
