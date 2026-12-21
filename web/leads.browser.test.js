@@ -81,6 +81,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     return json(route, card);
   });
   try {
+    await page.setViewportSize({width: 1280, height: 900});
     await app.go();
     await page.locator(".leads-table tbody tr").first().waitFor();
     // The toolbar: + Filter first, then the filters it set, Group by, Columns, and search last.
@@ -120,9 +121,21 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     await page.waitForFunction(() => !document.querySelector(".leads-bulk"));
     assert.deepEqual(writes.pop(), {people: ["p-maya"], status: "closed", close_reason: "excluded_company", note: "A competitor of ours"});
 
-    // The pane: status in the header, then Fit, Engagement, Visits, Campaign, Messages, and People's own.
+    // Opening a lead narrows the list, and the toolbar stays on one row: nothing below it moves.
+    const before = await page.locator(".leads-bar").boundingBox();
+    const tableBefore = await page.locator(".leads-table").boundingBox();
     await page.locator('tr[data-person="p-ana"] .lead-clip').first().click();
     await page.locator("#person-panel .lead-campaign").waitFor();
+    const after = await page.locator(".leads-bar").boundingBox();
+    assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
+    assert.equal(after.height, before.height);
+    assert.equal((await page.locator(".leads-table").boundingBox()).y, tableBefore.y);
+    const tops = await page.locator(".leads-bar").evaluate(node => [...new Set([...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], .leads-search")].map(item => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)))]);
+    assert.equal(tops.length, 1, `one row of controls, not ${tops.join(", ")}`);
+    const searchBox = await page.locator(".leads-search").boundingBox();
+    assert.ok(searchBox.x + searchBox.width <= after.x + after.width + 1, "search stays inside the list");
+
+    // The pane: status in the header, then Fit, Engagement, Visits, Campaign, Messages, and People's own.
     await page.locator("#person-panel .person-visits").waitFor();
     assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
     assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);

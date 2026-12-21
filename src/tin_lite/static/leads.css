@@ -27,6 +27,18 @@
   flex: 0 0 240px;
 }
 
+/* The Leads toolbar keeps one row when a lead's panel narrows the list: search gives up its
+   width first, so nothing below it jumps. Only a phone-width list wraps. */
+.leads-view:not(.campaigns-view) .leads-bar { flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex: 0 0 auto; flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-bar .header-spacer { flex: 1 1 0; min-width: 0; }
+.leads-view:not(.campaigns-view) .leads-search { flex: 0 1 240px; min-width: 64px; }
+
+@container view (max-width: 520px) {
+  .leads-view:not(.campaigns-view) .leads-bar,
+  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex-wrap: wrap; }
+}
+
 .leads-search svg {
   position: absolute;
   top: 9.5px;
