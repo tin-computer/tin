@@ -280,6 +280,12 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator('[data-tab="sequence"]').click();
     await page.locator(".campaign-preview").waitFor();
     assert.equal(await page.locator("[data-preview-as]").inputValue(), "p-sofia");
+    // Preview as sits in the foot, left of Save; the steps start right under the tabs.
+    assert.equal(await page.locator(".campaign-sequence-foot [data-preview-as]").count(), 1);
+    const [preview, saveButton] = await Promise.all([page.locator(".campaign-preview-as").boundingBox(), page.locator("[data-save]").boundingBox()]);
+    assert.ok(preview.x + preview.width <= saveButton.x && Math.abs(preview.y + preview.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "Preview as is beside Save");
+    const [tabs, firstStep] = await Promise.all([page.locator(".campaign-tabs").boundingBox(), page.locator(".campaign-step").first().boundingBox()]);
+    assert.ok(firstStep.y - (tabs.y + tabs.height) < 40, "the first step starts right under the tabs");
     assert.match(await page.locator(".campaign-preview").textContent(), /Hi Sofia/);
     assert.deepEqual(writes.filter(write => "preview" in write), [{preview: null}]);
     await page.locator("[data-preview-as]").selectOption("");

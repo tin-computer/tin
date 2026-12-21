@@ -506,14 +506,16 @@ window.TinCampaigns = (() => {
     const add = view.menu === "add"
       ? `<div class="leads-menu is-up" role="menu" aria-label="Add step">${can.map(([kind, label]) => `<button class="leads-menu-item" type="button" role="menuitem" data-add-step="${kind}">${label}</button>`).join("")}</div>`
       : "";
+    // Preview as sits beside Save, so the steps start where Replies' table does.
+    const previewAs = people.length && steps.length ? `<div class="campaign-preview-as"><span>Preview as</span><span class="leads-select is-pill"><select data-preview-as aria-label="Preview as"><option value="" ${view.previewFor ? "" : "selected"}>Nobody</option>${people.map((lead) => `<option value="${escape(lead.id)}" ${lead.id === view.previewFor ? "selected" : ""}>${escape(lead.name || "Unnamed")}</option>`).join("")}</select>${CHEVRON}</span></div>` : "";
     return `<div class="campaign-sequence">
-      ${people.length && steps.length ? `<div class="campaign-preview-as"><span>Preview as</span><span class="leads-select is-pill"><select data-preview-as aria-label="Preview as"><option value="" ${view.previewFor ? "" : "selected"}>Nobody</option>${people.map((lead) => `<option value="${escape(lead.id)}" ${lead.id === view.previewFor ? "selected" : ""}>${escape(lead.name || "Unnamed")}</option>`).join("")}</select>${CHEVRON}</span></div>` : ""}
       ${steps.length ? `<ol class="campaign-steps">${steps.map((step, index) => stepHtml(step, index, campaign)).join("")}</ol>` : '<div class="leads-empty"><h2>No steps yet</h2><p>Start with a connection request, or with a message for people the sender is already connected to.</p></div>'}
       ${view.stepError ? `<p class="campaign-missing">${escape(view.stepError)}</p>` : ""}
       ${locked ? "" : `<div class="campaign-sequence-foot">
         <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="add" aria-haspopup="menu" aria-expanded="${view.menu === "add"}" ${steps.length >= 10 ? "disabled" : ""}>Add step</button>${add}</span>
         <label class="campaign-adapt"><input type="checkbox" data-personalize ${campaign.personalize ? "checked" : ""} />Let Tin adapt each message to the person</label>
         <span class="header-spacer"></span>
+        ${previewAs}
         <button class="campaign-primary" type="button" data-save ${view.saving || !view.dirty ? "disabled" : ""}>${view.saving ? "Saving…" : view.dirty ? "Save" : "Saved"}</button>
       </div>`}
     </div>`;
