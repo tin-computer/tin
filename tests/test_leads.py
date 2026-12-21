@@ -22,7 +22,7 @@ from test_linkedin_per_member import TEAMMATE, add_teammate
 from tin_lite import campaigns
 from tin_lite import people_records as records
 from tin_lite.auth import AuthContext, require_user
-from tin_lite.leads import Leads
+from tin_lite.leads import Leads, _pace
 from tin_lite.leads_api import router
 from tin_lite.people_records import Value
 
@@ -797,3 +797,27 @@ async def test_the_campaigns_list_counts_as_each_campaign_s_page_does(collection
         assert {row["id"]: {k: row[k] for k in keys} for row in listed} == expected
     replies = await Leads(f.db, f.storage).replies(f.project.id, USER)
     assert sorted(row["reply"] for row in replies["replies"]) == ["Happy to talk", "Sure"]
+
+
+async def test_a_campaign_s_header_says_its_pace_and_when_the_last_request_goes():
+    start = datetime(2026, 12, 19, 14, tzinfo=UTC)
+    run = {"status": "active", "scheduled": True, "next_run_at": start}
+    request = [{"kind": "connection_request", "body": ""}]
+    waiting = [{"ended_at": None, "state": "queued"}] * 1151
+    done = [{"ended_at": None, "state": "sent"}, {"ended_at": start, "state": "queued"}]
+    active = {"status": "active"}
+    # 1,151 people at 10 a day: 116 days of sending, the last on Apr 13.
+    pace = _pace(active, request, waiting + done, 10, run)
+    assert pace == {
+        "waiting": 1151,
+        "daily": 10,
+        "from": start,
+        "ends": datetime(2027, 4, 13, 14, tzinfo=UTC),
+    }
+    assert _pace(active, request, done, 10, run)["ends"] is None
+    # Nothing goes out: paused, no daily run, a paused run, or no request in the sequence.
+    assert _pace({"status": "paused"}, request, waiting, 10, run) is None
+    assert _pace(active, request, waiting, 10, None) is None
+    assert _pace(active, request, waiting, 10, {**run, "status": "paused"}) is None
+    message = [{"kind": "message_after_accept", "body": "Hi"}]
+    assert _pace(active, message, waiting, 10, run) is None

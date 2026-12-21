@@ -163,7 +163,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     person("p-maya", "Maya Lindqvist", {degree: 3, via: "3rd", degree_of: "Mira", state: "replied", state_at: "2026-12-11T09:00:00Z", reply: "Not now.", replied_at: "2026-12-11T09:00:00Z"}),
   ];
   const steps = [{position: 1, kind: "connection_request", delay_days: null, only_if_no_reply: false, body: "Hi {first_name}"}];
-  const detail = id => ({description: "", ...list.find(item => item.id === id), steps, personalize: false, daily_run: null, variables: ["first_name", "company", "title", "mutual_name"], leads: people, replies: people.filter(item => item.replied_at)});
+  const detail = id => ({description: "", ...list.find(item => item.id === id), steps, personalize: false, daily_run: id === C1 ? {status: "active", scheduled: true, next_run_at: "2026-12-19T14:00:00Z"} : null, pace: id === C1 ? {waiting: 25, daily: 10, from: "2026-12-19T14:00:00Z", ends: "2026-12-21T14:00:00Z"} : null, variables: ["first_name", "company", "title", "mutual_name"], leads: people, replies: people.filter(item => item.replied_at)});
   await page.route(url => /\/api\/projects\/[^/]+\/campaigns(\/|$)/.test(url.pathname), async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -244,6 +244,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(".campaign-title [data-menu]").click();
     assert.deepEqual((await page.locator(".campaign-title .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Pause", "Delete"]);
     await page.locator("h1").click();
+
+    // No grey box: the line beside the name carries the pace and the day the last request goes.
+    assert.equal(await page.locator(".campaign-notice").count(), 0);
+    assert.match(await page.locator(".campaign-numbers").textContent(), /2 of 3 reached.*10 a day from Dec 19 · ends Dec 21/);
 
     // The description box holds only the words, and saves them when the box is left.
     const box = page.locator("[data-description]");

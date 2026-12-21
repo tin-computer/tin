@@ -702,13 +702,14 @@
 .campaign-numbers {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
+  gap: 4px 0;
   margin: 0 12px 0 0;
   color: var(--ink-secondary);
   font: 400 13px/16px var(--sans);
 }
 
 .campaign-numbers code { margin-right: 4px; color: var(--ink); font-weight: 700; }
+.campaign-numbers > span + span::before { content: "·"; margin: 0 8px; color: var(--ink-muted); }
 
 .campaign-more,
 .campaign-icon {
@@ -750,14 +751,6 @@
 .campaign-more:hover,
 .campaign-icon:hover { background: rgb(var(--ink-rgb) / 6%); color: var(--ink); }
 
-.campaign-notice {
-  margin: 0;
-  padding: 10px 14px;
-  background: rgb(var(--ink-rgb) / 4%);
-  border-radius: 6px;
-  color: var(--ink-secondary);
-  font: 400 13px/19px var(--sans);
-}
 
 .campaign-tabs {
   display: flex;

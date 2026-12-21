@@ -379,26 +379,29 @@ window.TinCampaigns = (() => {
 
   // One campaign.
 
+  // The campaign's line: how many it reached, accepted and replied, then the one fact about
+  // sending that changes: the pace and the day the last request goes, or why nothing goes out.
   function numbersHtml(campaign) {
     const parts = [`<code>${campaign.reached} of ${campaign.people}</code> reached`];
     if (campaign.accepted_rate != null) parts.push(`<code>${percent(campaign.accepted_rate)}</code> accepted`);
     if (campaign.replied_rate != null) parts.push(`<code>${percent(campaign.replied_rate)}</code> replied`);
+    const sending = sendingText(campaign);
+    if (sending) parts.push(sending);
+    if (campaign.tag) parts.push(`takes everyone tagged “${escape(campaign.tag)}”`);
     return `<p class="campaign-numbers">${parts.map((part) => `<span>${part}</span>`).join("")}</p>`;
   }
 
-  function noticeHtml(campaign) {
-    const tagged = campaign.tag
-      ? ` It also takes everyone tagged “${escape(campaign.tag)}” in Leads, best fit first.`
-      : "";
+  function sendingText(campaign) {
     const run = campaign.daily_run;
-    if (!run) {
-      return `<p class="campaign-notice">Nothing goes out yet. ${escape(campaign.sender)}’s campaigns are sent by a daily run on their LinkedIn: in System, add “Run your LinkedIn campaigns” with ${escape(campaign.sender)} as the account and a daily schedule.${tagged}</p>`;
-    }
-    if (run.status !== "active" || !run.scheduled) {
-      return `<p class="campaign-notice">Nothing goes out for now: ${escape(campaign.sender)}’s “Run your LinkedIn campaigns” workflow in System ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}.${tagged}</p>`;
-    }
+    const sender = escape(campaign.sender);
+    if (!run) return `<span title="In System, add “Run your LinkedIn campaigns” with ${sender} as the account and a daily schedule.">Nothing goes out: ${sender} has no daily campaigns run</span>`;
+    if (run.status !== "active" || !run.scheduled) return `Nothing goes out: ${sender}’s daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`;
     if (campaign.status !== "active") return "";
-    return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.${tagged}</p>`;
+    const pace = campaign.pace;
+    if (!pace) return run.next_run_at ? `next run ${escape(leads().day(run.next_run_at))}` : "";
+    if (!pace.waiting) return `next run ${escape(leads().day(pace.from))}`;
+    const title = `At ${sender}’s daily cap. The run can send fewer when the week’s target or ${sender}’s other campaigns take the room.`;
+    return `<span title="${escape(title)}">${pace.daily} a day from ${escape(leads().day(pace.from))}</span>${pace.ends ? ` · ends ${escape(leads().day(pace.ends))}` : ""}`;
   }
 
   // Whoever made the campaign writes its context here: only the words, saved on leaving the box.
@@ -548,7 +551,6 @@ window.TinCampaigns = (() => {
       </div>
       ${confirm}
       ${view.detailError ? `<p class="campaign-missing">${escape(view.detailError)}</p>` : ""}
-      ${noticeHtml(campaign)}
       ${descriptionHtml(campaign)}
       <div class="campaign-tabs" role="tablist">${tab("people", "People")}${tab("sequence", "Sequence")}${tab("replies", "Replies", campaign.replies.length || "")}</div>
       <div class="leads-body">${view.tab === "sequence" ? sequenceHtml(campaign) : view.tab === "replies" ? repliesHtml(campaign) : peopleHtml(campaign)}</div>

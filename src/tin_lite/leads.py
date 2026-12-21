@@ -977,6 +977,7 @@ class Leads:
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
             "description": found["description"] or "",
+            "pace": _pace(found, sequence, people, cap, daily),
             "sequence": campaigns.shape(sequence),
             "daily_cap": cap,
             "steps": sequence,
@@ -1519,6 +1520,43 @@ def _planned(
     elif dates["followed_up"] is None:
         planned["followed_up"] = at
     return planned
+
+
+def _pace(
+    campaign: dict[str, Any],
+    sequence: list[dict[str, Any]],
+    people: list[dict[str, Any]],
+    cap: int,
+    daily: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """How a campaign's connection requests go out, for its header: how many people still
+    wait for theirs, at the sender's daily cap from the daily run's next run, and the day the
+    last one would go. None when nothing is going out (paused, no daily run, or a sequence
+    that sends no request). The cap is the most a day; the run can send fewer when the week's
+    target or the sender's other campaigns take the room."""
+
+    if (
+        campaign["status"] != "active"
+        or not daily
+        or daily["status"] != "active"
+        or not daily["scheduled"]
+        or not daily["next_run_at"]
+        or not sequence
+        or sequence[0]["kind"] != "connection_request"
+        or cap < 1
+    ):
+        return None
+    waiting = sum(
+        1 for person in people if person["ended_at"] is None and person["state"] == "queued"
+    )
+    start = daily["next_run_at"]
+    days = -(-waiting // cap)
+    return {
+        "waiting": waiting,
+        "daily": cap,
+        "from": start,
+        "ends": start + timedelta(days=days - 1) if waiting else None,
+    }
 
 
 def _staff(text: str | None, number: Any) -> str:
