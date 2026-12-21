@@ -976,6 +976,7 @@ class Leads:
         ]
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
+            "description": found["description"] or "",
             "sequence": campaigns.shape(sequence),
             "daily_cap": cap,
             "steps": sequence,
@@ -1023,10 +1024,12 @@ class Leads:
         status: str | None = None,
         personalize: bool | None = None,
         sender: Any = None,
+        description: Any = None,
     ) -> dict[str, Any] | None:
         """Rename, pause, resume or archive (the screen's Delete), say whether Tin adapts
-        each message to the person, or change whose LinkedIn sends it (`change_sender`: only
-        a paused campaign nothing went out from yet). Archived answers None."""
+        each message to the person, change whose LinkedIn sends it (`change_sender`: only
+        a paused campaign nothing went out from yet), or write its description ("" clears
+        it). Archived answers None."""
 
         project = await self._project(project_id, viewer)
         if sender is not None:
@@ -1044,6 +1047,8 @@ class Leads:
                     await campaigns.rename(conn, project.id, campaign_id, name)
                 if personalize is not None:
                     await campaigns.set_personalize(conn, project.id, campaign_id, personalize)
+                if description is not None:
+                    await campaigns.describe(conn, project.id, campaign_id, description)
                 if status is not None:
                     await campaigns.set_status(conn, project.id, campaign_id, status)
         except campaigns.CampaignError as error:

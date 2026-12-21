@@ -581,6 +581,23 @@
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
 
+.campaign-description {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  resize: vertical;
+  background: var(--paper-card);
+  border: 1px solid rgb(var(--ink-rgb) / 12%);
+  border-radius: 8px;
+  color: var(--ink);
+  font: 400 14px/21px var(--sans);
+}
+
+.campaign-description::placeholder { color: var(--ink-muted); }
+.campaign-description:focus { outline: none; border-color: rgb(var(--ink-rgb) / 32%); }
+
 .leads-quiet-cell { color: var(--ink-muted); font: 400 13px/16px var(--sans); white-space: nowrap; }
 
 .campaign-reach { display: flex; align-items: center; gap: 10px; white-space: nowrap; }

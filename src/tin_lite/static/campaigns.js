@@ -46,7 +46,7 @@ window.TinCampaigns = (() => {
         ...options, list: null, senders: [], error: null, query: "", sender: "", sort: null, creating: null,
         id: null, campaign: null, detailError: null, tab: "people", draft: null, dirty: false, saving: false,
         preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, request: 0,
-        peopleSort: null, repliesSort: null,
+        peopleSort: null, repliesSort: null, describing: null,
       };
     } else {
       Object.assign(view, options);
@@ -58,7 +58,7 @@ window.TinCampaigns = (() => {
     view.tab = at.tab;
     if (moved) {
       leads().closeLead("campaigns");
-      Object.assign(view, { id: at.id, campaign: null, detailError: null, draft: null, dirty: false, preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, peopleSort: null, repliesSort: null });
+      Object.assign(view, { id: at.id, campaign: null, detailError: null, draft: null, dirty: false, preview: null, previewFor: "", previewNobody: false, previewTried: false, menu: null, renaming: null, confirming: null, peopleSort: null, repliesSort: null, describing: null });
     }
     // The app mounts the view again whenever its own state moves: what is on screen stays
     // (a step being written, an open menu) unless the page changed.
@@ -401,6 +401,12 @@ window.TinCampaigns = (() => {
     return `<p class="campaign-notice">Sent by ${escape(campaign.sender)}’s daily campaigns run${run.next_run_at ? `, next on ${escape(leads().day(run.next_run_at))}` : ""}: Tin adds the leads that fit, sends each step when it is due and takes anyone who replies out.${tagged}</p>`;
   }
 
+  // Whoever made the campaign writes its context here: only the words, saved on leaving the box.
+  function descriptionHtml(campaign) {
+    const value = view.describing ?? campaign.description ?? "";
+    return `<textarea class="campaign-description" data-description rows="${Math.min(8, Math.max(2, value.split("\n").length))}" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
+  }
+
   const text = (a, b) => (a || "").localeCompare(b || "", undefined, { sensitivity: "base", numeric: true });
   const time = (value) => (value ? new Date(value).getTime() || 0 : 0);
   // A campaign's people and replies sort in the browser: the page holds them all.
@@ -527,8 +533,8 @@ window.TinCampaigns = (() => {
       view.main.querySelector("[data-back]").addEventListener("click", () => view.go("campaigns"));
       return;
     }
-    const kept = view.main.querySelector(".campaign-sequence textarea:focus");
-    const focus = kept ? { index: kept.dataset.stepBody, start: kept.selectionStart, end: kept.selectionEnd } : null;
+    const kept = view.main.querySelector(".campaign-sequence textarea:focus, [data-description]:focus");
+    const focus = kept ? { selector: kept.matches("[data-description]") ? "[data-description]" : `[data-step-body="${kept.dataset.stepBody}"]`, start: kept.selectionStart, end: kept.selectionEnd } : null;
     const tab = (key, label, count = "") => `<button class="campaign-tab ${view.tab === key ? "is-active" : ""}" type="button" role="tab" aria-selected="${view.tab === key}" data-tab="${key}">${label}${count ? `<span>${count}</span>` : ""}</button>`;
     const title = view.renaming?.id === campaign.id
       ? renameHtml()
@@ -543,12 +549,13 @@ window.TinCampaigns = (() => {
       ${confirm}
       ${view.detailError ? `<p class="campaign-missing">${escape(view.detailError)}</p>` : ""}
       ${noticeHtml(campaign)}
+      ${descriptionHtml(campaign)}
       <div class="campaign-tabs" role="tablist">${tab("people", "People")}${tab("sequence", "Sequence")}${tab("replies", "Replies", campaign.replies.length || "")}</div>
       <div class="leads-body">${view.tab === "sequence" ? sequenceHtml(campaign) : view.tab === "replies" ? repliesHtml(campaign) : peopleHtml(campaign)}</div>
     </section>`;
     bindCampaign(campaign);
     if (focus) {
-      const again = view.main.querySelector(`[data-step-body="${focus.index}"]`);
+      const again = view.main.querySelector(focus.selector);
       again?.focus();
       again?.setSelectionRange(focus.start, focus.end);
     }
@@ -618,6 +625,14 @@ window.TinCampaigns = (() => {
       } else previewNow();
     });
     on("[data-save]", "click", save);
+    on("[data-description]", "input", (box) => {
+      view.describing = box.value;
+    });
+    on("[data-description]", "blur", (box) => {
+      const value = box.value.trim();
+      view.describing = null;
+      if (value !== (campaign.description || "").trim()) update(campaign.id, { description: value }, "Description saved.");
+    });
     on("[data-personalize]", "change", (box) => update(campaign.id, { personalize: box.checked }));
   }
 

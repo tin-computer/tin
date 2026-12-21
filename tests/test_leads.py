@@ -264,6 +264,15 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         assert [p["name"] for p in after["leads"]] == ["Person 1"]
         assert after["leads"][0]["in_it"] is False
 
+        # A description: plain text kept as written, trimmed; "" clears it.
+        assert detail["description"] == ""
+        words = "Founders in Emre's 2nd degree.\nBest fit first."
+        described = await http.patch(f"{base}/campaigns/{cid}", json={"description": f" {words} "})
+        assert described.json()["description"] == words
+        too_long = await http.patch(f"{base}/campaigns/{cid}", json={"description": "x" * 2001})
+        assert too_long.status_code == 422
+        cleared = await http.patch(f"{base}/campaigns/{cid}", json={"description": ""})
+        assert cleared.json()["description"] == ""
         renamed = await http.patch(f"{base}/campaigns/{cid}", json={"name": "Founders Q2"})
         assert renamed.json()["name"] == "Founders Q2"
         assert (await http.delete(f"{base}/campaigns/{cid}")).status_code == 200

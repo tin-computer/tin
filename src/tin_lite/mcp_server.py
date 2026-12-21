@@ -2102,8 +2102,11 @@ def create_mcp_app(
         status: str | None = None,
         personalize: bool | None = None,
         sender: str | None = None,
+        description: str | None = None,
     ) -> dict[str, Any]:
-        """Rename a campaign, or set its `status`: paused, active, or archived to delete it
+        """Rename a campaign, write its `description` (plain text up to 2,000 characters
+        that its page shows under the name, such as who the people are and why; "" clears
+        it), or set its `status`: paused, active, or archived to delete it
         (its people leave it; what it sent stays on their timelines). Pausing also takes what
         waits in the sender's line back out. `sender` hands it to another teammate's LinkedIn
         (an id from list_campaigns' senders): only while the campaign is paused and none of
@@ -2128,6 +2131,7 @@ def create_mcp_app(
                 status=status,
                 personalize=personalize,
                 sender=sender,
+                description=description,
             )
         )
         if found is None:

@@ -25,6 +25,7 @@ from tin_lite.linkedin_invitations import NOTE_LIMIT
 from tin_lite.linkedin_messages import MESSAGE_LIMIT
 
 NAME_LENGTH = 80
+DESCRIPTION_LENGTH = 2000
 STATUSES = ("active", "paused", "finished", "archived")
 STEP_KINDS = ("connection_request", "message_after_accept", "follow_up")
 STEP_NAMES = {
@@ -198,6 +199,25 @@ async def rename(conn, project_id: UUID, campaign_id: UUID, name: str) -> None:
         project_id,
         campaign_id,
         name,
+    )
+
+
+def clean_description(value: Any) -> str | None:
+    """A description as it is kept: trimmed, None when empty. Line breaks stay."""
+
+    text = str(value or "").strip()
+    if len(text) > DESCRIPTION_LENGTH:
+        raise CampaignError("invalid", f"A description is up to {DESCRIPTION_LENGTH:,} characters.")
+    return text or None
+
+
+async def describe(conn, project_id: UUID, campaign_id: UUID, description: Any) -> None:
+    await conn.execute(
+        "UPDATE campaigns SET description = $3, updated_at = now() "
+        "WHERE project_id = $1 AND id = $2",
+        project_id,
+        campaign_id,
+        clean_description(description),
     )
 
 
