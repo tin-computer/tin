@@ -142,14 +142,20 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const searchBox = await page.locator(".leads-search").boundingBox();
     assert.ok(searchBox.x + searchBox.width <= after.x + after.width + 1, "search stays inside the list");
 
-    // The pane: status in the header, then Fit, Engagement, Visits, Campaign, Messages, and People's own.
+    // The pane (Paper frame 5): the status circle left of the name, LinkedIn and the degree right
+    // of it, the role, then one line with the connection and the source. Below: Fit, Campaign,
+    // Messages, Notes, Timeline, then Engagement, Visits and People's fields.
     await page.locator("#person-panel .person-visits").waitFor();
     assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
+    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
+    assert.deepEqual(nameRow.map(([name]) => name), ["lead-name-status", "H2", "lead-degree"]);
+    assert.ok(nameRow.every(([, left], index) => index === 0 || left > nameRow[index - 1][1]), JSON.stringify(nameRow));
+    assert.equal(await page.locator("#person-panel").getByRole("link", {name: "Open on LinkedIn"}).count(), 0);
+    assert.equal(await page.locator("#person-panel > header .lead-meta").count(), 1);
     assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
     assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
     const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
-    assert.deepEqual(sections.slice(0, 6), ["Fit", "Engagement score", "Visits", "Campaign", "Messages", "Fields"]);
-    assert.ok(sections.includes("Timeline"));
+    assert.deepEqual(sections, ["Fit", "Campaign", "Messages", "Notes", "Timeline", "Engagement score", "Visits", "Fields"]);
     const visits = page.locator("#person-panel .person-visits");
     assert.match(await visits.textContent(), /Google search/);
     assert.match(await visits.textContent(), /\/pricing/);

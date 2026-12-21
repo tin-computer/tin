@@ -683,6 +683,7 @@ window.TinLeads = (() => {
       api: host.api, projectId: host.projectId, projectName: host.projectName, main: host.main, toast: host.toast,
       requests: host.requests || (() => null), refreshRequests: host.refreshRequests,
       leadLayout: true,
+      nameBefore: () => (pane === opened ? statusHtml() : ""),
       titleExtra: (person) => (pane === opened ? titleHtml(person) : ""),
       headExtra: () => (pane === opened ? headHtml() : ""),
       extra: () => (pane === opened ? engagementHtml(pane.card?.engagement) : ""),
@@ -798,21 +799,30 @@ window.TinLeads = (() => {
     return `<span class="lead-title-marks">${linkedIn(person.profile_url, person.name)}${badge}</span>`;
   }
 
-  // The header's lead lines: where they came from, who on the team knows them and how, then
-  // their status with who set it and why.
+  // Their status as the circle the Leads table uses, left of the name. The circle is the
+  // control: a select sits over it, so a click opens the statuses.
+  function statusHtml() {
+    const card = pane.card;
+    if (!card) return "";
+    const closing = pane.closing;
+    const chosen = closing ? `closed:${closing.reason}` : card.status === "closed" ? `closed:${card.close_reason}` : card.status;
+    const choices = STATUS_CHOICES.some(([key]) => key === chosen) ? STATUS_CHOICES : [...STATUS_CHOICES, [chosen, statusText(card.status, card.close_reason)]];
+    const label = statusText(closing ? "closed" : card.status, closing ? closing.reason : card.close_reason);
+    const by = card.status_by && !closing ? ` · ${card.status_by}, ${day(card.status_at)}` : "";
+    return `<span class="lead-name-status" title="${escape(`${label}${by}`)}">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status: ${escape(label)}" ${pane.saving ? "disabled" : ""}>${choices.map(([key, text]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${text}</option>`).join("")}</select></span>`;
+  }
+
+  // The header's lead line, said once: who on the team knows them and how, and where they
+  // came from. Then the reason a lead was closed, or the form that asks it.
   function headHtml() {
     const card = pane.card;
     if (!card) return `<p class="leads-quiet">${escape(pane.error || "Loading…")}</p>`;
     const closing = pane.closing;
-    const chosen = closing ? `closed:${closing.reason}` : card.status === "closed" ? `closed:${card.close_reason}` : card.status;
-    const choices = STATUS_CHOICES.some(([key]) => key === chosen) ? STATUS_CHOICES : [...STATUS_CHOICES, [chosen, statusText(card.status, card.close_reason)]];
-    const by = card.status_by ? `${card.status_by}, ${day(card.status_at)}` : "";
-    return `${card.source ? `<p class="lead-source">Source: ${escape(card.source)}</p>` : ""}
-      ${(card.degrees || []).map((degree) => `<p class="lead-via"><span>${escape(degree.member === "you" ? "You" : degree.member)}</span>${escape(degree.via)}</p>`).join("")}
-      <div class="lead-status-line">
-        <span class="leads-select is-status">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status" ${pane.saving ? "disabled" : ""}>${choices.map(([key, label]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${label}</option>`).join("")}</select>${CHEVRON}</span>
-        ${by && !closing ? `<code>${escape(by)}</code>` : ""}
-      </div>
+    const parts = [
+      ...(card.degrees || []).map((degree) => `<span><b>${escape(degree.member === "you" ? "You" : degree.member)}</b> ${escape(degree.via)}</span>`),
+      ...(card.source ? [`<span>Source: ${escape(card.source)}</span>`] : []),
+    ];
+    return `${parts.length ? `<p class="lead-meta">${parts.join("")}</p>` : ""}
       ${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
       ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}`;
   }
