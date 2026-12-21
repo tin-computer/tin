@@ -294,7 +294,7 @@ window.TinCampaigns = (() => {
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
           <td class="is-daily">${item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : ""}</td>
-          <td class="is-reached"><span class="campaign-reach"><span class="campaign-bar"><span style="width:${item.people ? Math.round((item.reached / item.people) * 100) : 0}%"></span></span><code>${item.reached} of ${item.people}</code></span></td>
+          <td class="is-reached">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.round((item.reached / item.people) * 100)}%"></span></span><code>${item.reached} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
           <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>
           <td class="is-replied"><code>${percent(item.replied_rate)}</code></td>
           <td class="is-more"><span class="leads-menu-anchor" data-stop><button class="campaign-icon is-dots" type="button" data-menu="campaign:${escape(item.id)}" aria-haspopup="menu" aria-expanded="${view.menu === `campaign:${item.id}`}" aria-label="More for ${escape(item.name)}">${DOTS}</button>${menuHtml(item)}</span></td>

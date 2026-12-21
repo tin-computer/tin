@@ -581,6 +581,8 @@
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
 
+.leads-quiet-cell { color: var(--ink-muted); font: 400 13px/16px var(--sans); white-space: nowrap; }
+
 .campaign-reach { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 
 .campaign-bar {
