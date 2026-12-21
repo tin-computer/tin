@@ -250,7 +250,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     assert.equal(await page.locator('.campaign-people tr[data-person="p-sofia"] .campaign-state').getAttribute("title"), "Sent · Dec 12");
     const badges = await page.locator(".campaign-people .lead-degree").evaluateAll(nodes => nodes.map(node => [node.textContent, node.getAttribute("title")]));
     assert.deepEqual(badges, [["1st", "Jake: 1st"], ["3rd", "Mira: 3rd"], ["2nd", "Jake: 2nd · via Mark Metzgar and 2 others"]]);
-    assert.equal(await page.locator(".campaign-people [data-remove]").count(), 3);
+    // A campaign's rows have no "remove from campaign" button; the Leads list keeps its own.
+    assert.equal(await page.locator(".campaign-people [data-remove], .campaign-people .is-remove").count(), 0);
     await page.locator(".campaign-title [data-menu]").click();
     assert.deepEqual((await page.locator(".campaign-title .leads-menu-item").allTextContents()).map(text => text.trim()), ["Rename", "Pause", "Delete"]);
     await page.locator("h1").click();

@@ -18,7 +18,6 @@ window.TinCampaigns = (() => {
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
   const TRASH = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2.5 4h9M5.5 4V2.5h3V4M3.5 4l.6 7.5h5.8L10.5 4M6 6.2v3.4M8 6.2v3.4" /></svg>';
-  const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
   // A sequence's first step on the list: a connection request, one with a note, or a message.
   const CONNECT = '<svg aria-hidden="true" viewBox="0 0 16 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 3.5v4M11 5.5h4" /></svg>';
   const CONNECT_NOTE = '<svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 1.5v3M11.5 3h3" /><path class="is-fill" d="M11.5 7.5h5.5v3.6h-2.6l-1.6 1.4v-1.4h-1.3z" /></svg>';
@@ -451,7 +450,7 @@ window.TinCampaigns = (() => {
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
     return `<div class="leads-grid"><table class="leads-table campaign-people">
-      <thead><tr>${h("order", "#")}${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
+      <thead><tr>${h("order", "#")}${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}</tr></thead>
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
@@ -462,7 +461,6 @@ window.TinCampaigns = (() => {
           <td class="is-company">${companyTitle(lead)}</td>
           <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
           <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}" title="${escape(`${label} · ${leads().day(lead.state_at)}`)}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
-          <td class="is-remove">${ended ? "" : `<button class="campaign-icon" type="button" data-remove="${escape(lead.id)}" data-stop aria-label="Take ${escape(lead.name || "this lead")} out of the campaign" title="Take out of the campaign">${REMOVE}</button>`}</td>
         </tr>`;
       }).join("")}</tbody>
     </table></div>`;
@@ -581,7 +579,6 @@ window.TinCampaigns = (() => {
     on("[data-tab]", "click", (button) => view.go(`campaigns/${campaign.id}${button.dataset.tab === "people" ? "" : `?tab=${button.dataset.tab}`}`));
     bindActions(main);
     bindSorts(main, ["order", "lead", "company", "reply", "status"]);
-    on("[data-remove]", "click", (button) => takeOut(button.dataset.remove));
     on("tr[data-person]", "click", (tr, event) => {
       if (event.target.closest("[data-stop]")) return;
       openLead(tr.dataset.person);
@@ -766,18 +763,6 @@ window.TinCampaigns = (() => {
       current.list = (current.list || []).filter((item) => item.id !== id);
       render();
     }
-  }
-
-  async function takeOut(person) {
-    const current = view;
-    const id = current.id;
-    try {
-      await current.api(`/api/projects/${encodeURIComponent(current.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people: [person], campaign: "none" }) });
-      current.toast?.("Taken out of the campaign.");
-    } catch (error) {
-      current.toast?.(error.message);
-    }
-    if (view === current && current.id === id) loadCampaign();
   }
 
   function openLead(id) {
