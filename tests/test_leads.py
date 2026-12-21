@@ -216,7 +216,10 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         # The list draws the sequence as icons: a request with a note, then two messages.
         shape = {"request": True, "note": True, "messages": 2}
         assert saved.json()["sequence"] == shape
-        assert (await http.get(f"{base}/campaigns")).json()["campaigns"][0]["sequence"] == shape
+        first = (await http.get(f"{base}/campaigns")).json()["campaigns"][0]
+        assert first["sequence"] == shape
+        # Requests a day: the sender's own cap, the default while they never set one.
+        assert first["daily_cap"] == saved.json()["daily_cap"] == 15
 
         enrolled = await http.post(
             f"{base}/campaigns/{cid}/people",
@@ -304,6 +307,7 @@ async def test_a_tag_campaign_shows_as_a_campaign_with_who_it_asked(collection_d
         listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
         assert [(c["name"], c["tag"], c["status"]) for c in listed] == [(TAG, TAG, "active")]
         assert (listed[0]["people"], listed[0]["reached"], listed[0]["accepted"]) == (2, 1, 1)
+        assert listed[0]["daily_cap"] == 4
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
         assert {p["name"]: p["state"] for p in detail["leads"]} == {
             "Person 1": "sent",

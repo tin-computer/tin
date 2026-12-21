@@ -569,6 +569,7 @@
 .campaigns-table th.is-name { width: 34%; }
 .campaigns-table th.is-sequence { width: 96px; }
 .campaigns-table th.is-sender { width: 13%; }
+.campaigns-table th.is-daily { width: 144px; }
 
 .campaign-sequence-icons { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-secondary); }
 .campaign-sequence-icons svg { width: 17px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }

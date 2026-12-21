@@ -288,11 +288,12 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col">Sequence</th>${heading("sender", "Sender")}${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col">Sequence</th>${heading("sender", "Sender")}<th class="is-daily" scope="col">Requests a day</th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
+          <td class="is-daily">${item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : ""}</td>
           <td class="is-reached"><span class="campaign-reach"><span class="campaign-bar"><span style="width:${item.people ? Math.round((item.reached / item.people) * 100) : 0}%"></span></span><code>${item.reached} of ${item.people}</code></span></td>
           <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>
           <td class="is-replied"><code>${percent(item.replied_rate)}</code></td>

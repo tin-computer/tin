@@ -884,6 +884,11 @@ class Leads:
             # counts them.
             everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
             shapes = await campaigns.shapes(conn, listed)
+            # The only cap on requests today is the sender's, shared by all their campaigns.
+            caps = {
+                member: (await requests.sending(conn, project.id, member))["daily_cap"]
+                for member in {c["sender"] for c in listed}
+            }
         grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
         for person in everyone:
             grouped[person["campaign_id"]].append(person)
@@ -893,7 +898,11 @@ class Leads:
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
         words = query.casefold().strip()
         rows = [
-            {**self._campaign_row(c, names, counted[c["id"]]), "sequence": shapes[c["id"]]}
+            {
+                **self._campaign_row(c, names, counted[c["id"]]),
+                "sequence": shapes[c["id"]],
+                "daily_cap": caps[c["sender"]],
+            }
             for c in listed
             if (not sender or c["sender"] == sender)
             and (not words or words in c["name"].casefold())
@@ -930,6 +939,7 @@ class Leads:
                 senders={person["record_id"]: found["sender"] for person in people},
             )
             daily = await campaigns.run_of(conn, project.id, found["sender"])
+            cap = (await requests.sending(conn, project.id, found["sender"]))["daily_cap"]
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
@@ -967,6 +977,7 @@ class Leads:
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
             "sequence": campaigns.shape(sequence),
+            "daily_cap": cap,
             "steps": sequence,
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.
