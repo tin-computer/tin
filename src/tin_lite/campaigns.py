@@ -289,6 +289,37 @@ async def steps(conn, campaign: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def shape(saved: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a sequence does, for its icons on the Campaigns list: whether it opens with a
+    connection request, whether that request has a note, and how many messages follow."""
+
+    request = bool(saved) and saved[0]["kind"] == "connection_request"
+    return {
+        "request": request,
+        "note": request and bool((saved[0]["body"] or "").strip()),
+        "messages": sum(1 for step in saved if step["kind"] != "connection_request"),
+    }
+
+
+async def shapes(conn, listed: list[dict[str, Any]]) -> dict[UUID, dict[str, Any]]:
+    """`shape` for each listed campaign: the saved sequences in one query, and a tag campaign
+    never given one as `steps` reads it."""
+
+    saved = await conn.fetch(
+        """SELECT s.campaign_id, s.kind, s.body FROM campaign_steps s
+           JOIN campaigns k ON k.id = s.campaign_id AND k.sequence_version = s.version
+           WHERE s.campaign_id = ANY($1::uuid[]) ORDER BY s.campaign_id, s.position""",
+        [c["id"] for c in listed if c["sequence_version"]],
+    )
+    found: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
+    for row in saved:
+        found[row["campaign_id"]].append(dict(row))
+    for campaign in listed:
+        if campaign["tag"] and not campaign["sequence_version"]:
+            found[campaign["id"]] = await steps(conn, campaign)
+    return {key: shape(rows) for key, rows in found.items()}
+
+
 async def save_steps(
     conn, project_id: UUID, campaign_id: UUID, steps: Any, *, member: str
 ) -> list[dict[str, Any]]:

@@ -213,6 +213,10 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         assert saved.status_code == 200, saved.text
         assert [s["kind"] for s in saved.json()["steps"]] == [s["kind"] for s in steps]
         assert saved.json()["steps"][2]["only_if_no_reply"] is True
+        # The list draws the sequence as icons: a request with a note, then two messages.
+        shape = {"request": True, "note": True, "messages": 2}
+        assert saved.json()["sequence"] == shape
+        assert (await http.get(f"{base}/campaigns")).json()["campaigns"][0]["sequence"] == shape
 
         enrolled = await http.post(
             f"{base}/campaigns/{cid}/people",

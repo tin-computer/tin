@@ -19,6 +19,10 @@ window.TinCampaigns = (() => {
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
   const TRASH = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2.5 4h9M5.5 4V2.5h3V4M3.5 4l.6 7.5h5.8L10.5 4M6 6.2v3.4M8 6.2v3.4" /></svg>';
   const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
+  // A sequence's first step on the list: a connection request, one with a note, or a message.
+  const CONNECT = '<svg aria-hidden="true" viewBox="0 0 16 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 3.5v4M11 5.5h4" /></svg>';
+  const CONNECT_NOTE = '<svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="4.5" r="2.6" /><path d="M1.5 12.5c0-2.6 2-4.4 4.5-4.4s4.5 1.8 4.5 4.4M13 1.5v3M11.5 3h3" /><path class="is-fill" d="M11.5 7.5h5.5v3.6h-2.6l-1.6 1.4v-1.4h-1.3z" /></svg>';
+  const MESSAGE = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M2 2.5h10v7H6.5L3.5 12V9.5H2z" /></svg>';
   const DOTS = '<svg aria-hidden="true" viewBox="0 0 14 4"><circle cx="2" cy="2" r="1.2" /><circle cx="7" cy="2" r="1.2" /><circle cx="12" cy="2" r="1.2" /></svg>';
 
   let view = null;
@@ -128,6 +132,16 @@ window.TinCampaigns = (() => {
   }
 
   // The list.
+
+  // The sequence as icons: its first step, then "+2" for the steps after it.
+  function sequenceCell(shape) {
+    if (!shape || (!shape.request && !shape.messages)) return "";
+    const after = shape.request ? shape.messages : shape.messages - 1;
+    const first = shape.request ? (shape.note ? "Connect with a note" : "Connect, no note") : "A message";
+    const words = after ? `${first}, then ${after} message${after === 1 ? "" : "s"}` : first;
+    const icon = shape.request ? (shape.note ? CONNECT_NOTE : CONNECT) : MESSAGE;
+    return `<span class="campaign-sequence-icons" role="img" aria-label="${escape(words)}" title="${escape(words)}">${icon}${after ? `<b>+${after}</b>` : ""}</span>`;
+  }
 
   const SORTS = {
     name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
@@ -274,9 +288,10 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}${heading("sender", "Sender")}${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col">Sequence</th>${heading("sender", "Sender")}${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
+          <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
           <td class="is-reached"><span class="campaign-reach"><span class="campaign-bar"><span style="width:${item.people ? Math.round((item.reached / item.people) * 100) : 0}%"></span></span><code>${item.reached} of ${item.people}</code></span></td>
           <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>

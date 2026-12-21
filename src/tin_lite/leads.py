@@ -883,6 +883,7 @@ class Leads:
             # Every listed campaign's people in one query, counted as each campaign's page
             # counts them.
             everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
+            shapes = await campaigns.shapes(conn, listed)
         grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
         for person in everyone:
             grouped[person["campaign_id"]].append(person)
@@ -892,7 +893,7 @@ class Leads:
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
         words = query.casefold().strip()
         rows = [
-            self._campaign_row(c, names, counted[c["id"]])
+            {**self._campaign_row(c, names, counted[c["id"]]), "sequence": shapes[c["id"]]}
             for c in listed
             if (not sender or c["sender"] == sender)
             and (not words or words in c["name"].casefold())
@@ -965,6 +966,7 @@ class Leads:
         ]
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
+            "sequence": campaigns.shape(sequence),
             "steps": sequence,
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.

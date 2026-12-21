@@ -153,8 +153,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
   const app = await open("campaigns");
   const {page} = app;
   const writes = [];
-  const row = (id, name, status, tag = null) => ({id, name, status, sender: "Jake", sender_id: "member", tag, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
-  let list = [row(C1, "Mutual Intros", "active"), row(C2, "Carlyle outreach", "finished"), row(C3, "Tagged founders", "active", "founders")];
+  const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
+  let list = [row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), row(C3, "Tagged founders", "active", "founders")];
   const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 3, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
   const people = [
     person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
@@ -191,6 +191,9 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(".campaigns-table tbody tr").first().waitFor();
     const dots = await page.locator(".campaigns-table .campaign-dot").evaluateAll(nodes => nodes.map(node => [node.className, node.getAttribute("title")]));
     assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"]]);
+    // The sequence as icons: the first step, then "+2" for the messages after it.
+    const sequences = await page.locator(".campaigns-table td.is-sequence").evaluateAll(cells => cells.map(cell => [cell.querySelector("[role=img]")?.getAttribute("aria-label") || "", cell.textContent.trim()]));
+    assert.deepEqual(sequences, [["Connect with a note, then 2 messages", "+2"], ["A message", ""], ["Connect, no note", ""]]);
 
     // A campaign that takes a tag has the same menu; a finished one resumes.
     await page.locator(`[data-menu="campaign:${C3}"]`).click();
