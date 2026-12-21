@@ -943,6 +943,7 @@ class Leads:
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
+        order = _send_order(people)
         rows = [
             {
                 "id": person["record_id"],
@@ -963,6 +964,7 @@ class Leads:
                 # else the closest anyone on the team is, named in `degree_of`.
                 **_sender_degree(person, degrees.get(person["record_id"]), names),
                 "fit": int(person["fit"]) if person["fit"] is not None else None,
+                "order": order.get(person["enrollment_id"]),
                 "state": person["state"],
                 "state_at": person["state_at"],
                 "in_it": person["ended_at"] is None,
@@ -974,6 +976,8 @@ class Leads:
             }
             for person in people
         ]
+        # Who is next first, in the order the daily run takes them; then everyone else.
+        rows.sort(key=lambda row: (row["order"] is None, row["order"] or 0))
         return {
             **self._campaign_row(found, names, campaigns.numbers(people)),
             "description": found["description"] or "",
@@ -1520,6 +1524,22 @@ def _planned(
     elif dates["followed_up"] is None:
         planned["followed_up"] = at
     return planned
+
+
+def _send_order(people: list[dict[str, Any]]) -> dict[Any, int]:
+    """Each person still waiting in a campaign, numbered from 1 in the order its sender's
+    daily run takes them (`campaign_run.enrolled`: best fit first, then who joined first)."""
+
+    waiting = [p for p in people if p["ended_at"] is None and p["state"] == "queued"]
+    waiting.sort(
+        key=lambda p: (
+            p["fit"] is None,
+            -(p["fit"] or 0),
+            p["enrolled_at"],
+            p["enrollment_id"],
+        )
+    )
+    return {p["enrollment_id"]: number for number, p in enumerate(waiting, start=1)}
 
 
 def _pace(

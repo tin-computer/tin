@@ -414,6 +414,7 @@ window.TinCampaigns = (() => {
   const time = (value) => (value ? new Date(value).getTime() || 0 : 0);
   // A campaign's people and replies sort in the browser: the page holds them all.
   const PEOPLE_SORTS = {
+    order: (a, b) => (a.order ?? Infinity) - (b.order ?? Infinity),
     lead: (a, b) => text(a.name, b.name),
     company: (a, b) => text(a.company, b.company),
     fit: (a, b) => (a.fit ?? -1) - (b.fit ?? -1),
@@ -450,17 +451,17 @@ window.TinCampaigns = (() => {
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
     return `<div class="leads-grid"><table class="leads-table campaign-people">
-      <thead><tr>${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}${h("date", "Date")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
+      <thead><tr>${h("order", "#")}${h("lead", "Lead")}${h("company", "Company, title")}${h("fit", "Fit")}${h("state", "Status")}<th scope="col" class="is-remove" aria-label="Take out of the campaign"></th></tr></thead>
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
         const label = ended && lead.state !== "replied" ? leads().statusText(lead.status, lead.close_reason) : word;
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
+          <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
           <td class="is-company">${companyTitle(lead)}</td>
           <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
-          <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
-          <td class="is-date"><span class="lead-mono">${escape(leads().day(lead.state_at))}</span></td>
+          <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}" title="${escape(`${label} · ${leads().day(lead.state_at)}`)}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
           <td class="is-remove">${ended ? "" : `<button class="campaign-icon" type="button" data-remove="${escape(lead.id)}" data-stop aria-label="Take ${escape(lead.name || "this lead")} out of the campaign" title="Take out of the campaign">${REMOVE}</button>`}</td>
         </tr>`;
       }).join("")}</tbody>
@@ -579,7 +580,7 @@ window.TinCampaigns = (() => {
     on("[data-open-leads]", "click", () => view.go("leads"));
     on("[data-tab]", "click", (button) => view.go(`campaigns/${campaign.id}${button.dataset.tab === "people" ? "" : `?tab=${button.dataset.tab}`}`));
     bindActions(main);
-    bindSorts(main, ["lead", "company", "reply", "status"]);
+    bindSorts(main, ["order", "lead", "company", "reply", "status"]);
     on("[data-remove]", "click", (button) => takeOut(button.dataset.remove));
     on("tr[data-person]", "click", (tr, event) => {
       if (event.target.closest("[data-stop]")) return;

@@ -22,7 +22,7 @@ from test_linkedin_per_member import TEAMMATE, add_teammate
 from tin_lite import campaigns
 from tin_lite import people_records as records
 from tin_lite.auth import AuthContext, require_user
-from tin_lite.leads import Leads, _pace
+from tin_lite.leads import Leads, _pace, _send_order
 from tin_lite.leads_api import router
 from tin_lite.people_records import Value
 
@@ -246,6 +246,12 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
 
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
         assert detail["people"] == 2 and detail["reached"] == 0
+        # Who waits for their request is numbered in the order the run takes them: best fit
+        # first, then who joined first. The list shows them in that order.
+        assert [(p["name"], p["order"]) for p in detail["leads"]] == [
+            ("Person 1", 1),
+            ("Person 2", 2),
+        ]
         listed = (await http.get(f"{base}/leads", params={"campaign": cid})).json()
         assert sorted(names(listed)) == ["Person 1", "Person 2"]
         assert listed["leads"][0]["campaign"] == "Founders Q1"
@@ -821,3 +827,26 @@ async def test_a_campaign_s_header_says_its_pace_and_when_the_last_request_goes(
     assert _pace(active, request, waiting, 10, {**run, "status": "paused"}) is None
     message = [{"kind": "message_after_accept", "body": "Hi"}]
     assert _pace(active, message, waiting, 10, run) is None
+
+
+async def test_the_send_order_is_best_fit_first_then_who_joined_first():
+    start = datetime(2026, 12, 18, tzinfo=UTC)
+
+    def person(key, fit, minutes, state="queued", ended=None):
+        return {
+            "enrollment_id": key,
+            "fit": fit,
+            "enrolled_at": start + timedelta(minutes=minutes),
+            "state": state,
+            "ended_at": ended,
+        }
+
+    people = [
+        person("a", 3, 0),
+        person("b", 4, 5),
+        person("c", None, 1),
+        person("d", 4, 2),
+        person("e", 4, 0, state="sent"),
+        person("f", 4, 0, ended=start),
+    ]
+    assert _send_order(people) == {"d": 1, "b": 2, "a": 3, "c": 4}

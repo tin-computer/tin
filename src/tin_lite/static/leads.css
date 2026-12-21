@@ -782,11 +782,13 @@
    or it covers the column after it. */
 .leads-table:is(.campaign-people, .campaign-replies) :is(th, td).is-lead { left: 0; }
 
+.campaign-people th.is-order { width: 48px; }
+.campaign-people td.is-order { color: var(--ink-secondary); }
+
 .campaign-people th.is-lead { width: 26%; }
 .campaign-people th.is-company { width: auto; }
 .campaign-people th.is-fit { width: 64px; }
 .campaign-people th.is-state { width: 150px; }
-.campaign-people th.is-date { width: 92px; }
 
 .lead-title-part { color: var(--ink-secondary); }
 .campaign-people th.is-remove { width: 54px; }
