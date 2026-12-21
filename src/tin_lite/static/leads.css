@@ -112,7 +112,6 @@
   opacity: 0.7;
 }
 
-.leads-add-filter,
 .leads-text-button {
   padding: 4px 6px;
   background: none;
@@ -122,8 +121,23 @@
   cursor: pointer;
 }
 
-.leads-add-filter:hover,
 .leads-text-button:hover { color: var(--ink); }
+
+/* The Leads toolbar opens with Filter, dark so it is found first. */
+.leads-add-filter {
+  height: 28px;
+  padding: 0 12px;
+  background: var(--ink);
+  border: 0;
+  border-radius: 999px;
+  color: var(--paper-card);
+  font: 700 13px/16px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leads-add-filter:hover,
+.leads-add-filter[aria-expanded="true"] { background: rgb(var(--ink-rgb) / 82%); }
 
 .leads-text-button { text-decoration: underline; text-underline-offset: 2px; }
 

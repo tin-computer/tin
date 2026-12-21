@@ -83,6 +83,9 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
   try {
     await app.go();
     await page.locator(".leads-table tbody tr").first().waitFor();
+    // The toolbar: + Filter first, then the filters it set, Group by, Columns, and search last.
+    const bar = await page.locator(".leads-bar").evaluate(node => [...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], #leads-search")].map(item => item.matches("#leads-search") ? "search" : item.textContent.replace(/\s+/g, " ").trim()));
+    assert.deepEqual(bar, ["+ Filter", "Status: open✕", "Group by: none", "Columns", "search"]);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
     assert.equal(titles.length, 2);

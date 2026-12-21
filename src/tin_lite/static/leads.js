@@ -246,10 +246,10 @@ window.TinLeads = (() => {
       main.innerHTML = `<section class="product-view workspace-view leads-view">
         <header class="workspace-header system-header"><h1>Leads</h1></header>
         <div class="leads-bar">
-          <label class="leads-search">${SEARCH}<input id="leads-search" type="search" aria-label="Search leads" placeholder="Search leads" /></label>
           <div class="leads-chips"></div>
           <span class="header-spacer"></span>
           <div class="leads-tools"></div>
+          <label class="leads-search">${SEARCH}<input id="leads-search" type="search" aria-label="Search leads" placeholder="Search leads" /></label>
         </div>
         <div class="leads-body"></div>
       </section>`;
@@ -312,8 +312,9 @@ window.TinLeads = (() => {
     if (filters.degree) chips.push(chip(`${ORDINAL[filters.degree]} degree`, "degree"));
     if (filters.engaged) chips.push(chip("Has engaged", "engaged"));
     if (filters.visited) chips.push(chip("Visited the site", "visited"));
-    view.main.querySelector(".leads-chips").innerHTML = `${chips.join("")}
-      <span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>`;
+    // Filter comes first and stands out; the filters it set follow it as chips.
+    view.main.querySelector(".leads-chips").innerHTML = `<span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>
+      ${chips.join("")}`;
     view.main.querySelector(".leads-tools").innerHTML = `
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP"}[view.group] || "none"}${CHEVRON}</button>
         ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}</div>` : ""}</span>
