@@ -371,14 +371,20 @@ class CampaignsActivities(LinkedInInboxActivities):
     @activity.defn(name="campaigns_replies")
     async def campaigns_replies(self, run_id: str) -> dict:
         """Everyone who wrote back leaves their campaign; the model reads each thread and the
-        lead is handed over or closed. Returns counts."""
+        lead is handed over or closed. Anyone the sender wrote to by hand leaves as handed over,
+        with no reading. Returns counts."""
 
         run = await self._active(run_id)
         sender = account_of(run)
         async with self.db.pool.acquire() as conn:
             people = await cr.enrolled(conn, run.project_id, sender)
         replied = [row for row in people if row.get("replied_at") is not None][: cr.REPLIES_READ]
-        counts = {"replies": 0, "handed_over": 0, "closed": 0}
+        counts = {"replies": 0, "handed_over": 0, "closed": 0, "by_hand": 0}
+        for row in people:
+            if row.get("replied_at") is None and row.get("by_hand_at") is not None:
+                async with self.db.pool.acquire() as conn:
+                    if await cr.settle_by_hand(conn, run.project_id, row, run_id=run.id):
+                        counts["by_hand"] += 1
         for row in replied:
             async with self.db.pool.acquire() as conn:
                 thread = await campaigns.thread(conn, run.project_id, sender, row["record_id"])
@@ -402,8 +408,9 @@ class CampaignsActivities(LinkedInInboxActivities):
 
     @activity.defn(name="campaigns_draft")
     async def campaigns_draft(self, control: dict) -> dict:
-        """Line up the messages due today with the words each person gets. A follow-up waits
-        when the inbox wasn't read in this run: Tin can't know they didn't reply."""
+        """Line up the messages due today with the words each person gets. Every message waits
+        when the inbox wasn't read in this run: Tin can't know they didn't reply, or that the
+        sender didn't write them by hand."""
 
         run = await self._active(control["run_id"])
         sender = account_of(run)
@@ -430,7 +437,7 @@ class CampaignsActivities(LinkedInInboxActivities):
         for item in planned["messages"]:
             if counts["drafted"] >= room:
                 break
-            if item["due"]["step"] > 1 and not inbox_read:
+            if not inbox_read:
                 counts["held"] += 1
                 continue
             draft, why = cr.draft_for(item, mutual.get(item["record_id"]))

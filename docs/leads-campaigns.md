@@ -200,7 +200,7 @@ what an agent changes carries a member's lineage and no run undoes it.
   reply lands in an inbox the new sender's run can't read, so the answer is a new campaign.
   Its people stay enrolled; the new sender's run leaves out anyone they can't reach.
 - **Follow-ups.** `only_if_no_reply` is true on every follow-up, because a reply ends the
-  enrollment. A follow-up sent with it false is refused, never saved as true; on the other
+  enrollment, as does a message the sender writes the lead by hand. A follow-up sent with it false is refused, never saved as true; on the other
   kinds it means nothing.
 - **CSV.** `import_leads(csv=...)` reads a file in Files of up to 1 MB and 1,000 rows. Its
   first row names the columns: `linkedin`, `linkedin_url`, `profile_url` or `url`; `email`;
@@ -244,7 +244,10 @@ Each run, in order:
 4. **Settles replies.** A lead who wrote back leaves the campaign, and a model reads the
    thread: the lead is handed over, or closed (`dont_contact`, `lost`, `not_a_fit`) when the
    reply itself settles it. The enrollment ends as `handed_over` or `closed`. Anything code
-   can't use hands the lead over.
+   can't use hands the lead over. A lead the sender wrote to by hand since they joined (a
+   message in their thread that isn't Tin's, by LinkedIn's message ID or by its words, and
+   isn't the request's note) leaves the same way as `handed_over`, with no reading and the
+   note "Messaged by hand on LinkedIn.", and nothing more of the sequence goes to them.
 5. **Writes and sends the messages due**, one at a time under the account's message pacing
    ([LinkedIn messages](linkedin-messages.md)). A step's saved words are filled by code; when
    the campaign's "adapt each message" switch is on (`campaigns.personalize`), a model may
@@ -252,8 +255,9 @@ Each run, in order:
    they fit, how they arrived, what they did lately, their degree and a mutual connection,
    and the thread (`campaign_run.lead_facts`). Its answer
    goes only if it is near the draft's length and adds no placeholder, link or web address;
-   otherwise the saved words go. A follow-up goes only when the inbox was read in the same
-   run. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
+   otherwise the saved words go. A message, the first one included, goes only when the inbox
+   was read in the same run: until then Tin can't know they didn't reply or that the sender
+   didn't write them. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
    the report.
 6. **Writes the numbers** to `people/linkedin-campaigns/` in Files, with who joined, who was left out
    and why, and who replied.
@@ -264,7 +268,11 @@ counts messages, not step positions, so saving a sequence again never sends anyo
 twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
 or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
-the lead open.
+the lead open. The send itself first reads the thread with the lead again, from when the run
+began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
+hours between the morning's inbox read and a message's turn leave no gap. A thread that can't
+be read sends nothing and the message waits to be tried again
+([LinkedIn messages](linkedin-messages.md#sending-one-message)).
 
 **The week's target.** How many connection requests a sender's campaigns queue in a week is
 the model's to set, once a week and again after LinkedIn limits or warns the account

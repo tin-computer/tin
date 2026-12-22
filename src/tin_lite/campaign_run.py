@@ -741,7 +741,8 @@ def plan(
 ) -> dict[str, list[dict[str, Any]]]:
     """Sort the sender's enrolled leads by what they're due: `requests` and `messages` (each
     row with its `due` step and `campaign`), `ended` (leads LinkedIn won't take the next step
-    for) and `replied`. A lead waiting, or done with the sequence, is in none."""
+    for), `replied` and `by_hand` (leads the sender wrote to themselves). A lead waiting, or
+    done with the sequence, is in none."""
 
     by_id = {campaign["id"]: campaign for campaign in found}
     result: dict[str, list[dict[str, Any]]] = {
@@ -749,12 +750,17 @@ def plan(
         "messages": [],
         "ended": [],
         "replied": [],
+        "by_hand": [],
     }
     for row in people:
         campaign = by_id.get(row["campaign_id"])
         if row.get("replied_at") is not None:
             # Whatever the campaign's state: someone who wrote back is never written again.
             result["replied"].append(row)
+            continue
+        if row.get("by_hand_at") is not None:
+            # The sender is talking to them in person: the sequence says nothing more.
+            result["by_hand"].append(row)
             continue
         if campaign is None or row.get("lead_status") != "open":
             # Paused since, or a lead someone took on or closed without taking them out.
@@ -1078,6 +1084,47 @@ async def settle_reply(
                 set_by=str(run_id),
                 close_reason=found["close_reason"],
                 note=found["note"],
+            )
+        except records.RecordError as error:
+            if error.code != "record_gone":
+                raise
+    return True
+
+
+BY_HAND_NOTE = "Messaged by hand on LinkedIn."
+
+
+async def settle_by_hand(conn, project_id: UUID, row: dict[str, Any], *, run_id: UUID) -> bool:
+    """The sender wrote the lead themselves: the lead leaves the campaign as handed over, so
+    no step of it goes, and anything of it still waiting doesn't either. A lead someone already
+    took on or closed keeps their status. False when another run or a member got there
+    first."""
+
+    async with conn.transaction():
+        ended = await conn.fetchval(
+            """UPDATE campaign_enrollments SET ended_at = now(), end_reason = 'handed_over'
+               WHERE id = $1 AND ended_at IS NULL RETURNING true""",
+            row["enrollment_id"],
+        )
+        if not ended:
+            return False
+        await conn.execute(
+            """UPDATE linkedin_messages SET status = 'not_sent', settled_at = now()
+               WHERE enrollment_id = $1 AND status = 'queued'""",
+            row["enrollment_id"],
+        )
+        if row.get("lead_status") != "open":
+            return True
+        try:
+            await records.set_lead_status(
+                conn,
+                project_id,
+                row["record_id"],
+                "handed_over",
+                set_by_kind="run",
+                set_by=str(run_id),
+                close_reason=None,
+                note=BY_HAND_NOTE,
             )
         except records.RecordError as error:
             if error.code != "record_gone":
