@@ -404,9 +404,16 @@ window.TinCampaigns = (() => {
   }
 
   // Whoever made the campaign writes its context here: only the words, saved on leaving the box.
+  // The description box is as tall as its text, so the whole of it reads without a scrollbar
+  // (Paper frame 2). Wrapped lines count, not only line breaks.
+  function fitHeight(box) {
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  }
+
   function descriptionHtml(campaign) {
     const value = view.describing ?? campaign.description ?? "";
-    return `<textarea class="campaign-description" data-description rows="${Math.min(8, Math.max(2, value.split("\n").length))}" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
+    return `<textarea class="campaign-description" data-description rows="1" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
   }
 
   const text = (a, b) => (a || "").localeCompare(b || "", undefined, { sensitivity: "base", numeric: true });
@@ -565,6 +572,8 @@ window.TinCampaigns = (() => {
       <div class="leads-body">${view.tab === "sequence" ? sequenceHtml(campaign) : view.tab === "replies" ? repliesHtml(campaign) : peopleHtml(campaign)}</div>
     </section>`;
     bindCampaign(campaign);
+    const description = view.main.querySelector("[data-description]");
+    if (description) fitHeight(description);
     if (focus) {
       const again = view.main.querySelector(focus.selector);
       again?.focus();
@@ -637,6 +646,7 @@ window.TinCampaigns = (() => {
     on("[data-save]", "click", save);
     on("[data-description]", "input", (box) => {
       view.describing = box.value;
+      fitHeight(box);
     });
     on("[data-description]", "blur", (box) => {
       const value = box.value.trim();

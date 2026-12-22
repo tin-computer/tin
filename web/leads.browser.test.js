@@ -300,6 +300,17 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await described;
     assert.deepEqual(writes.pop(), {id: C1, description: "Founders in Jake's 2nd degree, best fit first."});
     await page.waitForFunction(() => document.querySelector("[data-description]")?.value.startsWith("Founders"));
+    // A long description shows whole: the box grows with wrapped lines, with no scrollbar.
+    const long = Array.from({length: 6}, (_, index) => `Line ${index + 1}: founders and CEOs in Jake's 2nd degree who fit the ICP, best fit first, ten requests a day without a note.`).join(" ");
+    await box.fill(long);
+    const sizes = await box.evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    assert.ok(sizes.scroll <= sizes.client + 1 && sizes.client > 80, `the box fits its text (${JSON.stringify(sizes)})`);
+    const longSaved = page.waitForResponse(response => response.request().method() === "PATCH");
+    await page.locator("h1").click();
+    await longSaved;
+    writes.pop();
+    const after = await page.locator("[data-description]").evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    assert.ok(after.scroll <= after.client + 1 && after.client > 80, `the box fits its text after a render (${JSON.stringify(after)})`);
 
     await page.locator('[data-tab="replies"]').click();
     await page.locator(".campaign-replies tbody tr").first().waitFor();
