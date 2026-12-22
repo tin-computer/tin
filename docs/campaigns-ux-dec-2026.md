@@ -293,5 +293,7 @@ shot gives Ana a headline, fit, an ICP and a note so every part shows).
 
 What the lead panel no longer shows, since frame 5 has no place for it: intent (🔥 hot), phone
 numbers, tags, the customer flag, the campaign's planned next message and step days, and the
-engagement score's breakdown. All of it is still on People's own panel and in the Leads
-columns where it had one. Sent and received messages show their words in the timeline.
+engagement score's breakdown. Intent, phone numbers, tags and the customer flag stay on
+People's own panel; the engagement score and its breakdown are the Leads "Engagement score"
+column and its hover; the planned message is on the campaign's Sequence tab. Sent and
+received messages show their words in the timeline.
