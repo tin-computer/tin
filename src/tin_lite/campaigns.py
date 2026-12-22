@@ -394,9 +394,15 @@ _THREAD_OF = """
         JOIN records x ON x.id = i.record_id
         WHERE COALESCE(x.merged_into, x.id) = e.record_id)"""
 
+# Words compared as LinkedIn shows them: trimmed, with any run of spaces or line breaks as one.
+_WORDS = "regexp_replace(btrim({}), '[[:space:]]+', ' ', 'g')"
+
 # Each enrollment with its person, the campaign's request to them and their first reply: the
 # first message they wrote the sender after the request went out. LinkedIn shows an accepted
 # request's note in the thread as the person's own message, so that one doesn't count.
+# `by_hand_at` is when the sender first wrote them since they joined in a message Tin didn't
+# send: their own words from LinkedIn, the request's note and Tin's messages left out (Tin's
+# by LinkedIn's message ID where it gave one, else by the words).
 _PEOPLE = f"""
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, e.reason, e.enrolled_by_kind,
@@ -405,6 +411,7 @@ _PEOPLE = f"""
         msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
+        by_hand.created_at AS by_hand_at,
         r.lead_status, r.close_reason,
         (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'name')
             AS name,
@@ -454,6 +461,23 @@ _PEOPLE = f"""
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
           AND {_THREAD_OF}
         ORDER BY msg.created_at LIMIT 1) reply ON true
+    LEFT JOIN LATERAL (
+        SELECT msg.created_at
+        FROM linkedin_inbox_conversations c
+        JOIN linkedin_inbox_messages msg ON msg.project_id = c.project_id
+         AND msg.member = c.member AND msg.conversation_id = c.conversation_id
+        WHERE msg.direction = 'outbound'
+          AND msg.created_at > e.enrolled_at
+          AND (q.note IS NULL OR {_WORDS.format("msg.body")} <> {_WORDS.format("q.note")})
+          AND NOT EXISTS (
+              SELECT 1 FROM linkedin_messages t
+              WHERE t.project_id = msg.project_id AND t.member = msg.member
+                AND t.status IN ('sending', 'sent', 'uncertain')
+                AND ((t.message_urn IS NOT NULL AND strpos(t.message_urn, msg.message_id) > 0)
+                  OR (t.body IS NOT NULL
+                      AND {_WORDS.format("t.body")} = {_WORDS.format("msg.body")})))
+          AND {_THREAD_OF}
+        ORDER BY msg.created_at LIMIT 1) by_hand ON true
     WHERE k.project_id = $1"""  # noqa: S608 - constant SQL
 
 
@@ -589,14 +613,16 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
     - {"action": "message", "step": n, "kind", "body"}: their nth message, n from 1;
     - {"action": "wait", "why", "until"}: nothing yet (a request waits for its answer, a step
       for its day, a message is on its way);
-    - {"action": "none", "why"}: nothing more (they replied, the sequence is done, or
-      LinkedIn won't take the step: `undeliverable`).
+    - {"action": "none", "why"}: nothing more (they replied, the sender wrote them by hand:
+      `by_hand`, the sequence is done, or LinkedIn won't take the step: `undeliverable`).
 
     A lead the sender is already connected to skips the connection request. Messages count by
     how many the lead has had, so a sequence saved again doesn't send anyone a step twice."""
 
     if row.get("replied_at") is not None:
         return {"action": "none", "why": "replied"}
+    if row.get("by_hand_at") is not None:
+        return {"action": "none", "why": "by_hand"}
     if (row.get("messages_failed") or 0) >= FAILED_MESSAGES:
         return {"action": "none", "why": "undeliverable"}
     messages = [step for step in steps if step["kind"] != "connection_request"]
