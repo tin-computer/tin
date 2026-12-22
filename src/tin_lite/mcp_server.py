@@ -1771,8 +1771,8 @@ def create_mcp_app(
         carries (id and name always): any of title, company, location, profile_url, has_email,
         status, close_reason, status_note, fit, fit_reason, icp, intent, intent_reason, stage,
         added_at, source, engaged_at, engaged, visits, last_visit, degree, via, connected_to,
-        campaign_id, campaign, sender. Empty values are left out. `next` is the offset of the next
-        page. get_lead reads one lead in full."""
+        campaign_id, campaign, sender. Empty values are left out: no fit is not rated. `next` is
+        the offset of the next page. get_lead reads one lead in full."""
         parsed, viewer, service = await leads_service(project_id, "list_leads")
         keep = LEAD_COLUMNS_SHOWN
         if columns is not None:
@@ -1811,7 +1811,10 @@ def create_mcp_app(
                 {
                     key: lead[key]
                     for key in keep
-                    if key in ("id", "name") or lead[key] not in (None, "", 0, [], False)
+                    # A fit of 0 is an answer: the ICP rules them out. No fit is not rated yet.
+                    if key in ("id", "name")
+                    or (key == "fit" and lead[key] is not None)
+                    or lead[key] not in (None, "", 0, [], False)
                 }
                 for lead in listed["leads"]
             ]

@@ -103,6 +103,11 @@ async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypat
     assert picked["leads"] == [
         {"id": usual["leads"][0]["id"], "name": "Person 1", "company": "Acme"}
     ]
+    # Someone the ICP rules out reads apart from someone not rated.
+    await lead(f, 2, fit=0, company="Beta")
+    await lead(f, 3, company="Gamma")
+    rows = (await call(server, "list_leads", project_id=project, columns=["fit"]))["leads"]
+    assert [row.get("fit") for row in rows] == [87, 0, None]
     with pytest.raises(ToolError, match="invalid: email isn't a column"):
         await call(server, "list_leads", project_id=project, columns=["email"])
     with pytest.raises(ToolError, match="invalid"):
