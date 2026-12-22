@@ -899,8 +899,8 @@ class Leads:
             everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
             shapes = await campaigns.shapes(conn, listed)
             # The only cap on requests today is the sender's, shared by all their campaigns.
-            caps = {
-                member: (await requests.sending(conn, project.id, member))["daily_cap"]
+            sendings = {
+                member: await requests.sending(conn, project.id, member)
                 for member in {c["sender"] for c in listed}
             }
             runs = {
@@ -919,8 +919,9 @@ class Leads:
             {
                 **self._campaign_row(c, names, counted[c["id"]]),
                 "sequence": shapes[c["id"]],
-                "daily_cap": caps[c["sender"]],
+                "daily_cap": sendings[c["sender"]]["daily_cap"],
                 "daily_run": _daily_run(runs[c["sender"]]),
+                "sending_off": _sending_off(sendings[c["sender"]]),
             }
             for c in listed
             if (not sender or c["sender"] == sender)
@@ -958,7 +959,8 @@ class Leads:
                 senders={person["record_id"]: found["sender"] for person in people},
             )
             daily = await campaigns.run_of(conn, project.id, found["sender"])
-            cap = (await requests.sending(conn, project.id, found["sender"]))["daily_cap"]
+            sending = await requests.sending(conn, project.id, found["sender"])
+            cap = sending["daily_cap"]
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
@@ -1007,6 +1009,7 @@ class Leads:
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.
             "daily_run": _daily_run(daily),
+            "sending_off": _sending_off(sending),
             "variables": list(campaigns.VARIABLES),
             "leads": rows[: campaigns.PEOPLE_PAGE * 10],
             "replies": [row for row in rows if row["replied_at"]],
@@ -1453,6 +1456,15 @@ def _daily_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
         "scheduled": run["scheduled"],
         "next_run_at": run["next_run_at"],
     }
+
+
+def _sending_off(sending: dict[str, Any]) -> bool:
+    """Whether the sender turned their LinkedIn sending off on this project (or never agreed
+    to the terms it runs under now). Their daily run then queues no request and sends no
+    message (`ConnectionRequests._may_queue`, `linkedin_messages`), whatever the campaign
+    says. A sender who never set it isn't off: it turns on with their first requests."""
+
+    return bool(sending["set"] and not sending["on"])
 
 
 async def change_sender(conn, project_id: UUID, campaign_id: UUID, sender: str) -> None:

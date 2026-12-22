@@ -454,6 +454,29 @@ async def test_a_campaigns_row_and_page_say_whether_its_senders_daily_run_is_on(
         assert row["daily_run"]["status"] == "paused" and row["daily_run"]["scheduled"] is False
 
 
+async def test_a_campaign_says_when_its_sender_turned_linkedin_sending_off(collection_db):
+    """With the sender's sending off their run queues nothing, so the campaign says so. A
+    sender who never set it isn't off: sending turns on with their first requests."""
+
+    from tin_lite import linkedin_requests as requests
+
+    f = await fixture(collection_db)
+    base = f"/api/projects/{f.project.id}/campaigns"
+
+    async def said(http, cid):
+        row = (await http.get(base)).json()["campaigns"][0]
+        return row["sending_off"], (await http.get(f"{base}/{cid}")).json()["sending_off"]
+
+    async with client(f) as http:
+        cid = (await http.post(base, json={"name": "Founders", "sender": USER})).json()["id"]
+        assert await said(http, cid) == (False, False)
+        await sending_on(f)
+        assert await said(http, cid) == (False, False)
+        async with f.db.pool.acquire() as conn:
+            await requests.set_sending(conn, f.project.id, USER, enabled=False)
+        assert await said(http, cid) == (True, True)
+
+
 async def test_an_agent_runs_leads_and_campaigns_over_mcp(collection_db, monkeypatch):
     from mcp.server.mcpserver.exceptions import ToolError
     from test_people_view import mcp, structured
