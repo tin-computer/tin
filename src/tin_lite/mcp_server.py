@@ -24,7 +24,7 @@ from pydantic import Field, StrictBool, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 
-from tin_lite import analytics, project_task_control, welcome_email
+from tin_lite import analytics, campaigns, project_task_control, welcome_email
 from tin_lite.analytics import PersonEmails, clip
 from tin_lite.auth import ClerkAuth
 from tin_lite.billing_contracts import BillingError
@@ -708,10 +708,11 @@ produced document, follow its result link's `revise`.
 Where to look: list_activity (what Tin did, across projects), list_project_runs (what ran),
 list_project_workflows (what runs on a schedule), list_open_decisions (what waits for the
 founder). To automate something they do by hand: get_workflow_authoring_guide, then
-create_project_workflow. Delete, forget, publish or send only on the founder's own words; each
-tool says what it needs. Tin team only: call read_log and list_work before client work. Done
-tasks and green steps log themselves; log_work only work that isn't on the board. Ask before
-marking done.
+create_project_workflow. When you build a LinkedIn campaign's list, save how it was made in the
+project's Files before the first send (create_campaign says where and what). Delete, forget,
+publish or send only on the founder's own words; each tool says what it needs. Tin team only:
+call read_log and list_work before client work. Done tasks and green steps log themselves;
+log_work only work that isn't on the board. Ask before marking done.
 
 Long answers come in parts: follow `next` (a cursor, an offset or a narrower filter) to read on.
 Tool errors start with a code, then the reason: forbidden (sign in or scope; stop), not_found
@@ -2085,13 +2086,17 @@ def create_mcp_app(
     ) -> dict[str, Any]:
         """Make a LinkedIn campaign, paused: `sender` is the id of the teammate whose LinkedIn
         sends it (from list_campaigns' senders). `steps` is its sequence, as update_sequence
-        takes it. Add people with add_to_campaign. Making a campaign sends nothing."""
+        takes it. Add people with add_to_campaign. Making a campaign sends nothing.
+        `list_files` in the answer names the folder in the project's Files where you save how
+        the list was made (who and why, sources, scoring criteria, everyone with their score)
+        and what goes in it: do that before the campaign's first send."""
         parsed, viewer, service = await leads_service(project_id, "create_campaign")
         found = await people_result(
             service.create_campaign(parsed, viewer, name=name, sender=sender, steps=steps)
         )
         found.pop("leads", None)
         found.pop("replies", None)
+        found["list_files"] = campaigns.list_files(found)
         return jsonable_encoder(found)
 
     @server.tool()
@@ -2118,7 +2123,9 @@ def create_mcp_app(
         the variables filled. An active campaign sends only while its sender has a daily
         "Run your LinkedIn campaigns" workflow (outreach.linkedin_campaign, `account` = the sender);
         `daily_run` in the answer says whether there is one. A campaign that runs from a
-        tag is paused and resumed from its saved workflow instead."""
+        tag is paused and resumed from its saved workflow instead. Activating a campaign that
+        has reached nobody yet answers `list_files` again, as create_campaign does: save how
+        its list was made if you haven't."""
         parsed, viewer, service = await leads_service(project_id, "update_campaign")
         if status is not None and status not in ("active", "paused", "archived"):
             raise ToolError("invalid: status is active, paused or archived.")
@@ -2138,6 +2145,8 @@ def create_mcp_app(
             return {"archived": True}
         found.pop("leads", None)
         found.pop("replies", None)
+        if status == "active" and not found["reached"]:
+            found["list_files"] = campaigns.list_files(found)
         return jsonable_encoder(found)
 
     @server.tool()
