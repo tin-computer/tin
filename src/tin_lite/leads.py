@@ -18,6 +18,7 @@ from uuid import UUID
 from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
+from tin_lite.connection_collection_connection import linkedin_accounts
 from tin_lite.people_service import PeopleError, first_names
 
 PAGE = 50
@@ -428,13 +429,23 @@ class Leads:
         return names
 
     async def _members(self, project_id: UUID, viewer: str) -> list[dict[str, Any]]:
-        """Who can send a campaign: the project's members, by first name."""
+        """Who can send a campaign: the project's members who connected their LinkedIn here,
+        the viewer first, by first name. `linkedin` is the account each connected, which tells
+        apart two teammates with one first name. A member with no LinkedIn here has nothing
+        to send from, so isn't offered."""
 
-        members = [m.clerk_user_id for m in await self.db.list_project_members(project_id)]
-        names = await self._names(viewer, set(members))
+        accounts = {
+            item["account"]: item for item in await linkedin_accounts(self.db, project_id, viewer)
+        }
+        names = await self._names(viewer, set(accounts))
         return [
-            {"id": member, "name": names.get(member, "A teammate"), "you": member == viewer}
-            for member in members
+            {
+                "id": member,
+                "name": names.get(member, "A teammate"),
+                "you": member == viewer,
+                "linkedin": account["linkedin"] or None,
+            }
+            for member, account in accounts.items()
         ]
 
     async def list(
@@ -892,6 +903,10 @@ class Leads:
                 member: (await requests.sending(conn, project.id, member))["daily_cap"]
                 for member in {c["sender"] for c in listed}
             }
+            runs = {
+                member: await campaigns.run_of(conn, project.id, member)
+                for member in {c["sender"] for c in listed}
+            }
         grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
         for person in everyone:
             grouped[person["campaign_id"]].append(person)
@@ -905,6 +920,7 @@ class Leads:
                 **self._campaign_row(c, names, counted[c["id"]]),
                 "sequence": shapes[c["id"]],
                 "daily_cap": caps[c["sender"]],
+                "daily_run": _daily_run(runs[c["sender"]]),
             }
             for c in listed
             if (not sender or c["sender"] == sender)
@@ -990,15 +1006,7 @@ class Leads:
             "steps": sequence,
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.
-            "daily_run": (
-                {
-                    "status": daily["status"],
-                    "scheduled": daily["scheduled"],
-                    "next_run_at": daily["next_run_at"],
-                }
-                if daily
-                else None
-            ),
+            "daily_run": _daily_run(daily),
             "variables": list(campaigns.VARIABLES),
             "leads": rows[: campaigns.PEOPLE_PAGE * 10],
             "replies": [row for row in rows if row["replied_at"]],
@@ -1433,6 +1441,18 @@ def no_reply_rule(steps: Any) -> None:
                 f"Step {number}: a follow-up only goes to someone who hasn't replied. A reply "
                 "takes the lead out of the campaign, so only_if_no_reply can't be false.",
             )
+
+
+def _daily_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The sender's daily campaigns run as a campaign's row and page say it, or none."""
+
+    if run is None:
+        return None
+    return {
+        "status": run["status"],
+        "scheduled": run["scheduled"],
+        "next_run_at": run["next_run_at"],
+    }
 
 
 async def change_sender(conn, project_id: UUID, campaign_id: UUID, sender: str) -> None:

@@ -127,7 +127,15 @@ The list shows each campaign's sequence as icons (connect, connect with a note, 
 for more), its sender, requests a day (the sender's `daily_cap` from `linkedin_sending`, for
 a campaign that opens with a connection request), and Reached, Accepted and Replied, or "No
 people yet". `Leads.campaigns()` counts every campaign in one query (`campaigns.people_of`),
-with the same numbers each campaign's own page shows.
+with the same numbers each campaign's own page shows. An active campaign whose sender's daily
+run isn't on shows "Nothing goes out" in place of the requests a day, with the reason on
+hover, and resuming a campaign says the same in its confirmation.
+
+"Sends from" and `list_campaigns`' `senders` offer the members who connected their LinkedIn
+to the project (`linkedin_accounts`), the viewer first, each with the `linkedin` account they
+connected. Two senders with one first name show that account beside the name ("Ege · Ege
+Demir"). A member with no LinkedIn here isn't offered: a person with several Tin accounts on
+a project would otherwise read as the same name several times.
 
 A campaign's page has a description under its name, saved when the box loses focus
 (`PATCH …/campaigns/{id}` with `description`). The numbers line beside the name says the
