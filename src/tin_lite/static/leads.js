@@ -699,6 +699,8 @@ window.TinLeads = (() => {
       nameBefore: () => (pane === opened ? statusHtml() : ""),
       titleExtra: (person) => (pane === opened ? titleHtml(person) : ""),
       headExtra: () => (pane === opened ? headHtml() : ""),
+      campaignPill: () => (pane === opened && pane.card ? campaignPillHtml() : ""),
+      planned: () => (pane === opened ? plannedMessage() : null),
       visitSource: (event) => (pane === opened ? visitSource(event) : ""),
       buyingPages: () => (pane === opened ? pane.card?.engagement?.buying_pages || [] : []),
       messageFor: (event) => (pane === opened ? messageFor(event) : ""),
@@ -790,16 +792,15 @@ window.TinLeads = (() => {
     return `<span class="lead-name-status" title="${escape(`${label}${by}`)}">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status: ${escape(label)}" ${pane.saving ? "disabled" : ""}>${choices.map(([key, text]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${text}</option>`).join("")}</select></span>`;
   }
 
-  // The header's close: the reason a lead was closed, or the form that asks it, then their
-  // campaign as one pill (Paper frame 5). Who knows them is the degree's hover, and where they
+  // The header's close: the reason a lead was closed, or the form that asks it. Their campaign
+  // is a pill on the chips row below (Paper frame 5). Who knows them is the degree's hover, and where they
   // came from the timeline's last line, so neither repeats here.
   function headHtml() {
     const card = pane.card;
     if (!card) return `<p class="leads-quiet">${escape(pane.error || "Loading…")}</p>`;
     const closing = pane.closing;
     return `${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
-      ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}
-      ${campaignPillHtml()}`;
+      ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}`;
   }
 
   // "Add to campaign", dashed, for an open lead in none; the campaign's name once they are in
@@ -830,6 +831,18 @@ window.TinLeads = (() => {
       if (gap <= 36 * 3600 * 1000 && (!best || gap < best.gap)) best = { gap, body: message.body };
     }
     return best?.body || "";
+  }
+
+  // The campaign's next message, while one is planned: the first after the request is accepted,
+  // or a follow-up, with the day it is due when Tin knows it.
+  function plannedMessage() {
+    const campaign = pane.card?.campaign;
+    if (!campaign?.in_it) return null;
+    const next = (campaign.messages || []).find((message) => message.planned);
+    if (!next) return null;
+    const sent = campaign.messages.filter((message) => message.ours && !message.planned).length;
+    const step = (campaign.steps || []).find((item) => item.planned && item.at);
+    return { what: sent ? "Follow-up message" : "Message after accept", at: next.at || step?.at || null, body: next.body || "" };
   }
 
   // The timeline's last line: how they came into Tin ("Added by import").

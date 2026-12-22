@@ -1239,6 +1239,7 @@
 .lead-fit-pick .lead-fit-icp.is-muted,
 .lead-fit-none { color: var(--ink-muted); font: 400 13px/16px var(--sans); }
 .lead-fit-pick.is-stale .lead-fit-bar { opacity: 0.5; }
+.lead-fit-pick .lead-fit-intent { flex: 0 0 auto; color: var(--ink-secondary); font: 400 13px/16px var(--sans); white-space: nowrap; }
 
 .person-panel.is-lead .lead-head-fit .person-menu { margin-top: 8px; }
 .person-panel.is-lead .lead-head-fit .person-field-notes { padding: 8px 0 0; }
@@ -1286,6 +1287,26 @@
 .lead-campaign-pill .leads-select select { height: 100%; cursor: pointer; }
 .lead-campaign-pill:has(select:focus-visible) { outline: 2px solid var(--focus, var(--ink)); outline-offset: 2px; }
 .lead-campaign-pill:hover { border-color: rgb(var(--ink-rgb) / 45%); }
+
+/* The chips row: the campaign pill, "Customer", then the tags, wrapping when there are many. */
+.lead-head-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.person-panel.is-lead > header .lead-head-chips p.lead-campaign-pill { margin: 0; }
+
+.lead-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: 400 13px/16px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lead-chip.is-customer { background: rgb(var(--accent-deep-rgb) / 14%); color: var(--accent-deep); }
+.lead-chip.is-tag { padding: 3px 9px; background: rgb(var(--ink-rgb) / 6%); color: var(--ink-secondary); font-size: 12px; }
 
 .person-panel.is-lead > header .lead-close-form,
 .person-panel.is-lead > header p.lead-status-note { margin-top: 2px; }
@@ -1363,14 +1384,14 @@
 
 .lead-tl-item.is-latest .lead-tl-dot { width: 10px; height: 10px; margin-top: 4px; background: var(--accent-deep); }
 .lead-tl-item.is-visit .lead-tl-dot { background: #d9a82b; }
-.lead-tl-item.is-added .lead-tl-dot { background: transparent; border: 1px solid var(--ink-muted); }
+.lead-tl-item:is(.is-added, .is-planned) .lead-tl-dot { background: transparent; border: 1px solid var(--ink-muted); }
 
 .lead-tl-main { display: flex; min-width: 0; flex-direction: column; gap: 8px; padding-bottom: 22px; }
 .lead-tl-item:last-child .lead-tl-main { padding-bottom: 0; }
 
 .lead-tl-title { margin: 0; color: var(--ink); font: 400 14px/18px var(--sans); overflow-wrap: anywhere; }
 .lead-tl-item:is(.is-latest, .is-visit) .lead-tl-title { font-weight: 700; }
-.lead-tl-item.is-added .lead-tl-title { color: var(--ink-secondary); }
+.lead-tl-item:is(.is-added, .is-planned) .lead-tl-title { color: var(--ink-secondary); }
 .lead-tl-title a { color: inherit; text-decoration: none; }
 .lead-tl-title a:hover { text-decoration: underline; }
 

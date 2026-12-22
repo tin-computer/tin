@@ -288,12 +288,21 @@ stays on its 1 to 4 scale.
 | 11 | #744 only reordered the lead panel | The whole frame: header card (status circle, large name, "LinkedIn ↗" and degree, title at company, headline, fit bar with ICP, campaign pill), Notes as yellow cards, one Timeline with visits, pages and recording inside. The Fit, Campaign, Messages, Engagement score, Visits and Fields sections, the "You 1st · Source" line and the "added … by …" footer are gone. People's own panel is unchanged | 5 |
 
 Pictures: `followup-person-panel.png`, `followup-leads-list.png`, `followup-campaign-people.png`
-and `followup-campaign-sequence.png` in `docs/campaigns-ux/`, from the same fixture (the panel
-shot gives Ana a headline, fit, an ICP and a note so every part shows).
+and `followup-campaign-sequence.png` in `docs/campaigns-ux/`, from the same fixture.
 
-What the lead panel no longer shows, since frame 5 has no place for it: intent (🔥 hot), phone
-numbers, tags, the customer flag, the campaign's planned next message and step days, and the
-engagement score's breakdown. Intent, phone numbers, tags and the customer flag stay on
-People's own panel; the engagement score and its breakdown are the Leads "Engagement score"
-column and its hover; the planned message is on the campaign's Sequence tab. Sent and
-received messages show their words in the timeline.
+Facts frame 5 has no place for, as Emre decided after seeing the panel (one more commit):
+
+- The next planned message is the Timeline's first row, grey with a hollow dot: "Planned ·
+  Message after accept" (or "Follow-up message") with its day. Only while one is planned; its
+  words show on hover.
+- Intent follows the ICP in the fit row, "· 🔥 hot" or "· 🌤 warm". Cold or unset shows nothing.
+- "Customer" is a light green chip on the campaign pill's row, only for a customer.
+- Tags are small grey chips on that row after the pill and Customer, wrapping when many.
+- The email line is gone from the header.
+
+Still only elsewhere: phone numbers (People's own panel), campaign step days (the Sequence tab)
+and the engagement score's breakdown (the Leads "Engagement score" column and its hover). Sent
+and received messages show their words in the timeline.
+
+The panel shot gives Ana a headline, fit, an ICP, hot intent, the customer flag, two tags, a
+note and a planned message, so every part shows.

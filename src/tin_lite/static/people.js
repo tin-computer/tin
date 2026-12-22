@@ -1031,6 +1031,8 @@ window.TinPeople = (() => {
       selected: memberFit && rating === value,
     }));
     const label = icp ? icpText(icp.value) : null;
+    // How warm they are rides after the ICP, only when it is worth a look: hot or warm.
+    const intent = ["hot", "warm"].includes(field(person, "intent")?.value) ? field(person, "intent").value : "";
     const why = [memberFit ? setNote(fit) : fit?.reason, fit?.stale ? staleNote(fit, person) : ""].filter(Boolean).join("\n");
     const bar = rating === null ? '<span class="lead-fit-none">No fit yet</span>' : window.TinLeads?.fitBar?.(rating) || escape(rating);
     const notes = open && memberFit
@@ -1038,9 +1040,18 @@ window.TinPeople = (() => {
       : "";
     const error = view.fieldError ? `<p class="person-error" role="alert">${escape(view.fieldError)}</p>` : "";
     return `<div class="person-field lead-head-fit ${open ? "is-open" : ""}" data-field="fit">
-        <button class="lead-fit-pick ${fit?.stale ? "is-stale" : ""}" type="button" data-pick="fit" aria-haspopup="listbox" aria-expanded="${open}" aria-label="Fit${rating === null ? "" : ` ${rating}`}${label ? `, ${escape(label.text)}` : ""}" ${why ? `title="${escape(why)}"` : ""} ${view.saving ? "disabled" : ""}>${bar}${label ? `<span class="lead-fit-icp ${label.muted ? "is-muted" : ""}">${escape(label.text)}</span>` : ""}</button>
+        <button class="lead-fit-pick ${fit?.stale ? "is-stale" : ""}" type="button" data-pick="fit" aria-haspopup="listbox" aria-expanded="${open}" aria-label="Fit${rating === null ? "" : ` ${rating}`}${label ? `, ${escape(label.text)}` : ""}" ${why ? `title="${escape(why)}"` : ""} ${view.saving ? "disabled" : ""}>${bar}${label ? `<span class="lead-fit-icp ${label.muted ? "is-muted" : ""}">${escape(label.text)}</span>` : ""}${intent ? `<span class="lead-fit-intent">· ${intentHtml(intent)}</span>` : ""}</button>
         ${menu("fit", options, "Your rating replaces Tin’s, and later runs keep it.")}${notes}${error}
       </div>`;
+  }
+
+  // One row of pills under the header: their campaign, "Customer" when they are one, then the
+  // team's tags, wrapping when there are many.
+  function leadChipsHtml(person) {
+    const customer = field(person, "customer")?.value === "yes" ? '<span class="lead-chip is-customer">Customer</span>' : "";
+    const tags = (person.tags || []).map((tag) => `<span class="lead-chip is-tag">${escape(tag)}</span>`).join("");
+    const chips = `${view.campaignPill?.(person) || ""}${customer}${tags}`;
+    return chips.trim() ? `<div class="lead-head-chips">${chips}</div>` : "";
   }
 
   // A request of the viewer's waiting to go out says when, and can be cancelled (REQ-C2).
@@ -1139,8 +1150,17 @@ window.TinPeople = (() => {
           <code>${escape(Day(person.added.at))}</code>
         </li>`
       : "";
-    if (!items && !added) return "";
-    return `<section class="lead-section lead-timeline"><h3 class="lead-label">Timeline</h3><ol class="lead-tl">${items}${added}</ol></section>`;
+    // The next message a campaign has planned leads, grey, until it goes.
+    const next = view.planned?.();
+    const planned = next
+      ? `<li class="lead-tl-item is-planned" ${next.body ? `title="${escape(next.body)}"` : ""}>
+          <span class="lead-tl-rail" aria-hidden="true"><span class="lead-tl-dot"></span></span>
+          <div class="lead-tl-main"><p class="lead-tl-title">Planned · ${escape(next.what)}</p></div>
+          <code>${escape(next.at ? Day(next.at) : "")}</code>
+        </li>`
+      : "";
+    if (!items && !added && !planned) return "";
+    return `<section class="lead-section lead-timeline"><h3 class="lead-label">Timeline</h3><ol class="lead-tl">${planned}${items}${added}</ol></section>`;
   }
 
   function renderPanel() {
@@ -1201,10 +1221,10 @@ window.TinPeople = (() => {
               ${roleLine(person) ? `<p class="person-panel-role">${roleLine(person)}</p>` : ""}
               ${person.headline ? `<p class="person-panel-headline" title="${escape(person.headline)}">${escape(person.headline)}</p>` : ""}
               ${person.company_visit ? '<p class="person-panel-found">Found for a company visit, not the actual visitor</p>' : ""}
-              ${person.email ? `<p class="person-panel-email">${escape(person.email)}</p>` : ""}
               ${leadFitHtml(person)}
               ${leadQueuedHtml(person)}
               ${view.headExtra?.(person) || ""}
+              ${leadChipsHtml(person)}
             </div>
           </header>
           <div class="person-panel-body">${leadNotesHtml(person)}${leadTimelineHtml(person)}${view.personError ? `<p class="person-quiet">${escape(view.personError)}</p>` : ""}${view.confirming ? "" : '<button class="lead-forget person-forget-start" type="button" data-person-forget>Forget this person</button>'}</div>

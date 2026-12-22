@@ -80,6 +80,13 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
     return json(route, card);
   });
+  // Ana is cold: the panel leaves cold intent out, as it does an unset one.
+  await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.fields = {...body.fields, intent: {value: "cold", by: "visitors", at: "2026-10-16T14:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null}};
+    return route.fulfill({response, json: body});
+  });
   try {
     await page.setViewportSize({width: 1280, height: 900});
     await app.go();
@@ -175,6 +182,17 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.deepEqual(await visit.locator(".lead-tl-pages li.is-buying a").allTextContents(), ["/pricing"]);
     assert.equal(await visit.getByRole("link", {name: "Watch the recording"}).count(), 1);
     assert.equal(await page.locator("#person-panel .lead-tl-item").last().evaluate(node => node.classList.contains("is-added")), true);
+    // The campaign's planned message leads the timeline, grey and hollow, above what happened.
+    const first = page.locator("#person-panel .lead-tl-item").first();
+    assert.equal(await first.evaluate(node => node.classList.contains("is-planned")), true);
+    assert.equal(await first.locator(".lead-tl-title").textContent(), "Planned · Message after accept");
+    assert.equal(await first.locator("code").textContent(), "Dec 17");
+    assert.equal(await first.locator(".lead-tl-title").evaluate(node => getComputedStyle(node).fontWeight), "400");
+    assert.equal(await page.locator("#person-panel .lead-tl-item").nth(1).evaluate(node => node.classList.contains("is-visit")), true);
+    // No email in the header, no cold intent, and no customer or tag chips for Ana.
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /ana@fieldnotes\.dev/);
+    assert.equal(await page.locator("#person-panel .lead-fit-intent").count(), 0);
+    assert.equal(await page.locator("#person-panel .lead-chip").count(), 0);
     assert.match(await page.locator("#person-panel .lead-tl-item.is-added").textContent(), /Added from website visitors/);
     // The campaign pill names their campaign; its select takes them out.
     assert.match(await page.locator("#person-panel .lead-campaign-pill").textContent(), /Mutual Intros/);
@@ -430,11 +448,27 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: 1, everyone: 1, limit: 50, offset: 0, next: null, ratings: {}, campaigns: campaigns(), sources: []});
     return json(route, {id: "p-ana", status: "open", close_reason: null, status_note: "", source: "Post engagers", visit_sources: [], engagement: null, degrees: [], campaigns: campaigns(), campaign: null});
   });
+  // This Ana is hot, a customer and tagged twice.
+  await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const by = {by: "member", at: "2026-12-18T09:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null};
+    body.fields = {...body.fields, intent: {value: "hot", ...by}, customer: {value: "yes", ...by}};
+    body.tags = ["Podcast guests", "SF dinner"];
+    return route.fulfill({response, json: body});
+  });
   try {
     assert.equal(await page.locator('.nav-item[data-view="people"]').count(), 0);
     await app.go();
     await page.locator('tr[data-person="p-ana"]').click();
     await page.locator("#person-panel").waitFor();
+    // Hot intent rides after fit, "Customer" and the tags sit on the chips row with the
+    // campaign pill, and with no campaign nothing is planned.
+    await page.locator("#person-panel .lead-head-chips .lead-campaign-pill").waitFor();
+    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· 🔥 hot/);
+    assert.deepEqual(await page.locator("#person-panel .lead-head-chips > *").evaluateAll(nodes => nodes.map(node => (node.querySelector("span:not(.leads-select)") || node).textContent.trim())), ["Add to campaign", "Customer", "Podcast guests", "SF dinner"]);
+    assert.equal(await page.locator("#person-panel .lead-tl-item.is-planned").count(), 0);
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /@/);
     // Campaigns keeps the lead's pane; Leads after it is still Leads alone.
     await page.locator('.nav-item[data-view="campaigns"]').click();
     await page.locator('.nav-item[data-view="leads"]').click();
