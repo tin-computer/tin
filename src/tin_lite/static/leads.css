@@ -891,12 +891,19 @@
 
 .campaign-preview-as {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   color: var(--ink-secondary);
   font: 400 13px/16px var(--sans);
+  white-space: nowrap;
 }
+
+/* A select sizes itself to its longest name, so a long list of people would push Save onto
+   a row of its own; it keeps a set width and cuts the name instead (Paper frame 3). */
+.campaign-preview-as .leads-select { flex: 0 1 180px; width: 180px; min-width: 120px; }
 
 .campaign-steps {
   display: flex;
@@ -976,7 +983,11 @@
   font: 400 13px/18px var(--sans);
 }
 
-.campaign-sequence-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.campaign-sequence-foot { display: flex; align-items: center; gap: 12px; }
+
+.campaign-sequence-foot .campaign-adapt { min-width: 0; }
+
+.campaign-sequence-foot .campaign-primary { flex-shrink: 0; }
 
 .campaign-sequence-foot .header-spacer { flex: 1; }
 

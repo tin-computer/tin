@@ -200,7 +200,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     if (url.pathname.endsWith("/sequence/preview")) {
       const body = request.postDataJSON();
       writes.push({preview: body.person || null});
-      return json(route, {steps: body.steps.map(step => ({...step, body: "Hi Sofia", missing: []})), person: {id: "p-sofia", name: "Sofia Marchetti"}, people: people.map(item => ({id: item.id, name: item.name}))});
+      return json(route, {steps: body.steps.map(step => ({...step, body: "Hi Sofia", missing: []})), person: {id: "p-sofia", name: "Sofia Marchetti"}, people: [...people.map(item => ({id: item.id, name: item.name})), {id: "p-long", name: "Randy Tseng, CAIC, Founder and Chief Executive Officer of a Very Long Company Name Holdings"}]});
     }
     if (request.method() === "PATCH") {
       const body = request.postDataJSON();
@@ -315,6 +315,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     assert.equal(await page.locator(".campaign-sequence-foot [data-preview-as]").count(), 1);
     const [preview, saveButton] = await Promise.all([page.locator(".campaign-preview-as").boundingBox(), page.locator("[data-save]").boundingBox()]);
     assert.ok(preview.x + preview.width <= saveButton.x && Math.abs(preview.y + preview.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "Preview as is beside Save");
+    // A long name in the list doesn't widen the select and push Save to a row of its own.
+    const adapt = await page.locator(".campaign-adapt").boundingBox();
+    assert.ok(Math.abs(adapt.y + adapt.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "the foot is one row");
+    assert.ok(preview.width < 320, `Preview as keeps its width (${preview.width}px)`);
     const [tabs, firstStep] = await Promise.all([page.locator(".campaign-tabs").boundingBox(), page.locator(".campaign-step").first().boundingBox()]);
     assert.ok(firstStep.y - (tabs.y + tabs.height) < 40, "the first step starts right under the tabs");
     assert.match(await page.locator(".campaign-preview").textContent(), /Hi Sofia/);
