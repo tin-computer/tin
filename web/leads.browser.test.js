@@ -347,10 +347,14 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const sizes = await box.evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
     assert.ok(sizes.scroll <= sizes.client + 1 && sizes.client > 80, `the box fits its text (${JSON.stringify(sizes)})`);
     const longSaved = page.waitForResponse(response => response.request().method() === "PATCH");
+    // Saving draws the page again. Wait for the new box before measuring it: the answer comes
+    // back before the render, and a box read across it is the old one, off the page (0 by 0).
+    await box.evaluate(node => { node.dataset.before = "1"; });
     await page.locator("h1").click();
     await longSaved;
     writes.pop();
-    const after = await page.locator("[data-description]").evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    await page.waitForFunction(() => { const node = document.querySelector("[data-description]"); return node && !node.dataset.before; });
+    const after = await page.evaluate(() => { const node = document.querySelector("[data-description]"); return {scroll: node.scrollHeight, client: node.clientHeight}; });
     assert.ok(after.scroll <= after.client + 1 && after.client > 80, `the box fits its text after a render (${JSON.stringify(after)})`);
 
     await page.locator('[data-tab="replies"]').click();
