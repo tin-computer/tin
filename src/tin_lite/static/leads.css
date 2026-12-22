@@ -636,18 +636,21 @@
   cursor: pointer;
 }
 
-.campaigns-table th.is-name { width: 28%; }
-.campaigns-table th.is-sequence { width: 96px; }
-.campaigns-table th.is-sender { width: 13%; }
-.campaigns-table th.is-daily { width: 144px; }
+/* Every column but the name has the room its heading and numbers need; the name takes the rest
+   and a narrower page scrolls. */
+.leads-table.campaigns-table { min-width: 1060px; }
+.campaigns-table th.is-sequence { width: 108px; }
+.campaigns-table th.is-sender { width: 108px; }
+.campaigns-table th.is-daily { width: 146px; }
+.campaigns-table th.is-sent { width: 180px; }
 
 .campaign-sequence-icons { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-secondary); }
 .campaign-sequence-icons svg { width: 17px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .campaign-sequence-icons svg .is-fill { fill: currentColor; stroke: none; }
 .campaign-sequence-icons b { color: var(--ink); font: 700 12.5px/16px var(--sans); }
-.campaigns-table th.is-accepted,
-.campaigns-table th.is-replied { width: 104px; }
-.campaigns-table th.is-rate { width: 148px; }
+.campaigns-table th.is-accepted { width: 122px; }
+.campaigns-table th.is-rate { width: 166px; }
+.campaigns-table th.is-replied { width: 106px; }
 
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
@@ -1154,7 +1157,13 @@
 
 .campaigns-table .campaign-rename input { width: auto; min-width: 0; flex: 1 1 120px; }
 
-@container view (max-width: 720px) {
+/* With no room for its bar, Sent keeps its counts and the name gets the space. */
+@container view (max-width: 1240px) {
+  .campaigns-table th.is-sent { width: 96px; }
+  .campaigns-table .campaign-bar { display: none; }
+}
+
+@container view (max-width: 1060px) {
   .campaigns-view .leads-grid.has-menu { overflow-x: auto; }
 }
 

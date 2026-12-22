@@ -263,6 +263,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     assert.deepEqual(await cells(C1), ["2 of 3", "2", "50% (1 of 2)", "1 of 2"]);
     assert.deepEqual(await cells(C3), ["2 of 3", "2", "too early", "1 of 2"]);
     assert.deepEqual((await cells(C4)).slice(1), ["–", "–", "–"]);
+    // Every heading fits its column: fixed widths once left none for Sent.
+    const cut = await page.locator(".campaigns-table th:not(.is-more)").evaluateAll(cells => cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.textContent.trim()));
+    assert.deepEqual(cut, []);
+    assert.ok((await page.locator(".campaigns-table th.is-sent").boundingBox()).width > 90);
     // The sequence as icons: the first step, then "+2" for the messages after it.
     const sequences = await page.locator(".campaigns-table td.is-sequence").evaluateAll(cells => cells.map(cell => [cell.querySelector("[role=img]")?.getAttribute("aria-label") || "", cell.textContent.trim()]));
     assert.deepEqual(sequences, [["Connect with a note, then 2 messages", "+2"], ["A message", ""], ["Connect, no note", ""], ["Connect, no note", ""]]);
