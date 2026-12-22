@@ -382,6 +382,11 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator("[data-preview-as]").selectOption("");
     await page.waitForFunction(() => !document.querySelector(".campaign-preview"));
     assert.equal(await page.locator("[data-preview-as]").inputValue(), "");
+    // The viewer whose account has no first name reads "You": the reason says "your", not "You’s".
+    list = list.map(item => ({...item, sender: "You"}));
+    await app.go();
+    await page.locator(`tr[data-campaign="${C3}"] td.is-daily span`).waitFor();
+    assert.match(await page.locator(`tr[data-campaign="${C3}"] td.is-daily span`).getAttribute("title"), /^Nothing goes out: your LinkedIn sending is off\. Turn it on in Integrations/);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.done();

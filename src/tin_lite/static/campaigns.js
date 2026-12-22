@@ -411,11 +411,14 @@ window.TinCampaigns = (() => {
   function heldText(campaign) {
     const run = campaign.daily_run;
     const sender = campaign.sender;
+    // The viewer with no first name on their account reads "You": "your daily run", not "You’s".
+    const you = sender === "You";
+    const whose = you ? "your" : `${sender}’s`;
     // An answer that doesn't say (an older server's list) isn't a campaign with no run.
     if (run === undefined) return null;
-    if (!run) return { text: `Nothing goes out: ${sender} has no daily campaigns run`, how: `In System, add “Run your LinkedIn campaigns” with ${sender} as the account and a daily schedule.` };
-    if (run.status !== "active" || !run.scheduled) return { text: `Nothing goes out: ${sender}’s daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`, how: `In System, open ${sender}’s “Run your LinkedIn campaigns” and ${run.status === "paused" ? "resume it" : "give it a daily schedule"}.` };
-    if (campaign.sending_off) return { text: `Nothing goes out: ${sender}’s LinkedIn sending is off`, how: `${sender} turns it on in Integrations, on the LinkedIn card: “Send connection requests”.` };
+    if (!run) return { text: `Nothing goes out: ${you ? "you have" : `${sender} has`} no daily campaigns run`, how: `In System, add “Run your LinkedIn campaigns” with ${you ? "you" : sender} as the account and a daily schedule.` };
+    if (run.status !== "active" || !run.scheduled) return { text: `Nothing goes out: ${whose} daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`, how: `In System, open ${whose} “Run your LinkedIn campaigns” and ${run.status === "paused" ? "resume it" : "give it a daily schedule"}.` };
+    if (campaign.sending_off) return { text: `Nothing goes out: ${whose} LinkedIn sending is off`, how: `${you ? "Turn it on" : `${sender} turns it on`} in Integrations, on the LinkedIn card: “Send connection requests”.` };
     return null;
   }
 
