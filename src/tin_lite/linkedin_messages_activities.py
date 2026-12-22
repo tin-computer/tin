@@ -10,6 +10,7 @@ LinkedIn, and a send that may have gone out is never repeated.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from uuid import UUID
@@ -23,7 +24,7 @@ from tin_lite.connection_collection import CollectionError, account_of
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import IntegrationAuthorizationError, IntegrationUpstreamError
 from tin_lite.linkedin_engagers_activities import saved_session
-from tin_lite.linkedin_messages import MessageResult
+from tin_lite.linkedin_messages import KNOWN_MAX, MessageResult
 from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.workflow_inputs import WorkflowInputError
 
@@ -33,6 +34,13 @@ KEY = store.KEY
 MESSAGE_OPERATION = "linkedin_message_v1"
 LIMIT = 200_000
 FALLBACK = "Tin couldn't finish sending your LinkedIn messages. The ones not sent didn't go."
+# A campaign's message: its sandbox reads the thread with the person before it sends.
+GUARDED_SECONDS = 270
+SECONDS = 110
+# A message whose thread couldn't be read tries again after this, and after a few tries waits
+# for the next day's run.
+UNCHECKED_WAIT = 1800
+UNCHECKED_TRIES = 3
 # What stops all sending from the account until its owner resumes it.
 STOPPING = frozenset(
     {"challenge", "session_expired", "account_changed", "access_denied", "rate_limited"}
@@ -42,6 +50,21 @@ STOPPING = frozenset(
 def _heartbeat(detail) -> None:
     if activity.in_activity():
         activity.heartbeat(detail)
+
+
+async def _beating(awaitable):
+    """Wait for a sandbox's answer, telling Temporal the activity is alive meanwhile."""
+
+    task = asyncio.ensure_future(awaitable)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=30)
+            if done:
+                return task.result()
+            _heartbeat({"summary": "sending"})
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 def report_path(run_id) -> str:
@@ -166,6 +189,23 @@ class LinkedInMessagesActivities:
                     await store.requeue(conn, row_id)
             return {"outcome": "wait", "wait": 6 * 3600}
         answer, code = await self._message(run, key, row, session, actor)
+        if code is None and answer.outcome == "unchecked":
+            # The thread couldn't be read down to the run's start, and nothing went: the
+            # message waits, as for a send that never reached LinkedIn.
+            async with self.db.pool.acquire() as conn:
+                await store.requeue(conn, row_id)
+            tries = row["tries"] or 0
+            return {
+                "outcome": "wait",
+                "wait": UNCHECKED_WAIT if tries < UNCHECKED_TRIES else 6 * 3600,
+            }
+        if code is None and answer.outcome == "moved":
+            # Someone wrote in the thread since the run's inbox read: nothing went, and the
+            # next run's read says whether it was a reply or the sender's own message.
+            status = await self._settle(
+                row_id, "not_sent", target=answer.member, first_name=answer.first_name
+            )
+            return {"outcome": "moved", "status": status}
         if code == "again":
             # Nothing reached LinkedIn: the message waits its turn again.
             async with self.db.pool.acquire() as conn:
@@ -212,22 +252,28 @@ class LinkedInMessagesActivities:
                     conn, execution_key=key, result={"outcome": "error", "reason": "again"}
                 )
                 return None, "again"
+            guard = await self._guard(run, row, conn) if row["enrollment_id"] else None
             await self.db.start_effect(conn, execution_key=key, operation=MESSAGE_OPERATION)
             try:
-                raw = await self.cloud.engagement(
-                    conn,
-                    execution_key=key,
-                    run_id=run.id,
-                    session=session,
-                    packet={
-                        "kind": "linkedin_message",
-                        "profile": row["profile"],
-                        # A campaign's message carries the words written for this person.
-                        "message": row["body"] or run.input["message"],
-                        "origin_token": store.origin_token(row["id"]),
-                        "actor": actor,
-                    },
-                    seconds=110,
+                packet = {
+                    "kind": "linkedin_message",
+                    "profile": row["profile"],
+                    # A campaign's message carries the words written for this person.
+                    "message": row["body"] or run.input["message"],
+                    "origin_token": store.origin_token(row["id"]),
+                    "actor": actor,
+                }
+                if guard is not None:
+                    packet["guard"] = guard
+                raw = await _beating(
+                    self.cloud.engagement(
+                        conn,
+                        execution_key=key,
+                        run_id=run.id,
+                        session=session,
+                        packet=packet,
+                        seconds=SECONDS if guard is None else GUARDED_SECONDS,
+                    )
                 )
                 answer = MessageResult.model_validate(raw)
                 if answer.profile != row["profile"]:
@@ -255,6 +301,29 @@ class LinkedInMessagesActivities:
                 conn, execution_key=key, result={**current, "answer": answer.model_dump()}
             )
             return answer, None
+
+    async def _guard(self, run, row, conn) -> dict:
+        """What a campaign's message checks the thread against: when its run began (the run's
+        inbox read came after), and Tin's own words to the person, which aren't news."""
+
+        began = await conn.fetchval("SELECT created_at FROM workflow_runs WHERE id = $1", run.id)
+        known = await conn.fetch(
+            """SELECT body FROM linkedin_messages
+               WHERE project_id = $1 AND member = $2 AND id <> $3 AND body IS NOT NULL
+                 AND status IN ('sending', 'sent', 'uncertain')
+                 AND (lower(profile) = lower($4) OR (target IS NOT NULL AND target = $5))
+               ORDER BY COALESCE(sent_at, attempted_at) DESC NULLS LAST LIMIT $6""",
+            row["project_id"],
+            row["member"],
+            row["id"],
+            row["profile"],
+            row["target"],
+            KNOWN_MAX,
+        )
+        return {
+            "since_ms": int(began.timestamp() * 1000),
+            "known": [item["body"] for item in known],
+        }
 
     @activity.defn(name="linkedin_messages_finish")
     async def finish(self, run_id: str) -> None:

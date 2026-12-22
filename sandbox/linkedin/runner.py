@@ -24,8 +24,9 @@ SECONDS = {
     "linkedin_reactions": 300,
     "linkedin_relationships": 300,
     "linkedin_invite": 120,
-    # One message to one connection, after a fresh read of their top card.
-    "linkedin_message": 120,
+    # One message to one connection, after a fresh read of their top card and, for a
+    # campaign's message, of the thread with them since the run began.
+    "linkedin_message": 270,
     "linkedin_viewers": 300,
     "linkedin_profile_ids": 300,
     # A read of up to ten pages of the member's connections, or of up to 20 of their profiles.
@@ -136,6 +137,9 @@ async def engagement(packet):
                 profile=packet["profile"],
                 message=packet["message"],
                 origin_token=packet["origin_token"],
+                guard=packet.get("guard"),
+                # The reads stop in time for the POST to finish before the alarm.
+                deadline=packet["deadline"],
             )
         if packet["kind"] == "linkedin_posts":
             return await read_posts(
@@ -172,7 +176,10 @@ try:
         raise ValueError
     budget = int(packet["expires_at"] - time.time())
     # A paced engagement read is cut off well before its sandbox is.
-    signal.alarm(max(1, min(45, budget)) if kind == "search" else max(1, min(260, budget - 20)))
+    alarm = max(1, min(45, budget)) if kind == "search" else max(1, min(260, budget - 20))
+    signal.alarm(alarm)
+    # A message's reads leave its POST (a pause and LinkedIn's answer) half a minute.
+    packet["deadline"] = time.monotonic() + alarm - 30
     if kind == "search":
         result = asyncio.run(
             read_page(
