@@ -595,7 +595,10 @@ class CampaignsActivities(LinkedInInboxActivities):
         became = {
             row["id"]: row
             for row in await conn.fetch(
-                "SELECT id, lead_status, status_note FROM records WHERE id = ANY($1::uuid[])",
+                "SELECT id, lead_status, "
+                # A teammate's own note stays in Tin: the post goes to the client's channel.
+                "CASE WHEN status_set_by_kind = 'run' THEN status_note ELSE '' END AS status_note "
+                "FROM records WHERE id = ANY($1::uuid[])",
                 [c["person"] for c in answered],
             )
         }

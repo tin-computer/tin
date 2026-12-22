@@ -464,6 +464,29 @@ async def test_the_daily_post_and_the_page_agree(collection_db):
     assert "75% (3 of 4)" in report["document"]
 
 
+async def test_a_teammate_s_note_never_reaches_the_post(collection_db):
+    f = await fixture(collection_db)
+    people = [await lead(f, n) for n in (1, 2)]
+    for n, (person, kind, note) in enumerate(
+        zip(people, ("member", "run"), ("Rude on the phone.", "Asked for a demo."), strict=True), 1
+    ):
+        await asked(f, person, ago(9), accepted=ago(8))
+        await said(f, n, ("in", NOW - timedelta(minutes=5), "Tell me more."))
+        await f.db.pool.execute(
+            "UPDATE records SET lead_status = 'handed_over', status_note = $2, "
+            "status_set_by_kind = $3 WHERE id = $1",
+            person,
+            note,
+            kind,
+        )
+    acts = work(f, Cloud(f.db))
+    run = await f.db.get_run(UUID(await a_run(f)))
+    async with f.db.pool.acquire() as conn:
+        report = await acts._report(conn, run, USER, {}, NOW)
+    said_of_them = json.dumps(report["summary"]) + report["document"]
+    assert "Asked for a demo." in said_of_them and "Rude" not in said_of_them
+
+
 # ---- nobody counts for themselves ---------------------------------------------------------------
 
 # Who may still count a row of these tables, and what for: none of it is shared with anyone.
