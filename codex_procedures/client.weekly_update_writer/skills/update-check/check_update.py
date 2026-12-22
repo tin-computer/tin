@@ -48,6 +48,13 @@ INTERNALS = re.compile(
 )
 JARGON = re.compile(r"\b(?:SERPs?|ICP|CTR|impression share|MoM|WoW|QoQ)\b")
 EXCLAIM = re.compile(r"!")
+# One word per thing, the same as the Campaigns page and the daily posts.
+WARM = re.compile(r"\bwarm(?:er)? leads?\b", re.I)
+# A rate with the counts it was worked out from: "17% (3 of 18)".
+RATE = re.compile(r"\b(?:acceptance|accept|reply|response) rate\b", re.I)
+RATE_COUNTS = re.compile(r"\d\s?% \([\d,]+ of [\d,]+\)")
+# The only comparison is with last week, so the text can't disagree with the image.
+AVERAGE = re.compile(r"\b(?:\d+-(?:wk|week)|weekly|usual) average\b|\bon average\b", re.I)
 QUEUED = re.compile(r"\bqueued?\b", re.I)
 UNFINISHED = re.compile(
     r"\b(?:scheduled|drafted|draft|planned|in review|will go live|coming soon|next week)\b", re.I
@@ -179,6 +186,22 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     ):
         for match in rx.finditer(text):
             out.append(problem("fix", where, f"{what} '{match.group(0)}'", fix, text))
+    for match in WARM.finditer(text):
+        out.append(problem("fix", where, f"'{match.group(0)}'", "'leads'", text))
+    if RATE.search(text) and not RATE_COUNTS.search(text):
+        out.append(
+            problem(
+                "fix",
+                where,
+                "a rate without its counts",
+                "the acceptance_rate in people.json outreach.so_far as it is: '17% (3 of 18)'",
+                text,
+            )
+        )
+    for match in AVERAGE.finditer(text):
+        out.append(
+            problem("fix", where, f"against an average '{match.group(0)}'", "last week only", text)
+        )
     for match in JARGON.finditer(text):
         out.append(problem("check", where, f"jargon '{match.group(0)}'", "the founder's words"))
     unfinished = UNFINISHED_IN_WORK if field == "work_done" else UNFINISHED

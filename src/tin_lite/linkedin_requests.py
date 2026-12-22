@@ -836,7 +836,8 @@ async def week(conn, project_id: UUID, member: str, now: datetime) -> dict:
         """SELECT
                count(*) FILTER (WHERE status IN ('sent', 'accepted', 'not_pending')
                                 AND sent_at >= $3) AS sent,
-               count(*) FILTER (WHERE status = 'accepted' AND settled_at >= $3) AS accepted,
+               count(*) FILTER (WHERE status = 'accepted'
+                                AND COALESCE(accepted_at, settled_at) >= $3) AS accepted,
                count(*) FILTER (WHERE status = 'queued') AS queued,
                count(*) FILTER (WHERE status = 'sent' AND settled_at IS NULL) AS pending
            FROM linkedin_requests WHERE project_id = $1 AND member = $2""",
@@ -1189,72 +1190,119 @@ async def awaiting_answer(conn, project_id: UUID, member: str) -> set[UUID]:
     return {row["person"] for row in rows}
 
 
+def _accepted_on(given: str) -> str:
+    """The SQL for a request's `accepted_at` from the day LinkedIn gives a connection: none when
+    it gave none, or one before the request (they were connected already)."""
+
+    went = "COALESCE(q.sent_at, q.attempted_at)"
+    return f"CASE WHEN {given} >= {went} - interval '1 day' THEN GREATEST({given}, {went}) END"
+
+
+async def _accepted_event(conn, request, record_id: UUID, member: str, run_id: UUID) -> None:
+    """The person's history says they accepted, on LinkedIn's date when Tin has it."""
+
+    try:
+        await records.add_event(
+            conn,
+            request["project_id"],
+            record_id,
+            kind="accepted",
+            event_key=f"linkedin:accepted:{request['id']}",
+            occurred_at=request["accepted_at"] or datetime.now(UTC),
+            detail={"member": member},
+            run_id=run_id,
+        )
+    except records.RecordError as error:
+        if error.code != "record_gone":
+            raise
+
+
 async def connected_now(
-    conn, project_id: UUID, member: str, record_id: UUID, *, run_id: UUID
+    conn,
+    project_id: UUID,
+    member: str,
+    record_id: UUID,
+    *,
+    run_id: UUID,
+    connected_at: datetime | None = None,
 ) -> int:
     """The member's connections list shows this person: a request of theirs that went out to
-    them was accepted, however long ago it went. Returns how many requests that settles."""
+    them was accepted, however long ago it went, on the day LinkedIn gives (`connected_at`).
+    Returns how many requests that settles."""
 
     rows = await conn.fetch(
-        """UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
-               sent_at = COALESCE(q.sent_at, q.attempted_at)
+        f"""UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
+               sent_at = COALESCE(q.sent_at, q.attempted_at),
+               accepted_at = {_accepted_on("$4::timestamptz")}
            FROM records m
            WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
              AND COALESCE(m.merged_into, m.id) = $3 AND q.status IN ('sent', 'uncertain')
-           RETURNING q.id, q.record_id""",
+           RETURNING q.*""",  # noqa: S608 - constant SQL
         project_id,
         member,
         record_id,
+        connected_at,
     )
     for row in rows:
-        await records.add_event(
-            conn,
+        await _accepted_event(conn, row, record_id, member, run_id)
+    return len(rows)
+
+
+async def date_accepts(conn, project_id: UUID, member: str, connected: dict[UUID, datetime]) -> int:
+    """Give accepted requests LinkedIn's date where Tin only knew when it noticed: the daily
+    read says that someone accepted, not when. `connected` is each person on the member's
+    connections list with the day LinkedIn gives. Returns how many it dated."""
+
+    if not connected:
+        return 0
+    rows = await conn.fetch(
+        f"""UPDATE linkedin_requests q SET accepted_at = {_accepted_on("c.at")}
+           FROM records m, unnest($3::uuid[], $4::timestamptz[]) AS c(person, at)
+           WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
+             AND COALESCE(m.merged_into, m.id) = c.person AND q.status = 'accepted'
+             AND q.accepted_at IS NULL AND c.at >= q.sent_at - interval '1 day'
+           RETURNING q.id, q.accepted_at""",  # noqa: S608 - constant SQL
+        project_id,
+        member,
+        list(connected),
+        list(connected.values()),
+    )
+    for row in rows:
+        await conn.execute(
+            "UPDATE record_events SET occurred_at = $3 WHERE project_id = $1 AND event_key = $2",
             project_id,
-            record_id,
-            kind="accepted",
-            event_key=f"linkedin:accepted:{row['id']}",
-            occurred_at=datetime.now(UTC),
-            detail={"member": member},
-            run_id=run_id,
+            f"linkedin:accepted:{row['id']}",
+            row["accepted_at"],
         )
     return len(rows)
 
 
 async def accepted_from_list(
-    conn, project_id: UUID, member: str, listed: set[str], *, run_id: UUID
+    conn, project_id: UUID, member: str, listed: dict[str, datetime | None], *, run_id: UUID
 ) -> int:
-    """The newest connections on the member's list name these profile IDs: each request of the
-    member's that went out (or may have) to one of them was accepted. Only those requests
-    change; the daily read still settles the rest. Returns how many were accepted."""
+    """The newest connections on the member's list, by profile ID with the day LinkedIn gives:
+    each request of the member's that went out (or may have) to one of them was accepted. Only
+    those requests change; the daily read still settles the rest. Returns how many were
+    accepted."""
 
     if not listed:
         return 0
     rows = await conn.fetch(
-        """UPDATE linkedin_requests SET status = 'accepted', settled_at = now(),
-               sent_at = COALESCE(sent_at, attempted_at)
-           WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
-             AND target = ANY($3::text[])
-           RETURNING *""",
+        f"""UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
+               sent_at = COALESCE(q.sent_at, q.attempted_at),
+               accepted_at = {_accepted_on("c.at")}
+           FROM unnest($3::text[], $4::timestamptz[]) AS c(target, at)
+           WHERE q.project_id = $1 AND q.member = $2 AND q.status IN ('sent', 'uncertain')
+             AND q.target = c.target
+           RETURNING q.*""",  # noqa: S608 - constant SQL
         project_id,
         member,
-        sorted(listed),
+        list(listed),
+        list(listed.values()),
     )
     for request in rows:
         await _relationship(conn, request, "connected", run_id)
-        try:
-            await records.add_event(
-                conn,
-                project_id,
-                request["record_id"],
-                kind="accepted",
-                event_key=f"linkedin:accepted:{request['id']}",
-                occurred_at=datetime.now(UTC),
-                detail={"member": member},
-                run_id=run_id,
-            )
-        except records.RecordError as error:
-            if error.code != "record_gone":
-                raise
+        await _accepted_event(conn, request, request["record_id"], member, run_id)
     return len(rows)
 
 

@@ -144,8 +144,8 @@ member's that went out who now shows in the member's connections list accepted
 (`linkedin_requests.connected_now`), however long ago it went.
 
 `connection_request_results` (MCP) compares groups: per tag, how many wait, went out, were
-accepted, are pending, weren't asked or are uncertain, and the share of those that went out that
-were accepted.
+accepted, are pending, weren't asked or are uncertain, and the acceptance rate, counted as
+everywhere ([outreach numbers](outreach-numbers.md)).
 
 - **When:** about once a day (`linkedin_requests.reading_due`): while a request of the member's
   on the project waits for an answer, and the last read was 20 hours ago or more, whichever of
@@ -153,7 +153,8 @@ were accepted.
 - **What:** one sandbox read (`linkedin_relationships`) of up to 20 waiting people, never read
   first, then the least recently read (`linkedin_requests.checked_at`), so every waiting request
   comes round even when more than 20 wait, under the run's effect receipt (`<run>:<engagers|viewers>:accepted`):
-  - connected becomes `accepted`, with an `accepted` event;
+  - connected becomes `accepted`, with an `accepted` event. LinkedIn doesn't say here when, so
+    `accepted_at` waits for the connections list, which does (`date_accepts`);
   - still invited stays;
   - neither becomes `not_pending` (declined or withdrawn) or, for an uncertain one, `not_sent`.
 - **How it shows:** People and the LinkedIn card, and the run's line ("1 person accepted your

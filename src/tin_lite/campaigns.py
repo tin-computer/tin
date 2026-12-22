@@ -40,9 +40,10 @@ VARIABLES = ("first_name", "company", "title", "mutual_name")
 _VARIABLE = re.compile(r"\{([^{}\n]{0,40})\}")
 # A request that went out, whatever came of it.
 SENT = ("sent", "accepted", "not_pending")
-# Enrollments a campaign's People and numbers count: who is in it, and who left by answering.
-# Someone whose request went out and was never accepted is counted too (`people`), or the
-# accepted share would only ever count those who accepted.
+# Who a campaign lists: everyone in it now, everyone something went out to, wherever they are
+# since (removed, moved, closed, never accepted: what was sent stays), and whoever a person
+# closed or handed over from it. `_LISTS` is that rule over an enrollment `e`, its request `q`
+# and its messages `msgs`; the numbers over them are outreach_numbers'.
 COUNTED = ("replied", "handed_over", "closed")
 STATES = ("queued", "sent", "followed_up", "replied")
 PEOPLE_PAGE = 200
@@ -394,6 +395,9 @@ _THREAD_OF = """
         JOIN records x ON x.id = i.record_id
         WHERE COALESCE(x.merged_into, x.id) = e.record_id)"""
 
+_LISTS = """(e.end_reason IS NULL OR e.end_reason = ANY(${}::text[])
+           OR q.status = ANY(${}::text[]) OR msgs.message_times IS NOT NULL)"""
+
 # Words compared as LinkedIn shows them: trimmed, with any run of spaces or line breaks as one.
 _WORDS = "btrim(regexp_replace({}, '[[:space:]]+', ' ', 'g'))"
 
@@ -459,6 +463,8 @@ _PEOPLE = f"""
           AND (q.note IS NULL
                OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
+          -- After a move, what they write answers the campaign they moved to.
+          AND (e.end_reason IS DISTINCT FROM 'moved' OR msg.created_at < e.ended_at)
           AND {_THREAD_OF}
         ORDER BY msg.created_at LIMIT 1) reply ON true
     LEFT JOIN LATERAL (
@@ -491,7 +497,7 @@ async def people_of(conn, project_id: UUID, campaign_ids: list[UUID]) -> list[di
     if not campaign_ids:
         return []
     rows = await conn.fetch(_LISTED, project_id, list(campaign_ids), list(COUNTED), list(SENT))
-    return [_person_row(row) for row in rows]
+    return _once([_person_row(row) for row in rows])
 
 
 # The project's one-to-one threads with the person each one is with: a participant is the
@@ -563,10 +569,11 @@ _LISTED = f"""{_THREADS}
           AND (q.note IS NULL
                OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
-        ORDER BY msg.created_at LIMIT 1) reply ON true
+          AND (e.end_reason IS DISTINCT FROM 'moved' OR msg.created_at < e.ended_at)
+        -- Not a bare created_at: Postgres would walk its index once per person, not the thread.
+        ORDER BY msg.created_at + interval '0' LIMIT 1) reply ON true
     WHERE k.project_id = $1 AND e.campaign_id = ANY($2::uuid[])
-      AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
-           OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
+      AND {_LISTS.format(3, 4)}
     ORDER BY e.enrolled_at DESC, e.id"""  # noqa: S608 - constant SQL
 
 
@@ -660,21 +667,55 @@ def _person_row(row) -> dict[str, Any]:
 
 
 async def people(conn, project_id: UUID, campaign_id: UUID) -> list[dict[str, Any]]:
-    """Everyone the campaign counts: who is in it now, who left it by answering, and who was
-    asked and never accepted. Newest first."""
+    """Everyone the campaign lists (`_LISTS`), once each: who is in it now, and everyone it
+    sent something to. Newest first."""
 
     rows = await conn.fetch(
         _PEOPLE  # noqa: S608 - constant SQL
-        + """ AND e.campaign_id = $2
-              AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
-                   OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
+        + f""" AND e.campaign_id = $2 AND {_LISTS.format(3, 4)}
             ORDER BY e.enrolled_at DESC, e.id""",
         project_id,
         campaign_id,
         list(COUNTED),
         list(SENT),
     )
-    return [_person_row(row) for row in rows]
+    return _once([_person_row(row) for row in rows])
+
+
+def _once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per person and campaign: someone taken out and put back has two enrollments. The
+    one they are in now, else the one that got furthest, else the last; what came of an earlier
+    one stays on it."""
+
+    came = ("state", "state_at", "replied_at", "reply_body", "reply_thread", "reply_url")
+    found: dict[tuple[UUID, UUID], list[dict[str, Any]]] = {}
+    for row in rows:
+        found.setdefault((row["campaign_id"], row["record_id"]), []).append(row)
+    kept = []
+    for times in found.values():
+        furthest = max(times, key=lambda row: STATES.index(row["state"]))
+        now = next((row for row in times if row["ended_at"] is None), furthest)
+        if STATES.index(furthest["state"]) > STATES.index(now["state"]):
+            now = {**now, **{key: furthest[key] for key in came}}
+        kept.append(now)
+    return kept
+
+
+async def members(conn, project_id: UUID, campaign_ids: list[UUID]) -> dict[UUID, set[UUID]]:
+    """Who each campaign lists besides those it sent something to (`_LISTS`): who is in it now,
+    and whoever a person closed or handed over from it."""
+
+    found: dict[UUID, set[UUID]] = {}
+    for row in await conn.fetch(
+        """SELECT campaign_id, record_id FROM campaign_enrollments
+           WHERE project_id = $1 AND campaign_id = ANY($2::uuid[])
+             AND (end_reason IS NULL OR end_reason = ANY($3::text[]))""",
+        project_id,
+        list(campaign_ids),
+        list(COUNTED),
+    ):
+        found.setdefault(row["campaign_id"], set()).add(row["record_id"])
+    return found
 
 
 async def of_lead(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] | None:
@@ -747,25 +788,6 @@ async def run_of(conn, project_id: UUID, sender: str) -> dict[str, Any] | None:
         sender,
     )
     return dict(row) if row else None
-
-
-def numbers(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """A campaign's line: how many of its people it reached (a request or first message went
-    out), and of those who accepted and who replied. Accepted is none for a campaign that
-    sent no connection request."""
-
-    reached = [row for row in rows if row["state"] != "queued"]
-    requested = [row for row in reached if row.get("request_status") in SENT]
-    accepted = sum(1 for row in requested if row["request_status"] == "accepted")
-    replied = sum(1 for row in reached if row["state"] == "replied")
-    return {
-        "people": len(rows),
-        "reached": len(reached),
-        "accepted": accepted if requested else None,
-        "accepted_rate": round(accepted / len(requested), 3) if requested else None,
-        "replied": replied,
-        "replied_rate": round(replied / len(reached), 3) if reached else None,
-    }
 
 
 async def enroll(
@@ -1018,4 +1040,27 @@ async def adopt(
            ON CONFLICT DO NOTHING""",
         project_id,
         campaign_id,
+    )
+    # Whoever is in another campaign now was asked by this one too: listed here as moved, so
+    # its people are everyone its requests went to.
+    await conn.execute(
+        """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
+               enrolled_by_kind, enrolled_by, reason, enrolled_at, ended_at, end_reason)
+           SELECT DISTINCT ON (COALESCE(m.merged_into, m.id))
+               gen_random_uuid(), q.project_id, COALESCE(m.merged_into, m.id), $2::uuid, 'run',
+               $2::uuid::text, 'Has the campaign''s tag', COALESCE(q.queued_at, q.created_at),
+               now(), 'moved'
+           FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           JOIN records m ON m.id = q.record_id
+           WHERE q.project_id = $1 AND b.campaign_id = $2::uuid AND q.sent_at IS NOT NULL
+             AND q.status = ANY($3::text[])
+             AND EXISTS (SELECT 1 FROM campaigns c WHERE c.id = $2::uuid)
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+                             WHERE e.record_id = COALESCE(m.merged_into, m.id)
+                               AND e.campaign_id = $2::uuid)
+           ORDER BY COALESCE(m.merged_into, m.id), COALESCE(q.queued_at, q.created_at) DESC""",
+        project_id,
+        campaign_id,
+        list(SENT),
     )

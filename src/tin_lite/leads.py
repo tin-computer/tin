@@ -17,6 +17,7 @@ from uuid import UUID
 
 from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 from tin_lite.people_service import PeopleError, first_names
 
@@ -73,6 +74,12 @@ SOURCE_LABEL = (
     + " ".join(f"WHEN '{key}' THEN '{label}'" for key, label in SOURCES.items())
     + " ELSE r.source END)"
 )
+# Why someone a campaign lists is no longer in it, when their own status doesn't say.
+LEFT = {
+    "moved": "In another campaign",
+    "removed_by_member": "Removed",
+    "undeliverable": "Not accepted",
+}
 # Archived campaigns are deleted ones: never listed.
 LISTED_STATUSES = ("active", "paused", "finished")
 # What a sort key orders by. Every order ends on the record's id, so pages never overlap.
@@ -883,19 +890,15 @@ class Leads:
                 for c in await campaigns.listed(conn, project.id)
                 if not status or c["status"] == status
             ]
-            # Every listed campaign's people in one query, counted as each campaign's page
-            # counts them.
-            everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
+            counted = await numbers.of_campaigns(
+                conn, project.id, [c["id"] for c in listed], datetime.now(UTC)
+            )
             shapes = await campaigns.shapes(conn, listed)
             # The only cap on requests today is the sender's, shared by all their campaigns.
             caps = {
                 member: (await requests.sending(conn, project.id, member))["daily_cap"]
                 for member in {c["sender"] for c in listed}
             }
-        grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
-        for person in everyone:
-            grouped[person["campaign_id"]].append(person)
-        counted = {key: campaigns.numbers(rows) for key, rows in grouped.items()}
         members = await self._members(project.id, viewer)
         names = {m["id"]: m["name"] for m in members}
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
@@ -934,6 +937,7 @@ class Leads:
             if found is None:
                 raise PeopleError(404, "This campaign is no longer here.")
             people = await campaigns.people(conn, project.id, campaign_id)
+            counts = await numbers.of_campaigns(conn, project.id, [found["id"]], datetime.now(UTC))
             sequence = await campaigns.steps(conn, found)
             degrees = await record_degrees.for_records(
                 conn,
@@ -971,6 +975,10 @@ class Leads:
                 "state": person["state"],
                 "state_at": person["state_at"],
                 "in_it": person["ended_at"] is None,
+                "left": None
+                if person["end_reason"] == "undeliverable"
+                and person["request_status"] == "accepted"
+                else LEFT.get(person["end_reason"]),
                 "status": person["lead_status"],
                 "close_reason": person["close_reason"],
                 "reply": person["reply_body"],
@@ -982,7 +990,7 @@ class Leads:
         # Who is next first, in the order the daily run takes them; then everyone else.
         rows.sort(key=lambda row: (row["order"] is None, row["order"] or 0))
         return {
-            **self._campaign_row(found, names, campaigns.numbers(people)),
+            **self._campaign_row(found, names, counts[found["id"]]),
             "description": found["description"] or "",
             "pace": _pace(found, sequence, people, cap, daily),
             "sequence": campaigns.shape(sequence),

@@ -79,6 +79,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   and over MCP; tracker files live in the team project's client-work/ folder.
 - [People records](people-records.md): one lasting record per person, identifiers, values with
   lineage, the event timeline and forgetting.
+- [Outreach numbers](outreach-numbers.md): what sent, accepted, replied and lead mean, and the one
+  place every surface counts them.
 - [Leads and Campaigns](leads-campaigns.md): People as leads with a status, the list read in SQL,
   and LinkedIn campaigns with a sequence, people and replies. Sending isn't built yet.
 - [CRM lists in Leads](crm-sync.md): the Attio connection and the daily sync that brings the

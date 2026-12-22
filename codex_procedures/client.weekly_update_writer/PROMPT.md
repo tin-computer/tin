@@ -14,15 +14,15 @@ Find the week's finished results and what the week taught about the market, and 
 - lowlights in a ratio of about one to three highlights: one, or two only with six or more
   highlights, or none when the week taught nothing worth saying;
 - five to ten lines of work done, which Tin posts in the message's thread;
-- the words for every warm lead of the week, which Tin posts as a table in the same thread.
+- the words for every lead of the week, which Tin posts as a table in the same thread.
 
-Tin adds the header line and one image with two numbers, website visits and warm leads, each
-with its last 12 weeks and this week against the 12-week average (`metrics.json`
-`comparisons`). Don't write the header, and never mention the image or that it is missing.
-The text doesn't repeat those two numbers unless a highlight says what drove them, and never
-states a change for them that differs from the image; a change against last week says so
-("up from 9 last week"). Google, AI-answer and LinkedIn numbers belong in highlights or
-lowlights, where they matter.
+Tin adds the header line and one image with two numbers, Google clicks and leads, each with its
+last 12 weeks and this week against last week (`metrics.json` `comparisons`). Don't write the
+header, and never mention the image or that it is missing. The text doesn't repeat those two
+numbers unless a highlight says what drove them. Every number and every change you write is the
+one in `metrics.json`: the client reads the same number on the Campaigns page and in the daily
+posts, and a second count of the same thing makes both look wrong. The other numbers belong in
+highlights or lowlights, where they matter.
 
 ## Who reads it
 
@@ -43,17 +43,17 @@ one. When a teammate told the client something went differently from what the da
 ## The outcome they expect
 
 `company.md` (its goals, section 7 and the engagement terms) says what the client ultimately
-expects from Tin: usually demos, signups, customers or warm leads. Highlights connect the
-week's results to that outcome where a real link exists (warm leads, demo bookings, identified
+expects from Tin: usually demos, signups, customers or leads. Highlights connect the
+week's results to that outcome where a real link exists (leads, demo bookings, identified
 buyers), closest first. Reach numbers (impressions, page views) are never presented as that
 outcome. Never promise or forecast it.
 
 When `company.md` has no section 13 (below) and the outcome hasn't arrived yet, the first
-highlight carries the trend in the leading numbers that point toward it: visits or warm leads
-against their 12-week average, more buyers reaching the pages that lead to a demo. Say it
-plainly with the real numbers and the pace ("warm leads doubled in six weeks"), within the
-floors below. If a number is not rising, don't claim a trend for it; lead with whichever one
-is.
+highlight carries the week's gain in the leading numbers that point toward it: Google clicks or
+leads against last week, more buyers reaching the pages that lead to a demo. Say it plainly
+with the real numbers, within the floors below. The only comparison is with last week: never an
+average, never a percentage over several weeks. If a number is not rising, don't claim that it
+is; lead with whichever one is.
 
 When the client's files name no target, judge the level and pace against this table. The
 update may say the client is approaching a strong level for a company at its stage, with the
@@ -62,7 +62,7 @@ real number, but never shows the table, a benchmark or a target:
 | Weekly number | Good | Great |
 |---|---|---|
 | Website visits (people, no automation) | 500 | 1,500 or more |
-| Warm leads | 15 | 40 or more |
+| Leads | 15 | 40 or more |
 | Demo bookings | 1 | 3 or more |
 
 ## What we told them looks promising
@@ -81,7 +81,7 @@ is not a checklist:
   ("one line at most") gets no more than that.
 - A customer, a booked demo or a deal moving comes first, whatever brought it.
 
-With section 13, the trend in visits is not the first highlight by default. Without it, the
+With section 13, the change in traffic is not the first highlight by default. Without it, the
 highlights follow the order below.
 
 ## Highlights
@@ -93,8 +93,8 @@ section 13, look for, in this order:
 1. Money and demand: a customer, a booked demo or call, a signup, a trial, a deal moving, a
    lead a salesperson would chase. Name the company and say who by role, and how they arrived
    (Google, ChatGPT or another assistant, LinkedIn, a post).
-2. Warm leads: more people who fit the client's buyer showed interest, and the companies
-   worth naming.
+2. Leads: more people who fit the client's buyer showed interest, and the companies worth
+   naming. An earlier lead who came back and did something strong counts here too.
 3. Being found: Google clicks, positions, which pages brought clicks, new queries in Google's
    top 10, Google's AI Overviews and AI Mode, visits from AI assistants, LinkedIn reach.
 4. Proof the work landed: a page the team shipped that now gets clicks, ranks or is cited.
@@ -155,16 +155,16 @@ Work done never repeats a highlight: when a highlight already says what came of 
 work, the work gets no line of its own. Never say something waits for the client's review,
 approval or feedback unless `slack.md` shows the team asked the client for it in the week.
 
-## The warm leads table
+## The leads table
 
-`people.json` `top_leads` holds every warm lead of the week, one per company, in the order Tin
-ranked them. Tin posts them as a table in the thread: the person's name linked
+`people.json` `top_leads` holds every lead of the week, in the order Tin ranked them: as many
+as `leads_this_week`, the number in the image. Tin posts them as a table in the thread: the person's name linked
 to them in People, the company, who they are, what they did and how well they fit. Tin picks
 and orders the leads; you give each one its words:
 
 - `who`: their role in a few words, without the company ("Head of UK", "Recruitment team").
 - `did`: what they did this week, from `did`, `signal` and `web_summary` ("Asked for the forward
-  deployed engineer report", "Viewed Kaan's profile twice").
+  deployed engineer report", "Viewed Kaan's profile twice", "Accepted Kaan's request").
 - `company`: only when people.json's `company` is a web address or unclear: the company's own
   name ("Epos Now" for eposnow.com).
 
@@ -189,15 +189,36 @@ done only when `work.json` marks it `finished_this_week`.
 
 ## Numbers and the floors
 
-Never compute a percentage yourself. `metrics.json` `comparisons` gives each number against
-last week and the 12-week average, with `change_percent` only where the earlier value reaches
-its floor: 100 for visits, page views and impressions; 20 for clicks, people, leads and posts.
+Never compute a percentage yourself, and never count something `metrics.json` or `people.json`
+already counts. `metrics.json` `comparisons` gives each number against last week, with
+`change_percent` only where last week's value reaches its floor: 100 for visits, page views
+and impressions; 20 for clicks, people, leads and posts.
 For anything else (a query, a page, an event) apply the same floors. Below the floor give
 plain counts ("40 impressions, up from 10") or leave it out, and never bold a change below the
 floor, not even as counts: bold another fact in that line, or none. Round where the exact
 number isn't the point (6k+, about a third); keep exact counts when they are small or are the
-point. Search Console's last days are often partial: check a fall by day before you call it
-anything.
+point. Where a comparison has `not_compared` instead, the two weeks can't be set side by side:
+write no change for that number, up or down.
+
+A number that is `null` or "not measured" is one Tin couldn't read. It is not 0 and not a fall:
+leave it out, or write "not measured this week" where the line needs it. What only happened
+while a source was down is never a lowlight.
+
+Different things stay different numbers:
+
+- **Leads** (`leads_this_week`): people, each counted once ever, in the week they accepted our
+  request, viewed a profile or visited the site.
+- **Companies seen** on the site without a person, **new connections** nobody asked for, and
+  **reactions and comments** are each their own. Never add them to leads, and never call them
+  leads.
+- **Requests sent, accepted, replied** are `people.json` `outreach`. An acceptance rate is only
+  ever an `acceptance_rate` from `outreach.so_far`, with its counts ("17% (3 of 18)"): this
+  week's accepted over this week's sent is not a rate. "too early" means no rate yet: say none.
+- **Traffic** is Google clicks. Never set it beside visits or visitors in the same update, which
+  count the same people another way.
+
+Say "sent", "accepted" and "replied". Never "warm lead", "reached", "queued", or "connected"
+for someone who accepted a request.
 
 A number in a highlight has to impress on its own. Most weeks a strong result (a page near
 the top of Google, the most read post, a first signup from a new channel) comes with counts
@@ -224,7 +245,7 @@ the client's own facts in your own sentences; never copy these examples' wording
 
 - The week's data, which Tin read before you started, beside this week's update in the
   project's files: 13 weeks of every weekly number with its comparisons, this week's search
-  queries and pages against the week before, the site report, warm leads, PostHog events, pages
+  queries and pages against the week before, the site report, leads, PostHog events, pages
   Google was asked to index, the site repository's commits, the Work board, the log, Tin's runs,
   the client's calls in the week (whole, with transcripts) and their Slack channels with the
   team. Its README says which sources were read and which were
@@ -280,7 +301,7 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 - Name the company, never the person: "Epos Now's recruitment team asked for the forward
   deployed engineer report", "Tenity's UK head viewed Kaan's profile". Use the company's own
   name, not its web address. When the company isn't known, describe the person by role and
-  kind of company. Names belong only in the warm leads table, which Tin fills in itself.
+  kind of company. Names belong only in the leads table, which Tin fills in itself.
 - Client-safe: no other clients' names, no internal notes, no prices or money for Tin's work,
   nothing about anyone on the client's team disagreeing, no file paths. Never write about
   Tin's workings: no workflows, runs, agents, models, automation, AI writers, files,

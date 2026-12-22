@@ -23,7 +23,8 @@ judgment:
    was read in this run;
 6. the messages are sent one at a time under the account's message pacing
    (`linkedin_messages_store`); what doesn't fit today's hours waits for the next run;
-7. the run's report goes to Files.
+7. the run's report goes to Files, and its summary to the saved workflow's channels: the last
+   whole days and each campaign so far, counted by outreach_numbers like every other surface.
 
 Where a lead stands is derived from what went out (`campaigns.next_step`), so a run that stops
 half way leaves nothing to repair. Only counts and Tin's own sentences pass through Temporal;
@@ -36,7 +37,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
@@ -44,6 +45,7 @@ from zoneinfo import ZoneInfo
 from tin_lite import campaigns
 from tin_lite import linkedin_messages_store as messages
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_CAMPAIGN_WORKFLOW_NAME
@@ -1199,8 +1201,8 @@ async def end_undeliverable(conn, items: list[dict[str, Any]]) -> int:
 
 # ---- the sender's inbox ------------------------------------------------------------------------
 
-# One-to-one threads of the sender with someone in (or once in) one of their campaigns made in
-# Campaigns that something went out to. $1 project, $2 sender.
+# One-to-one threads of the sender with someone in (or lately in) one of their campaigns, or
+# whom they asked to connect lately. $1 project, $2 sender.
 _THREADS = """
     FROM linkedin_inbox_conversations c
     WHERE c.project_id = $1 AND c.member = $2 AND NOT c.group_chat
@@ -1210,10 +1212,17 @@ _THREADS = """
            AND ((i.kind = 'linkedin_member' AND i.value = p->>'member')
              OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p->>'slug')))
           JOIN records x ON x.id = i.record_id
-          JOIN campaign_enrollments e ON e.record_id = COALESCE(x.merged_into, x.id)
-          JOIN campaigns k ON k.id = e.campaign_id
-          WHERE k.project_id = $1 AND k.sender = $2
-            AND (e.ended_at IS NULL OR e.ended_at > now() - interval '30 days'))
+          WHERE EXISTS (
+                  SELECT 1 FROM campaign_enrollments e JOIN campaigns k ON k.id = e.campaign_id
+                  WHERE e.record_id = COALESCE(x.merged_into, x.id)
+                    AND k.project_id = $1 AND k.sender = $2
+                    AND (e.ended_at IS NULL OR e.ended_at > now() - interval '30 days'))
+             -- Whoever the sender asked outside a campaign answers here too.
+             OR EXISTS (
+                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+                  WHERE q.project_id = $1 AND q.member = $2
+                    AND q.sent_at > now() - interval '30 days'
+                    AND COALESCE(m.merged_into, m.id) = COALESCE(x.merged_into, x.id)))
       AND c.last_activity_at >= $3
       AND (c.messages_read_at IS NULL OR c.last_activity_at > c.messages_read_at
            OR c.messages_since IS NULL OR c.messages_since > $3)"""
@@ -1278,82 +1287,176 @@ def _cell(value: Any) -> str:
     return " ".join(str(value or "").replace("|", "/").split()) or "–"
 
 
-def _rate(value: float | None) -> str:
-    return f"{round(100 * value)}%" if value is not None else "–"
-
-
 def _n(count: int, one: str, many: str | None = None) -> str:
     return f"{count:,} {one if count == 1 else many or one + 's'}"
 
 
 def sentence(notes: dict[str, Any]) -> str:
-    """The run in one line, from its counts."""
+    """What this run itself did, in one line: for Activity and the report, never the post,
+    which counts days (`day_line`)."""
 
     if not notes.get("campaigns"):
         return "No campaign of this LinkedIn account is running, so nothing was sent."
     parts = [
         f"{_n(notes.get('enrolled', 0), 'lead')} joined a campaign",
-        f"{_n(notes.get('queued', 0), 'connection request')} queued",
+        f"{_n(notes.get('queued', 0), 'connection request')} lined up",
         f"{_n(notes.get('sent', 0), 'message')} sent",
-        f"{_n(notes.get('replies', 0), 'new reply', 'new replies')}",
+        f"{_n(notes.get('replies', 0), 'new reply', 'new replies')} read",
     ]
-    line = ", ".join(parts) + "."
+    return " ".join((", ".join(parts) + ".", *remarks(notes)))
+
+
+def remarks(notes: dict[str, Any]) -> list[str]:
+    """What a reader should know about the sending, when there is something."""
+
+    found = []
     if notes.get("slow"):
-        line += f" Fewer requests this week: {notes['slow']}."
+        found.append(f"Fewer requests this week: {notes['slow']}.")
     if notes.get("refused"):
-        line += f" {notes['refused']}"
+        found.append(str(notes["refused"]))
     if notes.get("inbox_unread"):
-        line += " " + INBOX_UNREAD
-    return line
+        found.append(INBOX_UNREAD)
+    return found
 
 
 INBOX_UNREAD = (
     "Tin couldn't read the LinkedIn inbox today, so replies are as of its last read and no "
     "follow-up went."
 )
+# The most days one report covers, when no run finished for longer.
+REPORT_DAYS = 7
+
+
+def report_days(last: datetime | None, now: datetime, zone: ZoneInfo) -> tuple[date, date]:
+    """The whole days a run reports, first and last: yesterday, and the days before it that the
+    last finished run (`last`, before today) was too early for. So a run after a weekend
+    reports the weekend, and two runs on one day report the same days."""
+
+    today = now.astimezone(zone).date()
+    yesterday = today - timedelta(days=1)
+    first = last.astimezone(zone).date() if last else yesterday
+    return max(min(first, yesterday), today - timedelta(days=REPORT_DAYS)), yesterday
+
+
+def days_words(first: date, last: date) -> str:
+    if first == last:
+        return f"{first:%a %b} {first.day}"
+    return f"{first:%a %b} {first.day} to {last:%a %b} {last.day}"
+
+
+def day_line(days: str, counts: dict[str, int | None]) -> str:
+    """What happened on the days, counted by outreach_numbers.period. None is a number Tin
+    couldn't read: said so, never as 0."""
+
+    sent = counts["sent"] or 0
+    parts = [f"{_n(sent, 'connection request')} sent"]
+    if outside := counts.get("sent_outside_campaigns"):
+        parts[0] += f" ({outside:,} outside a campaign)"
+    if counts["accepted"] is None:
+        parts.append(f"acceptances {numbers.NOT_MEASURED}")
+    else:
+        parts.append(f"{counts['accepted']:,} accepted")
+    if counts["messaged_by_tin"]:
+        parts.append(f"{_n(counts['messaged_by_tin'], 'person', 'people')} messaged by Tin")
+    if counts["messaged_by_hand"]:
+        parts.append(f"{_n(counts['messaged_by_hand'], 'person', 'people')} messaged by hand")
+    if counts["replied"] is None:
+        parts.append(f"replies {numbers.NOT_MEASURED}")
+    else:
+        parts.append(f"{counts['replied']:,} wrote back")
+    return f"{days}: {', '.join(parts)}."
+
+
+TABLE = ("So far", "Sent", "Accepted", "Acceptance rate", "Replied")
+# Campaigns named in the table; the rest are one row, so a total and people asked outside a
+# campaign always fit a summary's rows.
+TABLE_CAMPAIGNS = 7
+
+
+def table_rows(
+    listed: list[dict[str, Any]], reached: list[dict[str, Any]], now: datetime
+) -> list[list[str]]:
+    """The sender's requests so far, by campaign: running campaigns first, then everything else
+    they sent, so the rows always add up to the total."""
+
+    groups = numbers.by_campaign(reached)
+    named = [c for c in listed if c["status"] == "active" or groups.get(c["id"])]
+    named.sort(key=lambda c: c["status"] != "active")
+    named = named[:TABLE_CAMPAIGNS]
+    rows = [(c["name"], groups.pop(c["id"], [])) for c in named]
+    outside = groups.pop(None, [])
+    if rest := [contact for found in groups.values() for contact in found]:
+        rows.append(("Other campaigns", rest))
+    if outside:
+        rows.append(("Outside a campaign", outside))
+    if len(rows) > 1:
+        rows.append(("Total", reached))
+    return [[name, *_standing_cells(numbers.standing(found, now))] for name, found in rows]
+
+
+def _standing_cells(found: dict[str, Any]) -> list[str]:
+    reply = found["reply"]
+    return [
+        f"{found['sent']:,}",
+        f"{found['accepted']:,}" if found["accepted"] is not None else "–",
+        numbers.acceptance_words(found),
+        f"{reply['count']:,} of {reply['of']:,}" if reply else "–",
+    ]
+
+
+RATE_NOTE = (
+    f"The acceptance rate counts requests sent at least {numbers.ANSWER_DAYS} days ago, so new "
+    "ones don't pull it down. Replied is out of those who could: they accepted, or were "
+    "connected already."
+)
 
 
 def render(
-    rows: list[dict[str, Any]],
+    line: str | None,
+    rows: list[list[str]],
     notes: dict[str, Any],
     details: dict[str, list[dict[str, Any]]],
     *,
     now: datetime,
     zone: ZoneInfo,
 ) -> str:
-    """The report: the run's line, each campaign's numbers, then who joined and why, who was
-    left out, who replied and what couldn't go."""
+    """The report: the days' line, each campaign so far, then the people behind the numbers and
+    what this run did."""
 
     lines = [
         "# LinkedIn campaigns",
         "",
         f"Updated {now.astimezone(zone):%-d %b %Y, %H:%M} ({zone.key}).",
         "",
-        sentence(notes),
-        "",
-        "## Campaigns",
-        "",
     ]
+    if line:
+        lines += [line, ""]
+    lines += ["## Campaigns", ""]
     if rows:
         lines += [
-            "| Campaign | People | Reached | Accepted | Replied |",
+            "| " + " | ".join(TABLE) + " |",
             "|---|---:|---:|---:|---:|",
-        ]
-        lines += [
-            f"| {_cell(row['name'])} | {row['people']:,} | {row['reached']:,} "
-            f"| {_rate(row['accepted_rate'])} | {_rate(row['replied_rate'])} |"
-            for row in rows
+            *("| " + " | ".join(_cell(cell) for cell in row) + " |" for row in rows),
+            "",
+            RATE_NOTE,
         ]
     else:
         lines.append("No campaign is running.")
-    for heading, key, empty in (
-        ("Joined today", "enrolled", None),
-        ("Replied", "replies", None),
-        ("Left out today", "passed", None),
-        ("Couldn't go", "skipped", None),
-    ):
+    sections = (
+        ("Accepted", "accepted"),
+        ("Wrote back", "replies"),
+        ("Messaged", "messaged"),
+        ("This run", None),
+        ("Joined today", "enrolled"),
+        ("Left out today", "passed"),
+        ("Couldn't go", "skipped"),
+    )
+    for heading, key in sections:
+        if key is None:
+            lines += ["", f"## {heading}", "", sentence(notes)]
+            continue
         items = details.get(key) or []
-        if not items and empty is None:
+        if not items:
             continue
         lines += ["", f"## {heading}", ""]
         lines += [
@@ -1368,17 +1471,19 @@ def render(
 
 
 def summary(
-    rows: list[dict[str, Any]], notes: dict[str, Any], details: dict[str, list[dict[str, Any]]]
+    line: str | None,
+    rows: list[list[str]],
+    notes: dict[str, Any],
+    details: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
-    """The run's summary for the saved workflow's channels: the run's line, the campaigns'
-    numbers, and the new replies with what became of each."""
+    """The post for the saved workflow's channels: the days' line, the campaigns so far, who
+    wrote back with what became of each, and what to know about the sending."""
 
     sections = []
-    replies = details.get("replies") or []
-    if replies:
+    if replies := details.get("replies") or []:
         sections.append(
             {
-                "heading": "New replies",
+                "heading": "Wrote back",
                 "items": [
                     {
                         "text": f"{item['name']} ({item['campaign']}): {item['reason']}",
@@ -1389,22 +1494,14 @@ def summary(
                 ],
             }
         )
+    if line and (known := remarks(notes)):
+        sections.append(
+            {"heading": "Sending", "items": [{"text": text, "url": None} for text in known]}
+        )
     return {
         "version": 1,
-        "headline": sentence(notes),
-        "table": {
-            "columns": ["Campaign", "People", "Reached", "Accepted", "Replied"],
-            "rows": [
-                [
-                    row["name"],
-                    f"{row['people']:,}",
-                    f"{row['reached']:,}",
-                    _rate(row["accepted_rate"]),
-                    _rate(row["replied_rate"]),
-                ]
-                for row in rows[:10]
-            ],
-        },
+        "headline": line or sentence(notes),
+        "table": {"columns": list(TABLE), "rows": rows},
         "sections": sections,
     }
 

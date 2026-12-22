@@ -51,6 +51,8 @@ ACCOUNT_MEANS = {
     2: "near the ICP but not in it",
     1: "someone the ICP rules out",
 }
+# The field a fit is kept in.
+FIT = "icp_fit"
 INTENTS = records.INTENTS
 INTENT_MEANS = {
     "hot": "looking at this now: they asked for a demo or contact, came back several times "

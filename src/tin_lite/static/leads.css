@@ -636,7 +636,7 @@
   cursor: pointer;
 }
 
-.campaigns-table th.is-name { width: 34%; }
+.campaigns-table th.is-name { width: 28%; }
 .campaigns-table th.is-sequence { width: 96px; }
 .campaigns-table th.is-sender { width: 13%; }
 .campaigns-table th.is-daily { width: 144px; }
@@ -646,7 +646,8 @@
 .campaign-sequence-icons svg .is-fill { fill: currentColor; stroke: none; }
 .campaign-sequence-icons b { color: var(--ink); font: 700 12.5px/16px var(--sans); }
 .campaigns-table th.is-accepted,
-.campaigns-table th.is-replied { width: 92px; }
+.campaigns-table th.is-replied { width: 104px; }
+.campaigns-table th.is-rate { width: 148px; }
 
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
