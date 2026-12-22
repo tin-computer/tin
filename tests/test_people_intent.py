@@ -368,7 +368,7 @@ async def test_the_migration_closes_people_already_marked_customers(collection_d
             set_by_kind="member",
             set_by=USER,
         )
-        sql = Path("migrations/127_people_scoring_100.sql").read_text()  # noqa: ASYNC240
+        sql = Path("migrations/128_people_scoring_100.sql").read_text()  # noqa: ASYNC240
         # Twice is the same as once.
         await conn.execute(sql)
         await conn.execute(sql)
