@@ -455,7 +455,7 @@
 
 .leads-table th.is-lead { width: 24%; }
 .leads-table th.is-company { width: 26%; }
-.leads-table th.is-fit { width: 52px; }
+.leads-table th.is-fit { width: 72px; }
 .leads-table th.is-icp { width: 88px; }
 .leads-table th.is-via { width: 180px; }
 .leads-table th.is-engagement { width: 160px; }
@@ -519,14 +519,38 @@
 }
 
 .lead-degree,
-.lead-mono,
-.lead-fit {
+.lead-mono {
   color: var(--ink-secondary);
   font: 400 12px/16px var(--mono);
   white-space: nowrap;
 }
 
-.lead-fit { color: var(--ink); font-size: 12.5px; }
+/* Fit: a 40px bar filled by the rating out of 4, then the number (Paper frame 4). */
+.lead-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font: 400 12px/14px var(--mono);
+  white-space: nowrap;
+}
+
+.lead-fit-bar {
+  display: inline-flex;
+  width: 40px;
+  height: 5px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--paper-well);
+  border-radius: 3px;
+}
+
+.lead-fit-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent-deep); }
+.lead-fit.is-3 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
+.lead-fit.is-2 .lead-fit-bar i,
+.lead-fit.is-1 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 32%, transparent); }
+
+.leads-table tbody tr.is-selected .lead-fit-bar { background: var(--paper-deep); }
 
 .sender-chip {
   display: inline-flex;
@@ -834,7 +858,7 @@
 
 .campaign-people th.is-lead { width: 26%; }
 .campaign-people th.is-company { width: auto; }
-.campaign-people th.is-fit { width: 64px; }
+.campaign-people th.is-fit { width: 84px; }
 .campaign-people th.is-state { width: 150px; }
 
 .leads-table td.is-company .lead-company-part { color: var(--ink); }

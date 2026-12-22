@@ -459,7 +459,7 @@ window.TinCampaigns = (() => {
           <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
           <td class="is-company">${leads().companyTitle(lead)}</td>
-          <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
+          <td class="is-fit">${leads().fitBar(lead.fit)}</td>
           <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}" title="${escape(`${label} · ${leads().day(lead.state_at)}`)}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
         </tr>`;
       }).join("")}</tbody>

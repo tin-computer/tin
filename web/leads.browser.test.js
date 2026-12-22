@@ -96,6 +96,9 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const ana = await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => [node.textContent, getComputedStyle(node.querySelector(".lead-company-part") || node).color, getComputedStyle(node.querySelector(".lead-title-part") || node).color]);
     assert.ok(ana[0].includes(", "), ana[0]);
     assert.notEqual(ana[1], ana[2], "the title is greyer than the company");
+    // Fit is a bar filled by the rating out of 4, with the number beside it.
+    const fits = await page.locator(".leads-table td.is-fit .lead-fit").evaluateAll(nodes => nodes.map(node => [node.textContent.trim(), node.querySelector(".lead-fit-bar i")?.style.width]));
+    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number) / 4 * 100)}%`), JSON.stringify(fits));
     for (const key of ["lead", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
@@ -268,6 +271,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(".campaign-people tbody tr").first().waitFor();
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
     assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
+    // The same fit bar as Leads.
+    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["75%", "100%", "75%"]);
     assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
     assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
     // Company and title in one cell, and the Lead column no longer covers it.
