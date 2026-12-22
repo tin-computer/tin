@@ -1190,14 +1190,6 @@ async def awaiting_answer(conn, project_id: UUID, member: str) -> set[UUID]:
     return {row["person"] for row in rows}
 
 
-def _accepted_on(given: str) -> str:
-    """The SQL for a request's `accepted_at` from the day LinkedIn gives a connection: none when
-    it gave none, or one before the request (they were connected already)."""
-
-    went = "COALESCE(q.sent_at, q.attempted_at)"
-    return f"CASE WHEN {given} >= {went} - interval '1 day' THEN GREATEST({given}, {went}) END"
-
-
 async def _accepted_event(conn, request, record_id: UUID, member: str, run_id: UUID) -> None:
     """The person's history says they accepted, on LinkedIn's date when Tin has it."""
 
@@ -1231,13 +1223,17 @@ async def connected_now(
     Returns how many requests that settles."""
 
     rows = await conn.fetch(
-        f"""UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
+        """UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
                sent_at = COALESCE(q.sent_at, q.attempted_at),
-               accepted_at = {_accepted_on("$4::timestamptz")}
+               -- LinkedIn's day, unless it gave none or one before the request (they were
+               -- connected already).
+               accepted_at = CASE WHEN $4::timestamptz >= COALESCE(q.sent_at, q.attempted_at)
+                        - interval '1 day'
+                   THEN GREATEST($4::timestamptz, COALESCE(q.sent_at, q.attempted_at)) END
            FROM records m
            WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
              AND COALESCE(m.merged_into, m.id) = $3 AND q.status IN ('sent', 'uncertain')
-           RETURNING q.*""",  # noqa: S608 - constant SQL
+           RETURNING q.*""",
         project_id,
         member,
         record_id,
@@ -1256,12 +1252,12 @@ async def date_accepts(conn, project_id: UUID, member: str, connected: dict[UUID
     if not connected:
         return 0
     rows = await conn.fetch(
-        f"""UPDATE linkedin_requests q SET accepted_at = {_accepted_on("c.at")}
+        """UPDATE linkedin_requests q SET accepted_at = GREATEST(c.at, q.sent_at)
            FROM records m, unnest($3::uuid[], $4::timestamptz[]) AS c(person, at)
            WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
              AND COALESCE(m.merged_into, m.id) = c.person AND q.status = 'accepted'
              AND q.accepted_at IS NULL AND c.at >= q.sent_at - interval '1 day'
-           RETURNING q.id, q.accepted_at""",  # noqa: S608 - constant SQL
+           RETURNING q.id, q.accepted_at""",
         project_id,
         member,
         list(connected),
@@ -1288,13 +1284,17 @@ async def accepted_from_list(
     if not listed:
         return 0
     rows = await conn.fetch(
-        f"""UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
+        """UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
                sent_at = COALESCE(q.sent_at, q.attempted_at),
-               accepted_at = {_accepted_on("c.at")}
+               -- LinkedIn's day, unless it gave none or one before the request (they were
+               -- connected already).
+               accepted_at = CASE WHEN c.at >= COALESCE(q.sent_at, q.attempted_at)
+                        - interval '1 day'
+                   THEN GREATEST(c.at, COALESCE(q.sent_at, q.attempted_at)) END
            FROM unnest($3::text[], $4::timestamptz[]) AS c(target, at)
            WHERE q.project_id = $1 AND q.member = $2 AND q.status IN ('sent', 'uncertain')
              AND q.target = c.target
-           RETURNING q.*""",  # noqa: S608 - constant SQL
+           RETURNING q.*""",
         project_id,
         member,
         list(listed),
