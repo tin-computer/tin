@@ -397,7 +397,7 @@
 .leads-view:not(.campaigns-view) .leads-table tbody td { height: 32px; }
 .leads-view:not(.campaigns-view) .leads-table td.is-campaign .leads-select select { height: 26px; font-size: 12.5px; }
 
-.leads-table td:is(.is-title, .is-company, .is-source, .is-location, .is-industry, .is-company_size, .is-via, .is-campaign) {
+.leads-table td:is(.is-company, .is-source, .is-location, .is-industry, .is-company_size, .is-via, .is-campaign) {
   color: var(--ink-secondary);
 }
 
@@ -454,9 +454,8 @@
 }
 
 .leads-table th.is-lead { width: 24%; }
-.leads-table th.is-title { width: 13%; }
-.leads-table th.is-company { width: 15%; }
-.leads-table th.is-fit { width: 52px; }
+.leads-table th.is-company { width: 26%; }
+.leads-table th.is-fit { width: 72px; }
 .leads-table th.is-icp { width: 88px; }
 .leads-table th.is-via { width: 180px; }
 .leads-table th.is-engagement { width: 160px; }
@@ -520,14 +519,38 @@
 }
 
 .lead-degree,
-.lead-mono,
-.lead-fit {
+.lead-mono {
   color: var(--ink-secondary);
   font: 400 12px/16px var(--mono);
   white-space: nowrap;
 }
 
-.lead-fit { color: var(--ink); font-size: 12.5px; }
+/* Fit: a 40px bar filled by the rating out of 4, then the number (Paper frame 4). */
+.lead-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font: 400 12px/14px var(--mono);
+  white-space: nowrap;
+}
+
+.lead-fit-bar {
+  display: inline-flex;
+  width: 40px;
+  height: 5px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--paper-well);
+  border-radius: 3px;
+}
+
+.lead-fit-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent-deep); }
+.lead-fit.is-3 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
+.lead-fit.is-2 .lead-fit-bar i,
+.lead-fit.is-1 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 32%, transparent); }
+
+.leads-table tbody tr.is-selected .lead-fit-bar { background: var(--paper-deep); }
 
 .sender-chip {
   display: inline-flex;
@@ -634,7 +657,8 @@
   width: 100%;
   margin: 0 0 18px;
   padding: 12px 16px;
-  resize: vertical;
+  overflow: hidden;
+  resize: none;
   background: var(--paper-card);
   border: 1px solid rgb(var(--ink-rgb) / 12%);
   border-radius: 8px;
@@ -834,9 +858,10 @@
 
 .campaign-people th.is-lead { width: 26%; }
 .campaign-people th.is-company { width: auto; }
-.campaign-people th.is-fit { width: 64px; }
+.campaign-people th.is-fit { width: 84px; }
 .campaign-people th.is-state { width: 150px; }
 
+.leads-table td.is-company .lead-company-part { color: var(--ink); }
 .lead-title-part { color: var(--ink-secondary); }
 
 .campaign-replies th.is-lead { width: 20%; }
@@ -844,8 +869,7 @@
 .campaign-replies th.is-status { width: 170px; }
 .campaign-replies th.is-link { width: 150px; }
 
-.campaign-replies a,
-.lead-messages h3 a {
+.campaign-replies a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -855,8 +879,7 @@
   white-space: nowrap;
 }
 
-.campaign-replies a svg,
-.lead-messages h3 a svg {
+.campaign-replies a svg {
   width: 9px;
   height: 9px;
   fill: none;
@@ -891,12 +914,19 @@
 
 .campaign-preview-as {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   color: var(--ink-secondary);
   font: 400 13px/16px var(--sans);
+  white-space: nowrap;
 }
+
+/* A select sizes itself to its longest name, so a long list of people would push Save onto
+   a row of its own; it keeps a set width and cuts the name instead (Paper frame 3). */
+.campaign-preview-as .leads-select { flex: 0 1 180px; width: 180px; min-width: 120px; }
 
 .campaign-steps {
   display: flex;
@@ -976,84 +1006,19 @@
   font: 400 13px/18px var(--sans);
 }
 
-.campaign-sequence-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.campaign-sequence-foot { display: flex; align-items: center; gap: 12px; }
+
+.campaign-sequence-foot .campaign-adapt { min-width: 0; }
+
+.campaign-sequence-foot .campaign-primary { flex-shrink: 0; }
 
 .campaign-sequence-foot .header-spacer { flex: 1; }
-
-/* The lead's parts of People's panel. */
-
-.lead-steps code,
-.lead-message-by code {
-  color: var(--ink-muted);
-  font: 400 12px/16px var(--mono);
-}
-
-.lead-pane .leads-quiet,
-.lead-campaign .leads-quiet { margin-top: 8px; }
-
-.lead-campaign h3,
-.lead-messages h3 { justify-content: space-between; align-items: center; }
-
-.lead-campaign > .leads-select { display: flex; }
-
-.lead-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 14px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.lead-steps li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font: 400 14px/20px var(--sans);
-}
-
-.lead-steps li span:nth-child(2) { flex: 1; }
-
-.lead-step-dot {
-  width: 9px;
-  height: 9px;
-  box-sizing: border-box;
-  border: 1.5px solid var(--ink-muted);
-  border-radius: 50%;
-}
-
-.lead-steps li.is-done .lead-step-dot { background: var(--ink); border-color: var(--ink); }
-
-.lead-message {
-  padding: 10px 12px;
-  background: rgb(var(--ink-rgb) / 6%);
-  border-radius: 4px;
-}
-
-.lead-message + .lead-message { margin-top: 8px; }
-
-.lead-message.is-theirs { background: var(--paper-card); border: 1px solid rgb(var(--ink-rgb) / 12%); }
-
-.lead-message p { margin: 0; font: 400 14px/21px var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.lead-message-by { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 
 @container view (max-width: 720px) {
   .leads-table { min-width: 720px; }
   .leads-search { flex: 1 1 100%; width: auto; }
 }
 
-/* The panel's section headings set their own small count beside the title; a sender's chip
-   there keeps its chip look. */
-.person-section h3 .sender-chip { font: 400 12.5px/16px var(--sans); }
-.person-section h3 .sender-chip.is-0 { color: #1f4a86; }
-.person-section h3 .sender-chip.is-1 { color: #6a2f80; }
-.person-section h3 .sender-chip.is-2 { color: #3f5a17; }
-.person-section h3 .sender-chip.is-3 { color: #7a4a12; }
-
-/* A message that hasn't gone yet: the step's saved words, as they stand today. */
-.lead-message.is-planned { background: transparent; border: 1px dashed rgb(var(--ink-rgb) / 24%); }
-.lead-message.is-planned p:last-child { color: rgb(var(--ink-rgb) / 62%); }
 .campaign-adapt { display: inline-flex; align-items: center; gap: 8px; font: 400 14px/20px var(--sans); cursor: pointer; }
 .campaign-adapt input { margin: 0; accent-color: var(--ink); }
 
@@ -1074,36 +1039,8 @@
   background: var(--ink-secondary);
 }
 
-.lead-engagement h3 code {
-  cursor: help;
-  margin-left: 8px;
-  color: var(--ink-secondary);
-  font: 400 12px/16px var(--mono);
-}
-
-.lead-engagement dl {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 16px;
-  margin: 0;
-}
-
-.lead-engagement dt {
-  color: var(--ink-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.lead-engagement dd {
-  margin: 0;
-  font-size: 13px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-}
-
-/* The list's last cell: what Tin knows beyond the columns, and taking a lead out of their
-   campaign, which shows when the row is hovered or holds the focus. */
-.leads-table th.is-detail { width: 104px; }
+/* The list's last cell: what Tin knows beyond the columns. */
+.leads-table th.is-detail { width: 74px; }
 .leads-table th.is-company_size { width: 112px; }
 .leads-table th.is-industry { width: 12%; }
 
@@ -1141,16 +1078,6 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.1px;
-}
-
-.lead-remove { opacity: 0; }
-
-.leads-table tbody tr:hover .lead-remove,
-.leads-table tbody tr:focus-within .lead-remove,
-.lead-remove:focus-visible { opacity: 1; }
-
-@media (hover: none) {
-  .lead-remove { opacity: 1; }
 }
 
 /* Why a lead is closed, asked in one line where it is closed. */
@@ -1208,24 +1135,9 @@
 
 .lead-name-status:has(select:focus-visible) { outline: 2px solid var(--focus, var(--ink)); outline-offset: 2px; border-radius: 4px; }
 
-.person-panel > header p.lead-meta {
-  margin: 2px 0 0;
-  color: var(--ink-secondary);
-  font: 400 12px/16px var(--mono);
-}
-
-.person-panel > header p.lead-meta span + span::before { content: " · "; color: var(--ink-muted); }
-.person-panel > header p.lead-meta b { color: var(--ink); font-weight: 400; }
-
 .person-panel > header .lead-close-form { margin-top: 2px; }
 
 .person-panel > header p.lead-status-note { color: var(--ink); }
-
-/* Their visits as a section of their own: the pages sit under the visit's line, not under a
-   timeline's date column. */
-.person-visits .person-visit { padding-left: 0; }
-
-.person-visits .person-event:not(:first-of-type) { margin-top: 4px; }
 
 /* A campaign's row menu in the list. The grid lets an open menu hang over its edge. */
 .campaigns-table th.is-more { width: 52px; }
@@ -1246,3 +1158,300 @@
 }
 
 .campaigns-table td.is-more { overflow: visible; text-align: right; }
+
+/* A lead's panel, as Paper frame 5: who they are in a light header card (the status circle,
+   a large name with LinkedIn and the degree, title at company, the headline, fit and the
+   campaign pill), then Notes as yellow cards and one Timeline of dots on the panel's well. */
+.person-panel.is-lead { background: var(--paper-well); }
+
+.person-panel.is-lead > header.lead-head {
+  gap: 4px;
+  padding: 28px 22px 22px 28px;
+  background: var(--paper-card);
+  border-bottom: 1px solid var(--paper-border);
+}
+
+.person-panel.is-lead .person-panel-name { align-items: center; gap: 10px; }
+
+.person-panel.is-lead h2 {
+  font: 700 28px/34px var(--sans);
+  letter-spacing: -0.02em;
+}
+
+.person-panel.is-lead .lead-name-status { width: 14px; height: 34px; }
+.person-panel.is-lead .lead-name-status .lead-dot { transform: scale(1.55); }
+
+.person-panel.is-lead .lead-title-marks { gap: 10px; margin-left: 12px; vertical-align: 4px; }
+
+.lead-in-link {
+  color: var(--ink-secondary);
+  font: 400 14px/18px var(--sans);
+  letter-spacing: 0;
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.lead-in-link:hover { color: var(--ink); }
+
+.person-panel.is-lead .lead-title-marks .lead-degree { font: 400 13px/18px var(--mono); letter-spacing: 0; }
+
+/* Everything under the name lines up with it, past the status circle. */
+.lead-head-who {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-left: 24px;
+}
+
+.person-panel.is-lead > header .lead-head-who p.person-panel-role { margin-top: 0; color: var(--ink); font: 400 17px/22px var(--sans); }
+
+.person-panel.is-lead > header .lead-head-who p.person-panel-headline {
+  color: var(--ink-secondary);
+  font: 400 13px/19px var(--sans);
+}
+
+/* Fit: the Leads bar, a little larger, its number and the ICP. A click opens the ratings. */
+.person-panel.is-lead .lead-head-fit { border-top: 0; padding: 0; }
+
+.lead-fit-pick {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 12px;
+  margin: -3px -6px;
+  padding: 3px 6px;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.lead-fit-pick:hover,
+.lead-head-fit.is-open .lead-fit-pick { background: rgb(var(--ink-rgb) / 5%); }
+
+.lead-fit-pick .lead-fit { gap: 10px; }
+.lead-fit-pick .lead-fit-bar { width: 64px; height: 6px; }
+.lead-fit-pick .lead-fit-number { font: 700 13px/16px var(--mono); }
+.lead-fit-pick .lead-fit-icp { min-width: 0; overflow: hidden; color: var(--ink-secondary); font: 400 13px/16px var(--sans); text-overflow: ellipsis; white-space: nowrap; }
+.lead-fit-pick .lead-fit-icp.is-muted,
+.lead-fit-none { color: var(--ink-muted); font: 400 13px/16px var(--sans); }
+.lead-fit-pick.is-stale .lead-fit-bar { opacity: 0.5; }
+.lead-fit-pick .lead-fit-intent { flex: 0 0 auto; color: var(--ink-secondary); font: 400 13px/16px var(--sans); white-space: nowrap; }
+
+.person-panel.is-lead .lead-head-fit .person-menu { margin-top: 8px; }
+.person-panel.is-lead .lead-head-fit .person-field-notes { padding: 8px 0 0; }
+
+.person-panel.is-lead > header p.lead-head-queued { color: var(--ink-secondary); font: 400 12.5px/17px var(--sans); }
+
+/* Their campaign: "Add to campaign" dashed, or the campaign's name once they are in one. */
+.person-panel.is-lead > header p.lead-campaign-pill {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 5px 12px;
+  border: 1px dashed rgb(var(--ink-rgb) / 30%);
+  border-radius: 999px;
+  color: var(--ink-secondary);
+  font: 400 13px/16px var(--sans);
+}
+
+.person-panel.is-lead > header p.lead-campaign-pill.is-in {
+  border-style: solid;
+  border-color: rgb(var(--ink-rgb) / 16%);
+  color: var(--ink);
+}
+
+.lead-campaign-pill > span:not(.leads-select) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.lead-campaign-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.4px;
+}
+
+.lead-campaign-pill.is-in .lead-campaign-icon { color: var(--accent-deep); }
+
+.lead-campaign-pill .leads-select { position: absolute; inset: 0; opacity: 0; }
+.lead-campaign-pill .leads-select select { height: 100%; cursor: pointer; }
+.lead-campaign-pill:has(select:focus-visible) { outline: 2px solid var(--focus, var(--ink)); outline-offset: 2px; }
+.lead-campaign-pill:hover { border-color: rgb(var(--ink-rgb) / 45%); }
+
+/* The chips row: the campaign pill, "Customer", then the tags, wrapping when there are many. */
+.lead-head-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.person-panel.is-lead > header .lead-head-chips p.lead-campaign-pill { margin: 0; }
+
+.lead-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: 400 13px/16px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lead-chip.is-customer { background: rgb(var(--accent-deep-rgb) / 14%); color: var(--accent-deep); }
+.lead-chip.is-tag { padding: 3px 9px; background: rgb(var(--ink-rgb) / 6%); color: var(--ink-secondary); font-size: 12px; }
+
+.person-panel.is-lead > header .lead-close-form,
+.person-panel.is-lead > header p.lead-status-note { margin-top: 2px; }
+
+/* The body: Notes, then the Timeline, on the panel's well. */
+.person-panel.is-lead .person-panel-body { gap: 30px; padding: 22px 22px 28px 28px; }
+
+.lead-section { display: flex; flex-direction: column; gap: 10px; }
+
+.lead-label {
+  margin: 0;
+  color: var(--ink-muted);
+  font: 400 11px/14px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.person-panel.is-lead .lead-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: #fbf3da;
+  border: 0;
+  border-left: 3px solid #d9a82b;
+  border-radius: 4px;
+}
+
+.person-panel.is-lead .lead-note p { margin: 0; color: #26231c; font: 400 15px/22px var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.person-panel.is-lead .lead-note .person-note-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.person-panel.is-lead .lead-note-by { color: #8a8375; font: 400 12px/16px var(--sans); }
+.person-panel.is-lead .lead-note .person-note-meta button { color: #5f594c; }
+.person-panel.is-lead .lead-note .person-note-meta > span:last-child { opacity: 0; }
+.person-panel.is-lead .lead-note:hover .person-note-meta > span:last-child,
+.person-panel.is-lead .lead-note:focus-within .person-note-meta > span:last-child { opacity: 1; }
+
+/* "+ Add a note": no box until you write. */
+.person-panel.is-lead .lead-note-composer { padding: 4px 2px; background: transparent; border-color: transparent; }
+.person-panel.is-lead .lead-note-composer textarea { color: var(--ink); font: 400 14px/18px var(--sans); }
+.person-panel.is-lead .lead-note-composer textarea::placeholder { color: var(--ink-muted); }
+.person-panel.is-lead .lead-note-composer.is-writing,
+.person-panel.is-lead .lead-note-composer:focus-within { padding: 10px 12px; background: var(--paper-card); border-color: rgb(var(--ink-rgb) / 16%); }
+
+/* The timeline: a dot on a line for each event, the day on the right. */
+.lead-tl { display: flex; flex-direction: column; margin: 2px 0 0; padding: 0; list-style: none; }
+
+.lead-tl-item {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.lead-tl-rail { position: relative; display: flex; justify-content: center; }
+
+.lead-tl-rail::after {
+  position: absolute;
+  top: 14px;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--paper-border);
+  content: "";
+}
+
+.lead-tl-item:last-child .lead-tl-rail::after { display: none; }
+
+.lead-tl-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  box-sizing: border-box;
+  background: var(--ink-muted);
+  border-radius: 50%;
+}
+
+.lead-tl-item.is-latest .lead-tl-dot { width: 10px; height: 10px; margin-top: 4px; background: var(--accent-deep); }
+.lead-tl-item.is-visit .lead-tl-dot { background: #d9a82b; }
+.lead-tl-item:is(.is-added, .is-planned) .lead-tl-dot { background: transparent; border: 1px solid var(--ink-muted); }
+
+.lead-tl-main { display: flex; min-width: 0; flex-direction: column; gap: 8px; padding-bottom: 22px; }
+.lead-tl-item:last-child .lead-tl-main { padding-bottom: 0; }
+
+.lead-tl-title { margin: 0; color: var(--ink); font: 400 14px/18px var(--sans); overflow-wrap: anywhere; }
+.lead-tl-item:is(.is-latest, .is-visit) .lead-tl-title { font-weight: 700; }
+.lead-tl-item:is(.is-added, .is-planned) .lead-tl-title { color: var(--ink-secondary); }
+.lead-tl-title a { color: inherit; text-decoration: none; }
+.lead-tl-title a:hover { text-decoration: underline; }
+
+.lead-tl-item > code { color: var(--ink-muted); font: 400 12px/18px var(--mono); white-space: nowrap; }
+
+.lead-tl-facts,
+.lead-tl-words { margin: 0; color: var(--ink-secondary); font: 400 13px/17px var(--sans); }
+.lead-tl-words { padding-left: 10px; border-left: 2px solid var(--paper-border); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.lead-tl-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--paper-card);
+  border-radius: 6px;
+  list-style: none;
+}
+
+.lead-tl-pages li { display: flex; justify-content: space-between; gap: 12px; font: 400 12px/17px var(--mono); }
+.lead-tl-pages li a,
+.lead-tl-pages li span { min-width: 0; overflow: hidden; color: var(--ink); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.lead-tl-pages li a:hover { text-decoration: underline; }
+.lead-tl-pages li code { color: var(--ink-secondary); font: inherit; }
+.lead-tl-pages li.is-buying :is(a, span, code) { color: var(--accent-text, var(--accent-deep)); font-weight: 700; }
+
+.lead-tl-replay {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font: 400 14px/18px var(--sans);
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+}
+
+.lead-tl-play {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink);
+  border-radius: 50%;
+}
+
+.lead-tl-play svg { width: 8px; height: 8px; fill: var(--paper-card); stroke: none; }
+
+/* Forgetting them sits quietly at the very end. */
+.lead-forget {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink-muted);
+  font: 400 12.5px/16px var(--sans);
+  cursor: pointer;
+}
+
+.lead-forget:hover { color: var(--hot-deep, #be2132); }

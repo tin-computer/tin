@@ -80,6 +80,13 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
     return json(route, card);
   });
+  // Ana is cold: the panel leaves cold intent out, as it does an unset one.
+  await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.fields = {...body.fields, intent: {value: "cold", by: "visitors", at: "2026-10-16T14:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null}};
+    return route.fulfill({response, json: body});
+  });
   try {
     await page.setViewportSize({width: 1280, height: 900});
     await app.go();
@@ -90,20 +97,28 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     // Compact rows with 13px text, and an icon beside each column's name.
     const row = await page.locator(".leads-table tbody tr").first().locator("td").nth(1).evaluate(node => [Math.round(node.getBoundingClientRect().height), getComputedStyle(node).fontSize]);
     assert.deepEqual(row, [32, "13px"]);
-    for (const key of ["lead", "title", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
+    // Company and title share one column, the company first and the title in grey.
+    assert.equal(await page.locator(".leads-table th.is-title").count(), 0);
+    assert.match(await page.locator(".leads-table th.is-company").textContent(), /^Company, title/);
+    const ana = await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => [node.textContent, getComputedStyle(node.querySelector(".lead-company-part") || node).color, getComputedStyle(node.querySelector(".lead-title-part") || node).color]);
+    assert.ok(ana[0].includes(", "), ana[0]);
+    assert.notEqual(ana[1], ana[2], "the title is greyer than the company");
+    // Fit is a bar filled by the rating out of 4, with the number beside it.
+    const fits = await page.locator(".leads-table td.is-fit .lead-fit").evaluateAll(nodes => nodes.map(node => [node.textContent.trim(), node.querySelector(".lead-fit-bar i")?.style.width]));
+    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number) / 4 * 100)}%`), JSON.stringify(fits));
+    for (const key of ["lead", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
     assert.equal(titles.length, 2);
     assert.match(titles[0], /^3 website visits · last Dec 14/);
     assert.equal(titles[1], "Has a verified email");
     assert.equal(await page.locator('tr[data-person="p-ana"] .lead-icon').count(), 1);
-    // A lead in a campaign can be taken out from the row, and the action shows on hover.
-    assert.equal(await page.locator("[data-row-remove]").count(), 2);
-    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "0");
+    // No "remove from campaign" button on any row, hovered or not: a lead leaves a campaign
+    // through the Campaign column's "No campaign".
     await maya.hover();
-    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "1");
+    assert.equal(await page.locator(".leads-table [data-row-remove], .leads-table .lead-remove").count(), 0);
     const reread = page.waitForResponse(response => response.request().method() === "GET" && response.url().includes("/leads?"));
-    await maya.locator("[data-row-remove]").click();
+    await maya.locator("[data-row-campaign]").selectOption("none");
     await reread;
     assert.deepEqual(writes.pop(), {people: ["p-maya"], campaign: "none"});
     assert.equal(await page.locator("#person-panel").count(), 0);
@@ -129,12 +144,12 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const before = await page.locator(".leads-bar").boundingBox();
     const tableBefore = await page.locator(".leads-table").boundingBox();
     await page.locator('tr[data-person="p-ana"] .lead-clip').first().click();
-    await page.locator("#person-panel .lead-campaign").waitFor();
+    await page.locator("#person-panel .lead-campaign-pill").waitFor();
     const after = await page.locator(".leads-bar").boundingBox();
     assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
     // The row with the panel open is grey, never a colour.
     assert.equal(await page.locator('tr[data-person="p-ana"]').evaluate(node => node.classList.contains("is-selected")), true);
-    assert.match(await page.locator('tr[data-person="p-ana"] td.is-title').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
+    assert.match(await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
     assert.equal(after.height, before.height);
     assert.equal((await page.locator(".leads-table").boundingBox()).y, tableBefore.y);
     const tops = await page.locator(".leads-bar").evaluate(node => [...new Set([...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], .leads-search")].map(item => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)))]);
@@ -142,29 +157,49 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const searchBox = await page.locator(".leads-search").boundingBox();
     assert.ok(searchBox.x + searchBox.width <= after.x + after.width + 1, "search stays inside the list");
 
-    // The pane (Paper frame 5): the status circle left of the name, LinkedIn and the degree right
-    // of it, the role, then one line with the connection and the source. Below: Fit, Campaign,
-    // Messages, Notes, Timeline, then Engagement, Visits and People's fields.
-    await page.locator("#person-panel .person-visits").waitFor();
+    // The pane is Paper frame 5: a header card with the status circle, the name and its degree,
+    // the role, fit and the campaign pill; then Notes and one Timeline with the visit in it.
+    // No Fit, Campaign, Messages, Engagement, Visits or Fields sections, and no lead line.
+    await page.locator("#person-panel .lead-tl-item.is-visit").waitFor();
+    assert.equal(await page.locator("#person-panel.is-lead").count(), 1);
     assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
-    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
+    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in-link, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
     assert.deepEqual(nameRow.map(([name]) => name), ["lead-name-status", "H2", "lead-degree"]);
     assert.ok(nameRow.every(([, left], index) => index === 0 || left > nameRow[index - 1][1]), JSON.stringify(nameRow));
     assert.equal(await page.locator("#person-panel").getByRole("link", {name: "Open on LinkedIn"}).count(), 0);
-    assert.equal(await page.locator("#person-panel > header .lead-meta").count(), 1);
-    assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
+    assert.equal(await page.locator("#person-panel .lead-meta").count(), 0);
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /Source:/);
     assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
-    const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
-    assert.deepEqual(sections, ["Fit", "Campaign", "Messages", "Notes", "Timeline", "Engagement score", "Visits", "Fields"]);
-    const visits = page.locator("#person-panel .person-visits");
-    assert.match(await visits.textContent(), /Google search/);
-    assert.match(await visits.textContent(), /\/pricing/);
-    assert.equal(await visits.locator(".person-visit-replay").count(), 1);
-    // The timeline keeps the visit as one line; its pages are in Visits alone.
-    assert.equal(await page.locator("#person-panel .person-visit").count(), 1);
-    const steps = await page.locator("#person-panel .lead-steps li").evaluateAll(nodes => nodes.map(node => [node.className.trim(), node.querySelector("code").textContent]));
-    assert.deepEqual(steps, [["is-done", "Dec 8"], ["is-done", "Dec 9"], ["is-planned", "Dec 17"], ["", ""]]);
-    assert.equal(await page.locator("#person-panel .lead-message.is-planned").count(), 1);
+    assert.equal(await page.locator("#person-panel > header .lead-head-fit [data-pick=fit]").count(), 1);
+    assert.equal(await page.locator("#person-panel .person-panel-body .person-section").count(), 0);
+    assert.deepEqual(await page.locator("#person-panel .person-panel-body .lead-label").allTextContents(), ["Notes", "Timeline"]);
+    assert.equal(await page.locator("#person-panel > footer").count(), 0);
+    assert.equal(await page.locator("#person-panel .person-panel-body [data-person-forget]").count(), 1);
+    // The visit sits in the timeline: its source, the pages with the buying page standing out,
+    // and the recording. The day they were added closes it.
+    const visit = page.locator("#person-panel .lead-tl-item.is-visit");
+    assert.match(await visit.locator(".lead-tl-title").textContent(), /^Visited the site · Google search$/);
+    assert.deepEqual(await visit.locator(".lead-tl-pages li.is-buying a").allTextContents(), ["/pricing"]);
+    assert.equal(await visit.getByRole("link", {name: "Watch the recording"}).count(), 1);
+    assert.equal(await page.locator("#person-panel .lead-tl-item").last().evaluate(node => node.classList.contains("is-added")), true);
+    // The campaign's planned message leads the timeline, grey and hollow, above what happened.
+    const first = page.locator("#person-panel .lead-tl-item").first();
+    assert.equal(await first.evaluate(node => node.classList.contains("is-planned")), true);
+    assert.equal(await first.locator(".lead-tl-title").textContent(), "Planned · Message after accept");
+    assert.equal(await first.locator("code").textContent(), "Dec 17");
+    assert.equal(await first.locator(".lead-tl-title").evaluate(node => getComputedStyle(node).fontWeight), "400");
+    assert.equal(await page.locator("#person-panel .lead-tl-item").nth(1).evaluate(node => node.classList.contains("is-visit")), true);
+    // No email in the header, no cold intent, and no customer or tag chips for Ana.
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /ana@fieldnotes\.dev/);
+    assert.equal(await page.locator("#person-panel .lead-fit-intent").count(), 0);
+    assert.equal(await page.locator("#person-panel .lead-chip").count(), 0);
+    assert.match(await page.locator("#person-panel .lead-tl-item.is-added").textContent(), /Added from website visitors/);
+    // The campaign pill names their campaign; its select takes them out.
+    assert.match(await page.locator("#person-panel .lead-campaign-pill").textContent(), /Mutual Intros/);
+    const leaving = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/leads"));
+    await page.locator("#person-panel [data-lead-campaign]").selectOption("none");
+    await leaving;
+    assert.deepEqual(writes.pop(), {people: ["p-ana"], campaign: "none"});
 
     await page.locator("#person-panel [data-lead-status]").selectOption("closed:lost");
     await page.locator("#person-panel > header [data-close-note]").fill("Went with someone else");
@@ -200,7 +235,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     if (url.pathname.endsWith("/sequence/preview")) {
       const body = request.postDataJSON();
       writes.push({preview: body.person || null});
-      return json(route, {steps: body.steps.map(step => ({...step, body: "Hi Sofia", missing: []})), person: {id: "p-sofia", name: "Sofia Marchetti"}, people: people.map(item => ({id: item.id, name: item.name}))});
+      return json(route, {steps: body.steps.map(step => ({...step, body: "Hi Sofia", missing: []})), person: {id: "p-sofia", name: "Sofia Marchetti"}, people: [...people.map(item => ({id: item.id, name: item.name})), {id: "p-long", name: "Randy Tseng, CAIC, Founder and Chief Executive Officer of a Very Long Company Name Holdings"}]});
     }
     if (request.method() === "PATCH") {
       const body = request.postDataJSON();
@@ -262,6 +297,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator(".campaign-people tbody tr").first().waitFor();
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
     assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
+    // The same fit bar as Leads.
+    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["75%", "100%", "75%"]);
     assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
     assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
     // Company and title in one cell, and the Lead column no longer covers it.
@@ -300,6 +337,17 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await described;
     assert.deepEqual(writes.pop(), {id: C1, description: "Founders in Jake's 2nd degree, best fit first."});
     await page.waitForFunction(() => document.querySelector("[data-description]")?.value.startsWith("Founders"));
+    // A long description shows whole: the box grows with wrapped lines, with no scrollbar.
+    const long = Array.from({length: 6}, (_, index) => `Line ${index + 1}: founders and CEOs in Jake's 2nd degree who fit the ICP, best fit first, ten requests a day without a note.`).join(" ");
+    await box.fill(long);
+    const sizes = await box.evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    assert.ok(sizes.scroll <= sizes.client + 1 && sizes.client > 80, `the box fits its text (${JSON.stringify(sizes)})`);
+    const longSaved = page.waitForResponse(response => response.request().method() === "PATCH");
+    await page.locator("h1").click();
+    await longSaved;
+    writes.pop();
+    const after = await page.locator("[data-description]").evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    assert.ok(after.scroll <= after.client + 1 && after.client > 80, `the box fits its text after a render (${JSON.stringify(after)})`);
 
     await page.locator('[data-tab="replies"]').click();
     await page.locator(".campaign-replies tbody tr").first().waitFor();
@@ -315,6 +363,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     assert.equal(await page.locator(".campaign-sequence-foot [data-preview-as]").count(), 1);
     const [preview, saveButton] = await Promise.all([page.locator(".campaign-preview-as").boundingBox(), page.locator("[data-save]").boundingBox()]);
     assert.ok(preview.x + preview.width <= saveButton.x && Math.abs(preview.y + preview.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "Preview as is beside Save");
+    // A long name in the list doesn't widen the select and push Save to a row of its own.
+    const adapt = await page.locator(".campaign-adapt").boundingBox();
+    assert.ok(Math.abs(adapt.y + adapt.height / 2 - (saveButton.y + saveButton.height / 2)) < 4, "the foot is one row");
+    assert.ok(preview.width < 320, `Preview as keeps its width (${preview.width}px)`);
     const [tabs, firstStep] = await Promise.all([page.locator(".campaign-tabs").boundingBox(), page.locator(".campaign-step").first().boundingBox()]);
     assert.ok(firstStep.y - (tabs.y + tabs.height) < 40, "the first step starts right under the tabs");
     assert.match(await page.locator(".campaign-preview").textContent(), /Hi Sofia/);
@@ -396,11 +448,27 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: 1, everyone: 1, limit: 50, offset: 0, next: null, ratings: {}, campaigns: campaigns(), sources: []});
     return json(route, {id: "p-ana", status: "open", close_reason: null, status_note: "", source: "Post engagers", visit_sources: [], engagement: null, degrees: [], campaigns: campaigns(), campaign: null});
   });
+  // This Ana is hot, a customer and tagged twice.
+  await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const by = {by: "member", at: "2026-12-18T09:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null};
+    body.fields = {...body.fields, intent: {value: "hot", ...by}, customer: {value: "yes", ...by}};
+    body.tags = ["Podcast guests", "SF dinner"];
+    return route.fulfill({response, json: body});
+  });
   try {
     assert.equal(await page.locator('.nav-item[data-view="people"]').count(), 0);
     await app.go();
     await page.locator('tr[data-person="p-ana"]').click();
     await page.locator("#person-panel").waitFor();
+    // Hot intent rides after fit, "Customer" and the tags sit on the chips row with the
+    // campaign pill, and with no campaign nothing is planned.
+    await page.locator("#person-panel .lead-head-chips .lead-campaign-pill").waitFor();
+    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· 🔥 hot/);
+    assert.deepEqual(await page.locator("#person-panel .lead-head-chips > *").evaluateAll(nodes => nodes.map(node => (node.querySelector("span:not(.leads-select)") || node).textContent.trim())), ["Add to campaign", "Customer", "Podcast guests", "SF dinner"]);
+    assert.equal(await page.locator("#person-panel .lead-tl-item.is-planned").count(), 0);
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /@/);
     // Campaigns keeps the lead's pane; Leads after it is still Leads alone.
     await page.locator('.nav-item[data-view="campaigns"]').click();
     await page.locator('.nav-item[data-view="leads"]').click();

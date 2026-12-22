@@ -23,8 +23,8 @@ window.TinLeads = (() => {
   const NOTE_LENGTH = 200;
   // Columns in the order they show. Lead always shows; the rest are the Columns menu.
   const COLUMNS = [
-    { key: "title", label: "Title", sort: "title", on: true },
-    { key: "company", label: "Company", sort: "company", on: true },
+    // Where they work and what they do there, in one column (Paper frame 4).
+    { key: "company", label: "Company, title", sort: "company", on: true },
     { key: "fit", label: "Fit", sort: "fit", on: true },
     { key: "icp", label: "ICP", sort: "icp", on: true },
     { key: "added", label: "Added", sort: "added", on: true },
@@ -43,15 +43,15 @@ window.TinLeads = (() => {
   // The least each column needs to be read. When the shown columns need more than the page
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
-    pick: 38, lead: 220, title: 140, company: 140, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
-    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
+    pick: 38, lead: 220, company: 240, fit: 72, icp: 88, added: 76, engaged: 112, source: 120,
+    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 74,
   };
+  const MEGAPHONE = '<svg class="lead-campaign-icon" aria-hidden="true" viewBox="0 0 14 14"><path d="M2 5.5 V8.5 H4 L9 11.5 V2.5 L4 5.5 Z M11.2 5 Q12.6 7 11.2 9 M4.5 8.5 L5.5 12" /></svg>';
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
   const GLOBE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M1.5 7h11M7 1.5c-2 1.6-2 9.4 0 11M7 1.5c2 1.6 2 9.4 0 11" /></svg>';
   const MAIL = '<svg aria-hidden="true" viewBox="0 0 14 14"><rect x="1.5" y="3" width="11" height="8" rx="1" /><path d="M1.8 3.6 7 7.6l5.2-4" /></svg>';
-  const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
 
   // A small icon beside each column's name (Paper "Campaigns UX fixes", frames 1, 2 and 4), so
@@ -437,9 +437,29 @@ window.TinLeads = (() => {
     return `<span class="lead-clip" title="${escape(value)}">${escape(numbered ? numbered[1] : value)}</span>`;
   }
 
+  // Where they work and what they do there, in one cell: "Spike Technologies, Co-founder & CEO",
+  // the title in grey. Leads and a campaign's People read it the same way.
+  function companyTitle(lead) {
+    if (!lead.company && !lead.title) return "";
+    const company = lead.company ? `<span class="lead-company-part">${escape(lead.company)}</span>` : "";
+    const title = lead.title ? `<span class="lead-title-part">${lead.company ? ", " : ""}${escape(lead.title)}</span>` : "";
+    return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
+  }
+
+  // Fit as a short bar and its number (Paper frames 2, 4 and 5): the bar fills by the rating
+  // out of 4 and darkens with it, so a strong fit stands out down a long list. Leads, a
+  // campaign's People and a lead's panel draw the same one.
+  const FIT_MOST = 4;
+  function fitBar(rating, title = "") {
+    if (typeof rating !== "number") return "";
+    const level = Math.max(1, Math.min(FIT_MOST, Math.round(rating)));
+    const width = Math.round((Math.max(0, Math.min(FIT_MOST, rating)) / FIT_MOST) * 100);
+    return `<span class="lead-fit is-${level}" ${title ? `title="${escape(title)}"` : ""}><span class="lead-fit-bar" aria-hidden="true"><i style="width:${width}%"></i></span><span class="lead-fit-number">${escape(rating)}</span></span>`;
+  }
+
   function fitCell(lead) {
     if (lead.fit == null) return "";
-    return `<span class="lead-fit" title="${escape([view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "))}">${lead.fit}</span>`;
+    return fitBar(lead.fit, [view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "));
   }
 
   // Whose degree it is and who they know in common, for a hover.
@@ -450,8 +470,7 @@ window.TinLeads = (() => {
   }
 
   function cell(column, lead) {
-    if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
-    if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
+    if (column.key === "company") return companyTitle(lead);
     if (column.key === "fit") return fitCell(lead);
     if (column.key === "icp") return icpCell(lead.icp);
     if (column.key === "added") return `<span class="lead-mono">${escape(day(lead.added_at))}</span>`;
@@ -473,17 +492,14 @@ window.TinLeads = (() => {
     return "";
   }
 
-  // The row's last cell: what Tin knows beyond the columns (their visits, an email), and, on
-  // hover or focus, taking the lead out of a campaign made here.
+  // The row's last cell: what Tin knows beyond the columns (their visits, an email). A lead
+  // leaves a campaign from the Campaign column's "No campaign", not from a button here.
   function detailCell(lead) {
     const empty = "<span></span>";
     const visits = lead.visits ? `${lead.visits} website visit${lead.visits === 1 ? "" : "s"}${lead.last_visit ? ` · last ${day(lead.last_visit)}` : ""}` : "";
     const globe = visits ? `<span class="lead-icon" role="img" aria-label="${escape(visits)}" title="${escape(visits)}">${GLOBE}</span>` : empty;
     const mail = lead.has_email ? `<span class="lead-icon" role="img" aria-label="Has a verified email" title="Has a verified email">${MAIL}</span>` : empty;
-    const remove = lead.campaign_id
-      ? `<button class="campaign-icon lead-remove" type="button" data-row-remove="${escape(lead.id)}" data-stop aria-label="Remove ${escape(lead.name || "this lead")} from ${escape(lead.campaign || "the campaign")}" title="Remove from campaign">${REMOVE}</button>`
-      : empty;
-    return `<span class="lead-detail">${globe}${mail}${remove}</span>`;
+    return `<span class="lead-detail">${globe}${mail}</span>`;
   }
 
   function row(lead) {
@@ -563,7 +579,7 @@ window.TinLeads = (() => {
           <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
           ${heading({ key: "lead", label: "Lead", sort: "name" })}
           ${columns.map(heading).join("")}
-          <th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>
+          <th class="is-detail" scope="col" aria-label="Visits and email"></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
@@ -599,9 +615,6 @@ window.TinLeads = (() => {
     }));
     body.querySelectorAll("[data-row-campaign]").forEach((select) => select.addEventListener("change", () => {
       change([select.dataset.rowCampaign], { campaign: select.value }, select.value === "none" ? "Taken out of the campaign." : "Added to the campaign.");
-    }));
-    body.querySelectorAll("[data-row-remove]").forEach((button) => button.addEventListener("click", () => {
-      change([button.dataset.rowRemove], { campaign: "none" }, "Taken out of the campaign.");
     }));
     body.querySelector("[data-bulk-status]")?.addEventListener("change", (event) => {
       const [status, reason] = event.target.value.split(":");
@@ -686,9 +699,12 @@ window.TinLeads = (() => {
       nameBefore: () => (pane === opened ? statusHtml() : ""),
       titleExtra: (person) => (pane === opened ? titleHtml(person) : ""),
       headExtra: () => (pane === opened ? headHtml() : ""),
-      extra: () => (pane === opened ? engagementHtml(pane.card?.engagement) : ""),
-      extraAfterVisits: () => (pane === opened ? campaignHtml() : ""),
+      campaignPill: () => (pane === opened && pane.card ? campaignPillHtml() : ""),
+      planned: () => (pane === opened ? plannedMessage() : null),
       visitSource: (event) => (pane === opened ? visitSource(event) : ""),
+      buyingPages: () => (pane === opened ? pane.card?.engagement?.buying_pages || [] : []),
+      messageFor: (event) => (pane === opened ? messageFor(event) : ""),
+      addedText: (added) => (pane === opened ? addedText(added) : ""),
       bindExtra: (panel) => pane === opened && bindPane(panel),
       onSelect: () => host.selected?.(),
       onClose: () => {
@@ -723,22 +739,6 @@ window.TinLeads = (() => {
     window.TinPeople.refreshPanel();
   }
 
-  function stepsHtml(campaign) {
-    // A step that happened has a filled dot and its day; one still to come a hollow dot and,
-    // where Tin can tell, the day it is planned for.
-    return `<ul class="lead-steps">${campaign.steps.map((step) => `<li class="${step.done ? "is-done" : step.planned ? "is-planned" : ""}"><span class="lead-step-dot" aria-hidden="true"></span><span>${escape(step.label)}</span><code ${step.planned ? 'title="Planned"' : ""}>${escape(step.done || step.planned ? day(step.at) : "")}</code></li>`).join("")}</ul>`;
-  }
-
-  function messagesHtml(campaign) {
-    if (!campaign.messages.length && !campaign.thread_url) return "";
-    const link = campaign.thread_url ? `<a href="${escape(campaign.thread_url)}" target="_blank" rel="noopener noreferrer">Open in LinkedIn${OUT}</a>` : "";
-    const cards = campaign.messages.map((message) => `<div class="lead-message ${message.ours ? "is-ours" : "is-theirs"} ${message.planned ? "is-planned" : ""}">
-        <p class="lead-message-by"><strong>${escape(message.ours ? message.by : "Them")}</strong><code>${escape([message.what, message.at ? day(message.at) : ""].filter(Boolean).join(", "))}</code></p>
-        <p>${escape(message.body)}</p>
-      </div>`).join("");
-    return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
-  }
-
   // What the engagement score counts, each part with the points it gave and the most it can
   // give (visit_engagement.py), for the score's hover.
   const SCORE_PARTS = [
@@ -766,37 +766,17 @@ window.TinLeads = (() => {
     return [`Engagement score: ${score} out of 100, from their visits and LinkedIn activity.`, "", ...lines, ...(capped ? ["", `${capped[0].toUpperCase()}${capped.slice(1)}`] : [])].join("\n");
   }
 
-  function seconds(value) {
-    const total = Math.round(value || 0);
-    if (total < 60) return `${total} s`;
-    const minutes = Math.floor(total / 60);
-    return total % 60 ? `${minutes} min ${total % 60} s` : `${minutes} min`;
-  }
-
-  // What they did on the site, as code counted it. Left out for someone with no visits.
-  function engagementHtml(found) {
-    if (!found || !found.visits) return "";
-    const buying = found.buying_pages || [];
-    const facts = [
-      ["Active time", seconds(found.active_seconds)],
-      ["Page open", seconds(found.open_seconds)],
-      ["Buying pages", buying.length ? buying.join(", ") : "None"],
-      ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
-    ];
-    return `<section class="person-section lead-engagement">
-        <h3>Engagement score<code title="${escape(scoreTitle(found.score, found.parts, found.reason))}">${found.score} / 100</code></h3>
-        <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
-      </section>`;
-  }
-
-  // Beside the name: their LinkedIn, and how close the team is to them (the campaign sender's
-  // degree first when they are in one).
+  // Beside the name: "LinkedIn ↗", and how close the team is to them (the campaign sender's
+  // degree first when they are in one). Who on the team it is, and through whom, reads on hover.
   function titleHtml(person) {
-    const closest = pane.card?.degrees?.[0];
+    const degrees = pane.card?.degrees || [];
+    const closest = degrees[0];
     const badge = closest
-      ? `<span class="lead-degree" title="${escape(`${closest.member === "you" ? "You" : closest.member}: ${closest.via}`)}">${ORDINAL[closest.degree] || ""}</span>`
+      ? `<span class="lead-degree" title="${escape(degrees.map((degree) => `${degree.member === "you" ? "You" : degree.member}: ${degree.via}`).join("\n"))}">${ORDINAL[closest.degree] || ""}</span>`
       : "";
-    return `<span class="lead-title-marks">${linkedIn(person.profile_url, person.name)}${badge}</span>`;
+    const url = /^https:\/\/www\.linkedin\.com\//.test(person.profile_url || "") ? person.profile_url : "";
+    const link = url ? `<a class="lead-in-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(person.name || "This lead")} on LinkedIn">LinkedIn ↗</a>` : "";
+    return `<span class="lead-title-marks">${link}${badge}</span>`;
   }
 
   // Their status as the circle the Leads table uses, left of the name. The circle is the
@@ -812,41 +792,72 @@ window.TinLeads = (() => {
     return `<span class="lead-name-status" title="${escape(`${label}${by}`)}">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status: ${escape(label)}" ${pane.saving ? "disabled" : ""}>${choices.map(([key, text]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${text}</option>`).join("")}</select></span>`;
   }
 
-  // The header's lead line, said once: who on the team knows them and how, and where they
-  // came from. Then the reason a lead was closed, or the form that asks it.
+  // The header's close: the reason a lead was closed, or the form that asks it. Their campaign
+  // is a pill on the chips row below (Paper frame 5). Who knows them is the degree's hover, and where they
+  // came from the timeline's last line, so neither repeats here.
   function headHtml() {
     const card = pane.card;
     if (!card) return `<p class="leads-quiet">${escape(pane.error || "Loading…")}</p>`;
     const closing = pane.closing;
-    const parts = [
-      ...(card.degrees || []).map((degree) => `<span><b>${escape(degree.member === "you" ? "You" : degree.member)}</b> ${escape(degree.via)}</span>`),
-      ...(card.source ? [`<span>Source: ${escape(card.source)}</span>`] : []),
-    ];
-    return `${parts.length ? `<p class="lead-meta">${parts.join("")}</p>` : ""}
-      ${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
+    return `${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
       ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}`;
+  }
+
+  // "Add to campaign", dashed, for an open lead in none; the campaign's name once they are in
+  // one. The campaign select sits over the pill, so a click opens the campaigns and "No
+  // campaign" takes them out.
+  function campaignPillHtml() {
+    const card = pane.card;
+    const campaign = card.campaign;
+    const inOne = campaign?.in_it ? campaign.id : null;
+    const name = inOne ? campaign.name : "Add to campaign";
+    const title = inOne ? `In ${campaign.name}${campaign.sender ? `, sent from ${campaign.sender}’s LinkedIn` : ""}` : "";
+    if (card.status !== "open") {
+      return inOne ? `<p class="lead-campaign-pill is-in" title="${escape(title)}">${MEGAPHONE}<span>${escape(name)}</span></p>` : "";
+    }
+    return `<p class="lead-campaign-pill ${inOne ? "is-in" : ""}" ${title ? `title="${escape(title)}"` : ""}>${MEGAPHONE}<span>${escape(name)}</span>${campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, inOne ? `Campaign: ${campaign.name}` : "Add to campaign")}</p>`;
+  }
+
+  // The words of a message they were sent or wrote back, for its line in the timeline: the
+  // campaign's message nearest that moment, from the same side.
+  function messageFor(event) {
+    if (event.kind !== "messaged" && event.kind !== "replied") return "";
+    const at = new Date(event.at).getTime();
+    const ours = event.kind === "messaged";
+    let best = null;
+    for (const message of pane.card?.campaign?.messages || []) {
+      if (message.planned || Boolean(message.ours) !== ours || !message.at) continue;
+      const gap = Math.abs(new Date(message.at).getTime() - at);
+      if (gap <= 36 * 3600 * 1000 && (!best || gap < best.gap)) best = { gap, body: message.body };
+    }
+    return best?.body || "";
+  }
+
+  // The campaign's next message, while one is planned: the first after the request is accepted,
+  // or a follow-up, with the day it is due when Tin knows it.
+  function plannedMessage() {
+    const campaign = pane.card?.campaign;
+    if (!campaign?.in_it) return null;
+    const next = (campaign.messages || []).find((message) => message.planned);
+    if (!next) return null;
+    const sent = campaign.messages.filter((message) => message.ours && !message.planned).length;
+    const step = (campaign.steps || []).find((item) => item.planned && item.at);
+    return { what: sent ? "Follow-up message" : "Message after accept", at: next.at || step?.at || null, body: next.body || "" };
+  }
+
+  // The timeline's last line: how they came into Tin ("Added by import").
+  function addedText(added) {
+    const source = (pane.card?.source || "").trim();
+    if (!source) return added?.by ? `Added by ${added.by}` : "Added";
+    if (source.toLowerCase() === "added") return "Added by a teammate";
+    if (source.toLowerCase() === "import") return "Added by import";
+    return `Added from ${source.toLowerCase()}`;
   }
 
   // How one of their visits arrived, from the card: the visit at the same moment.
   function visitSource(event) {
     const at = new Date(event.at).getTime();
     return (pane.card?.visit_sources || []).find((visit) => new Date(visit.at).getTime() === at)?.source || "";
-  }
-
-  function campaignHtml() {
-    const card = pane.card;
-    if (!card) return "";
-    const campaign = card.campaign;
-    const inOne = campaign?.in_it ? campaign.id : null;
-    const left = campaign && !campaign.in_it ? `<p class="leads-quiet">Was in ${escape(campaign.name)}.</p>` : "";
-    return `<section class="person-section lead-campaign">
-        <h3>Campaign${campaign?.in_it ? senderChip(campaign.sender) : ""}</h3>
-        ${card.status === "open" ? campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, "Campaign") : ""}
-        ${campaign?.in_it && campaign.why ? `<p class="leads-quiet">${escape(campaign.why)}</p>` : ""}
-        ${left}
-        ${campaign ? stepsHtml(campaign) : ""}
-      </section>
-      ${campaign ? messagesHtml(campaign) : ""}`;
   }
 
   function bindPane(panel) {
@@ -894,5 +905,5 @@ window.TinLeads = (() => {
     opened.host.changed?.();
   }
 
-  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago, headIcon };
+  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago, headIcon, companyTitle, fitBar };
 })();

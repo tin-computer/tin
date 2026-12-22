@@ -710,11 +710,11 @@ window.TinPeople = (() => {
     </div>`;
   }
 
-  // People's fields, as [Fit, Fields]. A lead's pane (Leads, Campaigns) sets the ICP and its
-  // fit apart as "Fit", above the host's own sections; People keeps them in Fields.
+  // People's fields, as ["", Fields]: People keeps the ICP and its fit in Fields. A lead's
+  // pane draws fit in its header instead (`leadFitHtml`).
   function fieldSections(person) {
     const rows = [];
-    const top = view.leadLayout ? [] : rows;
+    const top = rows;
     const icp = field(person, "icp");
     const fit = field(person, "icp_fit");
     const relationship = field(person, "linkedin_relationship");
@@ -950,19 +950,6 @@ window.TinPeople = (() => {
     return `<div class="person-visit">${pages ? `<ol>${pages}</ol>` : ""}${measured}${replay}</div>`;
   }
 
-  // A lead's visits as their own section, newest first: each with its day and how it arrived
-  // (the host's `visitSource`), then what `visitHtml` shows of it. The timeline below keeps
-  // one line a visit.
-  function visitsHtml(person) {
-    const visits = (person.events || []).filter((event) => event.kind === "visited");
-    if (!visits.length) return "";
-    const rows = visits.map((event) => {
-      const source = view.visitSource?.(event) || "";
-      return `<div class="person-event"><code>${escape(day(event.at))}</code><span>${escape(source || event.summary || "")}</span></div>${visitHtml(event)}`;
-    }).join("");
-    return `<section class="person-section person-visits"><h3>Visits <span>${visits.length}</span></h3>${rows}</section>`;
-  }
-
   function timelineHtml(person) {
     if (!person.events) return view.personError ? "" : '<section class="person-section"><h3>Timeline</h3><p class="person-quiet">Loading…</p></section>';
     // A new connection says it once: its `connected` event at the same moment is the same fact.
@@ -970,9 +957,9 @@ window.TinPeople = (() => {
     if (!events.length) return "";
     const rows = events.map((event) => {
       const content = `<code>${escape(day(event.at))}</code><span>${escape(eventText(event))}</span>`;
-      const visit = !view.leadLayout && event.kind === "visited" && (event.pages?.length || event.replay_url);
+      const visit = event.kind === "visited" && (event.pages?.length || event.replay_url);
       // A visit lists its pages and links its PostHog recording under it; a post opens itself.
-      const link = visit ? "" : event.post_url || (view.leadLayout ? "" : event.replay_url);
+      const link = visit ? "" : event.post_url || event.replay_url;
       const shown = link
         ? `<a class="person-event" href="${escape(link)}" target="_blank" rel="noopener noreferrer">${content}${OUT}</a>`
         : `<div class="person-event${visit ? " has-visit" : ""}">${content}</div>`;
@@ -1017,6 +1004,163 @@ window.TinPeople = (() => {
     const company = (person.company || "").trim();
     if (position && company) return `${escape(position)} at <strong>${escape(company)}</strong>`;
     return company ? `<strong>${escape(company)}</strong>` : escape(position);
+  }
+
+  // A lead's panel (Leads, Campaigns) reads as Paper frame 5: who they are in a header card,
+  // then Notes, then one Timeline with their visits in it. Its parts are below; People's own
+  // panel keeps the sections above.
+
+  // "Dec 18": a lead's panel writes days as the Leads table does.
+  const Day = (value) => {
+    const text = day(value);
+    return text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
+  };
+
+  // Their fit as the Leads table's bar, with the ICP it is against. The row opens the ratings,
+  // as Fit's row did, and a member's own rating can go back to Tin's from there.
+  function leadFitHtml(person) {
+    const icp = field(person, "icp");
+    const fit = field(person, "icp_fit");
+    const rating = fit && typeof fit.value === "number" ? fit.value : null;
+    const memberFit = fit && memberValue(fit);
+    const open = view.menu === "fit";
+    const options = RATING_VALUES.map((value) => ({
+      value: String(value),
+      label: ratingText(value),
+      tag: !memberFit && rating === value ? "Tin" : "",
+      selected: memberFit && rating === value,
+    }));
+    const label = icp ? icpText(icp.value) : null;
+    // How warm they are rides after the ICP, only when it is worth a look: hot or warm.
+    const intent = ["hot", "warm"].includes(field(person, "intent")?.value) ? field(person, "intent").value : "";
+    const why = [memberFit ? setNote(fit) : fit?.reason, fit?.stale ? staleNote(fit, person) : ""].filter(Boolean).join("\n");
+    const bar = rating === null ? '<span class="lead-fit-none">No fit yet</span>' : window.TinLeads?.fitBar?.(rating) || escape(rating);
+    const notes = open && memberFit
+      ? `<div class="person-field-notes"><p>${escape(setNote(fit))}</p><button class="person-field-action" type="button" data-use-tin-score ${view.saving ? "disabled" : ""}>Use Tin’s score</button></div>`
+      : "";
+    const error = view.fieldError ? `<p class="person-error" role="alert">${escape(view.fieldError)}</p>` : "";
+    return `<div class="person-field lead-head-fit ${open ? "is-open" : ""}" data-field="fit">
+        <button class="lead-fit-pick ${fit?.stale ? "is-stale" : ""}" type="button" data-pick="fit" aria-haspopup="listbox" aria-expanded="${open}" aria-label="Fit${rating === null ? "" : ` ${rating}`}${label ? `, ${escape(label.text)}` : ""}" ${why ? `title="${escape(why)}"` : ""} ${view.saving ? "disabled" : ""}>${bar}${label ? `<span class="lead-fit-icp ${label.muted ? "is-muted" : ""}">${escape(label.text)}</span>` : ""}${intent ? `<span class="lead-fit-intent">· ${intentHtml(intent)}</span>` : ""}</button>
+        ${menu("fit", options, "Your rating replaces Tin’s, and later runs keep it.")}${notes}${error}
+      </div>`;
+  }
+
+  // One row of pills under the header: their campaign, "Customer" when they are one, then the
+  // team's tags, wrapping when there are many.
+  function leadChipsHtml(person) {
+    const customer = field(person, "customer")?.value === "yes" ? '<span class="lead-chip is-customer">Customer</span>' : "";
+    const tags = (person.tags || []).map((tag) => `<span class="lead-chip is-tag">${escape(tag)}</span>`).join("");
+    const chips = `${view.campaignPill?.(person) || ""}${customer}${tags}`;
+    return chips.trim() ? `<div class="lead-head-chips">${chips}</div>` : "";
+  }
+
+  // A request of the viewer's waiting to go out says when, and can be cancelled (REQ-C2).
+  function leadQueuedHtml(person) {
+    if (person.request !== "queued") return "";
+    const cancel = person.queued?.sending ? "" : `<button class="person-field-action is-quiet" type="button" data-cancel-request ${view.saving ? "disabled" : ""}>Cancel request</button>`;
+    return `<p class="lead-head-queued">${escape(window.TinRequests.waitingText(person.queued, view.requests?.()))} ${cancel}</p>`;
+  }
+
+  // Notes as yellow cards under a small label, newest first, then "+ Add a note".
+  function leadNotesHtml(person) {
+    if (!person.notes) return "";
+    const writing = view.draft.trim().length > 0;
+    const composer = `<div class="person-note-composer lead-note-composer ${writing ? "is-writing" : ""}">
+      <textarea data-note-draft rows="${writing ? 3 : 1}" aria-label="Add a note" placeholder="+ Add a note" maxlength="2000">${escape(view.draft)}</textarea>
+      ${writing ? `<div class="person-note-actions">
+        <button class="person-note-cancel" type="button" data-note-cancel>Cancel</button>
+        <button class="button person-note-save" type="button" data-note-save ${view.saving ? "disabled" : ""}>${view.saving ? "Saving…" : "Save note"}</button>
+      </div>` : ""}
+    </div>`;
+    const notes = person.notes.map((note) => {
+      if (view.editing === note.id) {
+        return `<div class="person-note lead-note is-editing" data-note-id="${escape(note.id)}">
+          <textarea data-note-edit rows="3" aria-label="Edit note" maxlength="2000">${escape(view.editDraft)}</textarea>
+          <div class="person-note-actions">
+            <button class="person-note-cancel" type="button" data-note-edit-cancel>Cancel</button>
+            <button class="button person-note-save" type="button" data-note-edit-save ${view.saving ? "disabled" : ""}>${view.saving ? "Saving…" : "Save"}</button>
+          </div>
+        </div>`;
+      }
+      const who = note.who || note.by || "";
+      const meta = [who ? `${who[0].toUpperCase()}${who.slice(1)}` : "", Day(note.at), note.edited ? "edited" : ""].filter(Boolean).join(" · ");
+      return `<div class="person-note lead-note" data-note-id="${escape(note.id)}">
+        <p>${escape(note.body)}</p>
+        <div class="person-note-meta"><span class="lead-note-by">${escape(meta)}</span>${note.mine ? `<span>
+          <button type="button" data-note-edit-start ${view.saving ? "disabled" : ""}>Edit</button>
+          <button type="button" data-note-delete ${view.saving ? "disabled" : ""}>Delete</button>
+        </span>` : ""}</div>
+      </div>`;
+    }).join("");
+    const error = view.noteError ? `<p class="person-error" role="alert">${escape(view.noteError)}</p>` : "";
+    return `<section class="lead-section person-notes lead-notes"><h3 class="lead-label">Notes</h3>${notes}${error}${composer}</section>`;
+  }
+
+  // A visit inside the timeline: where they were and for how long, its pages with the time on
+  // each (a buying page stands out), and the session's recording.
+  function leadVisitHtml(event) {
+    const buying = view.buyingPages?.() || [];
+    const facts = [
+      event.location,
+      event.device,
+      typeof event.open_seconds === "number" && event.open_seconds > 0 ? `${stay(event.open_seconds)} open` : "",
+      typeof event.active_seconds === "number" ? `${stay(event.active_seconds)} active` : "",
+    ].filter(Boolean).join(" · ");
+    const pages = (event.pages || []).map((page) => {
+      const path = escape(page.path);
+      const opened = page.url ? `<a href="${escape(page.url)}" target="_blank" rel="noopener noreferrer">${path}</a>` : `<span>${path}</span>`;
+      return `<li class="${buying.includes(page.path) ? "is-buying" : ""}">${opened}<code>${escape(stay(page.seconds))}</code></li>`;
+    }).join("");
+    const replay = event.replay_url
+      ? `<a class="lead-tl-replay person-visit-replay" href="${escape(event.replay_url)}" target="_blank" rel="noopener noreferrer"><span class="lead-tl-play" aria-hidden="true"><svg viewBox="0 0 8 8"><path d="M1.5 0.5 L7 4 L1.5 7.5 Z" /></svg></span>Watch the recording</a>`
+      : "";
+    return `${facts ? `<p class="lead-tl-facts">${escape(facts)}</p>` : ""}${pages ? `<ol class="lead-tl-pages">${pages}</ol>` : ""}${replay}`;
+  }
+
+  // Everything that happened, newest first, as one line of dots: the newest in green, a visit
+  // in yellow with its pages, a message with its words, and last the day they were added.
+  function leadTimelineHtml(person) {
+    if (!person.events) return view.personError ? "" : '<section class="lead-section lead-timeline"><h3 class="lead-label">Timeline</h3><p class="person-quiet">Loading…</p></section>';
+    // A new connection says it once: its `connected` event at the same moment is the same fact.
+    const events = person.events.filter((event) => !(event.kind === "connected" && person.events.some((other) => other.kind === "new_connection" && other.at === event.at)));
+    const items = events.map((event, index) => {
+      const visit = event.kind === "visited";
+      const source = visit ? view.visitSource?.(event) || "" : "";
+      const text = visit ? `Visited the site${source ? ` · ${source}` : ""}` : eventText(event);
+      const title = event.post_url
+        ? `<a href="${escape(event.post_url)}" target="_blank" rel="noopener noreferrer">${escape(text)}${OUT}</a>`
+        : escape(text);
+      const words = view.messageFor?.(event) || "";
+      const kind = visit ? "is-visit" : index === 0 ? "is-latest" : "";
+      return `<li class="lead-tl-item ${kind}">
+          <span class="lead-tl-rail" aria-hidden="true"><span class="lead-tl-dot"></span></span>
+          <div class="lead-tl-main">
+            <p class="lead-tl-title">${title}</p>
+            ${visit ? leadVisitHtml(event) : ""}
+            ${words ? `<p class="lead-tl-words">${escape(words)}</p>` : ""}
+            ${event.action ? `<p class="person-event-note">Suggested: ${escape(event.action)}</p>` : ""}
+          </div>
+          <code>${escape(Day(event.at))}</code>
+        </li>`;
+    }).join("");
+    const added = person.added
+      ? `<li class="lead-tl-item is-added">
+          <span class="lead-tl-rail" aria-hidden="true"><span class="lead-tl-dot"></span></span>
+          <div class="lead-tl-main"><p class="lead-tl-title">${escape(view.addedText?.(person.added) || `Added by ${person.added.by}`)}</p></div>
+          <code>${escape(Day(person.added.at))}</code>
+        </li>`
+      : "";
+    // The next message a campaign has planned leads, grey, until it goes.
+    const next = view.planned?.();
+    const planned = next
+      ? `<li class="lead-tl-item is-planned" ${next.body ? `title="${escape(next.body)}"` : ""}>
+          <span class="lead-tl-rail" aria-hidden="true"><span class="lead-tl-dot"></span></span>
+          <div class="lead-tl-main"><p class="lead-tl-title">Planned · ${escape(next.what)}</p></div>
+          <code>${escape(next.at ? Day(next.at) : "")}</code>
+        </li>`
+      : "";
+    if (!items && !added && !planned) return "";
+    return `<section class="lead-section lead-timeline"><h3 class="lead-label">Timeline</h3><ol class="lead-tl">${planned}${items}${added}</ol></section>`;
   }
 
   function renderPanel() {
@@ -1065,23 +1209,39 @@ window.TinPeople = (() => {
       panel.innerHTML = `<header><div class="person-panel-title"><h2 id="person-panel-name">${view.personError ? "Not found" : "Loading…"}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
         ${view.personError ? `<p>${escape(view.personError)}</p>` : ""}</header>`;
     } else {
-      // Leads and Campaigns show a lead: Fit, the host's engagement, Visits, the host's campaign
-      // and messages, then the rest of People's own sections. People shows its own alone.
-      const [fit, fields] = fieldSections(person);
-      // A lead's pane reads who they are first, then what to change (Fit, Campaign), then their
-      // history (Notes, Timeline), then the site and People's own fields (Paper frame 5).
-      const body = view.leadLayout
-        ? [fit, view.extraAfterVisits?.(person) || "", notesHtml(person), timelineHtml(person), view.extra?.(person) || "", visitsHtml(person), fields].join("")
-        : [view.extra?.(person) || "", fit, fields, notesHtml(person), timelineHtml(person)].join("");
       const name = `<h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}${view.titleExtra?.(person) || ""}</h2>`;
-      const who = view.leadLayout
-        ? `${roleLine(person) ? `<p class="person-panel-role">${roleLine(person)}</p>` : ""}
-          ${person.headline ? `<p class="person-panel-headline" title="${escape(person.headline)}">${escape(person.headline)}</p>` : ""}
-          ${person.location ? `<p class="person-panel-work">${escape(person.location)}</p>` : ""}`
-        : `${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
+      if (view.leadLayout) {
+        // Paper frame 5: the status circle, the name with LinkedIn and the degree beside it,
+        // title at company, the headline, fit with its ICP, and Add to campaign; then Notes and
+        // the Timeline. Forgetting them sits quietly at the end.
+        panel.classList.add("is-lead");
+        panel.innerHTML = `<header class="lead-head">
+            <div class="person-panel-title">${view.nameBefore ? `<div class="person-panel-name">${view.nameBefore(person)}${name}</div>` : name}<button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
+            <div class="lead-head-who">
+              ${roleLine(person) ? `<p class="person-panel-role">${roleLine(person)}</p>` : ""}
+              ${person.headline ? `<p class="person-panel-headline" title="${escape(person.headline)}">${escape(person.headline)}</p>` : ""}
+              ${person.company_visit ? '<p class="person-panel-found">Found for a company visit, not the actual visitor</p>' : ""}
+              ${leadFitHtml(person)}
+              ${leadQueuedHtml(person)}
+              ${view.headExtra?.(person) || ""}
+              ${leadChipsHtml(person)}
+            </div>
+          </header>
+          <div class="person-panel-body">${leadNotesHtml(person)}${leadTimelineHtml(person)}${view.personError ? `<p class="person-quiet">${escape(view.personError)}</p>` : ""}${view.confirming ? "" : '<button class="lead-forget person-forget-start" type="button" data-person-forget>Forget this person</button>'}</div>
+          ${view.confirming ? footerHtml(person) : ""}`;
+        const scroller = panel.querySelector(".person-panel-body");
+        if (scroller) scroller.scrollTop = scroll;
+        bindPanel(panel, person);
+        view.bindExtra?.(panel, person);
+        return;
+      }
+      panel.classList.remove("is-lead");
+      // People shows its own sections alone.
+      const [fit, fields] = fieldSections(person);
+      const body = [view.extra?.(person) || "", fit, fields, notesHtml(person), timelineHtml(person)].join("");
+      const who = `${person.headline ? `<p>${escape(person.headline)}</p>` : ""}
           ${workLine(person) ? `<p class="person-panel-work">${escape(workLine(person))}</p>` : ""}`;
-      // The lead's pane has LinkedIn beside the name, so the link below it goes.
-      const linkedin = profileUrl(person) && !view.leadLayout ? `<a class="person-panel-linkedin" href="${escape(profileUrl(person))}" target="_blank" rel="noopener noreferrer">Open on LinkedIn${OUT}</a>` : "";
+      const linkedin = profileUrl(person) ? `<a class="person-panel-linkedin" href="${escape(profileUrl(person))}" target="_blank" rel="noopener noreferrer">Open on LinkedIn${OUT}</a>` : "";
       panel.innerHTML = `<header>
           <div class="person-panel-title">${view.nameBefore ? `<div class="person-panel-name">${view.nameBefore(person)}${name}</div>` : name}<button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
           ${who}
@@ -1342,9 +1502,10 @@ window.TinPeople = (() => {
   // One person's panel without the People list behind it, for Leads and Campaigns. `extra`
   // returns what the host shows above People's own sections and `bindExtra` wires it; the
   // host hears of changes through onChange, onForget, onSelect and onClose. With `leadLayout`
-  // the panel reads as a lead: `nameBefore` left of the name, `titleExtra` beside it,
-  // `headExtra` closing the header, then Fit, `extraAfterVisits`, Notes, Timeline, `extra`,
-  // Visits (each named by `visitSource`) and People's other fields.
+  // the panel reads as a lead (Paper frame 5): `nameBefore` left of the name, `titleExtra`
+  // beside it, then the role, headline and fit, `headExtra` closing the header; then Notes and
+  // a Timeline whose visits are named by `visitSource`, with `buyingPages` standing out,
+  // messages carrying `messageFor`'s words, and `addedText` saying how they came in.
   function openPanel(options, id, { focus = true } = {}) {
     if (!view?.panelOnly || view.projectId !== options.projectId || view.main !== options.main) {
       close();

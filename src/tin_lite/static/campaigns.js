@@ -404,9 +404,16 @@ window.TinCampaigns = (() => {
   }
 
   // Whoever made the campaign writes its context here: only the words, saved on leaving the box.
+  // The description box is as tall as its text, so the whole of it reads without a scrollbar
+  // (Paper frame 2). Wrapped lines count, not only line breaks.
+  function fitHeight(box) {
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  }
+
   function descriptionHtml(campaign) {
     const value = view.describing ?? campaign.description ?? "";
-    return `<textarea class="campaign-description" data-description rows="${Math.min(8, Math.max(2, value.split("\n").length))}" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
+    return `<textarea class="campaign-description" data-description rows="1" maxlength="2000" aria-label="Description" placeholder="Add a description">${escape(value)}</textarea>`;
   }
 
   const text = (a, b) => (a || "").localeCompare(b || "", undefined, { sensitivity: "base", numeric: true });
@@ -435,13 +442,6 @@ window.TinCampaigns = (() => {
     return `<span class="lead-degree" title="${escape(`${whose}: ${lead.via || ORDINAL[lead.degree]}`)}">${ORDINAL[lead.degree] || ""}</span>`;
   }
 
-  // Where they work and what they do there, in one cell: "Spike Technologies, Co-founder & CEO".
-  function companyTitle(lead) {
-    if (!lead.company && !lead.title) return "";
-    const company = lead.company ? `<span class="lead-company-part">${escape(lead.company)}</span>` : "";
-    const title = lead.title ? `<span class="lead-title-part">${lead.company ? ", " : ""}${escape(lead.title)}</span>` : "";
-    return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
-  }
 
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
@@ -458,8 +458,8 @@ window.TinCampaigns = (() => {
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
           <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
-          <td class="is-company">${companyTitle(lead)}</td>
-          <td class="is-fit">${lead.fit == null ? "" : `<span class="lead-fit">${lead.fit}</span>`}</td>
+          <td class="is-company">${leads().companyTitle(lead)}</td>
+          <td class="is-fit">${leads().fitBar(lead.fit)}</td>
           <td class="is-state"><span class="campaign-state ${lead.state === "replied" ? "is-replied" : ""}" title="${escape(`${label} · ${leads().day(lead.state_at)}`)}"><span class="campaign-segments" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= filled ? "is-on" : ""}"></i>`).join("")}</span>${escape(label)}</span></td>
         </tr>`;
       }).join("")}</tbody>
@@ -565,6 +565,8 @@ window.TinCampaigns = (() => {
       <div class="leads-body">${view.tab === "sequence" ? sequenceHtml(campaign) : view.tab === "replies" ? repliesHtml(campaign) : peopleHtml(campaign)}</div>
     </section>`;
     bindCampaign(campaign);
+    const description = view.main.querySelector("[data-description]");
+    if (description) fitHeight(description);
     if (focus) {
       const again = view.main.querySelector(focus.selector);
       again?.focus();
@@ -637,6 +639,7 @@ window.TinCampaigns = (() => {
     on("[data-save]", "click", save);
     on("[data-description]", "input", (box) => {
       view.describing = box.value;
+      fitHeight(box);
     });
     on("[data-description]", "blur", (box) => {
       const value = box.value.trim();
