@@ -106,13 +106,12 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.match(titles[0], /^3 website visits · last Dec 14/);
     assert.equal(titles[1], "Has a verified email");
     assert.equal(await page.locator('tr[data-person="p-ana"] .lead-icon').count(), 1);
-    // A lead in a campaign can be taken out from the row, and the action shows on hover.
-    assert.equal(await page.locator("[data-row-remove]").count(), 2);
-    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "0");
+    // No "remove from campaign" button on any row, hovered or not: a lead leaves a campaign
+    // through the Campaign column's "No campaign".
     await maya.hover();
-    assert.equal(await maya.locator("[data-row-remove]").evaluate(node => getComputedStyle(node).opacity), "1");
+    assert.equal(await page.locator(".leads-table [data-row-remove], .leads-table .lead-remove").count(), 0);
     const reread = page.waitForResponse(response => response.request().method() === "GET" && response.url().includes("/leads?"));
-    await maya.locator("[data-row-remove]").click();
+    await maya.locator("[data-row-campaign]").selectOption("none");
     await reread;
     assert.deepEqual(writes.pop(), {people: ["p-maya"], campaign: "none"});
     assert.equal(await page.locator("#person-panel").count(), 0);

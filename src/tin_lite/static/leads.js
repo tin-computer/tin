@@ -44,14 +44,13 @@ window.TinLeads = (() => {
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
     pick: 38, lead: 220, company: 240, fit: 72, icp: 88, added: 76, engaged: 112, source: 120,
-    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
+    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 74,
   };
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
   const GLOBE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M1.5 7h11M7 1.5c-2 1.6-2 9.4 0 11M7 1.5c2 1.6 2 9.4 0 11" /></svg>';
   const MAIL = '<svg aria-hidden="true" viewBox="0 0 14 14"><rect x="1.5" y="3" width="11" height="8" rx="1" /><path d="M1.8 3.6 7 7.6l5.2-4" /></svg>';
-  const REMOVE = '<svg aria-hidden="true" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" /><path d="M4.5 7h5" /></svg>';
   const SORT = '<svg class="leads-sort" aria-hidden="true" viewBox="0 0 8 12"><path class="is-up" d="M1 4.5 4 1.5l3 3" /><path class="is-down" d="M1 7.5l3 3 3-3" /></svg>';
 
   // A small icon beside each column's name (Paper "Campaigns UX fixes", frames 1, 2 and 4), so
@@ -492,17 +491,14 @@ window.TinLeads = (() => {
     return "";
   }
 
-  // The row's last cell: what Tin knows beyond the columns (their visits, an email), and, on
-  // hover or focus, taking the lead out of a campaign made here.
+  // The row's last cell: what Tin knows beyond the columns (their visits, an email). A lead
+  // leaves a campaign from the Campaign column's "No campaign", not from a button here.
   function detailCell(lead) {
     const empty = "<span></span>";
     const visits = lead.visits ? `${lead.visits} website visit${lead.visits === 1 ? "" : "s"}${lead.last_visit ? ` · last ${day(lead.last_visit)}` : ""}` : "";
     const globe = visits ? `<span class="lead-icon" role="img" aria-label="${escape(visits)}" title="${escape(visits)}">${GLOBE}</span>` : empty;
     const mail = lead.has_email ? `<span class="lead-icon" role="img" aria-label="Has a verified email" title="Has a verified email">${MAIL}</span>` : empty;
-    const remove = lead.campaign_id
-      ? `<button class="campaign-icon lead-remove" type="button" data-row-remove="${escape(lead.id)}" data-stop aria-label="Remove ${escape(lead.name || "this lead")} from ${escape(lead.campaign || "the campaign")}" title="Remove from campaign">${REMOVE}</button>`
-      : empty;
-    return `<span class="lead-detail">${globe}${mail}${remove}</span>`;
+    return `<span class="lead-detail">${globe}${mail}</span>`;
   }
 
   function row(lead) {
@@ -582,7 +578,7 @@ window.TinLeads = (() => {
           <th class="is-pick" scope="col"><input type="checkbox" data-pick-all aria-label="Select every lead shown" ${all ? "checked" : ""} /></th>
           ${heading({ key: "lead", label: "Lead", sort: "name" })}
           ${columns.map(heading).join("")}
-          <th class="is-detail" scope="col" aria-label="Visits, email and campaign actions"></th>
+          <th class="is-detail" scope="col" aria-label="Visits and email"></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
@@ -618,9 +614,6 @@ window.TinLeads = (() => {
     }));
     body.querySelectorAll("[data-row-campaign]").forEach((select) => select.addEventListener("change", () => {
       change([select.dataset.rowCampaign], { campaign: select.value }, select.value === "none" ? "Taken out of the campaign." : "Added to the campaign.");
-    }));
-    body.querySelectorAll("[data-row-remove]").forEach((button) => button.addEventListener("click", () => {
-      change([button.dataset.rowRemove], { campaign: "none" }, "Taken out of the campaign.");
     }));
     body.querySelector("[data-bulk-status]")?.addEventListener("change", (event) => {
       const [status, reason] = event.target.value.split(":");

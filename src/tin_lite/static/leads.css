@@ -1139,7 +1139,7 @@
 
 /* The list's last cell: what Tin knows beyond the columns, and taking a lead out of their
    campaign, which shows when the row is hovered or holds the focus. */
-.leads-table th.is-detail { width: 104px; }
+.leads-table th.is-detail { width: 74px; }
 .leads-table th.is-company_size { width: 112px; }
 .leads-table th.is-industry { width: 12%; }
 
@@ -1177,16 +1177,6 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.1px;
-}
-
-.lead-remove { opacity: 0; }
-
-.leads-table tbody tr:hover .lead-remove,
-.leads-table tbody tr:focus-within .lead-remove,
-.lead-remove:focus-visible { opacity: 1; }
-
-@media (hover: none) {
-  .lead-remove { opacity: 1; }
 }
 
 /* Why a lead is closed, asked in one line where it is closed. */
