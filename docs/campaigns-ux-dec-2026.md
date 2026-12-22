@@ -270,3 +270,28 @@ This branch leaves fit as it is.
 The branch `feat/linkedin-campaign-daily-limit` isn't merged. It gives each campaign its own
 share of the sender's daily requests. Until it lands, "Requests a day" and the end date use
 the sender's daily cap.
+
+## Follow-up (Dec 21): what #744 left short of the frames
+
+Emre compared the live screens with the frames after #744 shipped. Five things didn't match,
+and one button he asked to remove was still on Leads rows. Each is one commit on
+`feat/campaigns-ux-followup`. The end date in red (note 13) stays out at Emre's call, and fit
+stays on its 1 to 4 scale.
+
+| Note | What was live | What the commit does | Paper |
+|---|---|---|---|
+| 5 | On a real campaign, "Preview as" took a full-width row and Save went below it: a select is as wide as its longest name | The select keeps a set width; the foot stays one row with Save at the right. The browser test now lists a long name | 3 |
+| 2 | The description box counted line breaks only, so a long text hid behind a scrollbar | The box grows with its text, wrapped lines included | 2 |
+| 17 | Leads had Title and Company as two columns | One "Company, title" column, the title in grey, from the same helper as a campaign's People | 4 |
+| 17 | Fit was a bare number | A 40px bar filled by the rating out of 4, darker the stronger the fit, with the number; the same in Leads, a campaign's People and the lead panel | 2, 4, 5 |
+| 16 | Leads rows still had the hover "remove from campaign" button | Gone, with its handler and styles. A lead leaves a campaign through the Campaign column's "No campaign" | — |
+| 11 | #744 only reordered the lead panel | The whole frame: header card (status circle, large name, "LinkedIn ↗" and degree, title at company, headline, fit bar with ICP, campaign pill), Notes as yellow cards, one Timeline with visits, pages and recording inside. The Fit, Campaign, Messages, Engagement score, Visits and Fields sections, the "You 1st · Source" line and the "added … by …" footer are gone. People's own panel is unchanged | 5 |
+
+Pictures: `followup-person-panel.png`, `followup-leads-list.png`, `followup-campaign-people.png`
+and `followup-campaign-sequence.png` in `docs/campaigns-ux/`, from the same fixture (the panel
+shot gives Ana a headline, fit, an ICP and a note so every part shows).
+
+What the lead panel no longer shows, since frame 5 has no place for it: intent (🔥 hot), phone
+numbers, tags, the customer flag, the campaign's planned next message and step days, and the
+engagement score's breakdown. All of it is still on People's own panel and in the Leads
+columns where it had one. Sent and received messages show their words in the timeline.
