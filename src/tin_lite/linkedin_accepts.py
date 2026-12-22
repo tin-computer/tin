@@ -7,7 +7,7 @@ that it was accepted (the quick read in rb2b_alerts.read_recent, or the daily re
 project's notifications channel gets one 🟡 post:
 
     🟡 Jane Doe accepted Jake's connection request
-    Founder · Acme Software · Strong fit
+    Founder · Acme Software · Strong fit (87)
     Campaign: 2nd degree · Jake · asked Dec 16
     ✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over first.
     [Open chat] [Open in Tin]
@@ -37,7 +37,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from tin_lite import campaigns, rb2b_slack
+from tin_lite import campaigns, people_icp, rb2b_slack
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.domain import (
@@ -58,12 +58,12 @@ FOLLOW_EVERY = timedelta(minutes=15)
 # Posts one pass may make: a runaway guard well above a day of accepts.
 POSTS_PER_PASS = 100
 KIND = "accepted"
-FIT_WORDS = {4: "Strong fit", 3: "Good fit"}
 CLOSED = {
     "not_a_fit": "not a fit",
     "dont_contact": "don't contact",
     "lost": "lost",
     "excluded_company": "excluded company",
+    "customer": "a customer now",
 }
 
 
@@ -243,6 +243,7 @@ async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: da
     found = await records.people(conn, project_id, only=record_id)
     person = rb2b_slack.alert_person(found[0]) if found else {"name": "Someone"}
     fit = rb2b_slack._fit(found[0]) if found else None
+    band = people_icp.band(fit)
     post = {
         "kind": KIND,
         "request_id": str(request["id"]),
@@ -251,7 +252,7 @@ async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: da
         "member": request["member"],
         "person": person,
         "sender": sender,
-        "fit": FIT_WORDS.get(fit, ""),
+        "fit": f"{people_icp.BANDS[band]} ({int(fit)})" if band in ("strong", "good") else "",
         "why": await _why(conn, request, sender, zone),
         "next": await next_line(
             conn, project_id, record_id, request.get("campaign_id"), sender, zone, now

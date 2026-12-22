@@ -58,20 +58,14 @@ REPOSITORY = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 RELATIONSHIPS = ("connected", "pending", "none")
 # What a person was on the project's site or product when a run last read them.
 WEB_TIERS = ("lead", "new_user", "user")
-# How much interest a person shows now, as the ICP rating judged it from what they did.
-INTENTS = ("hot", "warm", "cold")
-# Intent cools with time since the person last did something (a visit, reaction, comment,
-# profile view or star): hot reads as warm after HOT_DAYS, anything as cold after WARM_DAYS.
-# The rated value stays as the model set it; a new signal gets them rated again.
-HOT_DAYS = 7
-WARM_DAYS = 30
+# What a person did themselves that Tin saw: worth a rating, and more than a name in a network.
 ACTIVE = (*SOCIAL, "visited")
 # What counts as the person engaging, for a lead's "last engaged": what they did themselves.
 # A request or message to them, an imported connection's date and a visit that was only their
 # company's (COMPANY_VISIT) don't.
 ENGAGED = (*SOCIAL, "visited", "accepted", "replied")
 LEAD_STATUSES = ("open", "handed_over", "closed")
-CLOSE_REASONS = ("not_a_fit", "dont_contact", "lost", "excluded_company")
+CLOSE_REASONS = ("not_a_fit", "dont_contact", "lost", "excluded_company", "customer")
 # Who added people through Tin's MCP (`add_people`): a list a member brought, such as people to
 # ask to connect. Their values are written as this writer, never as a member's own.
 ADD_SOURCE = "people.added"
@@ -87,19 +81,6 @@ TAGS_PER_PERSON = 20
 BULK_SOURCES = ("social.linkedin_connections", "people.import")
 
 
-def cooled_intent(intent: str | None, active_at: datetime | None, now: datetime) -> str | None:
-    """The intent as it reads now: the rated one cooled by days since their last activity."""
-
-    if intent not in INTENTS or active_at is None:
-        return intent
-    age = now - active_at
-    if age > timedelta(days=WARM_DAYS):
-        return "cold"
-    if age > timedelta(days=HOT_DAYS) and intent == "hot":
-        return "warm"
-    return intent
-
-
 # How their last visit arrived: an ad click, a search engine, an AI assistant, a social site,
 # another site, or no referrer. The value's reason names it ("Google Ads, keyword …").
 WEB_SOURCES = ("ad", "organic", "ai", "social", "referral", "direct")
@@ -112,17 +93,19 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "location": ("text", "Location", None),
     "linkedin_relationship": ("choice", "On LinkedIn", RELATIONSHIPS),
     "icp": ("text", "ICP", None),
-    "icp_fit": ("number", "ICP fit", None),
-    "intent": ("choice", "Intent", INTENTS),
+    # How well they fit what the project sells, 0 to 99 (people_icp), and how much interest they
+    # and their company show now, 0 to 99 (people_intent). A value's detail keeps the parts.
+    "fit_score": ("number", "Fit", None),
+    "intent_score": ("number", "Intent", None),
+    # What happened at their company that could start a purchase, with days and pages: found
+    # when someone there is rated, and counted in intent.
+    "company_trigger": ("text", "Company news", None),
     "customer": ("choice", "Customer", ("yes", "no")),
     "web_tier": ("choice", "On the site", WEB_TIERS),
     "web_summary": ("text", "Last visit", None),
     "web_source": ("choice", "Came from", WEB_SOURCES),
     # Numbers on file for a good or strong lead (lead_phones), comma-separated.
     "phone": ("text", "Phone", None),
-    # How much attention they are paying now, 0 to 100, worked out in code from their visits
-    # and what they did on LinkedIn (visit_engagement); its reason lists the parts.
-    "engagement": ("number", "Engagement", None),
     # Their company, as a source that knows it says (RB2B today) or a member corrects it:
     # how many people work there and its yearly revenue as numbers (of a range, its lower
     # end; the reason keeps the source's own words), its industry, and who owns it.
@@ -153,6 +136,8 @@ class Value:
     field: str
     value: str | float | None
     reason: str = ""
+    # What the value was worked out from, such as a fit's levels with why each was picked.
+    detail: dict[str, Any] | None = None
 
 
 def linkedin_identifiers(value: str) -> dict[str, str]:
@@ -384,6 +369,8 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         others,
         survivor,
     )
+    # What the other record did counts in the survivor's intent (people_intent).
+    await conn.execute("UPDATE records SET intent_at = NULL WHERE id = $1", survivor)
     # A lead is in one campaign at a time: the survivor keeps its own, and the other record's
     # open campaign ends as merged. Past campaigns move over.
     await conn.execute(
@@ -521,6 +508,18 @@ async def fill_company(conn, project_id: UUID, record_id: UUID, *, set_by: str) 
     return True
 
 
+# Fields whose change can move what a person's company counts for in their intent.
+COMPANY_FIELDS = ("company", "company_trigger")
+
+
+async def intent_due(conn, record_id: UUID) -> None:
+    """Something that moves a person's intent happened: people_intent works it out again."""
+
+    await conn.execute(
+        "UPDATE records SET intent_at = NULL WHERE id = $1 AND intent_at IS NOT NULL", record_id
+    )
+
+
 async def set_values(
     conn,
     project_id: UUID,
@@ -535,9 +534,11 @@ async def set_values(
     """Write current values with their lineage; returns how many changed.
 
     A value a member set is never replaced by a run, and a write that changes nothing (same
-    value, reason and definition) leaves the earlier one, with its time, in place, unless
+    value, reason, detail and definition) leaves the earlier one, with its time, in place, unless
     `refresh` asks for a new time: a score made again after a note, even unchanged, is current.
     A run's write of someone with no company fills it from what Tin has (`fill_company`).
+    A new company, or news about it, makes the person's intent due (people_intent). Marking
+    someone a customer closes them as a lead, and unmarking them opens it again.
     """
 
     if set_by_kind not in SET_BY or not set_by:
@@ -553,6 +554,7 @@ async def set_values(
     if target is None:
         raise RecordError("record_gone")
     changed = 0
+    company_changed = False
     for item in values:
         if item.field not in fields:
             raise RecordError("unknown_field")
@@ -562,12 +564,13 @@ async def set_values(
         text, number = _typed(fields[item.field], value)
         written = await conn.fetchval(
             """INSERT INTO record_values (project_id, record_id, field, value_text, value_number,
-                   reason, set_by_kind, set_by, definition)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                   reason, set_by_kind, set_by, definition, detail)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $11::jsonb)
                ON CONFLICT (record_id, field) DO UPDATE SET
                    value_text = EXCLUDED.value_text, value_number = EXCLUDED.value_number,
                    reason = EXCLUDED.reason, set_by_kind = EXCLUDED.set_by_kind,
-                   set_by = EXCLUDED.set_by, definition = EXCLUDED.definition, set_at = now(),
+                   set_by = EXCLUDED.set_by, definition = EXCLUDED.definition,
+                   detail = EXCLUDED.detail, set_at = now(),
                    -- A member's value keeps the run's value it replaced; a run's keeps none.
                    previous = CASE
                        WHEN EXCLUDED.set_by_kind = 'run' THEN NULL
@@ -576,13 +579,14 @@ async def set_values(
                            'number', record_values.value_number,
                            'reason', record_values.reason, 'set_by', record_values.set_by,
                            'definition', record_values.definition,
+                           'detail', record_values.detail,
                            'set_at', record_values.set_at)
                        ELSE record_values.previous END
                WHERE NOT (record_values.set_by_kind = 'member' AND EXCLUDED.set_by_kind = 'run')
                  AND ($10 OR (record_values.value_text, record_values.value_number,
-                      record_values.reason, record_values.definition)
+                      record_values.reason, record_values.definition, record_values.detail)
                      IS DISTINCT FROM (EXCLUDED.value_text, EXCLUDED.value_number,
-                      EXCLUDED.reason, EXCLUDED.definition))
+                      EXCLUDED.reason, EXCLUDED.definition, EXCLUDED.detail))
                RETURNING true""",
             project_id,
             target,
@@ -594,8 +598,14 @@ async def set_values(
             set_by[:200],
             definition[:200],
             refresh,
+            json.dumps(item.detail) if item.detail is not None else None,
         )
         changed += bool(written)
+        company_changed |= bool(written) and item.field in COMPANY_FIELDS
+        if written and item.field == "customer":
+            await _customer_status(conn, project_id, target, text == "yes", set_by_kind, set_by)
+    if company_changed:
+        await intent_due(conn, target)
     if (
         changed
         and set_by_kind == "run"
@@ -649,7 +659,41 @@ async def add_event(
             occurred_at or datetime.now(UTC),
             kind,
         )
+    if inserted and kind in ENGAGED:
+        await intent_due(conn, target)
     return bool(inserted)
+
+
+async def _customer_status(
+    conn, project_id: UUID, target: UUID, customer: bool, set_by_kind: str, set_by: str
+) -> None:
+    """A customer isn't a lead: their fit stays and their status says so. Someone who asked
+    not to be contacted stays closed for that."""
+
+    row = await conn.fetchrow("SELECT lead_status, close_reason FROM records WHERE id = $1", target)
+    closed_for = row["close_reason"]
+    if customer and closed_for not in ("customer", "dont_contact"):
+        status, reason = "closed", "customer"
+    elif not customer and closed_for == "customer":
+        status, reason = "open", None
+    else:
+        return
+    await set_lead_status(
+        conn,
+        project_id,
+        target,
+        status,
+        set_by_kind=set_by_kind,
+        set_by=set_by,
+        close_reason=reason,
+    )
+
+
+def _run_id(set_by: str) -> UUID | None:
+    try:
+        return UUID(set_by)
+    except ValueError:
+        return None
 
 
 async def set_lead_status(
@@ -680,7 +724,7 @@ async def set_lead_status(
     changed = await conn.fetchval(
         """UPDATE records SET lead_status = $2, close_reason = $3, status_note = $4,
                status_set_by_kind = $5, status_set_by = $6, status_set_at = now(),
-               updated_at = now()
+               updated_at = now(), intent_at = NULL
            WHERE id = $1 AND (lead_status, close_reason, status_note)
                  IS DISTINCT FROM ($2, $3::text, $4)
            RETURNING status_set_at""",
@@ -710,7 +754,7 @@ async def set_lead_status(
                 **({"member": set_by} if set_by_kind == "member" else {}),
             }
         ),
-        UUID(set_by) if set_by_kind == "run" else None,
+        _run_id(set_by) if set_by_kind == "run" else None,
     )
     return True
 
@@ -823,6 +867,7 @@ async def restore_run_values(
                    reason = COALESCE(previous->>'reason', ''), set_by_kind = 'run',
                    set_by = previous->>'set_by',
                    definition = COALESCE(previous->>'definition', ''),
+                   detail = NULLIF(previous->'detail', 'null'::jsonb),
                    set_at = (previous->>'set_at')::timestamptz, previous = NULL
                WHERE record_id = $1 AND field = ANY($2::text[]) AND set_by_kind = 'member'
                  AND previous IS NOT NULL""",
@@ -950,7 +995,10 @@ async def forget(conn, project_id: UUID, record_id: UUID) -> bool:
 # Values that make someone more than a name in a member's network: a score, a customer mark or
 # a visit. People with one, a note or an event besides `connected` come first, so a long list
 # of imported connections never pushes them past a limit.
-ENGAGED_FIELDS = ("icp", "icp_fit", "intent", "customer", "web_tier", "web_source")
+# `icp_fit` is the 1 to 4 rating before fit_score, for people Tin hasn't rated again yet.
+ENGAGED_FIELDS = (
+    "icp", "fit_score", "intent_score", "icp_fit", "customer", "web_tier", "web_source",
+)  # fmt: skip
 
 
 async def people(
@@ -999,7 +1047,9 @@ async def people(
                SELECT record_id, jsonb_object_agg(field, jsonb_build_object(
                     'text', value_text, 'number', value_number, 'reason', reason,
                     'definition', definition, 'set_by_kind', set_by_kind,
-                    'set_by', set_by, 'set_at', set_at, 'previous', previous)) AS fields
+                    'set_by', set_by, 'set_at', set_at, 'previous', previous,
+                    -- What it was worked out from, for one person's pane.
+                    'detail', CASE WHEN $4::uuid IS NOT NULL THEN detail END)) AS fields
                FROM record_values WHERE record_id IN (SELECT id FROM chosen)
                GROUP BY record_id
            ) v ON v.record_id = c.id
@@ -1062,15 +1112,15 @@ WRITERS = {
     "social.linkedin_requests": "requests",
     "connections.collect": "connection collection",
     "product.visitor_journeys": "visitors",
-    "people.engagement": "Tin",
+    "people.intent": "Tin",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
 VIEW_FIELDS = (
-    "icp", "icp_fit", "intent", "customer", "web_tier", "web_summary", "web_source",
-    "company_staff", "company_revenue", "industry", "company_owner",
+    "icp", "fit_score", "intent_score", "company_trigger", "customer", "web_tier", "web_summary",
+    "web_source", "company_staff", "company_revenue", "industry", "company_owner",
 )  # fmt: skip
 # The view's fields read as numbers.
-NUMBER_FIELDS = ("icp_fit", "company_staff", "company_revenue")
+NUMBER_FIELDS = ("fit_score", "intent_score", "company_staff", "company_revenue")
 
 
 def rubric(definition: str | None) -> str:
@@ -1083,7 +1133,7 @@ def rubric(definition: str | None) -> str:
 
 
 # Values computed under a definition, such as the ICP file, go stale when it changes.
-DEFINED_FIELDS = ("icp", "icp_fit", "intent")
+DEFINED_FIELDS = ("icp", "fit_score")
 POST = re.compile(r"urn:li:(?:activity|ugcPost|share):[0-9]{1,30}")
 REPLAY = re.compile(r"https://(?:us|eu)\.posthog\.com/project/\d{1,12}/replay/[0-9A-Za-z-]{8,80}")
 PAGE_URL = re.compile(r"https?://[^\s\"'<>]{1,490}")
@@ -1292,6 +1342,8 @@ def _fields(
                 if previous
                 else None
             ),
+            # What it was worked out from, read for one person (people).
+            **({"detail": value["detail"]} if value.get("detail") else {}),
         }
     return shown
 
@@ -1335,8 +1387,8 @@ async def directory(
     visits: dict[UUID, set[bool]] = {}
     # Who did something on a social network: the Social segment.
     social: set[UUID] = set()
-    # When each person last did something, for how warm their intent still is.
-    active: dict[UUID, datetime] = {}
+    # Who did anything themselves that Tin saw.
+    active: set[UUID] = set()
     for row in await conn.fetch(
         """SELECT COALESCE(r.merged_into, r.id) AS person, e.kind, e.occurred_at,
                e.recorded_at, e.detail->>'posted_at' AS posted_at,
@@ -1352,11 +1404,8 @@ async def directory(
             # A member or Tin changing the lead's status isn't something the person did.
             continue
         at = _when(row)
-        # How warm intent still is counts from when they did it, as the rater sees it: a
-        # reaction without its own time dates from when Tin saw it, never the post's date.
-        did = row["occurred_at"] or row["recorded_at"]
-        if row["kind"] in ACTIVE and did > active.get(row["person"], did - timedelta(1)):
-            active[row["person"]] = did
+        if row["kind"] in ACTIVE:
+            active.add(row["person"])
         company_visit = row["kind"] == "visited" and row["source"] == COMPANY_VISIT
         if row["kind"] == "visited":
             visits.setdefault(row["person"], set()).add(company_visit)
@@ -1389,7 +1438,6 @@ async def directory(
         row = touch.pop("row")
         touch["member"] = _event_member(row["member"], row["run_id"], runs)
     notes = await _notes(conn, project_id, only)
-    now = datetime.now(UTC)
     result = []
     for person in listed:
         written = notes.get(person["id"], [])
@@ -1401,14 +1449,6 @@ async def directory(
             definition=definition,
             noted=max((n["updated_at"] for n in written), default=None),
         )
-        intent = fields.get("intent")
-        if intent and intent.get("value"):
-            at = active.get(person["id"])
-            now_reads = cooled_intent(intent["value"], at, now)
-            if now_reads != intent["value"]:
-                # Shown as it reads now; the panel says what Tin rated and when they went quiet.
-                fields["intent"] = {**intent, "value": now_reads, "rated": intent["value"],
-                                    "active_at": at}  # fmt: skip
         relationship = mine.get(person["id"])
         if relationship:
             fields["linkedin_relationship"] = {

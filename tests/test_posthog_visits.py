@@ -1,18 +1,17 @@
-"""A person's visits from PostHog, one event a session, and the engagement they add up to."""
+"""A person's visits from PostHog, one event a session, and the intent they add up to."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-import pytest
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import Router
 from test_rb2b import client, payload, rb2b_fixture, set_up
 
+from tin_lite import people_intent, posthog_connection, posthog_visits, rb2b, visit_engagement
 from tin_lite import people_records as records
-from tin_lite import posthog_connection, posthog_visits, rb2b, visit_engagement
 from tin_lite.integrations import POSTHOG_PROVIDER
 from tin_lite.rb2b_activities import RB2BActivities
 
@@ -107,119 +106,35 @@ def visited(days, *, active=None, opened=0, pages=(), session_id="", source="rb2
     }
 
 
-# The score.
+# The visits, counted.
 
 
-@pytest.mark.parametrize(
-    ("seconds", "points"),
-    [(0, 0), (10, 0), (30, 12), (53, 20), (60, 22), (120, 30), (300, 40), (4000, 40)],
-)
-def test_active_time_scores_on_a_log_scale_between_the_marks(seconds, points):
-    assert visit_engagement.active_points(seconds) == points
+def test_a_visitor_with_no_mouse_or_keys_and_no_active_time_is_no_person():
+    def bot(events):
+        return visit_engagement.measures(events, now=NOW)["bot"]
 
-
-def test_the_spec_example_scores_fifty_with_its_parts():
-    # Five visits, 53 s active in all, no buying page, no deep scroll, seen this week.
-    events = [
-        visited(day, active=active, opened=20, pages=[("/", 20, 0.0)], session_id=f"s{day}")
-        for day, active in ((40, 11), (30, 11), (20, 11), (10, 10), (2, 10))
-    ]
-    found = visit_engagement.engagement(events, now=NOW)
-    assert found["parts"] == {
-        "active": 20,
-        "visits": 25,
-        "buying": 0,
-        "depth": 0,
-        "recent": 5,
-        "linkedin": 0,
-    }
-    assert found["score"] == 50 and found["engaged"] and not found["bot"]
-    assert found["reason"] == "active 20 · visits 25 · buying 0 · depth 0 · recent 5"
-    assert found["numbers"] == {
-        "active_seconds": 53,
-        "open_seconds": 100,
-        "pages_read": 1,
-        "pages_read_to_end": 0,
-        "buying_pages": [],
-        "visits": 5,
-        "last_visit": NOW - timedelta(days=2),
-    }
-
-
-def test_visits_buying_pages_depth_and_recency_each_add_their_part():
-    def parts(events, **options):
-        return visit_engagement.engagement(events, now=NOW, **options)["parts"]
-
-    one = [visited(20, active=5, pages=[("/", 5, None)])]
-    assert parts(one) == dict.fromkeys(visit_engagement.PART_NAMES, 0)
-    assert parts([*one, visited(19)])["visits"] == 12
-    assert parts([*one, visited(19), visited(18)])["visits"] == 20
-    assert parts([visited(day) for day in range(20, 26)])["visits"] == 25
-    assert parts([visited(20, pages=[("/pricing/", 5, None)])])["buying"] == 12
-    assert parts([visited(20, pages=[("/Pricing", 5, None), ("/book-a-demo", 5, None)])]) == {
-        **dict.fromkeys(visit_engagement.PART_NAMES, 0),
-        "buying": 20,
-    }
-    # A contact page alone is worth both.
-    assert parts([visited(20, pages=[("/contact-us", 5, None)])])["buying"] == 20
-    assert parts([visited(20, pages=[("/blog/pricing-tips", 5, None)])])["buying"] == 0
-    # The project's own list replaces the defaults.
-    own = [visited(20, pages=[("/talk-to-sales", 5, None), ("/pricing", 5, None)])]
-    assert parts(own, buying=("/talk-to-sales",))["buying"] == 12
-    assert parts([visited(20, pages=[("/a", 5, 75)])])["depth"] == 5
-    assert parts([visited(20, pages=[("/a", 5, 74), ("/b", 5, None), ("/c", 5, None)])]) == {
-        **dict.fromkeys(visit_engagement.PART_NAMES, 0),
-        "depth": 5,
-    }
-    assert parts([visited(14)])["recent"] == 5 and parts([visited(15)])["recent"] == 0
-    # A visit past 90 days, and one that was only their company's, count for nothing.
-    old = [visited(91, active=300), visited(3, active=300, source="rb2b_company")]
-    assert visit_engagement.engagement(old, now=NOW)["score"] == 0
-
-
-def test_a_page_left_open_counts_a_third_of_its_time_once_the_visit_was_active():
-    reading = [visited(20, active=20, opened=900)]
-    # Ten minutes of the fifteen count, a third of them: 200 s.
-    assert visit_engagement.engagement(reading, now=NOW)["parts"]["active"] == 36
-    # With no real activity in the recording, an open tab is not reading.
-    idle = [visited(20, active=4, opened=900), visited(19, opened=900)]
-    assert visit_engagement.engagement(idle, now=NOW)["parts"]["active"] == 0
-
-
-def test_linkedin_counts_each_kind_once_in_thirty_days_and_the_total_stops_at_100():
-    def did(kind, days):
-        return {"kind": kind, "at": (NOW - timedelta(days=days)).isoformat(), "detail": {}}
-
-    events = [did("reacted", 3), did("reacted", 4), did("commented", 5), did("viewed", 31)]
-    found = visit_engagement.engagement(events, now=NOW)
-    assert found["parts"]["linkedin"] == 20 and found["score"] == 20
-    assert found["reason"].endswith("recent 0 · linkedin 20")
-    everything = [
-        *[visited(d, active=120, pages=[("/pricing", 9, 90), ("/demo", 9, 0)]) for d in range(5)],
-        did("replied", 1),
-        did("commented", 1),
-        did("viewed", 1),
-        did("reacted", 1),
-    ]
-    found = visit_engagement.engagement(everything, now=NOW)
-    assert sum(found["parts"].values()) > 100 and found["score"] == 100
-
-
-def test_a_visitor_with_no_mouse_or_keys_and_no_active_time_is_capped_at_five():
-    bot = [
-        visited(
-            d, active=1, clicks=0, keys=0, mouse=0, pages=[("/pricing", 1, 100), ("/demo", 1, 0)]
-        )
-        for d in range(6)
-    ]
-    found = visit_engagement.engagement(bot, now=NOW)
-    assert found["bot"] and found["score"] == 5
-    assert found["reason"].endswith("capped at 5: no mouse or key activity")
+    read = [("/pricing", 1, 100), ("/demo", 1, 0)]
+    seen = [visited(d, active=1, clicks=0, keys=0, mouse=0, pages=read) for d in range(6)]
+    assert bot(seen)
     # Visits nobody recorded prove nothing either way.
-    unrecorded = [visited(d, pages=[("/pricing", 1, 100), ("/demo", 1, 0)]) for d in range(6)]
-    assert not visit_engagement.engagement(unrecorded, now=NOW)["bot"]
-    moved = [{**bot[0], "detail": {**bot[0]["detail"], "mouse": 40}}, *bot[1:]]
-    assert not visit_engagement.engagement(moved, now=NOW)["bot"]
+    assert not bot([visited(d, pages=read) for d in range(6)])
+    moved = [{**seen[0], "detail": {**seen[0]["detail"], "mouse": 40}}, *seen[1:]]
+    assert not bot(moved)
+    assert not bot([visited(1, active=30, clicks=0, keys=0, mouse=0, pages=read)])
+
+
+def test_only_the_persons_own_visits_of_the_last_90_days_count():
+    old = [visited(91, active=300), visited(3, active=300, source="rb2b_company")]
+    numbers = visit_engagement.measures(old, now=NOW)["numbers"]
+    assert numbers["visits"] == 0 and numbers["last_visit"] is None
+
+
+def test_buying_pages_are_the_projects_own_or_the_usual_ones():
+    page = visit_engagement.buying_page
+    assert page("/Pricing/") == "/pricing" and page("/book-a-demo?x=1") == "/book"
+    assert page("/contact-us") == "/contact" and page("/blog/pricing-tips") is None
+    assert page("/pricing", ("/talk-to-sales",)) is None
+    assert page("/talk-to-sales", ("/talk-to-sales",)) == "/talk-to-sales"
 
 
 def test_the_panes_numbers_and_one_session_kept_twice():
@@ -233,7 +148,7 @@ def test_the_panes_numbers_and_one_session_kept_twice():
         # A visit RB2B named that PostHog had no session for.
         {"kind": "visited", "at": at(1), "detail": {"source": "rb2b", "stopped_at": "/demo"}},
     ]
-    numbers = visit_engagement.engagement(events, now=NOW)["numbers"]
+    numbers = visit_engagement.measures(events, now=NOW)["numbers"]
     assert numbers["visits"] == 3
     assert (numbers["active_seconds"], numbers["open_seconds"]) == (50, 150)
     assert (numbers["pages_read"], numbers["pages_read_to_end"]) == (4, 2)
@@ -475,7 +390,7 @@ def three_sessions(now: datetime) -> PostHog:
     )
 
 
-async def test_every_visit_of_a_visitor_is_kept_once_and_scored(collection_db, monkeypatch):
+async def test_every_visit_of_a_visitor_is_kept_once_and_counts(collection_db, monkeypatch):
     now = datetime.now(UTC)
     posthog = three_sessions(now)
     f, work, run_id, record_id = await visitor(collection_db, monkeypatch, posthog, now=now)
@@ -497,19 +412,18 @@ async def test_every_visit_of_a_visitor_is_kept_once_and_scored(collection_db, m
     assert ids["person_ids"] == [PERSON] and ids["distinct_ids"] == ["anon-1", "jane"]
     assert ids["read_at"] is not None
 
-    # Engagement, from all three: 31 s active, a third of the 90 s a recorded visit's page was
-    # open, three visits, two buying pages, a deep scroll.
+    # Intent, from all three: they came back, read buying pages and were here today.
     person = (await records.people(f.db.pool, f.project.id))[0]
-    engagement = person["fields"]["engagement"]
-    assert engagement["number"] == 72
-    assert engagement["reason"] == "active 22 · visits 20 · buying 20 · depth 5 · recent 5"
-    assert engagement["set_by"] == posthog_visits.WRITER
+    intent = person["fields"]["intent_score"]
+    assert intent["number"] == 39 and intent["set_by"] == people_intent.WRITER
+    assert intent["reason"].startswith("Visited 3 times, last on ")
+    assert intent["reason"].endswith(", read /pricing")
     assert person["events"] == {"visited": 3}
 
-    # Reading again adds nothing, and nobody's fit or intent came from engagement.
+    # Reading again adds nothing, and a visit gave nobody a fit.
     await work.enrich(run_id)
     assert len(await visits(f)) == 3
-    assert "intent" not in person["fields"] and "icp_fit" not in person["fields"]
+    assert "fit_score" not in person["fields"]
 
     # The panel shows each visit's place, device and times.
     shown = await records.person(f.db.pool, f.project.id, record_id, viewer="user_x")
@@ -533,7 +447,7 @@ async def test_a_refused_recording_query_leaves_the_visit_its_pages(collection_d
     # A read with a failed query isn't dated: the next refresh reads everything again.
     assert await f.db.pool.fetchval("SELECT read_at FROM record_posthog") is None
     person = (await records.people(f.db.pool, f.project.id))[0]
-    assert person["fields"]["engagement"]["reason"].startswith("active 0 · visits 20")
+    assert person["fields"]["intent_score"]["number"] == 39
 
     # Once PostHog answers, the same events take their activity; none is added.
     posthog.refuse = set()
@@ -555,7 +469,8 @@ async def test_unusable_answers_keep_the_visit_rb2b_named(collection_db, monkeyp
     assert len(kept) == 1 and kept[0]["session_id"] == "s-0001-aaaa"
     assert kept[0]["open_seconds"] == 60 and kept[0]["active_seconds"] is None
     person = (await records.people(f.db.pool, f.project.id))[0]
-    assert person["fields"]["engagement"]["number"] == 30
+    # One visit, on a buying page.
+    assert person["fields"]["intent_score"]["number"] == 29
     posthog.junk = {"events"}
     counts = await work.refresh_engagement({"project_id": str(f.project.id)})
     assert counts["visits"] == 0 and counts["people"] == 1
@@ -589,8 +504,9 @@ async def test_the_refresh_reads_open_leads_again_when_they_come_back(collection
     kept = await visits(f)
     assert len(kept) == 4 and kept[0]["key"] == "posthog:s-0004-dddd"
     person = (await records.people(f.db.pool, f.project.id))[0]
-    assert person["fields"]["engagement"]["number"] == 80
-    assert person["fields"]["engagement"]["reason"].startswith("active 30 · visits 20 · buying 20")
+    reason = person["fields"]["intent_score"]["reason"]
+    assert reason.startswith("Visited 4 times, last on ")
+    assert "/contact" in reason and "/pricing" in reason
 
     # RB2B then names the visit the refresh already kept: still one event for the session,
     # now RB2B's.
@@ -686,9 +602,6 @@ async def test_a_refresh_stops_asking_a_posthog_that_keeps_refusing(collection_d
     counts = await posthog_visits.refresh_project(f.db, query, f.project.id)
     assert len(asked) == posthog_visits.REFUSALS
     assert counts == {"people": 5, "visits": 0, "updated": 0, "failed": 3, "left": 0}
-    # Everyone still has a score from what Tin keeps: nothing, so zero.
-    scored = await f.db.pool.fetch(
-        "SELECT value_number FROM record_values WHERE field = 'engagement'"
-    )
-    assert [row["value_number"] for row in scored] == [0] * 5
-    assert UUID(str(people[0]))
+    # Everyone was still worked out from what Tin keeps: nothing, which is no score.
+    assert not await f.db.pool.fetch("SELECT 1 FROM record_values WHERE field = 'intent_score'")
+    assert not await f.db.pool.fetchval("SELECT count(*) FROM records WHERE intent_at IS NULL")

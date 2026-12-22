@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from test_connection_collection import collection_db as collection_db
-from test_linkedin_engagers import Router, fixture
+from test_linkedin_engagers import ICP, Router, fixture
 
 from tin_lite import people_rate
 from tin_lite import people_records as records
@@ -67,7 +67,7 @@ async def person(f, name, headline, *, event="visited", member_fit=None):
                 conn,
                 f.project.id,
                 record_id,
-                [Value("icp_fit", member_fit, "Our call")],
+                [Value("fit_score", member_fit, "Our call")],
                 set_by_kind="member",
                 set_by="member-1",
             )
@@ -87,7 +87,7 @@ async def test_everyone_unrated_who_did_something_is_rated_once_and_listed(colle
     f = await fixture(collection_db)
     ada = await person(f, "Ada Byron", "Founder at Acme")
     bob = await person(f, "Bob Stone", "Student")
-    kept = await person(f, "Cy Ray", "Founder at Kept", member_fit=2)
+    kept = await person(f, "Cy Ray", "Founder at Kept", member_fit=45)
     # An imported connection did nothing worth rating.
     await person(f, "Dee Link", "Founder at Elsewhere", event="connected")
     router = Router()
@@ -99,14 +99,14 @@ async def test_everyone_unrated_who_did_something_is_rated_once_and_listed(colle
     assert len(router.requests) == 2  # Ada and Bob only
 
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[ada]["fields"]["icp_fit"]["number"] == 4
-    assert people[bob]["fields"]["icp_fit"]["number"] == 1
+    assert people[ada]["fields"]["fit_score"]["number"] == 92
+    assert people[bob]["fields"]["fit_score"]["number"] == 0
     # The member's own rating stays.
-    assert people[kept]["fields"]["icp_fit"]["number"] == 2
+    assert people[kept]["fields"]["fit_score"]["number"] == 45
 
     listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
     assert listed.index("Ada Byron") < listed.index("Bob Stone")
-    assert "4 · Strong fit" in listed and "Cy Ray" not in listed and "Dee Link" not in listed
+    assert "92 · Strong fit" in listed and "Cy Ray" not in listed and "Dee Link" not in listed
     state = await f.db.pool.fetchrow(
         "SELECT status, result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
     )
@@ -153,11 +153,11 @@ async def test_without_an_icp_file_nobody_is_rated_and_the_run_says_why(collecti
 
 def test_the_report_lists_best_first_and_says_who_is_left():
     text = people_rate.report(
-        [{"name": "A | B", "headline": "CFO", "fit": 4, "intent": "hot", "reason": "Fits."}],
+        [{"name": "A | B", "headline": "CFO", "fit": 87, "intent": 42, "reason": "Fits."}],
         rated=1,
         left=3,
     )
-    assert "| A / B | CFO | 4 · Strong fit | hot | Fits. |" in text
+    assert "| A / B | CFO | 87 · Strong fit | 42 | Fits. |" in text
     assert "3 more still need a rating" in text
     assert json.dumps(people_rate.INPUT_SCHEMA)
 
@@ -205,8 +205,8 @@ async def test_site_visitors_are_rated_before_older_people_who_only_engaged(
     counts = await through(work, await rate_run(f))
     assert counts["rated"] == 1 and counts["left"] == 1
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[visitor]["fields"]["icp_fit"]["number"] == 4
-    assert people[engaged]["fields"].get("icp_fit", {}).get("number") is None
+    assert people[visitor]["fields"]["fit_score"]["number"] == 92
+    assert people[engaged]["fields"].get("fit_score", {}).get("number") is None
 
 
 async def test_a_github_star_puts_someone_in_social_and_gets_them_rated(collection_db):
@@ -266,7 +266,7 @@ async def test_a_rating_that_times_out_is_asked_once_more_lighter_in_the_same_ru
     assert again.web_search_calls == people_icp.RETRY_SEARCHES
     assert again.reasoning_effort == people_icp.RETRY_REASONING
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[ada]["fields"]["icp_fit"]["number"] == 4
+    assert people[ada]["fields"]["fit_score"]["number"] == 92
 
 
 async def test_a_person_neither_call_rates_is_tried_again_by_the_next_run(collection_db):
@@ -278,12 +278,12 @@ async def test_a_person_neither_call_rates_is_tried_again_by_the_next_run(collec
     counts = await through(work, await rate_run(f))
     assert counts["left"] == 1 and len(router.requests) == 2
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[ada]["fields"]["icp_fit"]["number"] is None
+    assert people[ada]["fields"]["fit_score"]["number"] is None
 
     await through(work, await rate_run(f))
     assert len(router.requests) == 3
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[ada]["fields"]["icp_fit"]["number"] == 4
+    assert people[ada]["fields"]["fit_score"]["number"] == 92
 
 
 # The Temporal workflow: rounds until nobody is left.
@@ -429,7 +429,7 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     # Pulled for a campaign: nothing but a connection, which a plain run never rates.
     pulled = await person(f, "Dee Link", "Founder at Elsewhere", event="connected")
     await tagged(f, pulled, "2nd-degree · Ege")
-    kept = await person(f, "Cy Ray", "Founder at Kept", event="connected", member_fit=2)
+    kept = await person(f, "Cy Ray", "Founder at Kept", event="connected", member_fit=45)
     await tagged(f, kept, "2nd-degree · Ege")
     # A visitor without the tag waits for a run without one.
     visitor = await person(f, "Ada Byron", "Founder at Acme")
@@ -449,9 +449,9 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     await work.publish({"run_id": run_id, **counts, "phones": 0})
 
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
-    assert people[pulled]["fields"]["icp_fit"]["number"] == 4
-    assert people[kept]["fields"]["icp_fit"]["number"] == 2
-    assert "icp_fit" not in people[visitor]["fields"]
+    assert people[pulled]["fields"]["fit_score"]["number"] == 92
+    assert people[kept]["fields"]["fit_score"]["number"] == 45
+    assert "fit_score" not in people[visitor]["fields"]
     listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
     assert "tagged 2nd-degree · Ege" in listed and "Dee Link" in listed
 
@@ -467,6 +467,111 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
         "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(again)
     )
     assert summary == "Everyone tagged 2nd-degree · Ege already has a current rating."
+
+
+async def test_moving_to_the_new_scale_rates_everyone_once_and_lists_whom_the_team_had_differently(
+    collection_db,
+):
+    f = await fixture(collection_db)
+    ada = await person(f, "Ada Byron", "Founder at Acme", event="connected")
+    bob = await person(f, "Bob Stone", "Student", event="connected")
+    cy = await person(f, "Cy Ray", "Student", event="connected")
+    async with f.db.pool.acquire() as conn:
+        # The field of the old scale: projects have it from before, and nothing writes it now.
+        await conn.execute(
+            "INSERT INTO record_fields (project_id, key, label, type) "
+            "VALUES ($1, 'icp_fit', 'ICP fit', 'number')",
+            f.project.id,
+        )
+        for record_id, rating, kind in ((ada, 4, "member"), (bob, 3, "member"), (cy, 3, "run")):
+            await records.set_values(
+                conn,
+                f.project.id,
+                record_id,
+                [Value("icp_fit", rating, "We know them")],
+                set_by_kind=kind,
+                set_by="someone",
+            )
+    router = Router()
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+    run_id = await rate_run(f)
+    await through(work, run_id)
+    # Rated before, so rated again, whatever they did.
+    people = {p["id"]: p["fields"] for p in await records.people(f.db.pool, f.project.id)}
+    assert [people[who]["fit_score"]["number"] for who in (ada, bob, cy)] == [92, 0, 0]
+    # The old ratings stay where they were, and none of them is read as a fit out of 99.
+    assert people[ada]["icp_fit"]["number"] == 4
+    listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
+    crossed = listed[listed.index("## Rated by hand before") : listed.index("## Everyone rated")]
+    assert "Bob Stone" in crossed and "3 of 4 | 0 · Not a fit" in crossed
+    # The two agree on Ada, and nobody on the team had rated Cy.
+    assert "Ada Byron" not in crossed and "Cy Ray" not in crossed
+    summary = await f.db.pool.fetchval(
+        "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
+    )
+    assert "; 1 your team had rated otherwise by hand" in summary
+    # What the team had said of them is in front of the rater.
+    sent = next(r.messages[0].content for r in router.requests if "Bob Stone" in str(r.messages))
+    assert "We know them" in sent and "icp_fit" not in sent
+
+
+async def test_an_icp_edit_rates_people_again_only_when_the_run_is_asked_to(collection_db):
+    f = await fixture(collection_db)
+    await person(f, "Ada Byron", "Founder at Acme")
+    router = Router()
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+    await through(work, await rate_run(f))
+    f.storage.repo.edit({"strategy/ICP.md": (ICP + "\nMore.\n").encode()}, message="ICP edit")
+    await through(work, await rate_run(f))
+    assert len(router.requests) == 1
+    for _ in range(2):
+        run_id = await rate_run(f)
+        await f.db.pool.execute(
+            """UPDATE workflow_runs SET input = input || '{"again": true}' WHERE id=$1""",
+            UUID(run_id),
+        )
+        await through(work, run_id)
+    # Once: their rating is now under the file as it reads today.
+    assert len(router.requests) == 2
+
+
+async def test_a_new_job_or_an_old_rating_with_something_new_rates_someone_again(collection_db):
+    f = await fixture(collection_db)
+    ada = await person(f, "Ada Byron", "Founder at Acme")
+    router = Router()
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+    await through(work, await rate_run(f))
+
+    async def rated_again():
+        before = len(router.requests)
+        await through(work, await rate_run(f))
+        return len(router.requests) - before
+
+    async def did(kind, key):
+        async with f.db.pool.acquire() as conn:
+            await records.add_event(conn, f.project.id, ada, kind=kind, event_key=key, detail={})
+
+    # A visit alone buys no new rating: it moves their intent, in code.
+    await did("visited", "visited:again")
+    assert await rated_again() == 0
+    async with f.db.pool.acquire() as conn:
+        await records.set_values(
+            conn,
+            f.project.id,
+            ada,
+            [Value("position", "Founder"), Value("company", "Beta")],
+            set_by_kind="run",
+            set_by="test",
+        )
+    assert await rated_again() == 1
+    assert await rated_again() == 0
+    await f.db.pool.execute(
+        "UPDATE record_values SET set_at = now() - interval '91 days' WHERE field = 'fit_score'"
+    )
+    await f.db.pool.execute("UPDATE records SET last_engaged_at = now() - interval '92 days'")
+    assert await rated_again() == 0
+    await did("reacted", "reacted:new")
+    assert await rated_again() == 1
 
 
 def test_a_blank_tag_means_everyone_who_did_something():

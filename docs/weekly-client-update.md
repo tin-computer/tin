@@ -79,16 +79,16 @@ Definitions:
 
 - **Website visits**: Tin Analytics' weekly visits. The week the site was connected in, and
   every week before it, has no data.
-- **Warm leads**: each person once a week, rated a good or strong fit (3 or 4), who viewed a
+- **Warm leads**: each person once a week, rated a good or strong fit (70 or more), who viewed a
   team member's LinkedIn profile, who connected with a team member (an accepted request or a
-  new connection), or who visited the site. People rated a poor fit (1 or 2) or not rated are
+  new connection), or who visited the site. People rated below 70 or not rated are
   left out; a visit only a company was identified for counts once per company, with names
   like "Tom James" and "Tom James Company" or "eposnow.com" and "Epos Now" read as one.
 - **The table's warm leads** (`top_leads`): every one of the week, up to Slack's 99 table
   rows; the strongest thing each did this week decides the order: asked for
   something on the site (`web_tier` lead), viewed a profile more than once, visited,
   connected, viewed once. Someone whose strongest signal is a connection (most are accepted
-  outbound requests) needs a strong fit (4) to make the table. Then intent (hot, warm, cold),
+  outbound requests) needs a strong fit (80 or more) to make the table. Then the higher intent,
   fit and the latest activity. One person
   per company; a visit matched to a company only never makes the table. Reactions and
   comments are engagement, counted apart. Never counted: people marked customers, people who

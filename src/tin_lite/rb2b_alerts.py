@@ -12,8 +12,10 @@ as it does every accepted request.
 
 Who counts: a strong fit RB2B named always does. A good fit, and anyone at a company RB2B
 matched without naming the visitor, counts only when the visit read a page that starts with one
-of the project's `alert_pages`; with none set every page counts. Everyone else waits for the
-evening digest (rb2b_slack). Nobody is posted twice in a project (`rb2b_alerts`).
+of the project's `alert_pages`; with none set every page counts. A company of the right type
+(rb2b_company.POSTED_LEVEL) where Tin found nobody who fits gets a post without a contact.
+Everyone else waits for the evening digest (rb2b_slack). Nobody is posted twice in a project
+(`rb2b_alerts`).
 
 The sender is per project, on the RB2B hook (`tin-lite rb2b-alerts`). With no sender nothing is
 queued and the 👋 post says nothing about a request.
@@ -243,8 +245,14 @@ async def post(
 ) -> str:
     """Post one alert: claim its people, ask the sender's requests (`ask`, which queues them),
     post 🟡 for anyone already connected to the sender and 👋 for the rest. Returns the 👋
-    post's outcome (`rb2b_slack.send`), or `already` when nobody is left to post."""
+    post's outcome (`rb2b_slack.send`), or `already` when nobody is left to post. A company
+    alert with nobody in it is posted as it is."""
 
+    if alert["kind"] == "company" and not alert["people"]:
+        body = rb2b_slack.hello_message(alert)
+        return await rb2b_slack.send(
+            db, slack, project_id=project_id, key=key, place=place, body=body
+        )
     claimed = await _claim(db, project_id, key, alert["people"], alert.get("did") or "", on)
     people = [person for person in alert["people"] if person["id"] in claimed]
     if not people:
@@ -364,7 +372,7 @@ async def linkedin(db, settings, slack, run, *, place=None) -> int:
             if row["person"] in seen:
                 continue
             found = await records.people(conn, run.project_id, only=row["person"])
-            if not found or rb2b_slack._fit(found[0]) not in rb2b_slack.POSTED:
+            if not found or not rb2b_slack.posted(rb2b_slack._fit(found[0])):
                 continue
             detail = row["detail"]
             detail = json.loads(detail) if isinstance(detail, str) else dict(detail or {})

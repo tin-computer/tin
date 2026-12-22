@@ -140,7 +140,7 @@ async def test_a_campaign_accept_says_when_the_campaign_s_message_goes_and_follo
     await channel(f)
     slack = Slack(f.db)
     cid = await campaign(f, "Hiring leads", [REQUEST, AFTER])
-    person = await lead(f, 1, fit=4, name="Jane Doe", company="Acme", position="Head of TA")
+    person = await lead(f, 1, fit=87, name="Jane Doe", company="Acme", position="Head of TA")
     await accepted(f, person, 1, campaign_id=cid)
     # Jake's campaigns run goes each day at this time; the message is due in two days.
     run_at = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
@@ -155,7 +155,7 @@ async def test_a_campaign_accept_says_when_the_campaign_s_message_goes_and_follo
     goes = (run_at + timedelta(days=2)).date()
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-1|Jane Doe> accepted Jake's connection request\n"
-        "Head of TA · Acme · Strong fit\n"
+        "Head of TA · Acme · Strong fit (87)\n"
         f"Campaign: Hiring leads · asked {day(asked)}\n"
         f"✉️ Tin sends the campaign's message {goes:%a} {goes:%b} {goes.day}. "
         "To write it yourself, hand them over in Tin first"

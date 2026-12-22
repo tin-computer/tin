@@ -61,13 +61,12 @@ the next run fills the field.
 The built-in fields are:
 - `name`, `headline` (text);
 - `icp` (which named profile in the ICP file, or `none`);
-- `icp_fit` (1 not a fit, 2 weak fit, 3 good fit, 4 strong fit; migration 086 turned the earlier
-  0 to 1 scores into these by their bands) and `intent` (`hot`, `warm` or `cold`: how much
-  interest they show now), both from the shared ICP rating (`people_rating`), each with its
-  reason. Intent cools when read (`cooled_intent`): with nothing new from the person (a visit,
-  reaction, comment or profile view), hot reads as warm after 7 days and anything as cold after
-  30. The stored rating is unchanged; the panel says what Tin rated and since when it's quiet,
-  and their next activity gets them rated again;
+- `fit_score` (0 to 99): how well they fit what the project sells, from the shared rating, with
+  its reason and, in `detail`, each part's level and why. See [Fit](#fit);
+- `intent_score` (0 to 99): how much interest they and their company show now, worked out in
+  code, with its parts as the reason. See [Intent](#intent);
+- `company_trigger`: news at their company that could start a purchase (a job opening, a funding
+  round), each with its day and page, found while someone there is rated;
 - `customer` (`yes` or `no`), which only members set;
 - `web_tier` (`lead`, `new_user` or `user`: what they were on the site when visitor journeys last
   read them, with where they stopped as the reason) and `web_summary` (that run's one-line
@@ -78,16 +77,17 @@ The built-in fields are:
 - `phone`: the numbers ContactOut has on file for a good or strong lead, comma-separated, with
   their count as the reason (`lead_phones`, see [RB2B webhook](rb2b-webhook.md#phone-numbers-for-leads)).
   People's panel shows each as a call link.
-- `engagement` (0 to 100): how much attention they are paying now, worked out in code from
-  their visits and what they did on LinkedIn, with its parts as the reason ("active 20 ·
-  visits 25 · buying 0 · depth 0 · recent 5"). See [Engagement](#engagement). No model sets
-  it, and the rater doesn't read it.
 - `company_staff` and `company_revenue` (numbers), `industry` and `company_owner` (text):
   their company as a source names it. RB2B's "Employee Count" fills `company_staff` (a
   range such as "11-50" is kept as its lower end, with RB2B's words as the reason) and its
   "Industry" fills `industry`, both with the visitor run's lineage and only where nothing
-  is set yet. Nothing writes `company_revenue` or `company_owner` yet. The rater reads none
-  of the four. `get_person` and `get_lead` return them under `fields`.
+  is set yet. Nothing writes `company_revenue` or `company_owner` yet. The rater reads all
+  four. `get_person` and `get_lead` return them under `fields`.
+
+Three fields from before the 0 to 99 scale are kept and no longer shown or written: `icp_fit`
+(1 to 4), `intent` (hot, warm or cold) and `engagement` (0 to 100). The new scores have keys of
+their own so that a 4 is never read as 4 out of 99 while two releases run side by side. Only
+the rater still looks at `icp_fit`: to know whom to rate, and what a member had set.
 
 A person no source gave a company gets one from what Tin has (`records.fill_company`): their
 headline's "Title at Company" or "Title @ Company" (the part before a `|`, `·` or `•`; not a
@@ -146,17 +146,46 @@ comes from a read that already saw the degree.
 `record_notes` holds what members write about a person: up to 2,000 characters each, with the
 author and when. Only the author edits or deletes a note. A merge moves notes to the survivor.
 
-The ICP rating sends a person's five newest notes with their fields and what they did, and the
-instructions weigh a note above everything else. A note newer than a rating, or something new
-the person did, makes the rating stale: the view marks it, and `unscored` picks the person up
-again. A fit a member set is never sent to the model. Editing the ICP file doesn't: only a new
-scorer version or another ICP file marks ratings old (`people_records.rubric`), so routine
-edits never rate everyone again.
+The rating reads a person's twelve newest notes with everything else Tin knows, and weighs a
+note above everything else.
 
-Fit weighs the person's role as much as their company: 4 is a named segment in a role that buys
-or decides, 3 a role that buys, decides or shapes the decision at a company near the ICP, and the
-right company in a role that does neither is 2. Judging an organisation with no person
-(`rb2b_company`) keeps the earlier, company-only wording (`people_icp.ACCOUNT_MEANS`).
+## Fit
+
+`people_icp` holds the rubric, the prompt and the points; `people_signals.everything` gathers
+what the model reads. The model never picks the number. It answers five questions, one level
+each with a reason, and code adds them:
+
+    fit = 10 x (role 0-5 + company 0-4) + size 0-3 + likeness 0-3 + signals 0-3
+
+| Part | Levels |
+|---|---|
+| Role | 5 the buyer, 4 shares the decision, 3 shapes it, 2 senior in a function with no part in it, 1 no part in it or not known, 0 ruled out |
+| Company | 4 matches a profile on type, size and place, 3 on type with size or place a little off, 2 a neighbouring type or clearly the wrong size, 1 neither, or not known, 0 ruled out |
+| Size | 3 in the middle of the range the client wants, 2 inside it (or the ICP gives none), 1 just outside, 0 far outside or not known |
+| Like your customers | 1 each for the industry, ownership and region the ICP's best customers share |
+| Stronger-fit signals | 1 for each sign of a stronger fit the ICP lists that holds here, up to 3 |
+
+Role and company decide the tens; the other three only order people inside the same ten. A 0 on
+role or company makes the fit 0. 70 is a good fit and 80 a strong one (`people_icp.band`). The
+rubric and the points are the same for every project; the ICP file (`strategy/ICP.md`, read up
+to 32 KB) says what they mean for this one: who buys, which companies, who is out.
+
+- **What the model reads.** Every People field with where it came from, how close the team is to
+  them, what they did, the team's campaign messages and their answers, colleagues Tin knows and
+  what those did, visits that named only their company with Tin's verdict on it, tags, the lead's
+  status and the notes. It searches the web for the rest. An email is given as its domain only,
+  and a LinkedIn thread is read only where the member reached out for this project; for any other
+  it's told only how many messages there are and the day of the last one. An earlier fit is never shown to it, except one a member
+  had set, with its reason.
+- **What a person did never moves their fit.** That is intent.
+- **When someone is rated again:** the scorer's version or the ICP file's path changed, a member
+  wrote a note, their job or employer changed, or the rating is over 90 days old and they did
+  something since. A new visit or reply alone only moves intent. Editing the ICP file rates
+  nobody again; run `people.rate` with `again` for that.
+- **A fit a member set** is never replaced by a run.
+- Someone with no name or role to judge gets no fit, with the reason.
+
+A company with nobody named (`rb2b_company`) gets only the company part, a level from 0 to 4.
 
 ## Adding people and tags
 
@@ -210,9 +239,9 @@ lists everyone with one, imported connections included, with the universe in a C
 opens sorted by universe. `list_people(tag=...)` and `connection_request_results(tag=...)` read
 the same tag.
 
-- **Grid:** name, company, headline, ICP, Fit, intent ("🔥 hot", "🌤 warm", "🧊 cold";
-  sorted hot first, then people without one), came from and last touch. Notes live in the
-  panel and in search. A visit's last touch is its day alone; the segment and Came from say what it was.
+- **Grid:** name, company, headline, ICP, Fit, Intent (0 to 99; a dash without any), came from
+  and last touch. Notes live in the panel and in search. A visit's last touch is its day alone;
+  the segment and Came from say what it was.
   - The name opens the person's LinkedIn profile in a new tab, when Tin knows it; the rest of
     the row opens them in the panel. The row is one keyboard stop (Enter or Space opens the
     person) and the name link the next. Beside the name: "customer", or the viewer's request on
@@ -224,14 +253,15 @@ the same tag.
     Emre" (a teammate's own connection; "a teammate" without a name), "new connection of you"
     and "starred on GitHub";
     a visit is its day alone. LinkedIn gives no time for a reaction, so Last touch shows it on
-    the post's date; intent cooling counts it from when Tin saw it. A profile view counts on
+    the post's date; intent counts it from when Tin saw it. A profile view counts on
     the day LinkedIn's "3d ago" gives.
   - The segments are Visitors (anyone with a `visited` event or an "On the site" value, which
-    includes people found for a visit only their company made), Hot (intent hot), Social
+    includes people found for a visit only their company made), Leads (open, a fit of 70 or more
+    and an intent of 30 or more), Social
     (reacted, commented, viewed a member's profile, became a member's new connection or
     starred the project's repository), all
-    people, Connections, ICP fit (3 or more) and not connected yet, plus Invited once a
-    [connection request](linkedin-requests.md) went out and From ads. Visitors, Hot, Social and
+    people, Connections, Good fit (70 or more) and not connected yet, plus Invited once a
+    [connection request](linkedin-requests.md) went out and From ads. Visitors, Leads, Social and
     Connections show only when someone is in them.
   - Connections holds a member's LinkedIn connections brought in by a bulk import (the
     connections export workflow or a CSV, `records.BULK_SOURCES`) who haven't done anything Tin
@@ -251,7 +281,8 @@ the same tag.
     [connection requests](linkedin-requests.md)). When nobody on the list has a box, a line in
     the footer beside the count says why (REQ-A4): "Everyone on this list is already connected
     to you or invited". Neither moves the grid.
-- **Score hover:** the reason, the rating ("4 · Strong fit"), the ICP and when it was set.
+- **Score hover:** the reason, the rating ("87 · Strong fit"), the ICP and when it was set. The
+  panel opens it into its parts: each part's points, level and why.
   - A score computed by an earlier version of the scoring, or under another ICP file path,
     reads "old": the view compares each value's rubric (`people_records.rubric`: the path and
     scorer version, not the file's words) with the current one, and the next run that rates
@@ -282,11 +313,14 @@ the same tag.
     (Clerk), read when the view is built; without one, "a teammate". The service turns member
     IDs into `who` ("you", a first name or "a teammate") before anything leaves Tin.
 - **Correcting a person:** `PATCH …/people/{person_id}`.
-  - `{"fit": {"rating": 3}}` sets the fit (1 to 4); Tin's profile and intent stay.
+  - `{"fit": {"rating": 75}}` sets the fit (0 to 99; 1 to 4, the old scale, is refused);
+    Tin's profile and intent stay.
     `{"fit": null}` uses Tin's rating again.
-  - `{"customer": true}` marks a customer. The panel says Tin leaves customers out of
-    invitations and reach lists, which the sending phase must honour.
-  - In the panel, the ICP fit and Customer values open a menu.
+  - `{"customer": true}` marks a customer. Their fit stays and their lead closes as `customer`
+    ([Leads](leads-campaigns.md)); taking the mark away opens it again. The panel says Tin leaves
+    customers out of invitations and reach lists, which the sending phase must honour.
+  - In the panel, the Fit and Customer values open a menu. Fit's offers four: strong (85), good
+    (75), weak (45) and not a fit (0). An agent can set any number. Nobody sets intent.
 - **Notes:** `POST …/people/{person_id}/notes`, `PATCH` and `DELETE …/notes/{note_id}` for the
   author. The panel lists them between Fields and Timeline under a box to add one; ⌘/Ctrl+Enter
   saves.
@@ -307,37 +341,51 @@ then links its one page on the project's own site (the Start here plan's product
 the pages (path and seconds) of a person's three newest visits only. Any project
 member can read, correct, annotate and forget the project's people; other users get 404.
 
-MCP gives a member's coding agent the same: `list_people` (segments including `visitors` and
-`hot`, a search over notes and companies, each row's `company`, `visited`, `company_visit` and
+MCP gives a member's coding agent the same: `list_people` (segments including `visitors`,
+`leads` and `good_fit`, a search over notes and companies, each row's `company`, `visited`, `company_visit` and
 `way_in` from People),
-`get_person`, `update_person` (a fit of 1 to 4, Tin's rating again, customer),
+`get_person`, `update_person` (a fit of 0 to 99, Tin's rating again, customer),
 `add_person_note`, `delete_person_note` (the caller's own) and `forget_person`, which needs the
 person's exact name.
 
-## Engagement
+## Intent
 
-`visit_engagement.engagement(events, now=, buying=)` is a pure function over a person's events
-(`posthog_visits.events_of`). It answers the `score`, its `parts`, the `reason`, whether the
-score was capped as a bot's, and the `numbers` a pane shows. The same events always give the
-same number:
+`people_intent` works it out from what Tin already saw, in code only. The same facts always give
+the same number:
 
-| Part | Points |
+    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company 0-2) + recency 0-9
+
+| Part | Levels |
 |---|---|
-| Active time, up to 40 | 10 s 0, 30 s 12, 1 min 22, 2 min 30, 5 min 40, on a log scale between. In a visit whose recording shows more than 10 s of activity, a third of the time its pages were open (at most ten minutes of it) counts where that is more |
-| Separate visits, up to 25 | 2 visits 12, 3 or 4 visits 20, 5 or more 25 |
-| Buying pages, up to 20 | One 12; two or more, or a contact page, 20 |
-| Depth, up to 10 | 75% scroll on any page 5; three pages in one visit 5 |
-| Seen in the last 14 days | 5 |
-| LinkedIn, last 30 days, each kind once | Replied 30, commented 15, viewed a member's profile 10, reacted 5 |
+| Response | 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply, as the campaign's reply step read it. A reply that ended the lead counts for nothing |
+| Website | 1 a real visit (15 seconds or more, or one nothing measured), 2 came back, read a buying page or signed up, 3 came back and read one |
+| LinkedIn | 1 viewed a member's profile, reacted, commented, or starred the project's repository |
+| Company | Others there: 1 a colleague or someone unnamed visited, a colleague wrote back, or there is a `company_trigger`; 2 those visits came back or read a buying page, or there are two such signals |
+| Recency | 9 when the newest of these is today, down to 0 at 30 days |
 
-Visits count for 90 days. The total stops at 100, and at 5 when the recordings show no mouse or
-key activity and under 10 s of activity in all. A visit that was only their company's counts
-for nothing. Without session recordings a project's visits add no active time.
+Everything counts for 90 days. A visitor whose recordings show no mouse or key activity and under
+10 s of activity counts for nothing on the website. Colleagues are matched by company name
+without case, punctuation or legal suffix. The rater finds the triggers, so a company has them
+only once someone there, or the company itself, was rated.
+
+An open person with a fit of 70 or more and an intent of 30 or more is a **lead**; every other
+open person is a **prospect**. The two scores are never averaged. 30 takes three levels in all,
+so recency alone never makes a lead: a positive reply does, one visit and a colleague's doesn't.
+
+`records.intent_at` is when a person's intent was last worked out, and NULL once something moved
+it. `people_intent.refresh_loop` works out whoever is due every 30 seconds, with the colleagues it
+counts for, and once a day everyone who has any, so the number falls as time passes.
+
+### Visits
+
+`visit_engagement` counts a person's visits (`posthog_visits.events_of`): the real ones, the
+buying pages they read, whether a person was there at all, and the `numbers` a lead's pane shows.
+A visit that was only their company's isn't among them.
 
 A visit's active time is one number, `active_seconds` on its `visited` event, from PostHog's
 recording. The visit's summary words never carry a time (migration 122 moved the times that
 visits kept before 2026-12-18 had only in their words into that number), so the timeline, the
-Visits section and Engagement show the same seconds.
+Visits section and intent use the same seconds.
 
 The pane's numbers: `active_seconds` and `open_seconds` (sums over the visits),
 `pages_read` and `pages_read_to_end` (scrolled 90% or more), `buying_pages`, `visits` and
@@ -365,11 +413,10 @@ added under `posthog:<session id>` with `source: posthog`. When RB2B later names
 the refresh already kept, RB2B's event replaces that one. A visit PostHog has no session for
 stays as RB2B left it.
 
-The RB2B run does this in its enrich step and then writes `engagement`
-(`posthog_visits.score`, written as `people.engagement`). `posthog_visits.refresh_project`
+The RB2B run does this in its enrich step and then works out intent (`people_intent.refresh`). `posthog_visits.refresh_project`
 does the same for a project's open leads that have PostHog ids, the longest unread first, up
-to 200 people or eight minutes a run, so the number moves when they come back and RB2B
-doesn't fire, and falls as visits age. It is registered as the `people_engagement_refresh`
+to 200 people or eight minutes a run, so intent moves when they come back and RB2B
+doesn't fire. It is registered as the `people_engagement_refresh`
 activity (`{project_id, run_id?}` in, counts out) and no workflow calls it yet. A refresh
 reads a session again only when it has no numbers yet or ended within an hour of the last
 read; a person with nothing new costs one query.

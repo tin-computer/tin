@@ -81,16 +81,16 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    The event also keeps the session and its numbers (time open and active, clicks, keys and
    mouse activity from `session_replay_events`, place, device, scroll on each page); a refused
    recording query leaves the visit its pages. The step then reads the person's other visits
-   from PostHog, one event a session, and writes their `engagement`
-   ([People records](people-records.md#engagement)). None of that can fail the step.
-4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 1 to 4, intent hot,
-   warm or cold), with web search. Skipped without an ICP file or `GEMINI_API_KEY`.
-5. **Post** (`rb2b_notify`): a visitor rated 4, or rated 3 with a visit that read a page that
+   from PostHog, one event a session, and works out their intent
+   ([People records](people-records.md#intent)). None of that can fail the step.
+4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 0 to 99), with web
+   search. Skipped without an ICP file or `GEMINI_API_KEY`.
+5. **Post** (`rb2b_notify`): a strong fit (80 or more), or a good one (70 or more) with a visit that read a page that
    counts, gets a post of their own in the project's Slack channel and a connection request
    from the alert sender (see [Slack](#slack)). Others wait for the digest.
 6. **Publish** (`rb2b_publish`): `people/rb2b-visitors.md`, the 100 latest visitors with their
    ratings, replaced each run; the run's line is the visitor and their rating ("Jane Doe,
-   Founder at Acme: 4 · Strong fit, warm.").
+   Founder at Acme: 87 · Strong fit, intent 32.").
 
 A company-only visit takes its own steps after **Record**; see below.
 
@@ -112,11 +112,12 @@ RB2B often matches a visit's network to an organisation and to nobody in it. The
    ("northwindfreight.com → freight.globex.com", "a.com (doesn't open)").
    The ICP model (`people.icp`, Gemini 4 Neon, web search on) then reads the ICP file, what
    RB2B said (name, website, industry, size, revenue, the page and referrer), the site check,
-   and the people People already holds at that company, with their rating and whether the
-   team marked them a customer. It checks whether the company was bought, merged or renamed or
+   and what the team knows of that company (`people_signals.at_company`): people there with their
+   fit, what they did and whether they are customers, and its earlier visits. It checks whether the company was bought, merged or renamed or
    is now a unit of a larger one, and judges size and who decides against the owner when it
-   is. It decides whether the company is worth chasing, rates it on the person scales (fit 1
-   to 4, intent) and names the job titles to look for, who owns it now (`now_part_of`), the
+   is. It decides whether the company is worth chasing, picks its level from 0 to 4 on the company
+   scale a person's [fit](people-records.md#fit) uses, notes what happened there that could
+   start a purchase, and names the job titles to look for, who owns it now (`now_part_of`), the
    domain its people work under now (`people_domain`) and the unit's name when people put it
    in their titles (`unit`, "Globex Freight"). The prompt says RB2B's location is the
    visitor's network, not the company's office. The sources it cites are kept on the visit
@@ -156,12 +157,14 @@ RB2B often matches a visit's network to an organisation and to nobody in it. The
    order; a refused quote buys nothing and Delegate refunds a failed job. The people kept go
    into People (source `rb2b`) with a `visited` event (`source: rb2b_company`) saying the visit
    was matched to their company, not to them, their employer as their profile names it, and
-   the review's rating, written after the event so it is current. The event also keeps the
+   the review's rating, written after the event so it is current. Someone Tin already knew
+   something about is rated by the shared rater instead, which reads all of it. The event also keeps the
    company's visit as PostHog shows it, read once per run as for a person's visit: each page
    with its time (linked only when it is on the project's own site) and the recording.
 3. **Rate** (`rb2b_company_rate`): anyone the review couldn't rate, by the shared ICP rating.
 4. **Post** (`rb2b_company_notify`): the strong and good fits found there get one Slack post
-   when the visit read a page that counts (below); the rest go in the digest.
+   when the visit read a page that counts (below). A company worth chasing at level 3 or 4 where
+   nobody fits gets a post without a contact, once a week at most. The rest go in the digest.
 
 Runaway guards, since Tin funds all of it and a leaked webhook address must not run up its
 bill:
@@ -180,7 +183,7 @@ bill:
 
 The verdict, the people kept, how many the services listed, how many had left and what
 Delegate charged are on the visit (`rb2b_visits.company`, migration 089). The run's line says
-the verdict ("RB2B named only Acme: worth chasing (4 · Strong fit); 2 people to contact
+the verdict ("RB2B named only Acme: worth chasing (company fit 4 of 4); 2 people to contact
 there."). Without `DELEGATE_API_KEY` a company is still judged and posted, with nobody found.
 
 ## Neon's calls, kept
@@ -202,7 +205,7 @@ cites pages but lists no search query counts one search, not none.
 
 ## Phone numbers for leads
 
-A person rated a good or strong fit (3 or 4) who did something Tin saw (a visit, a reaction, a
+A person rated a good or strong fit (70 or more) who did something Tin saw (a visit, a reaction, a
 comment, a profile view or a star; someone known only from a bulk import of connections never
 counts), with a LinkedIn profile, no phone and no `customer: yes`, gets one lookup (`lead_phones`): Delegate's `contactout-linkedin-phone`
 ($0.15, not billed when ContactOut has no number). It runs right after the rating in

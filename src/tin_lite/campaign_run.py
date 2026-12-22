@@ -41,7 +41,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from tin_lite import campaigns
+from tin_lite import campaigns, people_intent
 from tin_lite import linkedin_messages_store as messages
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
@@ -386,17 +386,16 @@ _LEAD = """SELECT r.id, r.source, r.last_engaged_at, r.last_engaged_kind,
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'location') AS location,
                fit.value_number AS fit, fit.reason AS fit_reason,
-               (SELECT value_text FROM record_values v WHERE v.record_id = r.id
-                   AND v.field = 'intent') AS intent,
-               (SELECT value_number FROM record_values v WHERE v.record_id = r.id
-                   AND v.field = 'engagement') AS engagement,
+               intent.value_number AS intent, intent.reason AS intent_reason,
                ARRAY(SELECT t.tag FROM record_tags t WHERE t.record_id = r.id
                      ORDER BY t.tag LIMIT 12) AS tags,
                EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
                        AND x.member = $2 AND x.state = 'connected') AS connected,
                d.degree, d.mutual_count, d.mutuals
            FROM records r
-           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
+           LEFT JOIN record_values intent ON intent.record_id = r.id
+            AND intent.field = 'intent_score'
            LEFT JOIN record_degrees d ON d.record_id = r.id AND d.member = $2"""
 
 
@@ -526,16 +525,18 @@ For each lead pick the one campaign whose words are written for someone like the
 - Pick none when no campaign's words fit the lead's role, company or what they did, or when \
 you can't tell. Leaving a lead out is normal and costs nothing; a message to the wrong person \
 costs the sender's name.
-- A lead rated 1 or 2 for fit joins only when a campaign is clearly written for people like \
-them.
+- `fit` is 0 to 99, how well the lead fits what the client sells; 70 or more is a good fit. \
+A lead under 70 joins only when a campaign is clearly written for people like them, and one \
+at 0 is someone the client's ICP rules out. null is not rated yet.
 - A campaign marked connections_only takes only leads with connected true. A campaign that \
 opens with a connection request takes leads with connected false; a connected lead may join \
 it too and skips the request.
 - A campaign marked names_a_mutual is written around a shared connection: it takes only \
 leads with a_mutual set, and suits a 2nd-degree lead (degree 2) who has one.
-- `engagement` is 0 to 100 from the lead's visits to the site and what they did on LinkedIn \
-lately; 25 or more is someone paying attention now. Prefer a campaign written for people \
-who showed interest when the lead did, and one written for cold outreach when they didn't.
+- `intent` is 0 to 99, how much interest the lead and their company showed lately, and \
+`what_they_did` says from what; 30 or more is someone paying attention now. \
+Prefer a campaign written for people who showed interest when the lead did, and one written \
+for cold outreach when they didn't.
 - A lead with now_in set was already placed in that campaign and has had nothing yet. Answer \
 that same campaign to leave them there; answer another only when its words fit them clearly \
 better.
@@ -623,15 +624,13 @@ def enroll_input(found: list[dict], leads: list[dict]) -> dict[str, Any]:
                 "location": _cut(lead.get("location"), 80),
                 "fit": int(lead["fit"]) if lead.get("fit") is not None else None,
                 "fit_reason": _cut(lead.get("fit_reason"), 300),
-                "intent": lead.get("intent"),
+                "intent": int(lead.get("intent") or 0),
+                "what_they_did": _cut(lead.get("intent_reason"), 300),
                 "how_they_arrived": lead.get("source_label") or "",
                 "last_did": lead.get("last_engaged_kind"),
                 "tags": [_cut(tag, 60) for tag in lead.get("tags") or []],
                 "connected": bool(lead["connected"]),
                 "degree": lead.get("degree") or (1 if lead["connected"] else None),
-                "engagement": (
-                    int(lead["engagement"]) if lead.get("engagement") is not None else None
-                ),
                 "mutual_connections": lead.get("mutual_count"),
                 "a_mutual": _cut(a_mutual(lead), 80) or None,
                 **({"now_in": f"C{refs[lead['current']]}"} if lead.get("current") in refs else {}),
@@ -834,7 +833,7 @@ async def lead_facts(conn, project_id: UUID, record_id: UUID, sender: str) -> di
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'location') AS location,
                (SELECT reason FROM record_values v WHERE v.record_id = r.id
-                   AND v.field = 'icp_fit') AS fit_reason
+                   AND v.field = 'fit_score') AS fit_reason
            FROM records r WHERE r.id = $1 AND r.project_id = $2""",
         record_id,
         project_id,
@@ -985,6 +984,11 @@ other automatic reply. When in doubt, hand over.
   - not_a_fit: they say they are the wrong person or their company doesn't do this, and name \
 nobody else to talk to.
 
+`positive` is true only when they show interest in what the sender offers: they want a call or \
+a demo, ask about it to see if it's for them, ask for more, or pass it to whoever decides. \
+Politeness ("thanks for connecting"), a sales pitch of their own, an automatic reply and \
+anything unclear are false.
+
 Write `note` as one plain line a teammate reads on the lead's page: what the person said and \
 what to do next. Quote nothing private beyond what the reply says. Decide from the thread \
 alone."""
@@ -1000,9 +1004,10 @@ REPLY_SCHEMA: dict[str, Any] = {
                 {"type": "null"},
             ]
         },
+        "positive": {"type": "boolean"},
         "note": {"type": "string", "maxLength": REASON_CHARS},
     },
-    "required": ["status", "close_reason", "note"],
+    "required": ["status", "close_reason", "positive", "note"],
 }
 
 
@@ -1026,10 +1031,16 @@ def reply_input(row: dict[str, Any], thread: list[dict]) -> dict[str, Any]:
 
 
 def verdict(output: Any) -> dict[str, Any]:
-    """What becomes of a lead who replied. An answer code can't use hands the lead over: a
-    person looks."""
+    """What becomes of a lead who replied, and how their reply reads for intent
+    (people_intent): positive, negative or other. An answer code can't use hands the lead
+    over: a person looks."""
 
-    handed = {"status": "handed_over", "close_reason": None, "note": "Replied on LinkedIn."}
+    handed = {
+        "status": "handed_over",
+        "close_reason": None,
+        "note": "Replied on LinkedIn.",
+        "reply": people_intent.OTHER,
+    }
     if not isinstance(output, dict):
         return handed
     note = _cut(output.get("note"), REASON_CHARS) or handed["note"]
@@ -1038,8 +1049,19 @@ def verdict(output: Any) -> dict[str, Any]:
         "lost",
         "not_a_fit",
     ):
-        return {"status": "closed", "close_reason": output["close_reason"], "note": note}
-    return {**handed, "note": note}
+        return {
+            "status": "closed",
+            "close_reason": output["close_reason"],
+            "note": note,
+            "reply": people_intent.NEGATIVE,
+        }
+    # An answer saved before `positive` was asked for doesn't say: the reply is just a reply.
+    positive = output.get("positive") is True
+    return {
+        **handed,
+        "note": note,
+        "reply": people_intent.POSITIVE if positive else people_intent.OTHER,
+    }
 
 
 async def settle_reply(
@@ -1072,7 +1094,11 @@ async def settle_reply(
                 kind="replied",
                 event_key=f"campaign:replied:{row['enrollment_id']}",
                 occurred_at=row["replied_at"],
-                detail={"member": row["sender"], "campaign": row.get("campaign_name")},
+                detail={
+                    "member": row["sender"],
+                    "campaign": row.get("campaign_name"),
+                    "reply": found.get("reply") or people_intent.OTHER,
+                },
                 run_id=run_id,
             )
             await records.set_lead_status(

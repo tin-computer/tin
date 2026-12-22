@@ -91,7 +91,7 @@ async def test_leads_filter_by_company_and_by_a_visit_since_a_day(collection_db)
 
 async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypatch):
     f = await fixture(collection_db)
-    await lead(f, 1, fit=4, company="Acme")
+    await lead(f, 1, fit=87, company="Acme")
     server = mcp(f, monkeypatch)
     project = str(f.project.id)
     usual = await call(server, "list_leads", project_id=project)
@@ -111,7 +111,7 @@ async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypat
 
 async def test_get_lead_is_the_pane_and_stays_in_the_answer_budget(collection_db, monkeypatch):
     f = await fixture(collection_db)
-    one = await lead(f, 1, fit=3, company="Acme")
+    one = await lead(f, 1, fit=74, company="Acme")
     for day in range(1, 160):
         await event(
             f,
@@ -127,7 +127,7 @@ async def test_get_lead_is_the_pane_and_stays_in_the_answer_budget(collection_db
         server, "add_to_campaign", project_id=project, campaign_id=cid, person_ids=[str(one)]
     )
     found = await call(server, "get_lead", project_id=project, person_id=str(one))
-    assert found["name"] == "Person 1" and found["fields"]["icp_fit"]["value"] == 3
+    assert found["name"] == "Person 1" and found["fields"]["fit_score"]["value"] == 74
     assert found["lead"]["status"] == "open"
     assert found["lead"]["campaign"]["name"] == "Founders"
     assert [step["key"] for step in found["lead"]["campaign"]["steps"]][0] == "queued"
@@ -532,8 +532,8 @@ async def test_update_sequence_previews_without_saving_and_refuses_a_follow_up_a
 async def test_list_replies_reads_every_campaigns_replies_newest_first(collection_db, monkeypatch):
     f = await fixture(collection_db)
     await sending_on(f)
-    one = await lead(f, 1, fit=4, company="Acme", tag=TAG)
-    two = await lead(f, 2, fit=3, tag=TAG)
+    one = await lead(f, 1, fit=87, company="Acme", tag=TAG)
+    two = await lead(f, 2, fit=74, tag=TAG)
     cid = uuid4()
     await top_up(f, cid)
     async with f.db.pool.acquire() as conn:

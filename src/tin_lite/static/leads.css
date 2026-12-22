@@ -458,7 +458,7 @@
 .leads-table th.is-fit { width: 72px; }
 .leads-table th.is-icp { width: 88px; }
 .leads-table th.is-via { width: 180px; }
-.leads-table th.is-engagement { width: 160px; }
+.leads-table th.is-intent { width: 84px; }
 .leads-table th.is-added { width: 76px; }
 .leads-table th.is-engaged { width: 112px; }
 .leads-table th.is-source { width: 12%; }
@@ -525,7 +525,8 @@
   white-space: nowrap;
 }
 
-/* Fit: a 40px bar filled by the rating out of 4, then the number (Paper frame 4). */
+/* Fit: a 40px bar filled by the score, darker from a good and a strong fit up, then the number
+   (Paper frame 4). */
 .lead-fit {
   display: inline-flex;
   align-items: center;
@@ -546,9 +547,11 @@
 }
 
 .lead-fit-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent-deep); }
-.lead-fit.is-3 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
-.lead-fit.is-2 .lead-fit-bar i,
-.lead-fit.is-1 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 32%, transparent); }
+.lead-fit.is-good .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
+.lead-fit.is-weak .lead-fit-bar i,
+.lead-fit.is-out .lead-fit-bar i { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.lead-fit.is-weak,
+.lead-fit.is-out { color: var(--ink-muted); }
 
 .leads-table tbody tr.is-selected .lead-fit-bar { background: var(--paper-deep); }
 
@@ -1039,6 +1042,13 @@
   background: var(--ink-secondary);
 }
 
+/* Intent: enough of it to be a lead reads dark. */
+.lead-intent { white-space: nowrap; }
+.lead-intent .lead-meter { width: 32px; margin-right: 6px; }
+.lead-intent .lead-meter i { background: var(--ink-muted); }
+.lead-intent.is-lead .lead-meter i { background: var(--ink); }
+.lead-intent.is-lead .lead-mono { color: var(--ink); }
+
 /* The list's last cell: what Tin knows beyond the columns. */
 .leads-table th.is-detail { width: 74px; }
 .leads-table th.is-company_size { width: 112px; }
@@ -1243,6 +1253,14 @@
 
 .person-panel.is-lead .lead-head-fit .person-menu { margin-top: 8px; }
 .person-panel.is-lead .lead-head-fit .person-field-notes { padding: 8px 0 0; }
+
+/* Why these scores: closed until asked, each part's points adding up to the score. */
+.lead-scores { padding: 12px 0; border-bottom: 1px solid rgb(var(--ink-rgb) / 10%); }
+.lead-scores summary { color: var(--ink-secondary); cursor: pointer; font: 400 13px/18px var(--sans); }
+.lead-scores summary:hover { color: var(--ink); }
+.lead-score { padding: 12px 0 0; }
+.lead-score h3 { margin: 0 0 4px; color: var(--ink); font: 700 13px/18px var(--sans); }
+.lead-score > p { margin: 0 0 8px; color: var(--ink-secondary); font: 400 13px/19px var(--sans); }
 
 .person-panel.is-lead > header p.lead-head-queued { color: var(--ink-secondary); font: 400 12.5px/17px var(--sans); }
 

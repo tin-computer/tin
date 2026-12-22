@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { openApp, serveApp, syntheticPeople, visitorPerson } from "./app-fixture.js";
+import { fitDetail, intentScore, openApp, serveApp, syntheticPeople, visitorPerson } from "./app-fixture.js";
 
 const C1 = "11111111-1111-1111-1111-111111111111";
 const C2 = "22222222-2222-2222-2222-222222222222";
@@ -14,8 +14,8 @@ const C4 = "44444444-4444-4444-4444-444444444444";
 
 const lead = (id, name, more = {}) => ({
   id, name, title: "Founder", company: "Paywise", location: "", company_size: "", industry: "", profile_url: `https://www.linkedin.com/in/${id}`,
-  has_email: false, status: "open", close_reason: null, status_note: "", fit: 4, fit_reason: "", fit_by_member: false,
-  engagement: null, engagement_reason: "", added_at: "2026-10-15T09:00:00Z", source: "Post engagers", engaged_at: null, engaged: "",
+  has_email: false, status: "open", close_reason: null, status_note: "", fit: 87, fit_reason: "Runs the function that buys.", fit_by_member: false,
+  intent: 0, intent_reason: "", stage: "prospect", added_at: "2026-10-15T09:00:00Z", source: "Post engagers", engaged_at: null, engaged: "",
   visits: 0, last_visit: null, degree: null, via: "", degree_of: null, connected_to: [], campaign_id: null, campaign: null, campaign_tag: false, sender: null,
   ...more,
 });
@@ -55,7 +55,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
   const card = {
     id: "p-ana", status: "open", close_reason: null, status_note: "", status_by: null, status_at: null, source: "Website visitors",
     visit_sources: [{at: "2026-10-15T13:20:00Z", source: "Google search"}],
-    engagement: {score: 62, reason: "active 3m", parts: {}, visits: 1, active_seconds: 192, open_seconds: 700, buying_pages: ["/pricing"], pages_read_to_end: 2, pages_read: 3},
+    engagement: {visits: 1, active_seconds: 192, open_seconds: 700, buying_pages: ["/pricing"], pages_read_to_end: 2, pages_read: 3},
     degrees: [{member: "Jake", degree: 2, via: "2nd · via Mark Metzgar", mutuals: []}],
     campaigns: campaigns(),
     campaign: {
@@ -77,14 +77,14 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
       writes.push(body);
       return json(route, {results: Object.fromEntries(body.people.map(id => [id, body.campaign ? "no campaign" : body.status === "closed" ? "closed" : "open"]))});
     }
-    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
+    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, campaigns: campaigns(), sources: ["Post engagers"]});
     return json(route, card);
   });
-  // Ana is cold: the panel leaves cold intent out, as it does an unset one.
+  // Ana has shown none: the panel leaves an intent of 0 out, as it does an unset one.
   await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
     const response = await route.fetch();
     const body = await response.json();
-    body.fields = {...body.fields, intent: {value: "cold", by: "visitors", at: "2026-10-16T14:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null}};
+    body.fields = {...body.fields, intent_score: intentScore(0, "", "2026-10-16T14:00:00Z")};
     return route.fulfill({response, json: body});
   });
   try {
@@ -103,9 +103,9 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const ana = await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => [node.textContent, getComputedStyle(node.querySelector(".lead-company-part") || node).color, getComputedStyle(node.querySelector(".lead-title-part") || node).color]);
     assert.ok(ana[0].includes(", "), ana[0]);
     assert.notEqual(ana[1], ana[2], "the title is greyer than the company");
-    // Fit is a bar filled by the rating out of 4, with the number beside it.
+    // Fit is a bar filled by the score, with the number beside it.
     const fits = await page.locator(".leads-table td.is-fit .lead-fit").evaluateAll(nodes => nodes.map(node => [node.textContent.trim(), node.querySelector(".lead-fit-bar i")?.style.width]));
-    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number) / 4 * 100)}%`), JSON.stringify(fits));
+    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number) / 99 * 100)}%`), JSON.stringify(fits));
     for (const key of ["lead", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
@@ -189,7 +189,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.equal(await first.locator("code").textContent(), "Dec 17");
     assert.equal(await first.locator(".lead-tl-title").evaluate(node => getComputedStyle(node).fontWeight), "400");
     assert.equal(await page.locator("#person-panel .lead-tl-item").nth(1).evaluate(node => node.classList.contains("is-visit")), true);
-    // No email in the header, no cold intent, and no customer or tag chips for Ana.
+    // No email in the header, no intent of 0, and no customer or tag chips for Ana.
     assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /ana@fieldnotes\.dev/);
     assert.equal(await page.locator("#person-panel .lead-fit-intent").count(), 0);
     assert.equal(await page.locator("#person-panel .lead-chip").count(), 0);
@@ -220,10 +220,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
   const writes = [];
   const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, daily_cap: 10, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
   let list = [row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), row(C3, "Tagged founders", "active", "founders"), {...row(C4, "Ege's 2nd degree", "paused"), people: 0, reached: 0, accepted: null, accepted_rate: null, replied: 0, replied_rate: null}];
-  const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 3, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
+  const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 74, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
   const people = [
     person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
-    person("p-daniel", "Daniel Okafor", {degree: 1, via: "1st", fit: 4, state: "replied", state_at: "2026-12-14T09:00:00Z", reply: "Happy to talk.", replied_at: "2026-12-14T09:00:00Z"}),
+    person("p-daniel", "Daniel Okafor", {degree: 1, via: "1st", fit: 88, state: "replied", state_at: "2026-12-14T09:00:00Z", reply: "Happy to talk.", replied_at: "2026-12-14T09:00:00Z"}),
     person("p-maya", "Maya Lindqvist", {degree: 3, via: "3rd", degree_of: "Mira", state: "replied", state_at: "2026-12-11T09:00:00Z", reply: "Not now.", replied_at: "2026-12-11T09:00:00Z"}),
   ];
   const steps = [{position: 1, kind: "connection_request", delay_days: null, only_if_no_reply: false, body: "Hi {first_name}"}];
@@ -298,7 +298,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
     assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
     // The same fit bar as Leads.
-    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["75%", "100%", "75%"]);
+    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["75%", "89%", "75%"]);
     assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
     assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
     // Company and title in one cell, and the Lead column no longer covers it.
@@ -385,14 +385,14 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
   const {page} = app;
   const groups = [];
   const rows = [
-    lead("p-maya", "Maya Lindqvist", {icp: "ICP 1: founders who need growth done", degree: 2, via: "2nd · via Mark Metzgar and 11 others", degree_of: "Jake", engagement: 62}),
+    lead("p-maya", "Maya Lindqvist", {icp: "ICP 1: founders who need growth done", degree: 2, via: "2nd · via Mark Metzgar and 11 others", degree_of: "Jake", intent: 39, intent_reason: "Replied with interest on Dec 14", stage: "lead"}),
     lead("p-ana", "Ana Souza", {icp: "none"}),
     lead("p-sofia", "Sofia Marchetti", {icp: ""}),
   ];
   await page.route(url => /\/api\/projects\/[^/]+\/leads(\/|$)/.test(url.pathname), async route => {
     const url = new URL(route.request().url());
     groups.push(url.searchParams.get("group"));
-    return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, ratings: {1: "Poor", 2: "Fair", 3: "Good", 4: "Strong"}, campaigns: campaigns(), sources: ["Post engagers"]});
+    return json(route, {leads: rows, total: rows.length, everyone: rows.length, limit: 50, offset: 0, next: null, campaigns: campaigns(), sources: ["Post engagers"]});
   });
   try {
     await page.setViewportSize({width: 1280, height: 900});
@@ -403,6 +403,24 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     assert.equal(await icp.textContent(), "ICP 1");
     assert.equal(await icp.getAttribute("title"), "ICP 1: founders who need growth done");
     assert.equal(await page.locator('tr[data-person="p-ana"] td.is-icp').textContent(), "None");
+    // So is Intent: its number and bar, with why on hover, and nothing for nobody's.
+    const intent = page.locator('tr[data-person="p-maya"] td.is-intent .lead-intent');
+    assert.equal(await intent.textContent(), "39");
+    assert.equal(await intent.getAttribute("title"), "Replied with interest on Dec 14");
+    assert.equal(await page.locator('tr[data-person="p-ana"] td.is-intent').textContent(), "");
+    // Leads and prospects are a filter, and only an open one is either.
+    await page.locator('[data-menu="filters"]').click();
+    const leadsOnly = page.waitForRequest(request => request.url().includes("stage=lead"));
+    await page.locator('[data-filter="stage"][data-value="lead"]').click();
+    assert.match((await leadsOnly).url(), /status=open/);
+    await page.locator('[data-menu="filters"]').click();
+    const closedOnly = page.waitForRequest(request => request.url().includes("status=closed"));
+    await page.locator('[data-filter="status"][data-value="closed"]').click();
+    assert.doesNotMatch((await closedOnly).url(), /stage=/);
+    await page.locator('[data-menu="filters"]').click();
+    const strong = page.waitForRequest(request => request.url().includes("fit_min=80"));
+    await page.locator('[data-filter="fit_min"]', {hasText: "Strong fit (80 and up)"}).click();
+    await strong;
     // Turn every column on: each one, Degree included, is wide enough to read.
     await page.locator('[data-menu="columns"]').click();
     for (const box of await page.locator("[data-column]").all()) if (!(await box.isChecked())) await box.check();
@@ -445,15 +463,15 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
   const rows = [lead("p-ana", "Ana Souza")];
   await page.route(url => /\/api\/projects\/[^/]+\/leads(\/|$)/.test(url.pathname), async route => {
     const url = new URL(route.request().url());
-    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: 1, everyone: 1, limit: 50, offset: 0, next: null, ratings: {}, campaigns: campaigns(), sources: []});
+    if (url.pathname.endsWith("/leads")) return json(route, {leads: rows, total: 1, everyone: 1, limit: 50, offset: 0, next: null, campaigns: campaigns(), sources: []});
     return json(route, {id: "p-ana", status: "open", close_reason: null, status_note: "", source: "Post engagers", visit_sources: [], engagement: null, degrees: [], campaigns: campaigns(), campaign: null});
   });
-  // This Ana is hot, a customer and tagged twice.
+  // This Ana is a strong fit who wrote back, a customer and tagged twice.
   await page.route(url => /\/people\/p-ana$/.test(url.pathname), async route => {
     const response = await route.fetch();
     const body = await response.json();
     const by = {by: "member", at: "2026-12-18T09:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null};
-    body.fields = {...body.fields, intent: {value: "hot", ...by}, customer: {value: "yes", ...by}};
+    body.fields = {...body.fields, fit_score: {value: 87, ...by, by: "engagers", reason: "Runs the function that buys.", detail: fitDetail(87)}, intent_score: intentScore(39, "Replied with interest on Dec 14", by.at), company_trigger: {value: "Hiring a controller", ...by, detail: {triggers: [{what: "Hiring a controller", on: "2026-12-01", url: "https://fieldnotes.dev/jobs"}]}}, customer: {value: "yes", ...by}};
     body.tags = ["Podcast guests", "SF dinner"];
     return route.fulfill({response, json: body});
   });
@@ -462,12 +480,25 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     await app.go();
     await page.locator('tr[data-person="p-ana"]').click();
     await page.locator("#person-panel").waitFor();
-    // Hot intent rides after fit, "Customer" and the tags sit on the chips row with the
+    // Their intent rides after fit, "Customer" and the tags sit on the chips row with the
     // campaign pill, and with no campaign nothing is planned.
     await page.locator("#person-panel .lead-head-chips .lead-campaign-pill").waitFor();
-    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· 🔥 hot/);
+    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· Intent 39/);
     assert.deepEqual(await page.locator("#person-panel .lead-head-chips > *").evaluateAll(nodes => nodes.map(node => (node.querySelector("span:not(.leads-select)") || node).textContent.trim())), ["Add to campaign", "Customer", "Podcast guests", "SF dinner"]);
     assert.equal(await page.locator("#person-panel .lead-tl-item.is-planned").count(), 0);
+    // Why the scores are what they are opens on a click, and stays open as the panel redraws.
+    const why = page.locator("#person-panel .lead-scores");
+    assert.equal(await why.locator(".lead-score").first().isVisible(), false);
+    await why.locator("summary").click();
+    assert.deepEqual(await why.locator("h3").allTextContents(), ["Fit 87", "Intent 39", "At their company"]);
+    assert.match(await why.innerText(), /Runs the function that buys\.[\s\S]*Role\s*50\/50[\s\S]*Company\s*30\/40[\s\S]*Answers\s*30\/30/);
+    assert.equal(await why.getByRole("link", {name: "Hiring a controller"}).getAttribute("href"), "https://fieldnotes.dev/jobs");
+    // The four fits a member picks from open under the bar, Tin's own marked.
+    await page.locator("#person-panel [data-pick=fit]").click();
+    assert.deepEqual(await page.locator("#person-panel [data-choose]").allInnerTexts(), ["85 · Strong fit\nTin", "75 · Good fit", "45 · Weak fit", "0 · Not a fit"]);
+    assert.equal(await why.locator(".lead-score").first().isVisible(), true);
+    if (process.env.TIN_PEOPLE_SCREENSHOTS) await page.screenshot({path: `${process.env.TIN_PEOPLE_SCREENSHOTS}/lead-scores.png`});
+    await page.keyboard.press("Escape");
     assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /@/);
     // Campaigns keeps the lead's pane; Leads after it is still Leads alone.
     await page.locator('.nav-item[data-view="campaigns"]').click();

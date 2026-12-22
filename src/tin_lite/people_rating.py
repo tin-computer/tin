@@ -3,10 +3,10 @@
 A LinkedIn read rates whom its `rating` input says (RATING): by default the people that run
 read, or nobody, or also everyone in People without a current rating; an RB2B visitor's run
 rates that one person, and people.rate works through the rest. Each person is one model call
-(people_icp's prompt, web search on), kept in an effect receipt before any value is written: a
-call that can't be confirmed isn't bought again, and an answer that came but can't be used is
-kept as such under the ICP definition, so it isn't bought again either. A check on the answer
-never fails the run that paid for it.
+(people_icp's prompt over everything people_signals knows of them, web search on), kept in an
+effect receipt before any value is written: a call that can't be confirmed isn't bought again,
+and an answer that came but can't be used is kept as such under the ICP definition, so it isn't
+bought again either. A check on the answer never fails the run that paid for it.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import weakref
 from collections.abc import Callable
 from uuid import UUID
 
-from tin_lite import grounding_links, model_logs, people_icp
+from tin_lite import grounding_links, model_logs, people_icp, people_signals
 from tin_lite import people_records as records
 from tin_lite.model_providers import (
     MessageRole,
@@ -105,8 +105,8 @@ def model_slot() -> asyncio.Semaphore:
 
 
 async def answer(db, router, run, person, *, text, profiles, definition, operation, step):
-    """The model's answer for one person, or None when no call answered or an earlier call
-    can't be confirmed.
+    """The model's answer for one person ({id, about, known}), or None when no call answered
+    or an earlier call can't be confirmed.
 
     A call that fails, most often because the model searched past its deadline, is asked once
     more with fewer searches and less reasoning, so it can finish in time. A person neither
@@ -155,7 +155,9 @@ async def _ask(
     request = WebSearchRequest(
         system=people_icp.instructions(profiles),
         messages=(
-            ModelMessage(role=MessageRole.USER, content=people_icp.person_input(text, person)),
+            ModelMessage(
+                role=MessageRole.USER, content=people_icp.person_input(text, person["known"])
+            ),
         ),
         output_schema=people_icp.schema(profiles),
         output_schema_name="icp_rating",
@@ -213,8 +215,14 @@ async def resolved(result):
 
 
 async def rate(db, router, run, person, *, text, profiles, definition, operation, step) -> None:
-    """Rate one person and write their icp, icp_fit and intent."""
+    """Rate one person ({id, about}, from people_icp.unscored) and write their icp, fit and
+    any news about their company that counts towards intent."""
 
+    async with db.pool.acquire() as conn:
+        known = await people_signals.everything(conn, run.project_id, person["id"])
+    if known is None:
+        return  # forgotten or merged since
+    person = {**person, "known": known}
     output = await answer(
         db,
         router,
@@ -226,7 +234,8 @@ async def rate(db, router, run, person, *, text, profiles, definition, operation
         operation=operation,
         step=step,
     )
-    values = people_icp.values(output, profiles) if output is not None else None
+    about = person["about"]
+    values = people_icp.values(output, profiles, about=about) if output is not None else None
     # An answer that came but can't be used is kept as such under this definition, so it isn't
     # bought again; a call that didn't answer leaves them for a later run.
     current = output is not None
@@ -236,7 +245,7 @@ async def rate(db, router, run, person, *, text, profiles, definition, operation
                 conn,
                 run.project_id,
                 person["id"],
-                values or people_icp.unscored_values(),
+                values or people_icp.unscored_values(about),
                 set_by_kind="run",
                 set_by=str(run.id),
                 definition=definition if current else "",
@@ -261,12 +270,13 @@ async def rate_unrated(
     only: UUID | None = None,
     among: list[UUID] | None = None,
     tag: str | None = None,
+    again: bool = False,
     heartbeat: Callable[[dict], None] = lambda detail: None,
 ) -> int:
     """Rate everyone (or `only` that person, those `among`, or those tagged `tag`) without a
-    current rating, a few
-    at once, until nobody is left, the run's guard is reached or its time is up. Returns how
-    many it tried.
+    current rating, a few at once, until nobody is left, the run's guard is reached or its time
+    is up. `again` also rates whoever was rated against other words of the ICP file. Returns
+    how many it tried.
 
     A new person starts as soon as one finishes, so one slow rating doesn't hold up the rest."""
 
@@ -298,6 +308,7 @@ async def rate_unrated(
                         only=only,
                         among=among,
                         tag=tag,
+                        again=again,
                     )
                 exhausted = len(batch) < room
                 tried += [person["id"] for person in batch]

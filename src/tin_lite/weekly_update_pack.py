@@ -35,6 +35,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from tin_lite import people_icp, people_intent
 from tin_lite import weekly_update as wu
 
 logger = logging.getLogger(__name__)
@@ -90,10 +91,12 @@ SECRETISH = re.compile(
 )
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
-WARM_FIT = 3
+WARM_FIT = people_icp.GOOD
 # A lead whose strongest signal this week is a connection makes the top table only at this fit:
 # an accepted outbound request says little about interest on its own.
-CONNECTED_FIT = 4
+CONNECTED_FIT = people_icp.STRONG
+# What the pack calls a person's two scores, each 0 to 99.
+LEAD_KEYS = {people_icp.FIT: "fit", people_intent.FIELD: "intent"}
 MAX_COMMITS = 100
 MAX_INDEXED = 100
 # Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors,
@@ -173,9 +176,6 @@ def signal(lead: dict[str, Any]) -> str | None:
     return None
 
 
-INTENT_ORDER = {"hot": 0, "warm": 1, "cold": 2}
-
-
 def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dict[str, Any]]:
     """The update thread's table: every warm lead of the week, the strongest signal first, then
     intent, fit and the latest activity; one person per company, and only people rated a good
@@ -192,7 +192,7 @@ def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dic
         eligible,
         key=lambda lead: (
             SIGNALS.index(signal(lead)),
-            INTENT_ORDER.get(lead.get("intent"), 3),
+            -float(lead.get("intent") or 0),
             -_fit_value(lead),
         ),
     )
@@ -211,7 +211,7 @@ def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dic
 
 
 def _fit_value(lead: dict[str, Any]) -> float:
-    fit = lead.get("icp_fit")
+    fit = lead.get("fit")
     value = fit.get("value") if isinstance(fit, dict) else fit
     return float(value) if isinstance(value, int | float) else 0.0
 
@@ -324,10 +324,11 @@ class PackReader:
             "sources": dict(self.status),
             "labels": {k: wu.METRICS.get(k, k) for k in self.series},
             "notes": {
-                "warm_leads": "Each person once a week, rated a good or strong fit (3 or 4): "
+                "warm_leads": "Each person once a week, rated a good or strong fit "
+                f"({people_icp.GOOD} or more out of {people_icp.FIT_MOST}): "
                 "who viewed a team member's LinkedIn profile, who connected with a team member "
                 "(a request they accepted or a new connection), and website visitors. People "
-                "rated a poor fit (1 or 2) or not rated at all are left out; a visit only a "
+                "rated lower or not rated at all are left out; a visit only a "
                 "company was identified for counts once per company. Reactions and comments "
                 "are not counted. Never counted: customers, people who already use the "
                 "product, the team, the client's own team, other clients of the team and "
@@ -676,7 +677,7 @@ class PackReader:
                      AND COALESCE(e.occurred_at, e.recorded_at) < $4),
                fit AS (
                    SELECT record_id, max(value_number) AS fit FROM record_values
-                   WHERE project_id = $1 AND field = 'icp_fit' GROUP BY record_id),
+                   WHERE project_id = $1 AND field = 'fit_score' GROUP BY record_id),
                company AS (
                    SELECT record_id, min(lower(btrim(value_text))) AS company FROM record_values
                    WHERE project_id = $1 AND field = 'company' GROUP BY record_id)
@@ -738,8 +739,9 @@ class PackReader:
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
-                 AND field IN ('name', 'headline', 'company', 'position', 'location', 'intent',
-                               'web_source', 'web_tier', 'web_summary', 'customer', 'icp_fit')""",
+                 AND field IN ('name', 'headline', 'company', 'position', 'location',
+                               'web_source', 'web_tier', 'web_summary', 'customer',
+                               'fit_score', 'intent_score')""",
             chosen,
         )
         fields: dict[UUID, dict[str, Any]] = defaultdict(dict)
@@ -747,9 +749,10 @@ class PackReader:
             shown = (
                 value["value_text"] if value["value_text"] is not None else value["value_number"]
             )
-            if value["field"] in {"web_source", "icp_fit"} and value["reason"]:
+            if value["field"] in {"web_source", people_icp.FIT} and value["reason"]:
                 shown = {"value": shown, "why": value["reason"][:300]}
-            fields[value["record_id"]][value["field"]] = shown
+            key = LEAD_KEYS.get(value["field"], value["field"])
+            fields[value["record_id"]][key] = shown
         week_since, week_until = self._bounds(self.start, self.end)
         new = await self.db.pool.fetchval(
             """SELECT count(*) FROM records WHERE project_id = $1 AND merged_into IS NULL
@@ -801,7 +804,7 @@ class PackReader:
                     "headline",
                     "position",
                     "intent",
-                    "icp_fit",
+                    "fit",
                     "web_summary",
                     "did",
                     "signal",

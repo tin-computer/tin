@@ -519,7 +519,7 @@ async def _campaign_people(
 
     rows = await conn.fetch(
         """SELECT r.id FROM records r
-           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
            LEFT JOIN LATERAL (
                SELECT min(substring(t.tag FROM '([0-9]{1,4})$')::int) AS tier
                FROM record_tags t JOIN records m ON m.id = t.record_id

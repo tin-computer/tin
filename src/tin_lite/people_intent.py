@@ -1,0 +1,732 @@
+"""Intent: how much interest a person and their company show now, from 0 to 99.
+
+Code only, from what Tin already saw; no model picks a level. The same facts always give the
+same number, and each part says what it counted:
+
+    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company 0-2) + recency 0-9
+
+- response: 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply
+  (the campaign's reply step says which are). A reply that ended the lead counts for nothing;
+- website: 1 a real visit (REAL_SECONDS or more; one nothing measured counts), 2 came back or
+  read a buying page, or signed up, 3 both. A visitor whose recordings show no mouse or key
+  activity counts for nothing;
+- LinkedIn: 1 viewed a member's profile, reacted to or commented on a post, or starred one of
+  the project's repositories;
+- company, from others there: 1 a colleague visited or wrote back, someone at the company did
+  whom nothing named, or there is news that could start a purchase (`company_trigger`, found
+  by the rater); 2 when those visits came back or read a buying page, or there are two such
+  signals;
+- recency: 9 when the newest of these is today, down to 0 at RECENT_DAYS.
+
+Everything counts for WINDOW_DAYS. Engagement with a competitor isn't here: it says nothing
+about interest in this client. A fit of people_icp.GOOD with an intent of LEAD makes a lead; the
+two are never averaged.
+
+`records.intent_at` says when a person's intent was last worked out and is NULL when something
+moved it since (people_records.intent_due). `refresh_loop` works out whoever is due, with the
+colleagues it counts for, and once a day whoever has any, so the number falls as time passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from tin_lite import campaigns, visit_engagement, warm_paths
+from tin_lite import people_records as records
+from tin_lite.people_icp import TRIGGER
+
+logger = logging.getLogger(__name__)
+
+FIELD = "intent_score"
+WRITER = "people.intent"
+# Part of every value's definition, so a change to the rules can be told apart.
+DEFINITION = "intent:v1"
+INTENT_MOST = 99
+# An open lead with a good fit and at least this much intent is a lead; anyone else is a
+# prospect. It takes three levels in all: a positive reply alone, a return to the site that read
+# a buying page, or a reply with a visit. Recency never makes a lead by itself.
+LEAD = 30
+WINDOW_DAYS = 90
+RECENT_DAYS = 30
+RECENCY = 9
+REAL_SECONDS = 15
+PART_LABELS = {
+    "response": "Response",
+    "website": "Website",
+    "linkedin": "LinkedIn",
+    "company": "Company",
+    "recency": "Recency",
+}
+PART_MOST = {"response": 3, "website": 3, "linkedin": 1, "company": 2, "recency": RECENCY}
+# How a campaign's reply step read a reply (campaign_run), kept on the `replied` event.
+POSITIVE, NEGATIVE, OTHER = "positive", "negative", "other"
+# Why a lead was closed that says their answer was no: what they wrote isn't interest.
+ENDED = ("dont_contact", "lost", "not_a_fit")
+_SOCIAL = {
+    "commented": "commented on a post",
+    "reacted": "reacted to a post",
+    "viewed": "viewed a profile",
+    "starred": "starred a repository",
+}
+
+
+def is_lead(fit: float | None, intent: float | None) -> bool:
+    from tin_lite.people_icp import GOOD
+
+    return (fit or 0) >= GOOD and (intent or 0) >= LEAD
+
+
+# Companies, matched by name.
+
+_DOMAIN = re.compile(r"(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
+_SECOND_LEVEL = frozenset(("co", "com", "org", "net", "ac", "gov"))
+_PLACEHOLDERS = frozenset(
+    """selfemployed freelance freelancer freelancing independent independentconsultant consultant
+    consulting retired unemployed student stealth stealthstartup stealthmode stealthmodestartup
+    startup confidential none na various personal private privatepractice sabbatical
+    careerbreak""".split()
+)
+_NOT_ONE = ("seeking", "looking for", "open to", "between ", "actively ")
+
+
+def company_key(name: str | None) -> str:
+    """A company as people at it are matched: its name without case, spaces, punctuation and
+    legal suffixes, or a domain's own label ("acme.com" is "Acme, Inc."). "" for no company
+    ("Self-employed", "Stealth startup")."""
+
+    text = " ".join((name or "").split()).casefold()
+    if not text or text.startswith(_NOT_ONE):
+        return ""
+    if _DOMAIN.fullmatch(text):
+        labels = text.removeprefix("www.").split(".")
+        second = len(labels) > 2 and labels[-2] in _SECOND_LEVEL and len(labels[-1]) == 2
+        text = labels[-3] if second else labels[-2]
+    key = warm_paths.company_key(text).replace(" ", "")
+    return "" if len(key) < 2 or key in _PLACEHOLDERS else key
+
+
+# The score.
+
+
+def _day(at: datetime) -> str:
+    return f"{at:%b} {at.day}"
+
+
+def _names(signals: list[dict], limit: int = 2) -> str:
+    names = list(dict.fromkeys(signal["name"] for signal in signals if signal["name"]))
+    if not names:
+        return "a colleague"
+    more = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
+def real_visits(
+    events: list[dict], *, now: datetime, buying: tuple[str, ...] | list[str]
+) -> list[dict[str, Any]]:
+    """The person's own real visits in the window, oldest first, each {at, page: the buying
+    page it read, or None}. None at all for a visitor whose recordings show no one there."""
+
+    if visit_engagement.measures(events, now=now, buying=buying)["bot"]:
+        return []
+    visits = visit_engagement.visits(events, now=now)
+    # A daily report of a visitor and the session PostHog timed are the same visit.
+    timed = {visit["at"].date() for visit in visits if visit["measured"]}
+    joined = {visit["at"].date() for visit in visits if visit["new_user"]}
+    found, days = [], set()
+    for visit in visits:
+        day = visit["at"].date()
+        if visit["measured"]:
+            if max(visit["active_seconds"] or 0, visit["open_seconds"]) < REAL_SECONDS:
+                continue
+        elif day in timed or day in days:
+            continue
+        page = next(
+            (
+                page["path"]
+                for page in visit["pages"]
+                if visit_engagement.buying_page(page["path"], buying)
+            ),
+            None,
+        )
+        days.add(day)
+        found.append({"at": visit["at"], "page": page or ("sign-up" if day in joined else None)})
+    return found
+
+
+def own_parts(
+    person: dict[str, Any], *, now: datetime, buying: tuple[str, ...] | list[str]
+) -> dict[str, Any]:
+    """What one person did themselves: response, website and LinkedIn, each {points, why, at}.
+
+    `person` is {events: [{kind, at, detail}], replies: [when they wrote back in a thread a
+    member started, or to an email], ended: whether their answer was no}."""
+
+    since = now - timedelta(days=WINDOW_DAYS)
+    events = [e for e in person["events"] if since <= e["at"] <= now + timedelta(days=1)]
+    ended = person.get("ended")
+    answers: list[tuple[int, datetime, str]] = []
+    for event in events:
+        if event["kind"] == "accepted":
+            answers.append((1, event["at"], "accepted your request"))
+        elif event["kind"] == "new_connection":
+            answers.append((1, event["at"], "connected with you"))
+        elif event["kind"] == "replied" and not ended:
+            said = (event.get("detail") or {}).get("reply")
+            if said == POSITIVE:
+                answers.append((3, event["at"], "replied with interest"))
+            elif said != NEGATIVE:
+                answers.append((2, event["at"], "replied"))
+    if not ended:
+        answers += [(2, at, "replied") for at in person.get("replies") or () if at >= since]
+    parts: dict[str, Any] = {
+        key: {"points": 0, "why": "", "at": None} for key in ("response", "website", "linkedin")
+    }
+    if answers:
+        points, _, why = max(answers)
+        # The last thing they answered dates the part, whatever it was.
+        at = max(answer[1] for answer in answers)
+        said = max(answer[1] for answer in answers if answer[0] == points)
+        parts["response"] = {"points": points, "why": f"{why} on {_day(said)}", "at": at}
+    visits = real_visits(events, now=now, buying=buying)
+    if visits:
+        read = list(dict.fromkeys(visit["page"] for visit in visits if visit["page"]))
+        back = len(visits) > 1
+        times = f"visited {len(visits)} times, last on" if back else "visited on"
+        parts["website"] = {
+            "points": 1 + back + bool(read),
+            "why": f"{times} {_day(visits[-1]['at'])}"
+            + (f", read {', '.join(read[:2])}" if read else ""),
+            "at": visits[-1]["at"],
+        }
+    social = [event for event in events if event["kind"] in _SOCIAL]
+    if social:
+        last = max(social, key=lambda event: event["at"])
+        parts["linkedin"] = {
+            "points": 1,
+            "why": f"{_SOCIAL[last['kind']]} on {_day(last['at'])}",
+            "at": last["at"],
+        }
+    parts["visits"] = visits
+    return parts
+
+
+def signals_of(name: str, parts: dict[str, Any]) -> list[dict[str, Any]]:
+    """What one person's own activity says to their colleagues' intent."""
+
+    found = [
+        {"kind": "visit", "name": name, "at": visit["at"], "page": visit["page"]}
+        for visit in parts["visits"]
+    ]
+    if parts["response"]["points"] >= 2:
+        found.append({"kind": "reply", "name": name, "at": parts["response"]["at"], "page": None})
+    return found
+
+
+def company_part(
+    signals: list[dict[str, Any]], triggers: list[dict[str, Any]], *, now: datetime
+) -> dict[str, Any]:
+    """What others at the person's company did and what happened there: {points, why, at}.
+    `signals` are {kind: visit or reply, name ("" for a visit nobody is named for), at, page},
+    `triggers` {what, at}."""
+
+    since = now - timedelta(days=WINDOW_DAYS)
+    visits = [s for s in signals if s["kind"] == "visit" and s["at"] >= since]
+    replies = [s for s in signals if s["kind"] == "reply" and s["at"] >= since]
+    news = [t for t in triggers if t["at"] >= since]
+    kinds = bool(visits) + bool(replies) + len(news)
+    if not kinds:
+        return {"points": 0, "why": "", "at": None}
+    read = next((visit["page"] for visit in visits if visit["page"]), None)
+    said = []
+    if visits:
+        last = max(visit["at"] for visit in visits)
+        who = _names(visits) if any(visit["name"] for visit in visits) else "someone there"
+        times = f"visited {len(visits)} times, last on" if len(visits) > 1 else "visited on"
+        said.append(f"{who} {times} {_day(last)}" + (f", read {read}" if read else ""))
+    if replies:
+        last = max(reply["at"] for reply in replies)
+        said.append(f"{_names(replies)} replied on {_day(last)}")
+    said += [f"{item['what']} ({_day(item['at'])})" for item in news]
+    return {
+        "points": 2 if kinds > 1 or len(visits) > 1 or read else 1,
+        "why": "; ".join(said),
+        "at": max(item["at"] for item in [*visits, *replies, *news]),
+    }
+
+
+def total(parts: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """The score of the four parts, as People keeps it: {score, reason, detail}."""
+
+    kept = {key: parts[key] for key in ("response", "website", "linkedin", "company")}
+    last = max((part["at"] for part in kept.values() if part["at"]), default=None)
+    recency = 0
+    if last is not None:
+        days = max((now - last).total_seconds() / 86400, 0)
+        recency = round(RECENCY * max(RECENT_DAYS - int(days), 0) / RECENT_DAYS)
+    points = sum(part["points"] for part in kept.values())
+    said = "; ".join(part["why"] for part in kept.values() if part["why"])
+    return {
+        "score": 10 * points + recency if points else 0,
+        "reason": (said[:1].upper() + said[1:])[: records.REASON_LIMIT],
+        "detail": {
+            "parts": {**{key: part["points"] for key, part in kept.items()}, "recency": recency},
+            "why": {key: part["why"][:300] for key, part in kept.items()},
+            "last_at": last.isoformat() if last else None,
+        },
+    }
+
+
+# What Tin knows, read for many people at once.
+
+
+def _document(value: Any) -> dict:
+    found = json.loads(value) if isinstance(value, str) else value
+    return found if isinstance(found, dict) else {}
+
+
+async def companies(conn, project_id: UUID) -> dict[UUID, str]:
+    """Everyone's company in the project as company_key reads it, for those with one."""
+
+    rows = await conn.fetch(
+        """SELECT v.record_id, v.value_text FROM record_values v
+           JOIN records r ON r.id = v.record_id
+           WHERE v.project_id = $1 AND v.field = 'company' AND v.value_text IS NOT NULL
+             AND r.merged_into IS NULL""",
+        project_id,
+    )
+    found = {row["record_id"]: company_key(row["value_text"]) for row in rows}
+    return {record_id: key for record_id, key in found.items() if key}
+
+
+def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
+    """A `company_trigger` value's (or a company verdict's) triggers as {what, at, url}: each
+    on its own day, else the day Tin read it."""
+
+    kept = []
+    listed = _document(detail).get("triggers")
+    for item in listed if isinstance(listed, list) else []:
+        if not isinstance(item, dict) or not item.get("what"):
+            continue
+        at = set_at
+        try:
+            at = datetime.combine(date.fromisoformat(str(item.get("on"))), datetime.min.time(), UTC)
+        except ValueError:
+            pass
+        kept.append({"what": str(item["what"]), "at": at, "url": str(item.get("url") or "")})
+    return kept
+
+
+async def company_visits(
+    conn, project_id: UUID, *, buying: tuple[str, ...] | list[str] = ()
+) -> dict[str, list[dict[str, Any]]]:
+    """Visits in the window that named only a company, by company_key of its name and of the
+    company it is now part of: {id, at, page, buying, level, reason, triggers}. One whose
+    company was ruled out (an internet provider's network, a competitor) is left out."""
+
+    from tin_lite import rb2b
+
+    found: dict[str, list[dict[str, Any]]] = {}
+    for row in await conn.fetch(
+        """SELECT id, payload, company, received_at FROM rb2b_visits
+           WHERE project_id = $1 AND kind = 'company'
+             AND received_at > now() - make_interval(days => $2)
+           ORDER BY received_at""",
+        project_id,
+        WINDOW_DAYS,
+    ):
+        seen, verdict = rb2b.lead(_document(row["payload"])), _document(row["company"])
+        if verdict.get("judged") and verdict.get("level") == 0:
+            continue
+        at = seen["at"] or row["received_at"]
+        path = verdict.get("page") or ""
+        visit = {
+            "id": str(row["id"]),
+            "at": min(at, row["received_at"]),
+            "page": path,
+            "buying": visit_engagement.buying_page(path, buying) and path if buying else None,
+            "level": verdict.get("level"),
+            "reason": verdict.get("reason") or "",
+            "triggers": triggers_of(verdict, row["received_at"]),
+        }
+        for key in {company_key(seen["company"]), company_key(verdict.get("now_part_of"))} - {""}:
+            found.setdefault(key, []).append(visit)
+    return found
+
+
+async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
+    """Each person's one-to-one LinkedIn messages with members, oldest first: {thread, member,
+    at, direction, body}. A request's note, which LinkedIn shows as the person's own message
+    once they accept, is left out."""
+
+    rows = await conn.fetch(
+        f"""{campaigns._THREADS}
+            SELECT t.record_id, t.member, t.conversation_id, msg.created_at, msg.direction,
+                msg.body
+            FROM threads t
+            JOIN linkedin_inbox_messages msg ON msg.project_id = $1 AND msg.member = t.member
+             AND msg.conversation_id = t.conversation_id
+            WHERE t.record_id = ANY($2::uuid[]) AND btrim(msg.body) <> ''
+            ORDER BY msg.created_at""",  # noqa: S608 - constant SQL
+        project_id,
+        ids,
+    )
+    if not rows:
+        return {}
+    notes = {
+        (row["record_id"], " ".join(row["note"].split()))
+        for row in await conn.fetch(
+            """SELECT record_id, note FROM linkedin_requests
+               WHERE project_id = $1 AND record_id = ANY($2::uuid[]) AND note IS NOT NULL""",
+            project_id,
+            ids,
+        )
+    }
+    found: dict[UUID, list[dict[str, Any]]] = {}
+    for row in rows:
+        if (row["record_id"], " ".join(row["body"].split())) in notes:
+            continue
+        found.setdefault(row["record_id"], []).append(
+            {
+                "thread": (row["member"], row["conversation_id"]),
+                "member": row["member"],
+                "at": row["created_at"],
+                "direction": row["direction"],
+                "body": row["body"],
+            }
+        )
+    return found
+
+
+def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
+    """When the person wrote back in threads a member started: someone who wrote first may be
+    selling something, and a thread they started says nothing about buying."""
+
+    ours: dict[Any, bool] = {}
+    found = []
+    for message in messages:
+        started = ours.setdefault(message["thread"], message["direction"] == "outbound")
+        if started and message["direction"] == "inbound":
+            found.append(message["at"])
+    return found
+
+
+async def _evidence(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
+    people = {
+        row["id"]: {
+            "name": row["name"] or "",
+            "ended": row["lead_status"] == "closed" and row["close_reason"] in ENDED,
+            "events": [],
+            "replies": [],
+            "triggers": [],
+        }
+        for row in await conn.fetch(
+            """SELECT r.id, r.lead_status, r.close_reason,
+                   (SELECT value_text FROM record_values v WHERE v.record_id = r.id
+                    AND v.field = 'name') AS name
+               FROM records r WHERE r.id = ANY($1::uuid[]) AND r.merged_into IS NULL""",
+            ids,
+        )
+    }
+    for row in await conn.fetch(
+        """WITH written AS (
+               SELECT id, id AS person FROM records WHERE id = ANY($2::uuid[])
+               UNION ALL
+               SELECT id, merged_into FROM records
+               WHERE project_id = $1 AND merged_into = ANY($2::uuid[]))
+           SELECT w.person, e.kind, e.event_key,
+               COALESCE(e.occurred_at, e.recorded_at) AS at, e.detail
+           FROM record_events e JOIN written w ON w.id = e.record_id
+           WHERE e.kind = ANY($3::text[])
+             AND COALESCE(e.occurred_at, e.recorded_at) > now() - make_interval(days => $4)
+           ORDER BY 4""",
+        project_id,
+        ids,
+        list(records.ENGAGED),
+        WINDOW_DAYS + 1,
+    ):
+        if row["person"] in people:
+            people[row["person"]]["events"].append(
+                {
+                    "kind": row["kind"],
+                    "key": row["event_key"],
+                    "at": row["at"],
+                    "detail": _document(row["detail"]),
+                }
+            )
+    for record_id, messages in (await inbox(conn, project_id, ids)).items():
+        if record_id in people:
+            people[record_id]["replies"] += replies_in(messages)
+    for row in await conn.fetch(
+        """SELECT DISTINCT i.record_id, o.replied_at FROM outreach_recipients o
+           JOIN record_identifiers i ON i.project_id = o.project_id AND i.kind = 'email'
+            AND i.value = lower(o.address)
+           WHERE o.project_id = $1 AND o.replied_at IS NOT NULL
+             AND i.record_id = ANY($2::uuid[])""",
+        project_id,
+        ids,
+    ):
+        if row["record_id"] in people:
+            people[row["record_id"]]["replies"].append(row["replied_at"])
+    for row in await conn.fetch(
+        """SELECT record_id, detail, set_at FROM record_values
+           WHERE record_id = ANY($1::uuid[]) AND field = $2 AND detail IS NOT NULL""",
+        ids,
+        TRIGGER,
+    ):
+        if row["record_id"] in people:
+            people[row["record_id"]]["triggers"] = triggers_of(row["detail"], row["set_at"])
+    return people
+
+
+def _visit_ids(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The company visits a person was found for, by the visit's id (their event's key)."""
+
+    return {
+        event["key"].split(":")[1]: event
+        for event in events
+        if event["kind"] == "visited"
+        and (event.get("detail") or {}).get("source") == records.COMPANY_VISIT
+        and event["key"].count(":") >= 2
+    }
+
+
+async def compute(
+    conn,
+    project_id: UUID,
+    ids: list[UUID],
+    *,
+    buying: tuple[str, ...] | list[str] = visit_engagement.BUYING_PAGES,
+    now: datetime | None = None,
+) -> dict[UUID, dict[str, Any]]:
+    """The intent of these people and of everyone at their companies, whom what they did counts
+    for too, as {score, reason, detail} by record."""
+
+    now = now or datetime.now(UTC)
+    keys = await companies(conn, project_id)
+    touched = {keys[record_id] for record_id in ids if record_id in keys}
+    everyone = list(dict.fromkeys([*ids, *(r for r, key in keys.items() if key in touched)]))
+    people = await _evidence(conn, project_id, everyone)
+    unnamed = await company_visits(conn, project_id, buying=buying) if people else {}
+    parts = {
+        record_id: own_parts(person, now=now, buying=buying) for record_id, person in people.items()
+    }
+    theirs: dict[str, list[tuple[UUID, dict]]] = {}
+    news: dict[str, list[list[dict]]] = {}
+    for record_id, person in people.items():
+        key = keys.get(record_id)
+        if not key:
+            continue
+        theirs.setdefault(key, []).extend(
+            (record_id, signal) for signal in signals_of(person["name"], parts[record_id])
+        )
+        if person["triggers"]:
+            news.setdefault(key, []).append(person["triggers"])
+    since = now - timedelta(days=WINDOW_DAYS)
+    found = {}
+    for record_id, person in people.items():
+        key = keys.get(record_id, "")
+        signals = [signal for other, signal in theirs.get(key, ()) if other != record_id]
+        # Visits nobody is named for: the ones to their company, and the ones they were found
+        # for, which can carry another name (a company it was part of).
+        visits = {visit["id"]: visit for visit in unnamed.get(key, ())}
+        signals += [
+            {"kind": "visit", "name": "", "at": visit["at"], "page": visit["buying"]}
+            for visit in visits.values()
+        ]
+        for visit_id, event in _visit_ids(person["events"]).items():
+            if visit_id not in visits:
+                paths = [page["path"] for page in records.visit_pages(event["detail"])] or [
+                    event["detail"].get("page")
+                ]
+                read = next((p for p in paths if visit_engagement.buying_page(p, buying)), None)
+                signals.append({"kind": "visit", "name": "", "at": event["at"], "page": read})
+        # Two ratings at one company can find the same news in different words: the fullest
+        # current list counts, not all of them together.
+        lists = [*news.get(key, ()), *([person["triggers"]] if not key else [])]
+        lists += [visit["triggers"] for visit in visits.values()]
+        current = [[item for item in listed if item["at"] >= since] for listed in lists]
+        triggers = max(current, key=len, default=[])
+        found[record_id] = total(
+            {**parts[record_id], "company": company_part(signals, triggers, now=now)}, now=now
+        )
+    return found
+
+
+async def _keep(conn, project_id: UUID, found: dict[UUID, dict[str, Any]]) -> int:
+    """Write the scores that changed; someone with none and nothing kept before gets no row."""
+
+    have = {
+        row["record_id"]
+        for row in await conn.fetch(
+            "SELECT record_id FROM record_values WHERE record_id = ANY($1::uuid[]) AND field = $2",
+            list(found),
+            FIELD,
+        )
+    }
+    rows = [
+        (record_id, item) for record_id, item in found.items() if item["score"] or record_id in have
+    ]
+    if not rows:
+        return 0
+    status = await conn.execute(
+        """INSERT INTO record_values (project_id, record_id, field, value_number, reason,
+               set_by_kind, set_by, definition, detail)
+           SELECT $1, r.id, $2, u.score, u.reason, 'run', $3, $4, u.detail::jsonb
+           FROM unnest($5::uuid[], $6::float8[], $7::text[], $8::text[])
+                AS u(record_id, score, reason, detail)
+           JOIN records r ON r.id = u.record_id AND r.merged_into IS NULL
+           ON CONFLICT (record_id, field) DO UPDATE SET
+               value_number = EXCLUDED.value_number, reason = EXCLUDED.reason,
+               definition = EXCLUDED.definition, detail = EXCLUDED.detail,
+               set_by_kind = 'run', set_by = EXCLUDED.set_by, set_at = now(), previous = NULL
+           WHERE (record_values.value_number, record_values.reason, record_values.detail)
+               IS DISTINCT FROM (EXCLUDED.value_number, EXCLUDED.reason, EXCLUDED.detail)""",
+        project_id,
+        FIELD,
+        WRITER,
+        DEFINITION,
+        [record_id for record_id, _ in rows],
+        [float(item["score"]) for _, item in rows],
+        [item["reason"] for _, item in rows],
+        [json.dumps(item["detail"]) for _, item in rows],
+    )
+    return int(status.rsplit(" ", 1)[-1])
+
+
+async def refresh(
+    conn,
+    project_id: UUID,
+    ids: list[UUID],
+    *,
+    buying: tuple[str, ...] | list[str] = visit_engagement.BUYING_PAGES,
+    now: datetime | None = None,
+) -> dict[UUID, dict[str, Any]]:
+    """Work out these people's intent, and their colleagues', and keep what changed."""
+
+    ids = [found for x in ids if (found := await records.current(conn, project_id, x))]
+    if not ids:
+        return {}
+    # Marked done before anything is read: what happens meanwhile makes them due again.
+    await conn.execute("UPDATE records SET intent_at = now() WHERE id = ANY($1::uuid[])", ids)
+    try:
+        found = await compute(conn, project_id, ids, buying=buying, now=now)
+        await records.ensure_fields(conn, project_id)
+        await _keep(conn, project_id, found)
+    except BaseException:
+        if not conn.is_closed() and not conn.is_in_transaction():
+            await conn.execute(
+                "UPDATE records SET intent_at = NULL WHERE id = ANY($1::uuid[])", ids
+            )
+        raise
+    return found
+
+
+async def company_due(conn, project_id: UUID, *names: str | None) -> int:
+    """Something happened at a company (a visit that named only it): everyone there is due."""
+
+    wanted = {company_key(name) for name in names} - {""}
+    if not wanted:
+        return 0
+    ids = [r for r, key in (await companies(conn, project_id)).items() if key in wanted]
+    await conn.execute("UPDATE records SET intent_at = NULL WHERE id = ANY($1::uuid[])", ids)
+    return len(ids)
+
+
+# Keeping it current.
+
+SWEEP_SECONDS = 30
+# How long since a score was worked out before time alone makes it due, and how often to look.
+AGED = timedelta(hours=20)
+AGED_EVERY = timedelta(minutes=30)
+# People worked out at once, a project's buying pages kept for, and rounds of one sweep.
+BATCH = 1000
+PAGES_SECONDS = 600
+ROUNDS = 40
+
+
+async def age(db, now: datetime | None = None) -> None:
+    """Make due whoever has any intent and wasn't worked out in AGED, since it falls with
+    time, and whoever did something since without being marked (a reply to an email)."""
+
+    await db.pool.execute(
+        """UPDATE records r SET intent_at = NULL
+           WHERE r.merged_into IS NULL AND r.intent_at < r.last_engaged_at
+              OR EXISTS (SELECT 1 FROM record_identifiers i JOIN outreach_recipients o
+                         ON o.project_id = i.project_id AND lower(o.address) = i.value
+                         WHERE i.record_id = r.id AND i.kind = 'email'
+                           AND o.replied_at > r.intent_at)"""
+    )
+    await db.pool.execute(
+        """UPDATE records r SET intent_at = NULL FROM record_values v
+           WHERE v.record_id = r.id AND v.field = $1 AND v.value_number > 0
+             AND r.merged_into IS NULL AND r.intent_at < $2""",
+        FIELD,
+        (now or datetime.now(UTC)) - AGED,
+    )
+
+
+async def due_projects(db) -> list[UUID]:
+    rows = await db.pool.fetch(
+        """SELECT DISTINCT r.project_id FROM records r JOIN projects p ON p.id = r.project_id
+           WHERE r.merged_into IS NULL AND r.intent_at IS NULL AND p.deleted_at IS NULL"""
+    )
+    return [row["project_id"] for row in rows]
+
+
+async def sweep(runtime, pages: dict[UUID, tuple[float, tuple[str, ...]]]) -> int:
+    """Work out everyone who is due, project by project; returns how many. `pages` keeps each
+    project's buying pages for PAGES_SECONDS."""
+
+    from tin_lite import posthog_visits
+
+    db, done = runtime.database, 0
+    for project_id in await due_projects(db):
+        read, buying = pages.get(project_id, (0.0, ()))
+        if not buying or time.monotonic() - read > PAGES_SECONDS:
+            project = await db.get_project(project_id)
+            buying = await posthog_visits.buying_pages(runtime.storage, project)
+            pages[project_id] = (time.monotonic(), buying)
+        for _ in range(ROUNDS):
+            async with db.pool.acquire() as conn:
+                ids = [
+                    row["id"]
+                    for row in await conn.fetch(
+                        """SELECT id FROM records WHERE project_id = $1 AND merged_into IS NULL
+                           AND intent_at IS NULL ORDER BY last_engaged_at DESC NULLS LAST
+                           LIMIT $2""",
+                        project_id,
+                        BATCH,
+                    )
+                ]
+                if ids:
+                    await refresh(conn, project_id, ids, buying=buying)
+            done += len(ids)
+            if len(ids) < BATCH:
+                break
+    return done
+
+
+async def refresh_loop(runtime) -> None:
+    """Keep every project's intent current, in one process (main.py)."""
+
+    pages: dict[UUID, tuple[float, tuple[str, ...]]] = {}
+    aged = datetime.min.replace(tzinfo=UTC)
+    while True:
+        await asyncio.sleep(SWEEP_SECONDS)
+        try:
+            now = datetime.now(UTC)
+            if now - aged > AGED_EVERY:
+                await age(runtime.database, now)
+                aged = now
+            await sweep(runtime, pages)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a sweep that fails runs again next time
+            logger.exception("Intent sweep failed")

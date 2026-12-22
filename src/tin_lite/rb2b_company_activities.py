@@ -23,7 +23,9 @@ from tin_lite import (
     lead_phones,
     model_logs,
     people_icp,
+    people_intent,
     people_rating,
+    people_signals,
     rb2b,
     rb2b_alerts,
     rb2b_company,
@@ -237,12 +239,20 @@ class RB2BCompanyActivities(RB2BActivities):
         async with self.db.pool.acquire() as conn:
             return await rb2b_company.own_hosts(conn, run.project_id)
 
+    async def _intent_due(self, run, *names: str | None) -> None:
+        """The visit counts in the intent of everyone the team knows at the company."""
+
+        async with self.db.pool.acquire() as conn:
+            await people_intent.company_due(conn, run.project_id, *names)
+
     async def _judged_before(self, run, site: str) -> dict | None:
         row = await self.db.pool.fetchrow(
             """SELECT id, company FROM rb2b_visits
                WHERE project_id = $1 AND id <> $2 AND kind = 'company'
                  AND company->>'site' = $3 AND company->>'judged' = 'true'
                  AND company->>'repeat_of' IS NULL
+                 -- One judged before the 0 to 4 company level is judged again.
+                 AND company ? 'level'
                  AND received_at > now() - make_interval(days => $4)
                ORDER BY received_at DESC LIMIT 1""",
             run.project_id,
@@ -254,7 +264,8 @@ class RB2BCompanyActivities(RB2BActivities):
 
     @activity.defn(name="rb2b_company_judge")
     async def judge(self, run_id: str) -> dict:
-        """Whether the company is worth chasing, its fit and intent, and whom to look for."""
+        """Whether the company is worth chasing, how well it fits, what happened there lately,
+        and whom to look for."""
 
         run = await self._active(run_id)
         await self._progress(run, "judge", 2, "Judging the company the visit came from")
@@ -279,11 +290,13 @@ class RB2BCompanyActivities(RB2BActivities):
             # is bought again and nothing is posted again.
             kept = {key: earlier[key] for key in rb2b_company.REUSED if key in earlier}
             await self._keep_company(run, {**about, **kept, "repeat_of": earlier["visit_id"]})
+            await self._intent_due(run, found["company"], kept.get("now_part_of"))
             return {"worth": False}
         project = await self.db.get_project(run.project_id)
         icp = await people_icp.read_icp(self.storage, project)
         if not people_rating.available(self.router) or not icp.get("profiles"):
             await self._keep_company(run, about)
+            await self._intent_due(run, found["company"])
             return {"worth": False}
         if site:
             # Whether the site still opens, and where it lands: kept, so a retry asks once.
@@ -296,7 +309,7 @@ class RB2BCompanyActivities(RB2BActivities):
             facts = rb2b_company.facts(found, own, checked)
         text = await people_rating.icp_text(self.storage, project, icp)
         async with self.db.pool.acquire() as conn:
-            known = await rb2b_company.known_people(conn, run.project_id, found["company"])
+            known = await people_signals.at_company(conn, run.project_id, found["company"])
         output = await self._ask(
             run,
             "judge",
@@ -317,6 +330,7 @@ class RB2BCompanyActivities(RB2BActivities):
         )
         judged = rb2b_company.verdict(output, icp["profiles"])
         await self._keep_company(run, {**about, **(judged or {}), "judged": judged is not None})
+        await self._intent_due(run, found["company"], (judged or {}).get("now_part_of"))
         return {"worth": bool(judged and judged["worth"])}
 
     @activity.defn(name="rb2b_company_find")
@@ -432,6 +446,8 @@ class RB2BCompanyActivities(RB2BActivities):
                 continue  # their profile shows they left
             here.append({**person, **(read or {}), "checked": read is not None})
         kept, ratings, dropped = here[: rb2b_company.PICKED], {}, []
+        async with self.db.pool.acquire() as conn:
+            known = await people_signals.at_company(conn, run.project_id, name)
         if here and icp.get("profiles") and people_rating.available(self.router):
             decided = rb2b_company.reviewed(
                 await self._ask(
@@ -442,7 +458,9 @@ class RB2BCompanyActivities(RB2BActivities):
                         messages=(
                             ModelMessage(
                                 role=MessageRole.USER,
-                                content=rb2b_company.review_input(text, visit, company, here),
+                                content=rb2b_company.review_input(
+                                    text, visit, company, here, known
+                                ),
                             ),
                         ),
                         output_schema=rb2b_company.review_schema(icp["profiles"]),
@@ -487,7 +505,8 @@ class RB2BCompanyActivities(RB2BActivities):
         self, run, company: dict, kept: list[dict], *, ratings=None, definition: str = ""
     ) -> list[UUID]:
         """Each person in People, with what nobody set yet, the company's visit, and the
-        review's rating when it gave one (written after the visit, so it is current)."""
+        review's rating when it gave one (written after the visit, so it is current). Someone
+        Tin already knew something about is left to the one rater, which reads all of it."""
 
         found = rb2b.lead(_payload(await self._visit(run)))
         if found["at"] is None:
@@ -514,6 +533,14 @@ class RB2BCompanyActivities(RB2BActivities):
                         record_id,
                     )
                 }
+                known = await conn.fetchval(
+                    """SELECT EXISTS (SELECT 1 FROM record_events e JOIN records r
+                                      ON r.id = e.record_id
+                                      WHERE r.id = $1 OR r.merged_into = $1)
+                           OR EXISTS (SELECT 1 FROM record_notes WHERE record_id = $1)
+                           OR EXISTS (SELECT 1 FROM record_tags WHERE record_id = $1)""",
+                    record_id,
+                )
                 values = [
                     value
                     for value in rb2b_company.person_values(person, company["name"])
@@ -539,7 +566,8 @@ class RB2BCompanyActivities(RB2BActivities):
                     run_id=run.id,
                 )
                 rating = (ratings or {}).get(person["linkedin"])
-                if rating and definition:
+                if rating and definition and not known:
+                    rating = people_icp.rated_on(rating, await people_icp.about(conn, record_id))
                     await records.set_values(
                         conn,
                         run.project_id,
@@ -604,8 +632,9 @@ class RB2BCompanyActivities(RB2BActivities):
     async def notify_company(self, run_id: str) -> None:
         """A post for the strong and good fits Tin found at a company RB2B matched, when the
         visit read a page that counts, with a connection request to each from the project's
-        alert sender (rb2b_alerts). Nobody posted before is posted again. The rest wait for the
-        evening digest."""
+        alert sender (rb2b_alerts). A company of the right type where nobody fits gets one
+        without a contact, once a week at most. Nobody posted before is posted again. The rest
+        wait for the evening digest."""
 
         run = await self._active(run_id)
         place = await rb2b_slack.destination(self.db, self.settings, run.project_id)
@@ -621,8 +650,13 @@ class RB2BCompanyActivities(RB2BActivities):
         async with self.db.pool.acquire() as conn:
             for record_id in company.get("people") or []:
                 found = await records.people(conn, run.project_id, only=UUID(record_id))
-                people += [p for p in found if rb2b_slack._fit(p) in rb2b_slack.POSTED]
-        if not people:
+                people += [p for p in found if rb2b_slack.posted(rb2b_slack._fit(p))]
+        alone = (
+            company.get("worth")
+            and (company.get("level") or 0) >= rb2b_company.POSTED_LEVEL
+            and not company.get("repeat_of")
+        )
+        if not people and not alone:
             return
         people.sort(key=lambda person: -(rb2b_slack._fit(person) or 0))
         words = rb2b_alerts.page_words(page)

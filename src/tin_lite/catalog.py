@@ -1655,13 +1655,13 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
             "them, keep each person in Leads with whether you're already connected, rate "
-            "the new ones 1 to 4 against strategy/ICP.md, and list them best fit first in "
+            "the new ones 0 to 99 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
             "in a campaign for that. Rating can be off, or take in everyone in Leads not rated "
             "yet. Reads with your saved LinkedIn session."
         ),
         executor=linkedin_engagers.KEY,
-        version_label="1.7.0",
+        version_label="1.8.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1693,7 +1693,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "1 to 4, with a web search, unless turned off",
+                    "0 to 99, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "accepted",
@@ -1735,14 +1735,14 @@ BUILTIN_WORKFLOWS = (
         title="People who viewed your LinkedIn profile",
         description=(
             "Read who viewed your LinkedIn profile, newest first, keep each person in Leads "
-            "with whether you're already connected, rate the new ones 1 to 4 against "
+            "with whether you're already connected, rate the new ones 0 to 99 against "
             "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
             "It asks nobody to connect: put the people who fit in a campaign for that. Rating "
             "can be off, or take in everyone in Leads not rated yet. Reads with your saved "
             "LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.6.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1768,7 +1768,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "1 to 4, with a web search, unless turned off",
+                    "0 to 99, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "ids",
@@ -2027,17 +2027,19 @@ BUILTIN_WORKFLOWS = (
         title="Rate your people against your ICP",
         description=(
             "Rate everyone in Leads who visited your site or engaged with you on LinkedIn and "
-            "has no rating under your current strategy/ICP.md: fit and intent, with a web "
+            "has no current rating: their fit from 0 to 99 against strategy/ICP.md, with a web "
             "search, the same rating each visitor gets. Use it once your earlier visitors are in "
-            "Leads, or after you change the ICP file. Your own ratings are kept. It goes on until "
-            "everyone is rated, then finds the phone numbers on file for each good or strong lead "
-            "with a LinkedIn profile (ContactOut, through Delegate), shown in their lead's panel. "
+            "Leads, or, with `again`, after you change the ICP file. Your own ratings are kept. It "
+            "goes on until everyone is rated, then finds the phone numbers on file for each good "
+            "or "
+            "strong lead with a LinkedIn profile (ContactOut, through Delegate), shown in their "
+            "lead's panel. "
             "Or name a People tag to rate the people with it instead, such as second-degree "
             "connections pulled for a campaign, with no phone numbers looked up. "
             "Lists whom it rated in people/ratings.md."
         ),
         executor=people_rate.KEY,
-        version_label="1.2.0",
+        version_label="1.3.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2048,9 +2050,7 @@ BUILTIN_WORKFLOWS = (
                     "visited, engaged or tagged, not yet rated",
                 ),
                 DiagramNode("icp", "store", "strategy/ICP.md", "the profiles to rate against"),
-                DiagramNode(
-                    "rate", "step", "Rate fit and intent", "each person, with a web search"
-                ),
+                DiagramNode("rate", "step", "Rate their fit", "each person, with a web search"),
                 DiagramNode(
                     "phones",
                     "step",
@@ -2465,7 +2465,7 @@ BUILTIN_WORKFLOWS = (
         description=(
             "When RB2B names a visitor to your site, keep them in Leads, read their visit in "
             "your PostHog (pages, time, how they arrived, earlier visits and a replay), rate "
-            "their fit and intent against strategy/ICP.md with a web search, look for a warm "
+            "their fit against strategy/ICP.md with a web search, look for a warm "
             "path through your team's LinkedIn connections, post a good or "
             "strong fit to the project's Slack channel when one is set (the rest go in an "
             "evening digest), and list the latest visitors in people/rb2b-visitors.md. When "
@@ -2479,7 +2479,7 @@ BUILTIN_WORKFLOWS = (
             "it for each visit RB2B posts to your project's webhook, set up under Integrations."
         ),
         executor=rb2b.KEY,
-        version_label="1.5.0",
+        version_label="1.6.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2511,7 +2511,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "rate",
                     "step",
-                    "Rate fit and intent",
+                    "Rate their fit",
                     "against your ICP, with a web search",
                 ),
                 DiagramNode(

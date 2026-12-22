@@ -549,7 +549,7 @@ def top_lead(person: str, **fields) -> dict:
         "name": "Jane Doe",
         "company": "eposnow.com",
         "position": "Talent Partner",
-        "icp_fit": {"value": 3.0, "why": "x"},
+        "fit": {"value": 74, "why": "x"},
         "signal": "viewed",
         **fields,
     }
@@ -561,12 +561,12 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
     assert company_key("eposnow.com") == company_key("Epos Now") == company_key("Epos Now Ltd")
     assert company_key("Tom James") == company_key("Tom James Company")
 
-    def lead(n, company, did, fit=3.0, **fields):
+    def lead(n, company, did, fit=74, **fields):
         return {
             "lead": n,
             "company": company,
             "did": did,
-            "icp_fit": {"value": fit},
+            "fit": {"value": fit},
             "last_this_week": f"2026-12-0{n}",
             **fields,
         }
@@ -575,18 +575,19 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(1, "Tom James", {"viewed": 1}),
         lead(2, "Tom James Company", {"viewed": 2}),
         lead(3, "eposnow.com", {"visited": 1}, web_tier="lead"),
-        lead(4, "Acme", {"accepted": 1}, fit=4.0),
+        lead(4, "Acme", {"accepted": 1}, fit=87),
         lead(5, "Unrated Co", {"viewed": 3}, fit=None),
-        lead(6, "Guessed Co", {"visited (company only)": 1}, fit=4.0),
+        lead(6, "Guessed Co", {"visited (company only)": 1}, fit=87),
         lead(7, "Beta", {"visited": 1}),
-        lead(8, "Gamma", {"viewed": 1}, intent="hot"),
+        lead(8, "Gamma", {"viewed": 1}, intent=60),
         lead(9, "Delta", {"viewed": 1}),
         # A connection is all a good fit did: not enough for the table.
         lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
     ]
     top = top_leads(leads)
-    # Asked, came back, visited, the strong-fit connection, then single views, hot first; one Tom
-    # James; nobody unrated, no company-only guess and no good-fit connection on its own.
+    # Asked, came back, visited, the strong-fit connection, then single views, most interested
+    # first; one Tom James; nobody unrated, no company-only guess and no good-fit connection on
+    # its own.
     assert [t["lead"] for t in top] == [3, 2, 7, 4, 8, 9]
     assert [t["signal"] for t in top] == [
         "asked",
@@ -615,13 +616,13 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
         },
         {"person": "someone-else", "who": "x", "did": "y"},
     ]
-    top = [top_lead(PERSON_A, icp_fit={"value": 4.0}), top_lead(PERSON_B, name="Ali [Veli]")]
+    top = [top_lead(PERSON_A, fit={"value": 87}), top_lead(PERSON_B, name="Ali [Veli]")]
     update, notes = wu.read_update(
         doc(raw), client="Claw Messenger", start=MONDAY, leads=top, people_url=PEOPLE_URL
     )
     assert [row["person"] for row in update["leads"]] == [PERSON_A, PERSON_B]
     first, second = update["leads"]
-    assert first["company"] == "Epos Now" and first["fit"] == "Strong"
+    assert first["company"] == "Epos Now" and first["fit"] == "87 · Strong"
     assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
     assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
     assert second["name"] == "Ali (Veli)"

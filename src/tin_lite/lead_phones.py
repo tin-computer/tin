@@ -85,7 +85,7 @@ async def wanted(
                 WHERE i.record_id = r.id AND i.kind IN ('linkedin_slug', 'linkedin_member'))
                    AS identifiers
            FROM records r
-           JOIN record_values f ON f.record_id = r.id AND f.field = 'icp_fit'
+           JOIN record_values f ON f.record_id = r.id AND f.field = 'fit_score'
            WHERE r.project_id = $1
              AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
                          AND i.kind IN ('linkedin_slug', 'linkedin_member'))

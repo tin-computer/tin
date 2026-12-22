@@ -99,14 +99,14 @@ test("a change shown in place rolls the word that changed, with no cut", {timeou
     done = await f.morph(async () => {
       const chloe = f.world.people.find(item => item.id === "p-chloe");
       // A new score that keeps her place in the list.
-      chloe.fields.icp_fit.value = 0.6;
+      chloe.fields.fit_score.value = 60;
       // Wait for the new answer itself: the row is already there from before the reload.
-      await f.open("/people", {ready: '.people-table tr[data-person="p-chloe"] td.is-fit span:text-is("0.6")'});
+      await f.open("/people", {ready: '.people-table tr[data-person="p-chloe"] td.is-fit span:text-is("60")'});
     });
     await f.hold(0.8);
     await f.mark("poster");
   }));
-  assert.ok(done.rolled.includes("0.58 -> 0.6"), JSON.stringify(done));
+  assert.ok(done.rolled.includes("58 -> 60"), JSON.stringify(done));
   // It moves over several frames rather than swapping in one, and nothing fades to the backdrop.
   const changing = report.hashes.slice(from, from + 12);
   assert.ok(new Set(changing).size >= 8, `${new Set(changing).size} distinct frames`);

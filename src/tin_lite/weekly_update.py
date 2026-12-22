@@ -34,6 +34,7 @@ from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
 
+from tin_lite import people_icp
 from tin_lite.domain import WEEKLY_UPDATE_REVIEW_DAYS
 from tin_lite.workflow_diagrams import DiagramEdge, DiagramNode, WorkflowDiagram
 
@@ -549,7 +550,7 @@ def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
 # The thread's table: the leads code ranked (people.json's top_leads), in code's order, with
 # the writer's words for who each is and what they did. A lead the writer skipped gets Tin's
 # own words; one the writer added that code didn't rank is left out.
-FIT_WORDS = {3: "Good", 4: "Strong"}
+FIT_WORDS = {"good": "Good", "strong": "Strong"}
 SIGNAL_WORDS = {
     "asked": "Asked for something on the site",
     "connected": "Connected on LinkedIn",
@@ -568,10 +569,12 @@ def _cell(text: Any, limit: int) -> str:
 
 
 def _fit_word(lead: dict[str, Any]) -> str:
-    fit = lead.get("icp_fit")
+    """ "87 · Strong", or "" for a lead without a good fit."""
+
+    fit = lead.get("fit")
     value = fit.get("value") if isinstance(fit, dict) else fit
-    if isinstance(value, int | float):
-        return FIT_WORDS.get(round(value), "")
+    if isinstance(value, int | float) and (word := FIT_WORDS.get(people_icp.band(value))):
+        return f"{round(value)} · {word}"
     return ""
 
 

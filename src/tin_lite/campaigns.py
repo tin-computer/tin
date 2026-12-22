@@ -422,7 +422,7 @@ _PEOPLE = f"""
         (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'headline')
             AS headline,
         (SELECT value_number FROM record_values v WHERE v.record_id = r.id
-            AND v.field = 'icp_fit') AS fit,
+            AND v.field = 'fit_score') AS fit,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
             AND i.kind = 'linkedin_slug') AS slug,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
@@ -850,10 +850,10 @@ async def enroll(
             if row["campaign_id"] == campaign_id:
                 outcome[str(record_id)] = "already"
                 continue
-            if row["lead_status"] != "open":
-                refused = "closed" if row["lead_status"] == "closed" else "handed over"
-            elif row["customer"]:
+            if row["customer"]:
                 refused = "a customer"
+            elif row["lead_status"] != "open":
+                refused = "closed" if row["lead_status"] == "closed" else "handed over"
             elif not row["linkedin"]:
                 refused = "no LinkedIn profile"
             elif connections_only and not connected_:
