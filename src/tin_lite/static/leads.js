@@ -23,8 +23,8 @@ window.TinLeads = (() => {
   const NOTE_LENGTH = 200;
   // Columns in the order they show. Lead always shows; the rest are the Columns menu.
   const COLUMNS = [
-    { key: "title", label: "Title", sort: "title", on: true },
-    { key: "company", label: "Company", sort: "company", on: true },
+    // Where they work and what they do there, in one column (Paper frame 4).
+    { key: "company", label: "Company, title", sort: "company", on: true },
     { key: "fit", label: "Fit", sort: "fit", on: true },
     { key: "icp", label: "ICP", sort: "icp", on: true },
     { key: "added", label: "Added", sort: "added", on: true },
@@ -43,7 +43,7 @@ window.TinLeads = (() => {
   // The least each column needs to be read. When the shown columns need more than the page
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
-    pick: 38, lead: 220, title: 140, company: 140, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
+    pick: 38, lead: 220, company: 240, fit: 52, icp: 88, added: 76, engaged: 112, source: 120,
     campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 104,
   };
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
@@ -437,6 +437,15 @@ window.TinLeads = (() => {
     return `<span class="lead-clip" title="${escape(value)}">${escape(numbered ? numbered[1] : value)}</span>`;
   }
 
+  // Where they work and what they do there, in one cell: "Spike Technologies, Co-founder & CEO",
+  // the title in grey. Leads and a campaign's People read it the same way.
+  function companyTitle(lead) {
+    if (!lead.company && !lead.title) return "";
+    const company = lead.company ? `<span class="lead-company-part">${escape(lead.company)}</span>` : "";
+    const title = lead.title ? `<span class="lead-title-part">${lead.company ? ", " : ""}${escape(lead.title)}</span>` : "";
+    return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
+  }
+
   function fitCell(lead) {
     if (lead.fit == null) return "";
     return `<span class="lead-fit" title="${escape([view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "))}">${lead.fit}</span>`;
@@ -450,8 +459,7 @@ window.TinLeads = (() => {
   }
 
   function cell(column, lead) {
-    if (column.key === "title") return `<span class="lead-clip" title="${escape(lead.title)}">${escape(lead.title)}</span>`;
-    if (column.key === "company") return `<span class="lead-clip" title="${escape(lead.company)}">${escape(lead.company)}</span>`;
+    if (column.key === "company") return companyTitle(lead);
     if (column.key === "fit") return fitCell(lead);
     if (column.key === "icp") return icpCell(lead.icp);
     if (column.key === "added") return `<span class="lead-mono">${escape(day(lead.added_at))}</span>`;
@@ -894,5 +902,5 @@ window.TinLeads = (() => {
     opened.host.changed?.();
   }
 
-  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago, headIcon };
+  return { mount, close, openLead, closeLead, senderChip, statusDot, statusText, linkedIn, day, ago, headIcon, companyTitle };
 })();

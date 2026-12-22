@@ -90,7 +90,13 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     // Compact rows with 13px text, and an icon beside each column's name.
     const row = await page.locator(".leads-table tbody tr").first().locator("td").nth(1).evaluate(node => [Math.round(node.getBoundingClientRect().height), getComputedStyle(node).fontSize]);
     assert.deepEqual(row, [32, "13px"]);
-    for (const key of ["lead", "title", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
+    // Company and title share one column, the company first and the title in grey.
+    assert.equal(await page.locator(".leads-table th.is-title").count(), 0);
+    assert.match(await page.locator(".leads-table th.is-company").textContent(), /^Company, title/);
+    const ana = await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => [node.textContent, getComputedStyle(node.querySelector(".lead-company-part") || node).color, getComputedStyle(node.querySelector(".lead-title-part") || node).color]);
+    assert.ok(ana[0].includes(", "), ana[0]);
+    assert.notEqual(ana[1], ana[2], "the title is greyer than the company");
+    for (const key of ["lead", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));
     assert.equal(titles.length, 2);
@@ -134,7 +140,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
     // The row with the panel open is grey, never a colour.
     assert.equal(await page.locator('tr[data-person="p-ana"]').evaluate(node => node.classList.contains("is-selected")), true);
-    assert.match(await page.locator('tr[data-person="p-ana"] td.is-title').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
+    assert.match(await page.locator('tr[data-person="p-ana"] td.is-company').evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(\d+, \d+, \d+, 0\.06\)$/);
     assert.equal(after.height, before.height);
     assert.equal((await page.locator(".leads-table").boundingBox()).y, tableBefore.y);
     const tops = await page.locator(".leads-bar").evaluate(node => [...new Set([...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], .leads-search")].map(item => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)))]);
