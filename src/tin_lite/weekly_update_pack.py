@@ -786,12 +786,13 @@ class PackReader:
             if weekly_outreach[week]["accepted"] or was_read("accepts", week):
                 ran[week].add("accepted")
 
-        known_week = known.astimezone(self.tz).date()
-
-        def week_counts(count) -> list[int | None]:
-            return [count(s) if e >= known_week and ran[s] else None for s, e in self.weeks]
-
-        self.series["leads"] = week_counts(lambda s: len(by_week[s]))
+        # Weeks before Tin kept this project's people hold only what was read back later, so they
+        # have no number. The week reported always has one: the update names its leads.
+        known_week = min(known.astimezone(self.tz).date(), self.end)
+        for week, last in self.weeks:
+            if last < known_week:
+                ran[week].clear()
+        self.series["leads"] = [len(by_week[s]) if ran[s] else None for s, _e in self.weeks]
         self.lead_parts = {
             kind: [
                 sum(lead["kind"] == kind for lead in by_week[s]) if kind in ran[s] else None

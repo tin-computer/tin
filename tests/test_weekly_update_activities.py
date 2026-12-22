@@ -594,6 +594,32 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert "approved with edits and posted to g" in finished.result_summary
 
 
+async def test_a_project_started_after_the_week_still_counts_the_leads_it_names(db):
+    env = await setup(db)
+    await people(db, env.project.id)
+    async with db.pool.acquire() as conn:
+        # Read back from LinkedIn's dates: weeks before Tin kept anyone hold only some of them.
+        early = await person(conn, env.project.id, fit=4, headline="COO", kind="new_connection")
+        await accepted(conn, env.project.id, early, datetime(2026, 11, 25, tzinfo=UTC))
+        await conn.execute(
+            "UPDATE records SET created_at = $2 WHERE project_id = $1",
+            env.project.id,
+            datetime(2026, 12, 15, tzinfo=UTC),
+        )
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
+    tree = files_at(env.storage, pack["canonical_commit_sha"])
+    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    named = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    assert metrics["series"]["leads"] == [None] * 12 + [4]
+    assert named["leads_this_week"] == len(named["top_leads"]) == 4
+    parts = metrics["lead_parts"]
+    assert sum(values[-1] for values in parts.values()) == 4
+    assert all(values[:-1] == [None] * 12 for values in parts.values())
+    assert "leads" in metrics["not_compared"]
+
+
 async def test_an_untouched_update_posts_tins_chart_and_an_upload_replaces_it(db):
     env = await setup(db)
     files = await write_and_publish(db, env, update_document())
