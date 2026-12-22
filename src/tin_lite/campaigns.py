@@ -28,6 +28,18 @@ NAME_LENGTH = 80
 DESCRIPTION_LENGTH = 2000
 STATUSES = ("active", "paused", "finished", "archived")
 STEP_KINDS = ("connection_request", "message_after_accept", "follow_up")
+# Where whoever builds a campaign's list keeps how it was made, beside the run's reports.
+LISTS_FOLDER = "people/linkedin-campaigns/lists"
+LIST_FILES = (
+    "Before this campaign's first send, save how its list was made in this folder with "
+    "commit_project_changes, so a teammate can check it or score the list again. README.md: "
+    "who the group is and why they'd accept, where the people came from, the filters, who was "
+    "left out and why, and how many were left at each step. scoring.md: what earns points, how "
+    "many, the cut-off and what rules someone out; when the criteria change, add a version "
+    "saying what was learned and keep the old one. list.csv: everyone considered, with their "
+    "LinkedIn link, score, in or out, and the reason. Add the searches, prompts or scripts "
+    "used. Everyone on the project can read these files: no private remarks and no keys."
+)
 STEP_NAMES = {
     "connection_request": "Connection request",
     "message_after_accept": "Message after accept",
@@ -141,6 +153,15 @@ def fill(body: str, lead: dict[str, Any]) -> tuple[str, list[str]]:
 def first_name(name: str | None) -> str:
     parts = (name or "").split()
     return parts[0] if parts else ""
+
+
+def list_files(campaign: dict[str, Any]) -> dict[str, str]:
+    """The folder for how a campaign's list was made, and what goes in it. Named from the day
+    the campaign was made and its name, so two campaigns with one name don't share it."""
+
+    words = "-".join(re.findall(r"[a-z0-9]+", campaign["name"].lower()))[:60].strip("-")
+    day = campaign["created_at"].date().isoformat()
+    return {"folder": f"{LISTS_FOLDER}/{day}-{words or 'campaign'}/", "save": LIST_FILES}
 
 
 async def create(conn, project_id: UUID, *, name: str, sender: str, member: str) -> UUID:

@@ -192,6 +192,14 @@ what an agent changes carries a member's lineage and no run undoes it.
 - **Follow-ups.** `only_if_no_reply` is true on every follow-up, because a reply ends the
   enrollment, as does a message the sender writes the lead by hand. A follow-up sent with it false is refused, never saved as true; on the other
   kinds it means nothing.
+- **How a list was made.** Whoever builds a campaign's list, often with a coding agent on their
+  own machine, saves how it was made in `people/linkedin-campaigns/lists/<date>-<campaign>/`
+  before the first send: `README.md` (who and why, sources, filters, who was left out),
+  `scoring.md` (the criteria, points and cut-off, with a new version when they change),
+  `list.csv` (everyone considered, with score and reason) and the searches, prompts or scripts.
+  `create_campaign` answers the folder and what goes in it as `list_files`, and
+  `update_campaign` answers it again when a campaign that has reached nobody is activated
+  (`campaigns.list_files`). It is a reminder: Tin doesn't check the folder or hold the campaign.
 - **CSV.** `import_leads(csv=...)` reads a file in Files of up to 1 MB and 1,000 rows. Its
   first row names the columns: `linkedin`, `linkedin_url`, `profile_url` or `url`; `email`;
   `name`; `company`; `title` or `position`; `headline`; `location`. Other columns are left

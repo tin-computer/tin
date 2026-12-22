@@ -766,3 +766,51 @@ async def test_pausing_a_campaign_takes_its_waiting_requests_back_without_a_no(c
         await f.db.pool.fetchval("SELECT status FROM linkedin_requests WHERE record_id = $1", one)
         == "not_sent"
     )
+
+
+async def test_a_new_campaign_says_where_to_save_how_its_list_was_made(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    server = mcp(f, monkeypatch)
+    project = str(f.project.id)
+    new = await call(
+        server,
+        "create_campaign",
+        project_id=project,
+        name="Founders · Seattle, week 1",
+        sender=USER,
+        steps=REQUEST,
+    )
+    day = new["created_at"][:10]
+    folder = f"people/linkedin-campaigns/lists/{day}-founders-seattle-week-1/"
+    assert new["list_files"]["folder"] == folder
+    for name in ("README.md", "scoring.md", "list.csv", "commit_project_changes"):
+        assert name in new["list_files"]["save"]
+
+    async def change(**fields):
+        return await call(
+            server, "update_campaign", project_id=project, campaign_id=new["id"], **fields
+        )
+
+    # Again when it starts sending, and not on every other change.
+    assert "list_files" not in await change(description="Seattle founders")
+    assert (await change(status="active"))["list_files"]["folder"] == folder
+    # Once it has reached someone the first send is behind it.
+    one = await lead(f, 1)
+    await call(
+        server,
+        "add_to_campaign",
+        project_id=project,
+        campaign_id=new["id"],
+        person_ids=[str(one)],
+    )
+    await queue_request(f, uuid_of(new["id"]), one)
+    async with f.db.pool.acquire() as conn:
+        await conn.execute("UPDATE linkedin_requests SET status = 'sent', sent_at = now()")
+    assert "list_files" not in await change(status="active")
+
+
+async def test_a_list_folder_is_a_plain_path_whatever_the_name():
+    made_at = datetime(2026, 12, 21, 23, tzinfo=UTC)
+    for name, end in (("../Ünï / x", "n-x"), ("···", "campaign"), ("A" * 80, "a" * 60)):
+        found = campaigns.list_files({"name": name, "created_at": made_at})
+        assert found["folder"] == f"people/linkedin-campaigns/lists/2026-12-21-{end}/"
