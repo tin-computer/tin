@@ -301,12 +301,15 @@ a few words, up to {SIGNALS_COUNTED}. Leave out seniority (that is role) and any
 did, such as visits or replies. An event that could start a purchase belongs in triggers."""
 
 TRIGGER_RULE = f"""\
-triggers: up to {TRIGGERS} things that happened at the company in the last 90 days that could \
-start it buying what the client sells, such as a job opening in the function that would use it, \
-a new head of it, funding, an acquisition, a new site or a launch, or whatever the ICP calls a \
-trigger. Each with `what` in a few words, `on` (YYYY-MM-DD, the day it was announced or posted; \
-"" when you can't tell) and `url`, the page that says so. Only what a page you read shows, and \
-only what bears on this purchase: a company that always hires isn't a trigger. Usually empty."""
+triggers: up to {TRIGGERS} things that happened at the company in the last 90 days that make it \
+more likely to buy what the client sells now: a job opening in the function that would use it, a \
+new head of that function, a project or a system change in the client's field, whatever the ICP \
+calls a trigger; at a small company, funding or an acquisition too. Test each one: would the \
+client's salesperson open a message with it? Quarterly results, awards, a new building, a gift, \
+general growth or a new chief executive is news, not a trigger, unless the ICP says so. Each \
+with `what` in a few words, `on` (YYYY-MM-DD, the day it was announced or posted; "" when you \
+can't tell) and `url`, the page that says so. Only what a page you read shows, and a company \
+that always hires isn't one. Most companies have none: an empty list is the usual answer."""
 
 
 def instructions(profiles: list[str]) -> str:
