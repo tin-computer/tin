@@ -258,7 +258,11 @@ counts messages, not step positions, so saving a sequence again never sends anyo
 twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
 or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
-the lead open.
+the lead open. The send itself first reads the thread with the lead again, from when the run
+began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
+hours between the morning's inbox read and a message's turn leave no gap. A thread that can't
+be read sends nothing and the message waits to be tried again
+([LinkedIn messages](linkedin-messages.md#sending-one-message)).
 
 **The week's target.** How many connection requests a sender's campaigns queue in a week is
 the model's to set, once a week and again after LinkedIn limits or warns the account

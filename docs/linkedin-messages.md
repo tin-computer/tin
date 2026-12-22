@@ -65,7 +65,21 @@ The sandbox kind `linkedin_message` (`linkedin_messages.send_message`) makes the
 
 1. `/me`, checking it is still the connected account.
 2. The person's top card.
-3. One POST to `/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage`, with:
+3. For a campaign's message (`guard` in the packet), the thread with the person, read again
+   right before sending. The inbox list (`messengerConversations`) is read newest first down
+   to when the run began, two minutes earlier for clock skew. That's where the read ends, not
+   a page count. When the person's 1:1 thread is in it, its messages (`messengerMessages`) are
+   read back to the same time. A message there that isn't one of Tin's own words to the person
+   (`guard.known`) means someone wrote after the run's inbox read: the person replied, or the
+   sender wrote them by hand. Nothing is sent (`moved`, recorded as `not_sent`), and the next
+   run's inbox read settles the lead as a reply or a message by hand. A thread that can't be
+   read that far, because LinkedIn errs or the read would leave the POST under 30 seconds of
+   the sandbox's time, sends nothing (`unchecked`). The message goes back in the queue and
+   is tried again 30 minutes later. After a third failed try it is left to the next day's
+   run. A signed-out session or a checkpoint stops sending as below. The read is capped at 25
+   pages of each list, a runaway guard: 500 conversations active in one run is not real use.
+   Reaching the cap also leaves the message unchecked, never sent.
+4. One POST to `/voyager/api/voyagerMessagingDashMessengerMessages?action=createMessage`, with:
    - `hostRecipientUrns` set to the person;
    - `mailboxUrn` set to the account;
    - a 16-character `trackingId`;
@@ -102,7 +116,10 @@ may have reached LinkedIn. Stopping again changes nothing.
 ## Deploying
 
 The LinkedIn sandbox image gains `linkedin_messages.py` and the `linkedin_message` runner kind.
-To deploy, an operator:
+The thread read before a campaign's message (the `guard` packet field, a 270-second sandbox)
+needs an image with it, so the image is rebuilt before the release that sends it deploys: an
+older runner refuses the longer sandbox, and the send is recorded as uncertain. To deploy, an
+operator:
 
 1. builds a new image alias (`sandbox/linkedin/template.py --alias tin-linkedin-…`);
 2. points `TIN_LITE_LINKEDIN_TEMPLATE` at it.

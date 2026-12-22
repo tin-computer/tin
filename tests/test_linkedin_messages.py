@@ -15,6 +15,7 @@ import pytest
 from test_connection_collection import ACTOR, session_envelope
 from test_linkedin_engagement import OWNER, me
 from test_linkedin_engagement import member as engagement_member
+from test_linkedin_inbox import _conversation_payload, _messages_payload, _variables
 from test_linkedin_requests import CONNECTED, INVITED, NOBODY, no_wait
 
 from tin_lite import linkedin_messages as messages
@@ -222,6 +223,216 @@ async def test_the_sandbox_refuses_anything_outside_its_contract(profile, messag
     with pytest.raises(CollectionError, match="unsupported_contract"):
         await send(respond, profile, message=message, token=token)
     assert posts == []
+
+
+# ---- the thread, read again just before a campaign's message goes ------------------------------
+
+# When the run began, and so before its inbox read.
+BEGAN = 1797100000000
+GRAPHQL = "/voyager/api/voyagerMessagingGraphQL/graphql"
+
+
+def conversation(thread: str, person: str, at_ms: int, *, group=False, also=None) -> dict:
+    people = [{"id": person, "first": "Raghav", "last": "Arora"}]
+    if also:
+        people.append({"id": also, "first": "Someone", "last": "Else"})
+    return {"id": thread, "last_activity_ms": at_ms, "participants": people, "group_chat": group}
+
+
+def said(person: str, at_ms: int, body: str, n: int) -> dict:
+    sender = {"id": person, "first": "X", "last": "Y"}
+    return {"id": f"2-m{n}==", "created_ms": at_ms, "body": body, "sender": sender}
+
+
+def inbox(cards: dict, conversations: list[dict], threads: dict, *, fail=None):
+    """A mock LinkedIn with the member's inbox: conversations newest first, paged by
+    lastUpdatedBefore, and each thread's messages, paged back by deliveredAt."""
+
+    respond, posts = linkedin(cards)
+    reads: list[str] = []
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if request.url.path != GRAPHQL:
+            return respond(request)
+        query = request.url.params["queryId"].split(".")[0]
+        reads.append(query)
+        if fail:
+            return fail(request)
+        values = _variables(request)
+        if query == "messengerConversations":
+            before = int(values["lastUpdatedBefore"])
+            page = sorted(
+                (c for c in conversations if c["last_activity_ms"] < before),
+                key=lambda c: -c["last_activity_ms"],
+            )[:20]
+            return httpx.Response(200, json=_conversation_payload(page))
+        assert query == "messengerMessages"
+        thread = values["conversationUrn"].rsplit(",", 1)[1].rstrip(")")
+        before = int(values["deliveredAt"])
+        page = sorted(
+            (m for m in threads.get(thread, []) if m["created_ms"] < before),
+            key=lambda m: -m["created_ms"],
+        )[:20]
+        return httpx.Response(200, json=_messages_payload(page))
+
+    return route, posts, reads
+
+
+async def guarded(route, profile, *, known=(), deadline=None, clock=None, message=MESSAGE):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as client:
+        return await messages.send_message(
+            validate_session(session_envelope()),
+            ACTOR,
+            client=client,
+            profile=profile,
+            message=message,
+            origin_token=str(uuid4()),
+            guard={"since_ms": BEGAN, "known": list(known)},
+            deadline=deadline,
+            sleep=no_wait,
+            **({"clock": clock} if clock else {}),
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_campaign_s_message_goes_when_nobody_wrote_in_the_thread_since_the_run_began():
+    target = engagement_member(3)
+    other = engagement_member(4)
+    route, posts, reads = inbox(
+        {target: top_card(target, CONNECTED)},
+        [
+            # Another person's thread moved today; this person's didn't.
+            conversation("2-b==", other, BEGAN + 3_600_000),
+            conversation("2-a==", target, BEGAN - 86_400_000),
+        ],
+        {},
+    )
+    result = await guarded(route, target)
+    assert result["outcome"] == "sent" and len(posts) == 1
+    # The inbox is read down to the run's start, and no thread's messages are needed.
+    assert reads == ["messengerConversations"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["person", "sender"])
+async def test_a_reply_or_the_sender_s_own_message_since_the_run_began_stops_the_message(by):
+    target = engagement_member(3)
+    wrote = BEGAN + 2 * 3_600_000
+    author = target if by == "person" else OWNER
+    route, posts, reads = inbox(
+        {target: top_card(target, CONNECTED)},
+        [conversation("2-a==", target, wrote)],
+        {
+            "2-a==": [
+                said(OWNER, BEGAN - 5 * 86_400_000, "Hi Raghav, glad to connect.", 1),
+                said(author, wrote, "Free for a call Thursday?", 2),
+            ]
+        },
+    )
+    result = await guarded(route, target)
+    assert result["outcome"] == "moved"
+    assert posts == []
+    assert reads == ["messengerConversations", "messengerMessages"]
+    messages.MessageResult.model_validate(result)
+
+
+@pytest.mark.asyncio
+async def test_tin_s_own_words_in_the_thread_and_older_messages_aren_t_news():
+    target = engagement_member(3)
+    sent = BEGAN + 600_000
+    route, posts, _reads = inbox(
+        {target: top_card(target, CONNECTED)},
+        [conversation("2-a==", target, sent)],
+        {
+            "2-a==": [
+                said(target, BEGAN - 3 * 86_400_000, "Thanks, happy to.", 1),
+                # As LinkedIn shows it: spacing changed, the name filled in.
+                said(OWNER, sent, "Thanks  Raghav,   how is hiring?\n", 2),
+            ]
+        },
+    )
+    result = await guarded(route, target, known=["Thanks {first_name}, how is hiring?"])
+    assert result["outcome"] == "sent" and len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_thread_is_found_however_many_conversations_moved_since_the_run_began():
+    target = engagement_member(3)
+    wrote = BEGAN + 60_000
+    busy = [
+        conversation(f"2-c{n}==", engagement_member(100 + n), BEGAN + 3_600_000 + n * 1000)
+        for n in range(45)
+    ]
+    # A group thread with the person is not their thread.
+    group = conversation("2-g==", target, BEGAN + 120_000, group=True, also=engagement_member(9))
+    route, posts, reads = inbox(
+        {target: top_card(target, CONNECTED)},
+        [*busy, group, conversation("2-a==", target, wrote)],
+        {"2-a==": [said(target, wrote, "Yes, let's talk.", 1)]},
+    )
+    result = await guarded(route, target)
+    assert result["outcome"] == "moved" and posts == []
+    assert reads.count("messengerConversations") == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fail",
+    [
+        lambda r: httpx.Response(500),
+        lambda r: httpx.Response(200, json={"data": {}}),
+    ],
+    ids=["linkedin-down", "unknown-shape"],
+)
+async def test_a_thread_that_can_t_be_read_leaves_the_message_unsent_to_try_again(fail):
+    target = engagement_member(3)
+    route, posts, _reads = inbox({target: top_card(target, CONNECTED)}, [], {}, fail=fail)
+    result = await guarded(route, target)
+    assert result["outcome"] == "unchecked" and posts == []
+    messages.MessageResult.model_validate(result)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_session_while_reading_the_thread_stops_sending():
+    target = engagement_member(3)
+    route, posts, _reads = inbox(
+        {target: top_card(target, CONNECTED)}, [], {}, fail=lambda r: httpx.Response(401)
+    )
+    with pytest.raises(CollectionError, match="session_expired"):
+        await guarded(route, target)
+    assert posts == []
+
+
+@pytest.mark.asyncio
+async def test_reads_that_would_leave_the_post_no_time_send_nothing():
+    target = engagement_member(3)
+    route, posts, reads = inbox(
+        {target: top_card(target, CONNECTED)},
+        [conversation("2-a==", target, BEGAN - 86_400_000)],
+        {},
+    )
+    # The thread read in time, and the clock then ran past what the POST needs.
+    ticks = iter(range(100))
+    result = await guarded(route, target, deadline=1, clock=lambda: next(ticks))
+    assert result["outcome"] == "unchecked" and posts == []
+    assert reads == ["messengerConversations"]
+    # Out of time before the thread was read: nothing is read or sent.
+    reads.clear()
+    result = await guarded(route, target, deadline=0, clock=lambda: 0)
+    assert result["outcome"] == "unchecked" and posts == [] and reads == []
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        {"since_ms": "yesterday"},
+        {"since_ms": BEGAN, "known": ["x"] * (messages.KNOWN_MAX + 1)},
+        {"since_ms": BEGAN, "extra": 1},
+    ],
+)
+def test_a_guard_outside_the_contract_is_refused(guard):
+    assert not messages.valid_guard(guard)
+    assert messages.valid_guard(None) and messages.valid_guard({"since_ms": BEGAN})
 
 
 @pytest.mark.parametrize(

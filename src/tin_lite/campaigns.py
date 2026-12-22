@@ -395,7 +395,7 @@ _THREAD_OF = """
         WHERE COALESCE(x.merged_into, x.id) = e.record_id)"""
 
 # Words compared as LinkedIn shows them: trimmed, with any run of spaces or line breaks as one.
-_WORDS = "regexp_replace(btrim({}), '[[:space:]]+', ' ', 'g')"
+_WORDS = "btrim(regexp_replace({}, '[[:space:]]+', ' ', 'g'))"
 
 # Each enrollment with its person, the campaign's request to them and their first reply: the
 # first message they wrote the sender after the request went out. LinkedIn shows an accepted

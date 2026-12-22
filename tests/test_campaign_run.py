@@ -81,6 +81,9 @@ class Cloud(InboxCloud):
     def __init__(self, db, **kwargs):
         super().__init__(db, **kwargs)
         self.sent = []
+        self.seconds = []
+        # What the send's read of the thread finds, by profile, in turn: "moved", "unchecked".
+        self.found: dict[str, list[str]] = {}
 
     async def engagement(self, conn, *, execution_key, run_id, session, packet, seconds=270):
         if packet["kind"] != "linkedin_message":
@@ -93,15 +96,18 @@ class Cloud(InboxCloud):
                 seconds=seconds,
             )
         self.sent.append(packet)
+        self.seconds.append(seconds)
         await self.db.save_effect_progress(
             conn, execution_key=execution_key, result={"sandbox_id": f"sandbox-m{len(self.sent)}"}
         )
+        found = self.found.get(packet["profile"])
+        outcome = found.pop(0) if found else "sent"
         return {
             "profile": packet["profile"],
-            "outcome": "sent",
+            "outcome": outcome,
             "member": packet["profile"],
             "first_name": "Person",
-            "thread": f"urn:li:messagingThread:2-{len(self.sent)}",
+            "thread": f"urn:li:messagingThread:2-{len(self.sent)}" if outcome == "sent" else None,
             "message": None,
         }
 
@@ -615,10 +621,80 @@ async def test_a_lead_the_sender_writes_by_hand_gets_nothing_more_from_the_seque
     await send_all(acts, third, clock)
     assert len(cloud.sent) == 3
     assert cloud.sent[-1]["message"] == "Still open to a chat, Person?"
+    # Its send reads the thread for news since the run began, and Tin's earlier words to
+    # Person 1 aren't news.
+    assert cloud.sent[-1]["guard"]["known"] == [to_one["body"]]
     last = await f.db.pool.fetchrow(
         "SELECT enrollment_id FROM linkedin_messages WHERE run_id = $1", UUID(third)
     )
     assert last["enrollment_id"] == (await enrollment(f, one))["id"]
+
+
+async def test_a_message_goes_only_while_the_thread_is_as_the_run_s_read_left_it(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=4)
+    one = await lead(f, 1, fit=4, company="Acme")
+    two = await lead(f, 2, fit=3, company="Beta")
+    cid = await campaign(f, "Founders", [REQUEST, AFTER, FOLLOW], personalize=False)
+    await join(f, cid, one, two)
+    cloud = Cloud(f.db)
+    acts = work(f, cloud)
+    first = await a_run(f)
+    assert (await acts.campaigns_top_up(first))["queued"] == 2
+    await accept(f, one, two)
+    second = await a_run(f)
+    assert (await acts.campaigns_draft({"run_id": second, "inbox_read": True}))["drafted"] == 2
+    rows = {
+        r["enrollment_id"]: r
+        for r in await f.db.pool.fetch(
+            "SELECT * FROM linkedin_messages WHERE run_id = $1", UUID(second)
+        )
+    }
+    to_one = rows[(await enrollment(f, one))["id"]]
+    to_two = rows[(await enrollment(f, two))["id"]]
+    # Someone wrote in Person 1's thread after the run's inbox read; Person 2's thread can't be
+    # read three times running, then can.
+    cloud.found = {to_one["profile"]: ["moved"], to_two["profile"]: ["unchecked"] * 3}
+
+    waits = []
+    for _ in range(60):
+        step = await acts.campaigns_next(second)
+        if step["action"] == "done":
+            break
+        if step["action"] == "wait":
+            clock.now += timedelta(seconds=step["seconds"])
+            continue
+        sent = await acts.campaigns_send({"run_id": second, "message_id": step["message_id"]})
+        if sent.get("outcome") == "wait":
+            waits.append(sent["wait"])
+            clock.now += timedelta(seconds=sent["wait"])
+    else:
+        raise AssertionError("the run never finished")
+
+    status = dict(
+        await f.db.pool.fetch(
+            "SELECT id, status FROM linkedin_messages WHERE run_id = $1", UUID(second)
+        )
+    )
+    # Person 1 gets nothing; the next run's read says whether it was a reply or the sender's.
+    assert status[to_one["id"]] == "not_sent"
+    assert (await enrollment(f, one))["ended_at"] is None
+    # Person 2's message waited each time nothing could be read, and after the third it is
+    # left to the next day's run, which writes it again: it never went without a read.
+    assert waits == [
+        linkedin_messages_activities.UNCHECKED_WAIT,
+        linkedin_messages_activities.UNCHECKED_WAIT,
+        6 * 3600,
+    ]
+    assert status[to_two["id"]] == "lapsed"
+    began = await f.db.pool.fetchval(
+        "SELECT created_at FROM workflow_runs WHERE id = $1", UUID(second)
+    )
+    assert {packet["guard"]["since_ms"] for packet in cloud.sent} == {int(began.timestamp() * 1000)}
+    assert set(cloud.seconds) == {linkedin_messages_activities.GUARDED_SECONDS}
+    assert len(cloud.sent) == 4
 
 
 async def test_a_campaign_without_a_request_writes_only_to_connections(
