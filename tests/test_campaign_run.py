@@ -920,6 +920,11 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         calls.append("accepted")
         return {"outcome": "read", "accepted": 2}
 
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(control):
+        calls.append(("withdraw", control["read"]))
+        return {"withdrawn": 12 if control["read"] == 0 else 3, "more": control["read"] == 0}
+
     @activity.defn(name="campaigns_conversations")
     async def conversations(control):
         calls.append(("conversations", control["read"]))
@@ -980,6 +985,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
                 enroll,
                 top_up,
                 accepted,
+                withdraw,
                 conversations,
                 messages,
                 replies,
@@ -1002,6 +1008,9 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         "enroll",
         "top_up",
         "accepted",
+        # A full read asks for one more.
+        ("withdraw", 0),
+        ("withdraw", 1),
         ("conversations", 0),
         ("messages", 0),
         "replies",
@@ -1100,7 +1109,7 @@ async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
     answer = await acts.campaigns_top_up(await a_run(f))
     asked = router.of("campaign_week_target")[0]
     assert asked["ceiling"] == cap and asked["last_target"] is None
-    assert answer["queued"] == min(full, math.ceil((cap // 4) / 5), 10)
+    assert answer["queued"] == min(full, math.ceil((cap // 4) / 7), 10)
     assert answer["slow"].startswith("Many")
     kept = json.loads(
         await f.db.pool.fetchval(

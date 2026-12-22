@@ -78,7 +78,7 @@ MAX_OUTPUT_TOKENS = 16_000
 # Leads one run reads for enrollment, and how far ahead of the sender's sending it enrolls: a
 # week of their requests, so a campaign's line never runs months ahead of what leads do next.
 ENROLL_READ = 40
-ENROLL_AHEAD_DAYS = 5
+ENROLL_AHEAD_DAYS = 7
 # Replies one run reads and judges: a runaway guard well above a day's replies.
 REPLIES_READ = 50
 THREAD_READ = 12
@@ -92,13 +92,13 @@ SEND_WAIT = timedelta(hours=3)
 SLOW_DAYS = 7
 # How far back LinkedIn's limits and warnings are counted for the week's target.
 TROUBLE_DAYS = 28
-# A week's target is spread over its working days.
-WORKDAYS = 5
+# A week's target is spread over all of its days: requests go out on weekends too.
+SEND_DAYS = 7
 # A campaign with nobody left to write to and nothing new for this long is finished.
 FINISH_DAYS = 14
 SLOW_SHARE = 0.5
 # Requests out with no answer (every project) past which the campaigns slow down: LinkedIn
-# limits open invitations, and nothing withdraws old ones yet.
+# limits open invitations. See `pending_high`.
 PENDING_HIGH = 300
 # The share of requests accepted, of those sent 7 to 35 days ago, under which they slow down.
 ACCEPTED_LOW = 0.15
@@ -151,10 +151,13 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
     events = await requests.sending_events(conn, sender, now - timedelta(days=TROUBLE_DAYS))
     trouble = [event for event in events if event["kind"] in ("limit_hit", "warning")]
     week = now - timedelta(days=SLOW_DAYS)
+    zone = ZoneInfo(settings["timezone"])
+    first_day = now.astimezone(zone).date() - timedelta(days=SEND_DAYS - 1)
     row = await conn.fetchrow(
         """SELECT count(*) FILTER (WHERE status = 'sent') AS pending,
                count(*) FILTER (WHERE status IN ('queued', 'sending')) AS waiting,
                count(*) FILTER (WHERE sent_at >= $3) AS week,
+               count(*) FILTER (WHERE sent_at >= $4) AS this_week,
                count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
                                 AND status IN ('sent', 'accepted', 'not_pending')) AS asked,
                count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
@@ -163,6 +166,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         sender,
         now - timedelta(days=35),
         week,
+        requests._at(first_day, 0, zone),
     )
     last = await conn.fetchrow(
         """SELECT at, detail FROM linkedin_sending_events
@@ -178,6 +182,8 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         "weekly_cap": int(settings["weekly_cap"]),
         "daily_cap": int(settings["daily_cap"]),
         "sent_last_7_days": row["week"],
+        # Today and the six days before it, by the sender's calendar: what the target covers.
+        "sent_this_week": row["this_week"],
         "pending": row["pending"],
         "waiting": row["waiting"],
         "asked": row["asked"],
@@ -222,6 +228,14 @@ def ceiling(found: dict[str, Any]) -> int:
     return cap
 
 
+def pending_high(found: dict[str, Any]) -> int:
+    """How many unanswered requests are too many: more than PENDING_HIGH, and more than the
+    sender's weekly cap leaves open before Tin withdraws them (linkedin_withdrawals), so a full
+    pace doesn't slow itself down but withdrawals that fall behind do."""
+
+    return max(PENDING_HIGH, found["weekly_cap"] * requests.CHECK_DAYS // 7)
+
+
 def code_target(found: dict[str, Any]) -> tuple[int, str]:
     """The week's target when no model can be asked: the ceiling, or half the cap while many
     requests sit unanswered or few are accepted."""
@@ -232,7 +246,7 @@ def code_target(found: dict[str, Any]) -> tuple[int, str]:
         return top, "LinkedIn's weekly limit was reached in the last week"
     if found["warnings_last_7_days"]:
         return top, "LinkedIn gave a warning in the last week"
-    if found["pending"] > PENDING_HIGH:
+    if found["pending"] > pending_high(found):
         return half, f"{found['pending']:,} requests are out with no answer"
     if found["asked"] >= ACCEPTED_SAMPLE and found["accepted"] / found["asked"] < ACCEPTED_LOW:
         return half, (
@@ -253,11 +267,12 @@ requests went out in the last 7 days, how many are still unanswered (`pending`),
 the requests sent 1 to 5 weeks ago were accepted, and how often LinkedIn limited or warned \
 the account lately.
 
-- With no limit, no warning, few pending requests and a normal acceptance rate, send the \
-ceiling.
+- With no limit, no warning, no more pending requests than `pending_high` and a normal \
+acceptance rate, send the ceiling.
 - Lower the target after a limit or a warning, and more after several. Come back up over a \
 few quiet weeks, not at once.
-- Lower it when hundreds of requests are unanswered: sending more adds to the pile.
+- Lower it when `pending` is above `pending_high`: sending more adds to the pile. Up to there \
+the pile is normal, since a request nobody answers is withdrawn after three weeks.
 - Lower it when under about one in six requests is accepted over 30 or more requests: the \
 account is asking the wrong people.
 - Never answer 0 unless the ceiling is 0. A small steady week is safer than stopping.
@@ -282,6 +297,7 @@ def target_input(found: dict[str, Any]) -> dict[str, Any]:
         "last_target": found["target"],
         "sent_last_7_days": found["sent_last_7_days"],
         "pending": found["pending"],
+        "pending_high": pending_high(found),
         "requests_sent_1_to_5_weeks_ago": asked,
         "of_those_accepted": found["accepted"],
         "limits_hit_last_7_days": found["limits_hit_last_7_days"],
@@ -329,12 +345,13 @@ async def keep_target(
 
 def pace_of(target: int, why: str | None, found: dict[str, Any], room: int) -> dict[str, Any]:
     """How many requests the campaigns queue today under the week's target: no more than the
-    day's room in the sender's line, a working day's fifth of the target, and what is left of
-    the target after the last seven days' requests and the ones already waiting. `why` says
+    day's room in the sender's line, a day's seventh of the target, and what is left of the
+    target after the requests of today and the six days before it and the ones already waiting
+    (a full seven days back would still hold this day last week's, and skip a day). `why` says
     the reason when the target is under the sender's cap."""
 
-    left = target - found["sent_last_7_days"] - found["waiting"]
-    today = max(min(room, math.ceil(target / WORKDAYS), left), 0)
+    left = target - found["sent_this_week"] - found["waiting"]
+    today = max(min(room, math.ceil(target / SEND_DAYS), left), 0)
     return {"room": today, "why": why if target < found["weekly_cap"] else None, "target": target}
 
 

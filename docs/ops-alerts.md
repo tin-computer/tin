@@ -13,6 +13,7 @@ looks for these problems and posts each new one to one channel in Tin's Slack:
 | `x_reader` | X holds Tin's X account until it passes X's check (`verify`), the reader's session ends (`session`), or X answers in a shape Tin doesn't know (`changed`). Probed afresh every ten minutes. Also cookies that are unset while client Lists are pinned. | `verify`: open X signed in as Tin's X account and pass the check; nothing else. Otherwise new cookies, a deploy run by hand, `tin-lite x-web-check`; see [daily intelligence](daily-intelligence.md#operating-it). |
 | `run_internal` | Runs that failed for a reason of Tin's own (`error_kind` internal) in the last 24 hours, grouped by workflow. | Read the run's `error_detail` and the journal. |
 | `slack_refused` | Tin's own Slack posts that Slack refused in the last 24 hours (client briefs, the world summary), by channel. | Add Tin's app to the channel, or set the right one with `tin-lite intel-channel`. |
+| `withdrawals_stuck` | A member's old unanswered LinkedIn requests that Tin tried to withdraw in the last 24 hours, three or more, with none withdrawn. | Read the receipts whose key holds `:withdraw:`; see [connection requests](linkedin-requests.md#withdrawn-after-three-weeks). |
 | `x_seed` | X List seedings that stopped or ended `unknown` in the last 48 hours. | `tin-lite intel-x-seed`, or pin the List by hand. |
 
 Failures that pass on their own aren't posted: X rate limits, timeouts and 5xx answers. Neither

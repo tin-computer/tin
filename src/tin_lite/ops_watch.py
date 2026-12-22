@@ -12,6 +12,7 @@ host project's Slack (Tin's own app), with what to do about it:
 - runs that failed for a reason of Tin's own (`error_kind` internal), by workflow;
 - Tin's own Slack posts (client briefs, the world summary) that Slack refused;
 - X List seedings that stopped or ended unknown;
+- old connection requests LinkedIn won't let Tin withdraw (linkedin_withdrawals.py);
 - LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
   quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
   managed client's project with no notifications channel to post them to, and the
@@ -336,6 +337,38 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
     return problems
 
 
+async def withdrawals_stuck(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Members whose old unanswered requests Tin tried to withdraw in the last day and LinkedIn
+    took none of: LinkedIn may have changed the call. A few left among others that went are
+    tried again on their own."""
+
+    rows = await db.pool.fetch(
+        """SELECT q.project_id, p.name, q.member,
+                  count(*) FILTER (WHERE q.status = 'sent') AS stuck
+           FROM linkedin_requests q JOIN projects p ON p.id = q.project_id
+           WHERE q.withdraw_tried_at > now() - make_interval(hours => $1)
+           GROUP BY q.project_id, p.name, q.member
+           HAVING count(*) FILTER (WHERE q.status = 'sent') >= 3
+              AND count(q.withdrawn_at) = 0
+           ORDER BY p.name, q.member""",
+        hours,
+    )
+    names = await _names(settings, {row["member"] for row in rows})
+    return [
+        Problem(
+            "withdrawals_stuck",
+            f"{str(row['project_id'])[:8]}:{row['member']}",
+            f"LinkedIn withdrew none of {names.get(row['member']) or _member(row['member'])}'s "
+            f"old connection requests on {row['name']}",
+            f"Tin tried {row['stuck']} in the last day. Until they go, unanswered requests pile "
+            "up and slow the member's campaigns.",
+            "read the receipts of operation linkedin_request_v1 whose key holds `:withdraw:`; a "
+            "changed LinkedIn call needs a runner fix (linkedin_invitations).",
+        )
+        for row in rows
+    ]
+
+
 async def accepts_unposted(db, settings, *, hours: int = 24) -> list[Problem]:
     """Accepts on a managed client's project (invoiced) that had no channel to go to."""
 
@@ -399,6 +432,7 @@ CHECKS = (
     slack_refused,
     x_seeds_stopped,
     accept_reads,
+    withdrawals_stuck,
     accepts_unposted,
     notifications_refused,
 )
