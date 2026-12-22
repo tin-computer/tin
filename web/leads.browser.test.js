@@ -137,7 +137,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const before = await page.locator(".leads-bar").boundingBox();
     const tableBefore = await page.locator(".leads-table").boundingBox();
     await page.locator('tr[data-person="p-ana"] .lead-clip').first().click();
-    await page.locator("#person-panel .lead-campaign").waitFor();
+    await page.locator("#person-panel .lead-campaign-pill").waitFor();
     const after = await page.locator(".leads-bar").boundingBox();
     assert.ok(after.width < before.width - 100, "the list is narrower beside the panel");
     // The row with the panel open is grey, never a colour.
@@ -150,29 +150,38 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     const searchBox = await page.locator(".leads-search").boundingBox();
     assert.ok(searchBox.x + searchBox.width <= after.x + after.width + 1, "search stays inside the list");
 
-    // The pane (Paper frame 5): the status circle left of the name, LinkedIn and the degree right
-    // of it, the role, then one line with the connection and the source. Below: Fit, Campaign,
-    // Messages, Notes, Timeline, then Engagement, Visits and People's fields.
-    await page.locator("#person-panel .person-visits").waitFor();
+    // The pane is Paper frame 5: a header card with the status circle, the name and its degree,
+    // the role, fit and the campaign pill; then Notes and one Timeline with the visit in it.
+    // No Fit, Campaign, Messages, Engagement, Visits or Fields sections, and no lead line.
+    await page.locator("#person-panel .lead-tl-item.is-visit").waitFor();
+    assert.equal(await page.locator("#person-panel.is-lead").count(), 1);
     assert.equal(await page.locator("#person-panel > header [data-lead-status]").count(), 1);
-    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
+    const nameRow = await page.locator("#person-panel .person-panel-name").evaluate(node => [...node.querySelectorAll(".lead-name-status, h2, .lead-in-link, .lead-degree")].map(item => [item.className.split(" ")[0] || item.tagName, Math.round(item.getBoundingClientRect().left)]));
     assert.deepEqual(nameRow.map(([name]) => name), ["lead-name-status", "H2", "lead-degree"]);
     assert.ok(nameRow.every(([, left], index) => index === 0 || left > nameRow[index - 1][1]), JSON.stringify(nameRow));
     assert.equal(await page.locator("#person-panel").getByRole("link", {name: "Open on LinkedIn"}).count(), 0);
-    assert.equal(await page.locator("#person-panel > header .lead-meta").count(), 1);
-    assert.match(await page.locator("#person-panel > header").textContent(), /Source: Website visitors/);
+    assert.equal(await page.locator("#person-panel .lead-meta").count(), 0);
+    assert.doesNotMatch(await page.locator("#person-panel > header").textContent(), /Source:/);
     assert.equal(await page.locator("#person-panel > header .lead-degree").textContent(), "2nd");
-    const sections = await page.locator("#person-panel .person-panel-body > section > h3").evaluateAll(nodes => nodes.map(node => node.firstChild.textContent.trim()));
-    assert.deepEqual(sections, ["Fit", "Campaign", "Messages", "Notes", "Timeline", "Engagement score", "Visits", "Fields"]);
-    const visits = page.locator("#person-panel .person-visits");
-    assert.match(await visits.textContent(), /Google search/);
-    assert.match(await visits.textContent(), /\/pricing/);
-    assert.equal(await visits.locator(".person-visit-replay").count(), 1);
-    // The timeline keeps the visit as one line; its pages are in Visits alone.
-    assert.equal(await page.locator("#person-panel .person-visit").count(), 1);
-    const steps = await page.locator("#person-panel .lead-steps li").evaluateAll(nodes => nodes.map(node => [node.className.trim(), node.querySelector("code").textContent]));
-    assert.deepEqual(steps, [["is-done", "Dec 8"], ["is-done", "Dec 9"], ["is-planned", "Dec 17"], ["", ""]]);
-    assert.equal(await page.locator("#person-panel .lead-message.is-planned").count(), 1);
+    assert.equal(await page.locator("#person-panel > header .lead-head-fit [data-pick=fit]").count(), 1);
+    assert.equal(await page.locator("#person-panel .person-panel-body .person-section").count(), 0);
+    assert.deepEqual(await page.locator("#person-panel .person-panel-body .lead-label").allTextContents(), ["Notes", "Timeline"]);
+    assert.equal(await page.locator("#person-panel > footer").count(), 0);
+    assert.equal(await page.locator("#person-panel .person-panel-body [data-person-forget]").count(), 1);
+    // The visit sits in the timeline: its source, the pages with the buying page standing out,
+    // and the recording. The day they were added closes it.
+    const visit = page.locator("#person-panel .lead-tl-item.is-visit");
+    assert.match(await visit.locator(".lead-tl-title").textContent(), /^Visited the site · Google search$/);
+    assert.deepEqual(await visit.locator(".lead-tl-pages li.is-buying a").allTextContents(), ["/pricing"]);
+    assert.equal(await visit.getByRole("link", {name: "Watch the recording"}).count(), 1);
+    assert.equal(await page.locator("#person-panel .lead-tl-item").last().evaluate(node => node.classList.contains("is-added")), true);
+    assert.match(await page.locator("#person-panel .lead-tl-item.is-added").textContent(), /Added from website visitors/);
+    // The campaign pill names their campaign; its select takes them out.
+    assert.match(await page.locator("#person-panel .lead-campaign-pill").textContent(), /Mutual Intros/);
+    const leaving = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/leads"));
+    await page.locator("#person-panel [data-lead-campaign]").selectOption("none");
+    await leaving;
+    assert.deepEqual(writes.pop(), {people: ["p-ana"], campaign: "none"});
 
     await page.locator("#person-panel [data-lead-status]").selectOption("closed:lost");
     await page.locator("#person-panel > header [data-close-note]").fill("Went with someone else");

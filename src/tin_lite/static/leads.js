@@ -46,6 +46,7 @@ window.TinLeads = (() => {
     pick: 38, lead: 220, company: 240, fit: 72, icp: 88, added: 76, engaged: 112, source: 120,
     campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 74,
   };
+  const MEGAPHONE = '<svg class="lead-campaign-icon" aria-hidden="true" viewBox="0 0 14 14"><path d="M2 5.5 V8.5 H4 L9 11.5 V2.5 L4 5.5 Z M11.2 5 Q12.6 7 11.2 9 M4.5 8.5 L5.5 12" /></svg>';
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
   const CHEVRON = '<svg class="leads-chevron" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
@@ -698,9 +699,10 @@ window.TinLeads = (() => {
       nameBefore: () => (pane === opened ? statusHtml() : ""),
       titleExtra: (person) => (pane === opened ? titleHtml(person) : ""),
       headExtra: () => (pane === opened ? headHtml() : ""),
-      extra: () => (pane === opened ? engagementHtml(pane.card?.engagement) : ""),
-      extraAfterVisits: () => (pane === opened ? campaignHtml() : ""),
       visitSource: (event) => (pane === opened ? visitSource(event) : ""),
+      buyingPages: () => (pane === opened ? pane.card?.engagement?.buying_pages || [] : []),
+      messageFor: (event) => (pane === opened ? messageFor(event) : ""),
+      addedText: (added) => (pane === opened ? addedText(added) : ""),
       bindExtra: (panel) => pane === opened && bindPane(panel),
       onSelect: () => host.selected?.(),
       onClose: () => {
@@ -735,22 +737,6 @@ window.TinLeads = (() => {
     window.TinPeople.refreshPanel();
   }
 
-  function stepsHtml(campaign) {
-    // A step that happened has a filled dot and its day; one still to come a hollow dot and,
-    // where Tin can tell, the day it is planned for.
-    return `<ul class="lead-steps">${campaign.steps.map((step) => `<li class="${step.done ? "is-done" : step.planned ? "is-planned" : ""}"><span class="lead-step-dot" aria-hidden="true"></span><span>${escape(step.label)}</span><code ${step.planned ? 'title="Planned"' : ""}>${escape(step.done || step.planned ? day(step.at) : "")}</code></li>`).join("")}</ul>`;
-  }
-
-  function messagesHtml(campaign) {
-    if (!campaign.messages.length && !campaign.thread_url) return "";
-    const link = campaign.thread_url ? `<a href="${escape(campaign.thread_url)}" target="_blank" rel="noopener noreferrer">Open in LinkedIn${OUT}</a>` : "";
-    const cards = campaign.messages.map((message) => `<div class="lead-message ${message.ours ? "is-ours" : "is-theirs"} ${message.planned ? "is-planned" : ""}">
-        <p class="lead-message-by"><strong>${escape(message.ours ? message.by : "Them")}</strong><code>${escape([message.what, message.at ? day(message.at) : ""].filter(Boolean).join(", "))}</code></p>
-        <p>${escape(message.body)}</p>
-      </div>`).join("");
-    return `<section class="person-section lead-messages"><h3>Messages${link}</h3>${cards || '<p class="leads-quiet">Nothing written yet.</p>'}</section>`;
-  }
-
   // What the engagement score counts, each part with the points it gave and the most it can
   // give (visit_engagement.py), for the score's hover.
   const SCORE_PARTS = [
@@ -778,37 +764,17 @@ window.TinLeads = (() => {
     return [`Engagement score: ${score} out of 100, from their visits and LinkedIn activity.`, "", ...lines, ...(capped ? ["", `${capped[0].toUpperCase()}${capped.slice(1)}`] : [])].join("\n");
   }
 
-  function seconds(value) {
-    const total = Math.round(value || 0);
-    if (total < 60) return `${total} s`;
-    const minutes = Math.floor(total / 60);
-    return total % 60 ? `${minutes} min ${total % 60} s` : `${minutes} min`;
-  }
-
-  // What they did on the site, as code counted it. Left out for someone with no visits.
-  function engagementHtml(found) {
-    if (!found || !found.visits) return "";
-    const buying = found.buying_pages || [];
-    const facts = [
-      ["Active time", seconds(found.active_seconds)],
-      ["Page open", seconds(found.open_seconds)],
-      ["Buying pages", buying.length ? buying.join(", ") : "None"],
-      ["Read to the end", `${found.pages_read_to_end} of ${found.pages_read} page${found.pages_read === 1 ? "" : "s"}`],
-    ];
-    return `<section class="person-section lead-engagement">
-        <h3>Engagement score<code title="${escape(scoreTitle(found.score, found.parts, found.reason))}">${found.score} / 100</code></h3>
-        <dl>${facts.map(([name, value]) => `<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>
-      </section>`;
-  }
-
-  // Beside the name: their LinkedIn, and how close the team is to them (the campaign sender's
-  // degree first when they are in one).
+  // Beside the name: "LinkedIn ↗", and how close the team is to them (the campaign sender's
+  // degree first when they are in one). Who on the team it is, and through whom, reads on hover.
   function titleHtml(person) {
-    const closest = pane.card?.degrees?.[0];
+    const degrees = pane.card?.degrees || [];
+    const closest = degrees[0];
     const badge = closest
-      ? `<span class="lead-degree" title="${escape(`${closest.member === "you" ? "You" : closest.member}: ${closest.via}`)}">${ORDINAL[closest.degree] || ""}</span>`
+      ? `<span class="lead-degree" title="${escape(degrees.map((degree) => `${degree.member === "you" ? "You" : degree.member}: ${degree.via}`).join("\n"))}">${ORDINAL[closest.degree] || ""}</span>`
       : "";
-    return `<span class="lead-title-marks">${linkedIn(person.profile_url, person.name)}${badge}</span>`;
+    const url = /^https:\/\/www\.linkedin\.com\//.test(person.profile_url || "") ? person.profile_url : "";
+    const link = url ? `<a class="lead-in-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(person.name || "This lead")} on LinkedIn">LinkedIn ↗</a>` : "";
+    return `<span class="lead-title-marks">${link}${badge}</span>`;
   }
 
   // Their status as the circle the Leads table uses, left of the name. The circle is the
@@ -824,41 +790,61 @@ window.TinLeads = (() => {
     return `<span class="lead-name-status" title="${escape(`${label}${by}`)}">${statusDot(closing ? "closed" : card.status)}<select data-lead-status aria-label="Status: ${escape(label)}" ${pane.saving ? "disabled" : ""}>${choices.map(([key, text]) => `<option value="${key}" ${key === chosen ? "selected" : ""}>${text}</option>`).join("")}</select></span>`;
   }
 
-  // The header's lead line, said once: who on the team knows them and how, and where they
-  // came from. Then the reason a lead was closed, or the form that asks it.
+  // The header's close: the reason a lead was closed, or the form that asks it, then their
+  // campaign as one pill (Paper frame 5). Who knows them is the degree's hover, and where they
+  // came from the timeline's last line, so neither repeats here.
   function headHtml() {
     const card = pane.card;
     if (!card) return `<p class="leads-quiet">${escape(pane.error || "Loading…")}</p>`;
     const closing = pane.closing;
-    const parts = [
-      ...(card.degrees || []).map((degree) => `<span><b>${escape(degree.member === "you" ? "You" : degree.member)}</b> ${escape(degree.via)}</span>`),
-      ...(card.source ? [`<span>Source: ${escape(card.source)}</span>`] : []),
-    ];
-    return `${parts.length ? `<p class="lead-meta">${parts.join("")}</p>` : ""}
-      ${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
-      ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}`;
+    return `${closing ? closeFormHtml(closing, "Close lead", pane.saving) : ""}
+      ${card.status_note && !closing ? `<p class="lead-status-note">${escape(card.status_note)}</p>` : ""}
+      ${campaignPillHtml()}`;
+  }
+
+  // "Add to campaign", dashed, for an open lead in none; the campaign's name once they are in
+  // one. The campaign select sits over the pill, so a click opens the campaigns and "No
+  // campaign" takes them out.
+  function campaignPillHtml() {
+    const card = pane.card;
+    const campaign = card.campaign;
+    const inOne = campaign?.in_it ? campaign.id : null;
+    const name = inOne ? campaign.name : "Add to campaign";
+    const title = inOne ? `In ${campaign.name}${campaign.sender ? `, sent from ${campaign.sender}’s LinkedIn` : ""}` : "";
+    if (card.status !== "open") {
+      return inOne ? `<p class="lead-campaign-pill is-in" title="${escape(title)}">${MEGAPHONE}<span>${escape(name)}</span></p>` : "";
+    }
+    return `<p class="lead-campaign-pill ${inOne ? "is-in" : ""}" ${title ? `title="${escape(title)}"` : ""}>${MEGAPHONE}<span>${escape(name)}</span>${campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, inOne ? `Campaign: ${campaign.name}` : "Add to campaign")}</p>`;
+  }
+
+  // The words of a message they were sent or wrote back, for its line in the timeline: the
+  // campaign's message nearest that moment, from the same side.
+  function messageFor(event) {
+    if (event.kind !== "messaged" && event.kind !== "replied") return "";
+    const at = new Date(event.at).getTime();
+    const ours = event.kind === "messaged";
+    let best = null;
+    for (const message of pane.card?.campaign?.messages || []) {
+      if (message.planned || Boolean(message.ours) !== ours || !message.at) continue;
+      const gap = Math.abs(new Date(message.at).getTime() - at);
+      if (gap <= 36 * 3600 * 1000 && (!best || gap < best.gap)) best = { gap, body: message.body };
+    }
+    return best?.body || "";
+  }
+
+  // The timeline's last line: how they came into Tin ("Added by import").
+  function addedText(added) {
+    const source = (pane.card?.source || "").trim();
+    if (!source) return added?.by ? `Added by ${added.by}` : "Added";
+    if (source.toLowerCase() === "added") return "Added by a teammate";
+    if (source.toLowerCase() === "import") return "Added by import";
+    return `Added from ${source.toLowerCase()}`;
   }
 
   // How one of their visits arrived, from the card: the visit at the same moment.
   function visitSource(event) {
     const at = new Date(event.at).getTime();
     return (pane.card?.visit_sources || []).find((visit) => new Date(visit.at).getTime() === at)?.source || "";
-  }
-
-  function campaignHtml() {
-    const card = pane.card;
-    if (!card) return "";
-    const campaign = card.campaign;
-    const inOne = campaign?.in_it ? campaign.id : null;
-    const left = campaign && !campaign.in_it ? `<p class="leads-quiet">Was in ${escape(campaign.name)}.</p>` : "";
-    return `<section class="person-section lead-campaign">
-        <h3>Campaign${campaign?.in_it ? senderChip(campaign.sender) : ""}</h3>
-        ${card.status === "open" ? campaignSelect(card.campaigns, inOne, `data-lead-campaign ${pane.saving ? "disabled" : ""}`, "Campaign") : ""}
-        ${campaign?.in_it && campaign.why ? `<p class="leads-quiet">${escape(campaign.why)}</p>` : ""}
-        ${left}
-        ${campaign ? stepsHtml(campaign) : ""}
-      </section>
-      ${campaign ? messagesHtml(campaign) : ""}`;
   }
 
   function bindPane(panel) {
