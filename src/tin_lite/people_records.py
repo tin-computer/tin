@@ -386,6 +386,16 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         others,
         survivor,
     )
+    # A customer's mark that came with the other record closes the survivor as one.
+    marked = await conn.fetchrow(
+        """SELECT project_id, set_by_kind, set_by FROM record_values
+           WHERE record_id = $1 AND field = 'customer' AND value_text = 'yes'""",
+        survivor,
+    )
+    if marked is not None:
+        await _customer_status(
+            conn, marked["project_id"], survivor, True, marked["set_by_kind"], marked["set_by"]
+        )
 
 
 def _typed(spec: tuple[str, tuple[str, ...] | None], value) -> tuple[str | None, float | None]:
@@ -513,11 +523,11 @@ COMPANY_FIELDS = ("company", "company_trigger")
 
 
 async def intent_due(conn, record_id: UUID) -> None:
-    """Something that moves a person's intent happened: people_intent works it out again."""
+    """Something that moves a person's intent happened: people_intent works it out again. The
+    row is written even when they are due already: its lock keeps a sweep from marking them
+    done before what happened is committed."""
 
-    await conn.execute(
-        "UPDATE records SET intent_at = NULL WHERE id = $1 AND intent_at IS NOT NULL", record_id
-    )
+    await conn.execute("UPDATE records SET intent_at = NULL WHERE id = $1", record_id)
 
 
 async def set_values(

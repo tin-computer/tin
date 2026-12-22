@@ -49,6 +49,8 @@ still loads everyone; Leads does not.
   `campaign` (an id, `none` or `any`), `fit_min`, `source`, `tag`, `engaged`, `visited`,
   `degree` (1, 2 or 3), `intent_min` (0 to 99), `stage` (`lead` or `prospect`), `company` (part of its name) and
   `visited_since` (a date: a visit by them or their company on or after it).
+- Someone rated on the old 1 to 4 scale and not yet on this one waits: no campaign places or asks
+  them until they have a new fit.
 - Order: best ICP fit first, then whoever engaged last (with `stage=lead`, highest intent
   first); or `sort` with one of the list's
   columns. `group=company` keeps a company's people together, `group=source` each source's

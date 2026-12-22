@@ -579,3 +579,38 @@ def test_a_blank_tag_means_everyone_who_did_something():
     assert people_rate.tag_of({"tag": "  "}) is None
     assert people_rate.tag_of({"tag": " a  b "}) == "a b"
     assert people_rate.INPUT_SCHEMA["properties"]["tag"]["maxLength"] == 60
+
+
+async def test_a_call_that_does_not_answer_leaves_the_fit_someone_has(collection_db):
+    f = await fixture(collection_db)
+    ada = await person(f, "Ada Byron", "Founder at Acme")
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=Router())
+    await through(work, await rate_run(f))
+    async with f.db.pool.acquire() as conn:
+        await records.add_note(conn, f.project.id, ada, "Left Acme.", author="m")
+    down = PeopleRateActivities(database=f.db, storage=f.storage, router=Flaky(fails=2))
+    await through(down, await rate_run(f))
+    fit = (await records.people(f.db.pool, f.project.id, only=ada))[0]["fields"]["fit_score"]
+    assert fit["number"] == 92
+    # They are still waiting for a rating that reads the note.
+    router = Router()
+    again = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+    await through(again, await rate_run(f))
+    assert len(router.requests) == 1
+
+
+async def test_a_company_read_from_an_email_does_not_buy_a_second_rating(collection_db):
+    f = await fixture(collection_db)
+    ada = await person(f, "Ada Byron", "Founder")
+    async with f.db.pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO record_identifiers (project_id, record_id, kind, value)
+               VALUES ($1, $2, 'email', 'ada@acme.test')""",
+            f.project.id,
+            ada,
+        )
+    router = Router()
+    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
+    await through(work, await rate_run(f))
+    await through(work, await rate_run(f))
+    assert len(router.requests) == 1

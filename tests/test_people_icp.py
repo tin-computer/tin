@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -149,3 +150,21 @@ def test_the_rater_is_asked_for_levels_and_told_what_never_moves_them():
     assert "Never add the numbers up" in text
     asked = people_icp.schema(PROFILES)
     assert "fit" not in asked["properties"] and "triggers" in asked["required"]
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        ("Write to ann.lee@acme.test", "Write to [address at acme.test]"),
+        ("Call +1 (512) 555-0142 or 512-555-0143", "Call [phone number] or [phone number]"),
+        ("acme.test/invite?token=SECRET now", "acme.test/invite now"),
+        ("https://acme.test/a?k=1", "https://acme.test/a"),
+        ("the rb2b_visitors tag", "the the identification service_visitors tag"),
+        # Numbers that are facts about a company stay.
+        ("10,000-50,000 people, $250M in 2026-12-01", "10,000-50,000 people, $250M in 2026-12-01"),
+        ("Q3?maybe", "Q3?maybe"),
+    ],
+)
+def test_nothing_private_reaches_a_model_that_searches_the_web(text, sent):
+    read = json.loads(people_icp.model_text({"note": [text]}))
+    assert read == {"note": [sent]}

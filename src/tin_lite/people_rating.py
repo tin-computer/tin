@@ -219,10 +219,16 @@ async def rate(db, router, run, person, *, text, profiles, definition, operation
     any news about their company that counts towards intent."""
 
     async with db.pool.acquire() as conn:
+        # A company Tin can read from their headline or email first: filled after the rating, it
+        # would look like a new job and have them rated again.
+        await records.fill_company(
+            conn, run.project_id, person["id"], set_by=records.COMPANY_WRITER
+        )
+        about = await people_icp.about(conn, person["id"])
         known = await people_signals.everything(conn, run.project_id, person["id"])
     if known is None:
         return  # forgotten or merged since
-    person = {**person, "known": known}
+    person = {**person, "about": about, "known": known}
     output = await answer(
         db,
         router,
@@ -234,12 +240,18 @@ async def rate(db, router, run, person, *, text, profiles, definition, operation
         operation=operation,
         step=step,
     )
-    about = person["about"]
     values = people_icp.values(output, profiles, about=about) if output is not None else None
     # An answer that came but can't be used is kept as such under this definition, so it isn't
     # bought again; a call that didn't answer leaves them for a later run.
     current = output is not None
     async with db.pool.acquire() as conn:
+        if not current and await conn.fetchval(
+            "SELECT value_number IS NOT NULL FROM record_values WHERE record_id = $1 "
+            "AND field = $2",
+            person["id"],
+            people_icp.FIT,
+        ):
+            return  # the fit they have stands until a call answers
         try:
             await records.set_values(
                 conn,

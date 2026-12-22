@@ -245,11 +245,16 @@ class RB2BCompanyActivities(RB2BActivities):
         async with self.db.pool.acquire() as conn:
             await people_intent.company_due(conn, run.project_id, *names)
 
-    async def _judged_before(self, run, site: str) -> dict | None:
+    async def _judged_before(self, run, site: str | None, name: str | None) -> dict | None:
+        """The same company's verdict within the week, by its website, else by its name."""
+
         row = await self.db.pool.fetchrow(
             """SELECT id, company FROM rb2b_visits
                WHERE project_id = $1 AND id <> $2 AND kind = 'company'
-                 AND company->>'site' = $3 AND company->>'judged' = 'true'
+                 AND CASE WHEN $3::text IS NOT NULL THEN company->>'site' = $3
+                          ELSE company->>'site' IS NULL
+                               AND lower(company->>'name') = lower($5::text) END
+                 AND company->>'judged' = 'true'
                  AND company->>'repeat_of' IS NULL
                  -- One judged before the 0 to 4 company level is judged again.
                  AND company ? 'level'
@@ -259,8 +264,28 @@ class RB2BCompanyActivities(RB2BActivities):
             UUID(str(run.input["visit_id"])),
             site,
             rb2b_company.REPEAT_DAYS,
+            name,
         )
         return {**_document(row["company"]), "visit_id": str(row["id"])} if row else None
+
+    async def _posted_before(self, run, company: dict) -> bool:
+        """Whether another visit from this company had a post within the week."""
+
+        return await self.db.pool.fetchval(
+            """SELECT EXISTS (
+                   SELECT 1 FROM rb2b_slack_posts p
+                   JOIN rb2b_visits v ON v.project_id = p.project_id
+                    AND p.post_key = 'company:' || v.run_id::text
+                   WHERE p.project_id = $1 AND v.run_id <> $2 AND p.status <> 'failed'
+                     AND p.created_at > now() - make_interval(days => $3)
+                     AND CASE WHEN $4::text IS NOT NULL THEN v.company->>'site' = $4
+                              ELSE lower(v.company->>'name') = lower($5::text) END)""",
+            run.project_id,
+            run.id,
+            rb2b_company.REPEAT_DAYS,
+            company.get("site"),
+            company.get("name"),
+        )
 
     @activity.defn(name="rb2b_company_judge")
     async def judge(self, run_id: str) -> dict:
@@ -285,7 +310,7 @@ class RB2BCompanyActivities(RB2BActivities):
             "came_from": facts.get("came_from"),
         }
         about = {key: value for key, value in about.items() if value}
-        if about.get("site") and (earlier := await self._judged_before(run, about["site"])):
+        if earlier := await self._judged_before(run, about.get("site"), about.get("name")):
             # The same company again within the week: its verdict and people stand, nothing
             # is bought again and nothing is posted again.
             kept = {key: earlier[key] for key in rb2b_company.REUSED if key in earlier}
@@ -654,7 +679,8 @@ class RB2BCompanyActivities(RB2BActivities):
         alone = (
             company.get("worth")
             and (company.get("level") or 0) >= rb2b_company.POSTED_LEVEL
-            and not company.get("repeat_of")
+            and not people
+            and not await self._posted_before(run, company)
         )
         if not people and not alone:
             return
@@ -672,6 +698,7 @@ class RB2BCompanyActivities(RB2BActivities):
                 "kind": "company",
                 "company": company.get("name") or rb2b.lead(payload).get("company") or "",
                 "people": [rb2b_slack.alert_person(person) for person in people],
+                "looked": not company.get("not_looked"),
                 "did": f"read {words}" if words else "visited the site",
                 "source": rb2b_alerts.label_words(company.get("came_from")),
                 "facts": rb2b_alerts.facts(payload),

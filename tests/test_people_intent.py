@@ -377,3 +377,52 @@ async def test_the_migration_closes_people_already_marked_customers(collection_d
     assert found[buys] == ("closed", "customer")
     assert found[closed] == ("closed", "dont_contact")
     assert found[no] == found[open_lead] == ("open", None)
+
+
+async def test_someone_being_written_about_stays_due_for_the_next_sweep(collection_db):
+    f = await fixture(collection_db)
+    ann = await lead(f, 1)
+    async with f.db.pool.acquire() as writer, f.db.pool.acquire() as conn:
+        async with writer.transaction():
+            await records.add_event(
+                writer, f.project.id, ann, kind="viewed", event_key="v1", occurred_at=NOW
+            )
+            # A sweep reads before that commits: what it can't see yet must not be marked done.
+            await people_intent.refresh(conn, f.project.id, [ann])
+    assert ann in await due(f)
+    await sweep(f)
+    assert (await intent(f, ann))[2]["linkedin"] == 1
+
+
+async def test_one_projects_failure_leaves_the_others_worked_out(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    ann = await lead(f, 1)
+    await event(f, ann, "viewed", days=1)
+    done = people_intent._sweep_project
+
+    async def broken(runtime, project_id, pages):
+        if project_id != f.project.id:
+            raise ValueError("broken project")
+        return await done(runtime, project_id, pages)
+
+    async def projects(db):
+        return [uuid4(), f.project.id]
+
+    monkeypatch.setattr(people_intent, "_sweep_project", broken)
+    monkeypatch.setattr(people_intent, "due_projects", projects)
+    await sweep(f)
+    assert (await intent(f, ann))[2]["linkedin"] == 1
+
+
+async def test_merging_in_a_customer_closes_the_lead_as_one(collection_db):
+    f = await fixture(collection_db)
+    kept, buys = await lead(f, 1), await lead(f, 2)
+    async with f.db.pool.acquire() as conn, conn.transaction():
+        await records.set_values(
+            conn, f.project.id, buys, [Value("customer", "yes")], set_by_kind="member", set_by=USER
+        )
+        await records._merge(conn, kept, [buys])
+    row = await f.db.pool.fetchrow(
+        "SELECT lead_status, close_reason FROM records WHERE id=$1", kept
+    )
+    assert tuple(row) == ("closed", "customer")

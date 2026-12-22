@@ -35,6 +35,7 @@ import logging
 import re
 import time
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 from uuid import UUID
 
@@ -96,6 +97,7 @@ _PLACEHOLDERS = frozenset(
 _NOT_ONE = ("seeking", "looking for", "open to", "between ", "actively ")
 
 
+@lru_cache(maxsize=200_000)
 def company_key(name: str | None) -> str:
     """A company as people at it are matched: its name without case, spaces, punctuation and
     legal suffixes, or a domain's own label ("acme.com" is "Acme, Inc."). "" for no company
@@ -301,8 +303,10 @@ async def companies(conn, project_id: UUID) -> dict[UUID, str]:
              AND r.merged_into IS NULL""",
         project_id,
     )
-    found = {row["record_id"]: company_key(row["value_text"]) for row in rows}
-    return {record_id: key for record_id, key in found.items() if key}
+    # In a thread: a project can hold tens of thousands, and the web server shares this loop.
+    return await asyncio.to_thread(
+        lambda: {row["record_id"]: key for row in rows if (key := company_key(row["value_text"]))}
+    )
 
 
 def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
@@ -330,17 +334,22 @@ async def company_visits(
     company it is now part of: {id, at, page, buying, level, reason, triggers}. One whose
     company was ruled out (an internet provider's network, a competitor) is left out."""
 
-    from tin_lite import rb2b
-
-    found: dict[str, list[dict[str, Any]]] = {}
-    for row in await conn.fetch(
+    rows = await conn.fetch(
         """SELECT id, payload, company, received_at FROM rb2b_visits
            WHERE project_id = $1 AND kind = 'company'
              AND received_at > now() - make_interval(days => $2)
            ORDER BY received_at""",
         project_id,
         WINDOW_DAYS,
-    ):
+    )
+    return await asyncio.to_thread(_company_visits, rows, buying)
+
+
+def _company_visits(rows: list, buying: tuple[str, ...] | list[str]) -> dict[str, list[dict]]:
+    from tin_lite import rb2b
+
+    found: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
         seen, verdict = rb2b.lead(_document(row["payload"])), _document(row["company"])
         if verdict.get("judged") and verdict.get("level") == 0:
             continue
@@ -382,8 +391,10 @@ async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict
     notes = {
         (row["record_id"], " ".join(row["note"].split()))
         for row in await conn.fetch(
-            """SELECT record_id, note FROM linkedin_requests
-               WHERE project_id = $1 AND record_id = ANY($2::uuid[]) AND note IS NOT NULL""",
+            """SELECT COALESCE(w.merged_into, w.id) AS record_id, q.note
+               FROM linkedin_requests q JOIN records w ON w.id = q.record_id
+               WHERE q.project_id = $1 AND q.note IS NOT NULL
+                 AND (w.id = ANY($2::uuid[]) OR w.merged_into = ANY($2::uuid[]))""",
             project_id,
             ids,
         )
@@ -434,7 +445,7 @@ async def _evidence(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, dict[
             ids,
         )
     }
-    for row in await conn.fetch(
+    events = await conn.fetch(
         """WITH written AS (
                SELECT id, id AS person FROM records WHERE id = ANY($2::uuid[])
                UNION ALL
@@ -450,16 +461,21 @@ async def _evidence(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, dict[
         ids,
         list(records.ENGAGED),
         WINDOW_DAYS + 1,
-    ):
-        if row["person"] in people:
-            people[row["person"]]["events"].append(
-                {
-                    "kind": row["kind"],
-                    "key": row["event_key"],
-                    "at": row["at"],
-                    "detail": _document(row["detail"]),
-                }
-            )
+    )
+
+    def read_events() -> None:
+        for row in events:
+            if row["person"] in people:
+                people[row["person"]]["events"].append(
+                    {
+                        "kind": row["kind"],
+                        "key": row["event_key"],
+                        "at": row["at"],
+                        "detail": _document(row["detail"]),
+                    }
+                )
+
+    await asyncio.to_thread(read_events)
     for record_id, messages in (await inbox(conn, project_id, ids)).items():
         if record_id in people:
             people[record_id]["replies"] += replies_in(messages)
@@ -514,6 +530,16 @@ async def compute(
     everyone = list(dict.fromkeys([*ids, *(r for r, key in keys.items() if key in touched)]))
     people = await _evidence(conn, project_id, everyone)
     unnamed = await company_visits(conn, project_id, buying=buying) if people else {}
+    return await asyncio.to_thread(_work_out, people, keys, unnamed, buying, now)
+
+
+def _work_out(
+    people: dict[UUID, dict[str, Any]],
+    keys: dict[UUID, str],
+    unnamed: dict[str, list[dict[str, Any]]],
+    buying: tuple[str, ...] | list[str],
+    now: datetime,
+) -> dict[UUID, dict[str, Any]]:
     parts = {
         record_id: own_parts(person, now=now, buying=buying) for record_id, person in people.items()
     }
@@ -610,11 +636,25 @@ async def refresh(
 ) -> dict[UUID, dict[str, Any]]:
     """Work out these people's intent, and their colleagues', and keep what changed."""
 
-    ids = [found for x in ids if (found := await records.current(conn, project_id, x))]
+    ids = [
+        row["id"]
+        for row in await conn.fetch(
+            """SELECT DISTINCT COALESCE(merged_into, id) AS id FROM records
+               WHERE project_id = $1 AND id = ANY($2::uuid[])""",
+            project_id,
+            ids,
+        )
+    ]
     if not ids:
         return {}
-    # Marked done before anything is read: what happens meanwhile makes them due again.
-    await conn.execute("UPDATE records SET intent_at = now() WHERE id = ANY($1::uuid[])", ids)
+    # Marked done before anything is read: what happens meanwhile makes them due again. Someone
+    # another transaction is writing about stays due, for the sweep after it commits.
+    await conn.execute(
+        """UPDATE records SET intent_at = now() WHERE id IN (
+               SELECT id FROM records WHERE id = ANY($1::uuid[])
+               ORDER BY id FOR UPDATE SKIP LOCKED)""",
+        ids,
+    )
     try:
         found = await compute(conn, project_id, ids, buying=buying, now=now)
         await records.ensure_fields(conn, project_id)
@@ -655,18 +695,29 @@ async def age(db, now: datetime | None = None) -> None:
     """Make due whoever has any intent and wasn't worked out in AGED, since it falls with
     time, and whoever did something since without being marked (a reply to an email)."""
 
+    # Rows another transaction holds are left for the next look.
     await db.pool.execute(
-        """UPDATE records r SET intent_at = NULL
-           WHERE r.merged_into IS NULL AND r.intent_at < r.last_engaged_at
-              OR EXISTS (SELECT 1 FROM record_identifiers i JOIN outreach_recipients o
-                         ON o.project_id = i.project_id AND lower(o.address) = i.value
-                         WHERE i.record_id = r.id AND i.kind = 'email'
-                           AND o.replied_at > r.intent_at)"""
+        """UPDATE records SET intent_at = NULL WHERE id IN (
+               SELECT id FROM records
+               WHERE merged_into IS NULL AND intent_at < last_engaged_at
+               ORDER BY id FOR UPDATE SKIP LOCKED)"""
     )
     await db.pool.execute(
-        """UPDATE records r SET intent_at = NULL FROM record_values v
-           WHERE v.record_id = r.id AND v.field = $1 AND v.value_number > 0
-             AND r.merged_into IS NULL AND r.intent_at < $2""",
+        """UPDATE records SET intent_at = NULL WHERE id IN (
+               SELECT r.id FROM records r WHERE r.id IN (
+                   SELECT i.record_id FROM outreach_recipients o
+                   JOIN record_identifiers i ON i.project_id = o.project_id
+                    AND i.kind = 'email' AND i.value = lower(o.address)
+                   JOIN records w ON w.id = i.record_id
+                   WHERE o.replied_at IS NOT NULL AND o.replied_at > w.intent_at)
+               ORDER BY r.id FOR UPDATE SKIP LOCKED)"""
+    )
+    await db.pool.execute(
+        """UPDATE records SET intent_at = NULL WHERE id IN (
+               SELECT r.id FROM records r JOIN record_values v ON v.record_id = r.id
+               WHERE v.field = $1 AND v.value_number > 0
+                 AND r.merged_into IS NULL AND r.intent_at < $2
+               ORDER BY r.id FOR UPDATE OF r SKIP LOCKED)""",
         FIELD,
         (now or datetime.now(UTC)) - AGED,
     )
@@ -682,34 +733,43 @@ async def due_projects(db) -> list[UUID]:
 
 async def sweep(runtime, pages: dict[UUID, tuple[float, tuple[str, ...]]]) -> int:
     """Work out everyone who is due, project by project; returns how many. `pages` keeps each
-    project's buying pages for PAGES_SECONDS."""
+    project's buying pages for PAGES_SECONDS. One project's failure doesn't hold up the rest."""
 
+    done = 0
+    for project_id in await due_projects(runtime.database):
+        try:
+            done += await _sweep_project(runtime, project_id, pages)
+        except Exception:  # noqa: BLE001 - its people stay due for the next sweep
+            logger.exception("Intent sweep failed for project %s", project_id)
+    return done
+
+
+async def _sweep_project(runtime, project_id: UUID, pages: dict) -> int:
     from tin_lite import posthog_visits
 
     db, done = runtime.database, 0
-    for project_id in await due_projects(db):
-        read, buying = pages.get(project_id, (0.0, ()))
-        if not buying or time.monotonic() - read > PAGES_SECONDS:
-            project = await db.get_project(project_id)
-            buying = await posthog_visits.buying_pages(runtime.storage, project)
-            pages[project_id] = (time.monotonic(), buying)
-        for _ in range(ROUNDS):
-            async with db.pool.acquire() as conn:
-                ids = [
-                    row["id"]
-                    for row in await conn.fetch(
-                        """SELECT id FROM records WHERE project_id = $1 AND merged_into IS NULL
-                           AND intent_at IS NULL ORDER BY last_engaged_at DESC NULLS LAST
-                           LIMIT $2""",
-                        project_id,
-                        BATCH,
-                    )
-                ]
-                if ids:
-                    await refresh(conn, project_id, ids, buying=buying)
-            done += len(ids)
-            if len(ids) < BATCH:
-                break
+    read, buying = pages.get(project_id, (0.0, ()))
+    if not buying or time.monotonic() - read > PAGES_SECONDS:
+        project = await db.get_project(project_id)
+        buying = await posthog_visits.buying_pages(runtime.storage, project)
+        pages[project_id] = (time.monotonic(), buying)
+    for _ in range(ROUNDS):
+        async with db.pool.acquire() as conn:
+            ids = [
+                row["id"]
+                for row in await conn.fetch(
+                    """SELECT id FROM records WHERE project_id = $1 AND merged_into IS NULL
+                       AND intent_at IS NULL ORDER BY last_engaged_at DESC NULLS LAST
+                       LIMIT $2""",
+                    project_id,
+                    BATCH,
+                )
+            ]
+            if ids:
+                await refresh(conn, project_id, ids, buying=buying)
+        done += len(ids)
+        if len(ids) < BATCH:
+            break
     return done
 
 

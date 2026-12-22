@@ -488,6 +488,10 @@ async def candidates(
         + """
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND r.lead_status = 'open'
+             -- Rated on the old scale and not yet on this one: they wait for their fit.
+             AND NOT (fit.record_id IS NULL AND EXISTS (
+                 SELECT 1 FROM record_values old WHERE old.record_id = r.id
+                   AND old.field = 'icp_fit' AND old.value_number IS NOT NULL))
              AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
                          AND i.kind IN ('linkedin_member', 'linkedin_slug'))
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id

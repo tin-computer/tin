@@ -141,10 +141,21 @@ REASON_RULE = (
     "first, then what you couldn't confirm in a few words; no hedging"
 )
 # Visitor-identification services whose names stay out of what the model reads and writes.
-IDENTIFIER_NAMES = re.compile(r"\bRB2B\b", re.IGNORECASE)
+IDENTIFIER_NAMES = re.compile(r"RB2B", re.IGNORECASE)
 # A URL in what the model reads. Visitors control pages' query strings and referrers, and the
 # model searches the web: only a URL's host and path reach it (`plain_urls`).
 URL = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+# The same for a link written without https, and what a note or a message can hold of how to
+# reach someone: an address is cut to its domain and a phone number is left out.
+BARE_LINK = re.compile(
+    r"\b((?:[a-z0-9-]+\.)+[a-z]{2,24}(?:/[^\s?#\"'<>]*)?)[?#][^\s\"'<>]+", re.IGNORECASE
+)
+EMAIL = re.compile(r"[a-z0-9._%+-]+@((?:[a-z0-9-]+\.)+[a-z]{2,24})", re.IGNORECASE)
+PHONE = re.compile(
+    r"\+\d(?:[\s().-]{0,2}\d){7,14}(?!\d)"
+    r"|(?<!\d)\(\d{3}\)\s?\d{3}[\s.-]\d{4}(?!\d)"
+    r"|(?<![\d.-])\d{3}[\s.-]\d{3}[\s.-]\d{4}(?![\d-])"
+)
 
 
 # The scale.
@@ -428,12 +439,21 @@ def plain_urls(text: str) -> str:
     return URL.sub(lambda match: bare_url(match[0]) or "[link]", text)
 
 
-def model_text(value: Any) -> str:
-    """What a search-enabled model reads: JSON with the identification service unnamed and
-    every URL cut to its host and path."""
+def _plain(value: Any) -> Any:
+    if isinstance(value, str):
+        text = BARE_LINK.sub(r"\1", plain_urls(value))
+        return PHONE.sub("[phone number]", EMAIL.sub(r"[address at \1]", text))
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return [_plain(item) for item in value] if isinstance(value, list | tuple) else value
 
-    sent = json.dumps(value, ensure_ascii=False)
-    return plain_urls(IDENTIFIER_NAMES.sub("the identification service", sent))
+
+def model_text(value: Any) -> str:
+    """What a search-enabled model reads: JSON with the identification service unnamed, every
+    URL cut to its host and path, email addresses to their domain, and no phone numbers."""
+
+    sent = json.dumps(_plain(value), ensure_ascii=False)
+    return IDENTIFIER_NAMES.sub("the identification service", sent)
 
 
 def person_input(icp_text: str, known: dict[str, Any]) -> str:
@@ -616,6 +636,9 @@ async def unscored(
              AND CASE WHEN $9::text IS NULL
                       THEN EXISTS (SELECT 1 FROM record_events e WHERE e.project_id = $1
                                    AND e.record_id = r.id AND e.kind = ANY($5::text[]))
+                        OR EXISTS (SELECT 1 FROM records w JOIN record_events e
+                                   ON e.record_id = w.id WHERE w.merged_into = r.id
+                                   AND e.kind = ANY($5::text[]))
                         OR EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
                                    AND v.field IN ('{FIT}', '{OLD_FIT}')
                                    AND v.value_number IS NOT NULL)

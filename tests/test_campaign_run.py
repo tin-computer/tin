@@ -1289,3 +1289,37 @@ async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns
     # Running it again changes nothing.
     await start.campaign_prepare(run_id)
     assert await f.db.pool.fetchval("SELECT count(*) FROM campaigns") == 2
+
+
+async def test_a_lead_waiting_for_a_fit_on_the_new_scale_is_not_placed(collection_db):
+    from test_linkedin_campaign import TAG, tagged
+
+    from tin_lite import linkedin_requests
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    old, new = await tagged(f, 1), await tagged(f, 2)
+    async with f.db.pool.acquire() as conn:
+        await records.ensure_fields(conn, f.project.id)
+        await conn.execute(
+            "INSERT INTO record_fields (project_id, key, label, type) "
+            "VALUES ($1, 'icp_fit', 'ICP fit', 'number') ON CONFLICT DO NOTHING",
+            f.project.id,
+        )
+
+        async def waiting() -> list:
+            found = await cr.candidates(conn, f.project.id, USER, "digest", 10)
+            tag, _ = await linkedin_requests._campaign_people(conn, f.project.id, USER, TAG)
+            assert {lead["id"] for lead in found} == set(tag)
+            return set(tag)
+
+        async def rate(field, value):
+            await records.set_values(
+                conn, f.project.id, old, [records.Value(field, value)], set_by_kind="run",
+                set_by=str(uuid4()),
+            )  # fmt: skip
+
+        await rate("icp_fit", 1)
+        assert await waiting() == {new}
+        await rate("fit_score", 45)
+        assert await waiting() == {old, new}

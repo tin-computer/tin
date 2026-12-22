@@ -6,14 +6,16 @@ team sent and what they answered, others at their company with what those did, v
 named only the company and what Tin found out about it, and the team's notes. A new source of
 facts about people belongs here, so no rater misses it.
 
-Two things stay out. An email address is given as its domain alone: the model searches the web.
-And a member's LinkedIn messages with the person are read only in threads of members who
+Three things stay out. An email address is given as its domain alone and a phone number not at
+all: the model searches the web (people_icp.model_text cuts both from notes and messages). And a
+member's LinkedIn messages with the person are read only in threads of members who
 reached out to them for this project; any other thread is a private conversation and only its
 date is told.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -31,10 +33,13 @@ MESSAGES = 20
 MESSAGE_CHARS = 700
 COLLEAGUES = 15
 COMPANY_VISITS = 10
+MUTUALS = 5
 TEXT_CHARS = 400
 # Fields that are what Tin made of the person before, not facts about them: a rating never
 # reads an earlier one.
 _OWN_WORK = {FIT, OLD_FIT, "icp", "intent", people_intent.FIELD, "engagement"}
+# How to reach them says nothing about their fit.
+_PRIVATE = {"phone"}
 _NAMES = {
     "web_tier": "on_the_site",
     "web_summary": "last_visit",
@@ -148,9 +153,21 @@ async def _outreach(conn, project_id: UUID, record_id: UUID) -> dict[str, Any]:
         record_id,
     )
     requests = await conn.fetch(
-        """SELECT member, status, sent_at, settled_at, note FROM linkedin_requests
-           WHERE project_id = $1 AND record_id = $2 AND sent_at IS NOT NULL
-           ORDER BY sent_at DESC LIMIT 10""",
+        """SELECT q.member, q.status, q.sent_at, q.settled_at FROM linkedin_requests q
+           JOIN records w ON w.id = q.record_id
+           WHERE q.project_id = $1 AND (w.id = $2 OR w.merged_into = $2)
+             AND q.sent_at IS NOT NULL
+           ORDER BY q.sent_at DESC LIMIT 10""",
+        project_id,
+        record_id,
+    )
+    emails = await conn.fetch(
+        """SELECT o.initial_sent_at, o.follow_up_sent_at, o.replied_at
+           FROM outreach_recipients o
+           JOIN record_identifiers i ON i.project_id = o.project_id AND i.kind = 'email'
+            AND i.value = lower(o.address)
+           WHERE o.project_id = $1 AND i.record_id = $2 AND o.initial_sent_at IS NOT NULL
+           ORDER BY o.initial_sent_at DESC LIMIT 10""",
         project_id,
         record_id,
     )
@@ -181,6 +198,16 @@ async def _outreach(conn, project_id: UUID, record_id: UUID) -> dict[str, Any]:
                     }
                 )
                 for row in requests
+            ],
+            "email_campaigns": [
+                _filled(
+                    {
+                        "sent": _day(row["initial_sent_at"]),
+                        "followed_up": _day(row["follow_up_sent_at"]),
+                        "wrote_back": _day(row["replied_at"]),
+                    }
+                )
+                for row in emails
             ],
             "messages": [
                 {
@@ -306,6 +333,15 @@ async def _payload(conn, project_id: UUID, record_id: UUID) -> dict[str, Any]:
     )
 
 
+def _mutuals(degrees: list) -> list[str]:
+    names = []
+    for row in degrees:
+        listed = row["mutuals"]
+        listed = json.loads(listed) if isinstance(listed, str) else listed or []
+        names += [_cut(item.get("name"), 120) for item in listed if isinstance(item, dict)]
+    return list(dict.fromkeys(name for name in names if name))[:MUTUALS]
+
+
 async def everything(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] | None:
     """What a rating reads about one person; None once they're gone."""
 
@@ -316,7 +352,7 @@ async def everything(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] 
     person = listed[0]
     about: dict[str, Any] = {}
     for key, value in person["fields"].items():
-        if key in _OWN_WORK:
+        if key in _OWN_WORK or key in _PRIVATE:
             continue
         shown = value["text"] if value["text"] is not None else records._whole(value["number"])
         if shown is None:
@@ -334,7 +370,7 @@ async def everything(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] 
     if news:
         about[_NAMES[TRIGGER]] = people_intent._document(news).get("triggers")
     degrees = await conn.fetch(
-        "SELECT degree, mutual_count FROM record_degrees WHERE record_id = $1", target
+        "SELECT degree, mutual_count, mutuals FROM record_degrees WHERE record_id = $1", target
     )
     notes = await conn.fetch(
         """SELECT n.body, n.updated_at FROM record_notes n JOIN records r ON r.id = n.record_id
@@ -364,6 +400,7 @@ async def everything(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] 
                         (row["mutual_count"] or 0 for row in degrees), default=0
                     )
                     or None,
+                    "some_of_them": _mutuals(degrees),
                 }
             ),
             "status": _filled(

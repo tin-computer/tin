@@ -680,6 +680,35 @@ async def test_an_unusable_verdict_or_no_people_search_still_finishes(collection
     assert company["people"] == [] and company["not_looked"] == "no people search"
 
 
+async def test_a_company_nobody_fits_at_is_posted_once_a_week_when_a_visit_counts(
+    collection_db, monkeypatch
+):
+    from test_warm_paths import Bodies, posted
+
+    f = await rb2b_fixture(collection_db)
+    monkeypatch.setattr(rb2b, "report", lambda people, *, now: "# Visitors\n")
+    router, slack = CompanyRouter(), Bodies(f.db)
+    work = work_for(f, router, None, slack)
+
+    async def own(conn, project_id):
+        return OWN
+
+    monkeypatch.setattr(rb2b_company, "own_hosts", own)
+    posts = []
+    # RB2B gave no website: the company is still known again by its name.
+    for page in ("blog", "pricing", "pricing/team"):
+        run_id = await company_run(
+            f, monkeypatch, **{"Website": "", "Captured URL": f"https://www.acme.test/{page}"}
+        )
+        await f.db.pool.execute("UPDATE rb2b_hooks SET alert_pages = ARRAY['/pricing']")
+        await through(work, run_id)
+        posts.append(len(slack.posts))
+    assert posts == [0, 1, 1]
+    assert len(router.requests) == 1
+    # Nobody was looked for, so the post doesn't say nobody was found.
+    assert "fits your ICP" in posted(slack) and "found nobody" not in posted(slack)
+
+
 async def test_a_finder_with_nobody_falls_back_to_one_paid_search(collection_db, monkeypatch):
     f = await rb2b_fixture(collection_db)
     run_id = await company_run(f, monkeypatch)

@@ -87,6 +87,7 @@ REUSED = (
     "titles",
     "people",
     "found",
+    "not_looked",
     "now_part_of",
     "people_domain",
     "unit",

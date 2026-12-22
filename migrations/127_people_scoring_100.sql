@@ -22,3 +22,7 @@ UPDATE records r SET lead_status = 'closed', close_reason = 'customer', status_s
 FROM record_values v
 WHERE v.record_id = r.id AND v.field = 'customer' AND v.value_text = 'yes'
   AND r.merged_into IS NULL AND r.lead_status <> 'closed';
+
+-- What someone did under a record merged into theirs is read with their own.
+CREATE INDEX IF NOT EXISTS records_merged_into ON records (merged_into)
+    WHERE merged_into IS NOT NULL;

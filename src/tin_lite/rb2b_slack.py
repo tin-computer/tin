@@ -206,7 +206,10 @@ def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) ->
                 )
             )
         if not people:
-            lines.append("The company fits your ICP. Tin found nobody there who does yet.")
+            lines.append(
+                "The company fits your ICP."
+                + (" Tin found nobody there who does yet." if alert.get("looked", True) else "")
+            )
         text = f"👋 Someone at {alert.get('company') or 'a company'} {_lowered(did)}"
     else:
         person = people[0]

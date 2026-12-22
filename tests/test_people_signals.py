@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from test_campaign_run import AFTER, REQUEST, campaign, join
 from test_connection_collection import USER
@@ -12,6 +12,7 @@ from test_connection_collection import collection_db as collection_db
 from test_leads import event, lead
 from test_linkedin_engagers import ICP, fixture, member
 from test_linkedin_per_member import TEAMMATE, add_teammate
+from test_people_rate import rate_run
 from test_rb2b import rb2b_fixture
 from test_rb2b_company import (
     LOWES,
@@ -24,7 +25,7 @@ from test_rb2b_company import (
 )
 from test_rb2b_company import through as company_through
 
-from tin_lite import people_icp, people_signals
+from tin_lite import people_icp, people_intent, people_signals
 from tin_lite import people_records as records
 from tin_lite.people_records import Value
 
@@ -58,6 +59,40 @@ async def thread(f, whose, index, name, *messages):
             direction,
             body,
         )
+
+
+async def request(f, record_id, *, note):
+    batch = uuid4()
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_request_batches (id, project_id, member, status)
+           VALUES ($1, $2, $3, 'approved')""",
+        batch, f.project.id, USER,
+    )  # fmt: skip
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_requests (id, project_id, member, record_id, batch_id, target,
+               status, note, sent_at, settled_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'accepted', $7, now() - interval '10 days', now())""",
+        uuid4(), f.project.id, USER, record_id, batch, member(2), note,
+    )  # fmt: skip
+
+
+async def emailed(f, address):
+    run_id = await rate_run(f)
+    await f.db.pool.execute(
+        """INSERT INTO outreach_campaigns (run_id, project_id, channel, external_account_id,
+               source_path, source_commit_sha, review_path, review_commit_sha,
+               recipient_count, send_interval_seconds, daily_send_cap, send_window_start,
+               send_window_end, send_timezone)
+           VALUES ($1, $2, 'email', 'a', 's', repeat('a', 40), 'r', repeat('a', 40), 1, 60, 10,
+               '09:00', '17:00', 'UTC')""",
+        UUID(str(run_id)), f.project.id,
+    )  # fmt: skip
+    await f.db.pool.execute(
+        """INSERT INTO outreach_recipients (id, campaign_run_id, project_id, contact_key, address,
+               status, initial_sent_at, replied_at)
+           VALUES ($1, $2, $3, 'ann', $4, 'replied', now() - interval '4 days', now())""",
+        uuid4(), UUID(str(run_id)), f.project.id, address,
+    )  # fmt: skip
 
 
 async def read(f, record_id):
@@ -216,3 +251,36 @@ async def test_someone_tin_knows_is_left_to_the_rater_that_reads_everything(
         "SELECT record_id FROM record_values WHERE field = 'fit_score' AND value_number = 92"
     )
     assert len(fits) == 2 and robert in {row["record_id"] for row in fits}
+
+
+async def test_what_the_rater_reads_after_a_merge_and_from_email_campaigns(collection_db):
+    f = await fixture(collection_db)
+    ann, gone = await lead(f, 1, name="Ann Lee"), await lead(f, 2)
+    await values(f, ann, Value("phone", "+15125550142"))
+    async with f.db.pool.acquire() as conn:
+        await records.upsert_person(
+            conn,
+            f.project.id,
+            {"linkedin_member": member(1), "email": "ann.lee@acme.test"},
+            source="test",
+        )
+    # The member asked them while they were still two records.
+    await request(f, gone, note="Hi Ann, your team came up")
+    await f.db.pool.execute("UPDATE records SET merged_into = $1 WHERE id = $2", ann, gone)
+    await thread(
+        f, USER, 1, "2-ours", ("outbound", "Hi Ann, your team came up"), ("outbound", "Hello?"),
+        ("inbound", "Yes, tell me more"),
+    )  # fmt: skip
+    await emailed(f, "Ann.Lee@acme.test")
+
+    found = await read(f, ann)
+    outreach = found["outreach"]
+    assert outreach["connection_requests"][0]["status"] == "accepted"
+    # The request's note is not a message, and the thread is the team's, not a private one.
+    assert [message["text"] for message in outreach["messages"]] == ["Hello?", "Yes, tell me more"]
+    assert "other_conversations_with_the_team" not in outreach
+    assert set(outreach["email_campaigns"][0]) == {"sent", "wrote_back"}
+    assert "phone" not in found["fields"]
+    async with f.db.pool.acquire() as conn:
+        scored = (await people_intent.compute(conn, f.project.id, [ann]))[ann]
+    assert scored["detail"]["parts"]["response"] == 2

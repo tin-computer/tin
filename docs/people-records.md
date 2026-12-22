@@ -171,13 +171,15 @@ rubric and the points are the same for every project; the ICP file (`strategy/IC
 to 32 KB) says what they mean for this one: who buys, which companies, who is out.
 
 - **What the model reads.** Every People field with where it came from, how close the team is to
-  them, what they did, the team's campaign messages and their answers, colleagues Tin knows and
-  what those did, visits that named only their company with Tin's verdict on it, tags, the lead's
-  status and the notes. It searches the web for the rest. An email is given as its domain only,
-  and a LinkedIn thread is read only where the member reached out for this project; for any other
-  it's told only how many messages there are and the day of the last one. An earlier fit is never shown to it, except one a member
-  had set, with its reason.
+  them, what they did, the team's campaign messages and emails with their answers, colleagues Tin
+  knows and what those did, visits that named only their company with Tin's verdict on it, tags,
+  the lead's status and the notes. It searches the web for the rest.
+- **What it never reads.** An email address (only its domain) or a phone number, in notes and
+  messages too. A LinkedIn thread, unless the member reached out for this project: for any other
+  it's told how many messages there are and the day of the last one. An earlier fit; where a
+  member had set one on the old scale it gets the reason they wrote, not the number.
 - **What a person did never moves their fit.** That is intent.
+- **A call that doesn't answer** leaves the fit they have in place.
 - **When someone is rated again:** the scorer's version or the ICP file's path changed, a member
   wrote a note, their job or employer changed, or the rating is over 90 days old and they did
   something since. A new visit or reply alone only moves intent. Editing the ICP file rates
