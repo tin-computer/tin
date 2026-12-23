@@ -2093,14 +2093,25 @@ def create_mcp_app(
 
     @server.tool()
     async def create_campaign(
-        project_id: str, name: str, sender: str, steps: list[dict[str, Any]] | None = None
+        project_id: str,
+        name: str,
+        sender: str,
+        steps: list[dict[str, Any]] | None = None,
+        rule: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Make a LinkedIn campaign, paused: `sender` is the id of the teammate whose LinkedIn
         sends it (from list_campaigns' senders). `steps` is its sequence, as update_sequence
-        takes it. Add people with add_to_campaign. Making a campaign sends nothing."""
+        takes it. Add people with add_to_campaign. Making a campaign sends nothing.
+        `rule` makes the sender's daily run fill it by itself: {"sources": ["profile_view",
+        "site_visit"], "fit_min": 3, "daily": 5} takes the open leads who viewed the sender's
+        LinkedIn profile or visited the site themselves and whose ICP fit is `fit_min` or
+        more (default 3), best fit first, `daily` of them a run (1 to 25, default 5). For
+        requests with no message, give it one connection_request step with an empty body."""
         parsed, viewer, service = await leads_service(project_id, "create_campaign")
         found = await people_result(
-            service.create_campaign(parsed, viewer, name=name, sender=sender, steps=steps)
+            service.create_campaign(
+                parsed, viewer, name=name, sender=sender, steps=steps, rule=rule
+            )
         )
         found.pop("leads", None)
         found.pop("replies", None)
@@ -2115,6 +2126,7 @@ def create_mcp_app(
         personalize: bool | None = None,
         sender: str | None = None,
         description: str | None = None,
+        rule: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Rename a campaign, write its `description` (plain text up to 2,000 characters
         that its page shows under the name, such as who the people are and why; "" clears
@@ -2130,7 +2142,9 @@ def create_mcp_app(
         the variables filled. An active campaign sends only while its sender has a daily
         "Run your LinkedIn campaigns" workflow (outreach.linkedin_campaign, `account` = the sender);
         `daily_run` in the answer says whether there is one. A campaign that runs from a
-        tag is paused and resumed from its saved workflow instead."""
+        tag is paused and resumed from its saved workflow instead. `rule` sets which leads
+        the daily run puts in it, as create_campaign takes it; {} takes the rule away, and
+        the people already in it stay."""
         parsed, viewer, service = await leads_service(project_id, "update_campaign")
         if status is not None and status not in ("active", "paused", "archived"):
             raise ToolError("invalid: status is active, paused or archived.")
@@ -2144,6 +2158,7 @@ def create_mcp_app(
                 personalize=personalize,
                 sender=sender,
                 description=description,
+                rule=rule,
             )
         )
         if found is None:

@@ -766,3 +766,50 @@ async def test_pausing_a_campaign_takes_its_waiting_requests_back_without_a_no(c
         await f.db.pool.fetchval("SELECT status FROM linkedin_requests WHERE record_id = $1", one)
         == "not_sent"
     )
+
+
+async def test_a_campaign_takes_a_rule_over_mcp_and_says_it(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    server = mcp(f, monkeypatch)
+    project = str(f.project.id)
+    found = await call(
+        server,
+        "create_campaign",
+        project_id=project,
+        name="Visitors",
+        sender=USER,
+        steps=[{"kind": "connection_request", "body": ""}],
+        rule={"sources": ["site_visit", "profile_view"]},
+    )
+    assert found["rule"] == {"sources": ["profile_view", "site_visit"], "fit_min": 3.0, "daily": 5}
+    assert (
+        found["rule_words"]
+        == "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day"
+    )
+
+    changed = await call(
+        server,
+        "update_campaign",
+        project_id=project,
+        campaign_id=found["id"],
+        rule={"sources": ["profile_view"], "fit_min": 4, "daily": 2},
+    )
+    assert changed["rule"] == {"sources": ["profile_view"], "fit_min": 4.0, "daily": 2}
+    # A change that names no rule leaves it.
+    kept = await call(
+        server, "update_campaign", project_id=project, campaign_id=found["id"], name="Lookers"
+    )
+    assert kept["rule"] == changed["rule"]
+
+    with pytest.raises(ToolError, match="sources"):
+        await call(
+            server,
+            "update_campaign",
+            project_id=project,
+            campaign_id=found["id"],
+            rule={"sources": ["engaged"]},
+        )
+    cleared = await call(
+        server, "update_campaign", project_id=project, campaign_id=found["id"], rule={}
+    )
+    assert cleared["rule"] is None and cleared["rule_words"] is None

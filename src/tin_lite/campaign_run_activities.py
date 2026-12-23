@@ -146,8 +146,8 @@ class CampaignsActivities(LinkedInInboxActivities):
     @activity.defn(name="campaigns_enroll")
     async def campaigns_enroll(self, run_id: str) -> dict:
         """Put open leads no campaign has yet into the sender's campaigns, or leave them out,
-        each with a reason; a campaign that takes a People tag gets its tag's next people.
-        Returns counts."""
+        each with a reason; a campaign with a rule gets the day's people who match it, and
+        one that takes a People tag its tag's next people. Returns counts."""
 
         from tin_lite.leads import source_label
 
@@ -159,18 +159,46 @@ class CampaignsActivities(LinkedInInboxActivities):
             if not every:
                 return counts
             counts["campaigns"] = len(every)
-            room = await cr.enroll_room(
-                conn,
-                run.project_id,
-                sender,
-                every,
-                await cr.enrolled(conn, run.project_id, sender),
-                datetime.now(UTC),
-            )
+            now = datetime.now(UTC)
+            people_in = await cr.enrolled(conn, run.project_id, sender)
+            room = await cr.enroll_room(conn, run.project_id, sender, every, people_in, now)
+            # A campaign with a rule takes its day's people first, whatever room the other
+            # campaigns left: a few a day, queued ahead of the rest, so the people who just
+            # looked aren't kept waiting behind a long list.
+            ruled = [campaign for campaign in every if campaign["rule_sources"]]
+            for campaign in ruled:
+                people = await cr.rule_people(
+                    conn,
+                    run.project_id,
+                    sender,
+                    campaign,
+                    cr.rule_room(campaign, people_in, now),
+                )
+                if not people:
+                    continue
+                try:
+                    outcome = await campaigns.enroll(
+                        conn,
+                        run.project_id,
+                        campaign["id"],
+                        people,
+                        by_kind="run",
+                        by=str(run.id),
+                        reason=cr.RULE_REASON,
+                    )
+                except campaigns.CampaignError:
+                    continue
+                took = sum(1 for said in outcome.values() if said == "enrolled")
+                counts["enrolled"] += took
+                room = max(room - took, 0)
             # A campaign that takes a People tag gets its tag's next people, an even share
             # of the room each so one long tag doesn't keep the others waiting.
             tagged = [campaign for campaign in every if campaign["tag"]]
-            found = [campaign for campaign in every if not campaign["tag"]]
+            found = [
+                campaign
+                for campaign in every
+                if not campaign["tag"] and not campaign["rule_sources"]
+            ]
             share = -(-room // len(every)) if room > 0 else 0
             for campaign in tagged:
                 people = await cr.tag_people(
@@ -295,7 +323,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             )
         chosen: dict[UUID, list[dict]] = {}
         notes: dict[UUID, str | None] = {}
-        for item in planned["requests"]:
+        for item in cr.rule_first(planned["requests"]):
             if sum(len(v) for v in chosen.values()) >= room:
                 break
             note, why = cr.note_for(item, mutual.get(item["record_id"]))
