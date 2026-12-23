@@ -371,6 +371,54 @@ def test_newer_cards_give_the_headline_location_and_mutual_connections():
     assert found["next_page"] is True
 
 
+# LinkedIn's cards as of December 2026: one link around the whole card. The name is a span
+# marked as a link beside "• 2nd", the same name sits hidden above it for screen readers, and
+# the mutual connections are marked spans too, since a link can't hold another link.
+def wrapped_card(index, line=""):
+    def marked(words):
+        return f'<span role="link">{words}</span>'
+
+    line = line.format(
+        a=marked(f"Mutual {index}.0"),
+        b=marked("Merve Test, Ph.D."),
+        more=marked("11 other mutual connections"),
+    )
+    mutual = f"<div><figure></figure><div><p><span>{line}</span></p></div></div>" if line else ""
+    return (
+        f'<div role="listitem"><div><a href="https://www.linkedin.com/in/person-{index}">'
+        f"<div><div><div hidden>Person {index}<span></span></div><figure></figure><div>"
+        f'<p><span role="link">Person {index}<span></span><span role="img" aria-label="Verified">'
+        "</span></span><span><span>• 2nd</span></span></p>"
+        f"<div><p><span>Head of Talent at Company {index}</span></p></div>"
+        "<div><p><span>London, England, United Kingdom</span></p></div></div>"
+        "<div><button>Connect</button></div></div>"
+        "<div><p>4,961 followers</p></div>"
+        f"{mutual}</div></a></div></div>"
+    )
+
+
+def test_a_card_that_is_one_link_gives_the_name_and_not_the_whole_card():
+    cards = (
+        wrapped_card(1, "{a} , {b} & {more}")
+        + wrapped_card(2, "{a} & {b} are mutual connections")
+        + wrapped_card(3, "{a} is a mutual connection")
+        + wrapped_card(4)
+    )
+    page = document(
+        f"<div>{cards}</div>"
+        '<div><button aria-current="page">1</button><button disabled>Next</button></div>'
+    )
+    people = search_results(Document(page), 1)["people"]
+    assert [p["name"] for p in people] == ["Person 1", "Person 2", "Person 3", "Person 4"]
+    assert {p["headline"] for p in people[:1]} == {"Head of Talent at Company 1"}
+    assert all(p["location"] == "London, England, United Kingdom" for p in people)
+    first, second, third, fourth = people
+    assert first["mutual_count"] == 13
+    assert first["mutual_names"] == ["Mutual 1.0", "Merve Test, Ph.D."]
+    assert second["mutual_count"] == 2 and third["mutual_names"] == ["Mutual 3.0"]
+    assert fourth["mutual_count"] == 0 and fourth["mutual_names"] == []
+
+
 def test_a_mutual_connection_is_never_taken_for_the_result():
     # A card whose own name isn't a link Tin reads: its mutual line still names a profile.
     card = (
