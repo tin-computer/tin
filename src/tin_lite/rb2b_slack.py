@@ -588,7 +588,12 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
         # reads of who accepted and the posts about each accept ride on the same pass, each on
         # its own so one that breaks never stops the others. A read that keeps failing reaches
         # Tin's ops channel (ops_watch.accept_reads).
-        from tin_lite import linkedin_accepts, main_channel_ai, notifications_daily
+        from tin_lite import (
+            linkedin_accepts,
+            main_channel_ai,
+            main_channel_blog,
+            notifications_daily,
+        )
 
         for step, failed in (
             (rb2b_alerts.follow_up, "RB2B alert follow-ups could not run this time."),
@@ -599,6 +604,7 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
             ),
             (linkedin_accepts.follow_posts, "Accepted posts could not be followed this time."),
             (notifications_daily.post_daily, "The daily post could not be posted this time."),
+            (main_channel_blog.post_waiting, "Waiting blog posts could not be posted this time."),
             (main_channel_ai.post_measured, "AI answers could not be posted this time."),
         ):
             try:

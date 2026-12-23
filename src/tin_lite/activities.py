@@ -4176,7 +4176,13 @@ class TinActivities:
         poster = getattr(self._settings, "intel_host_project_id", None)
         if (setup or {}).get("slack_via_client"):
             poster = run.project_id
-        if poster is None or not channel:
+        from tin_lite import main_channel_blog
+
+        # The main channel's weekly message asks for this merge, in place of a note now.
+        waits = await main_channel_blog.waits(
+            self._db, self._settings, run_id=run_id, project_id=run.project_id, result=result
+        )
+        if (poster is None or not channel) and not waits:
             return {"outcome": "no_destination"}
         project = await self._db.get_project(run.project_id)
         manifest: dict = {}
@@ -4232,10 +4238,21 @@ class TinActivities:
                 await asyncio.sleep(blog_announce.PREVIEW_WAIT_SECONDS)
         from tin_lite import blog_publish, blog_share
 
+        title = str(manifest.get("title") or result.get("summary") or "Today's blog post")
+        if waits:
+            await main_channel_blog.keep(
+                self._db,
+                run_id=run_id,
+                project_id=run.project_id,
+                title=title,
+                result=result,
+                preview=preview,
+            )
+            return {"outcome": "main_channel"}
         body = blog_announce.message(
             merge=await blog_publish.merge_result(self._db, run_id),
             client_name=project.name,
-            title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
+            title=title,
             summary=str(result.get("summary") or ""),
             pull_request_url=pull_request_url,
             preview=preview,
