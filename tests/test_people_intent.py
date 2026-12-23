@@ -148,13 +148,23 @@ def test_the_company_level_from_colleagues_and_news():
     # Came back, read a buying page, or two different signals.
     assert points([came(3), came(4)]) == points([came(3, page="/pricing")]) == 2
     assert points([came(3)], [opening]) == points([came(3), wrote]) == 2
-    assert points(news=[opening, {**opening, "what": "Bought a rival"}]) == 2
+    # News is one signal however much there is: most growing companies are hiring.
+    assert points(news=[opening, {**opening, "what": "Bought a rival"}]) == 1
     # All of it past the window.
     assert points([came(95)], [{**opening, "at": NOW - timedelta(days=95)}]) == 0
     said = people_intent.company_part([came(3), wrote], [opening], now=NOW)["why"]
     assert said == (
         "Ann Lee visited on Dec 14; Bo Yu replied on Dec 12; Hiring a controller (Dec 12)"
     )
+
+
+def test_undated_news_counts_but_is_never_recent():
+    listed = {"triggers": [{"what": "Hiring a controller", "on": "", "url": "https://acme.com"}]}
+    news = people_intent.triggers_of(listed, NOW)
+    part = people_intent.company_part([], news, now=NOW)
+    assert part == {"points": 1, "why": "Hiring a controller", "at": None}
+    came = {"kind": "visit", "name": "Ann Lee", "at": NOW - timedelta(days=9), "page": None}
+    assert people_intent.company_part([came], news, now=NOW)["at"] == came["at"]
 
 
 @pytest.mark.parametrize(

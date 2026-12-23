@@ -362,7 +362,7 @@ the same number:
 | Response | 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply, as the campaign's reply step read it. A reply that ended the lead counts for nothing |
 | Website | 1 a real visit (15 seconds or more, or one nothing measured), 2 came back, read a buying page or signed up, 3 came back and read one |
 | LinkedIn | 1 viewed a member's profile, reacted, commented, or starred the project's repository |
-| Company | Others there: 1 a colleague or someone unnamed visited, a colleague wrote back, or there is a `company_trigger`; 2 those visits came back or read a buying page, or there are two such signals |
+| Company | Others there: 1 a colleague or someone unnamed visited, a colleague wrote back, or there is a `company_trigger`; 2 those visits came back or read a buying page, or there are two of the three (visits, a reply, news). News counts once however much there is, and undated news never counts as recent |
 | Recency | 9 when the newest of these is today, down to 0 at 30 days |
 
 Everything counts for 90 days. A visitor whose recordings show no mouse or key activity and under

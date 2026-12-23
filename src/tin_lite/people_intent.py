@@ -14,8 +14,8 @@ same number, and each part says what it counted:
   the project's repositories;
 - company, from others there: 1 a colleague visited or wrote back, someone at the company did
   whom nothing named, or there is news that could start a purchase (`company_trigger`, found
-  by the rater); 2 when those visits came back or read a buying page, or there are two such
-  signals;
+  by the rater); 2 when those visits came back or read a buying page, or there are two
+  of the three. News counts once however much there is;
 - recency: 9 when the newest of these is today, down to 0 at RECENT_DAYS.
 
 Everything counts for WINDOW_DAYS. Engagement with a competitor isn't here: it says nothing
@@ -236,13 +236,15 @@ def company_part(
 ) -> dict[str, Any]:
     """What others at the person's company did and what happened there: {points, why, at}.
     `signals` are {kind: visit or reply, name ("" for a visit nobody is named for), at, page},
-    `triggers` {what, at}."""
+    `triggers` {what, at, dated}. News is one signal however much there is: a company that is
+    simply hiring would otherwise count as much as colleagues who keep coming back. News with
+    no day of its own counts, but never as recent."""
 
     since = now - timedelta(days=WINDOW_DAYS)
     visits = [s for s in signals if s["kind"] == "visit" and s["at"] >= since]
     replies = [s for s in signals if s["kind"] == "reply" and s["at"] >= since]
     news = [t for t in triggers if t["at"] >= since]
-    kinds = bool(visits) + bool(replies) + len(news)
+    kinds = bool(visits) + bool(replies) + bool(news)
     if not kinds:
         return {"points": 0, "why": "", "at": None}
     read = next((visit["page"] for visit in visits if visit["page"]), None)
@@ -255,11 +257,12 @@ def company_part(
     if replies:
         last = max(reply["at"] for reply in replies)
         said.append(f"{_names(replies)} replied on {_day(last)}")
-    said += [f"{item['what']} ({_day(item['at'])})" for item in news]
+    dated = [item for item in news if item.get("dated", True)]
+    said += [item["what"] + (f" ({_day(item['at'])})" if item in dated else "") for item in news]
     return {
         "points": 2 if kinds > 1 or len(visits) > 1 or read else 1,
         "why": "; ".join(said),
-        "at": max(item["at"] for item in [*visits, *replies, *news]),
+        "at": max((item["at"] for item in [*visits, *replies, *dated]), default=None),
     }
 
 
@@ -310,20 +313,28 @@ async def companies(conn, project_id: UUID) -> dict[UUID, str]:
 
 
 def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
-    """A `company_trigger` value's (or a company verdict's) triggers as {what, at, url}: each
-    on its own day, else the day Tin read it."""
+    """A `company_trigger` value's (or a company verdict's) triggers as {what, at, dated,
+    url}: each on its own day, else (`dated` False) the day Tin read it."""
 
     kept = []
     listed = _document(detail).get("triggers")
     for item in listed if isinstance(listed, list) else []:
         if not isinstance(item, dict) or not item.get("what"):
             continue
-        at = set_at
+        at, dated = set_at, False
         try:
             at = datetime.combine(date.fromisoformat(str(item.get("on"))), datetime.min.time(), UTC)
+            dated = True
         except ValueError:
             pass
-        kept.append({"what": str(item["what"]), "at": at, "url": str(item.get("url") or "")})
+        kept.append(
+            {
+                "what": str(item["what"]),
+                "at": at,
+                "dated": dated,
+                "url": str(item.get("url") or ""),
+            }
+        )
     return kept
 
 
