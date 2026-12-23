@@ -1,8 +1,8 @@
 # Client messages in Slack
 
 What a managed client hears from Tin in Slack, where each message lands, and how often. This
-page holds the plan agreed on Dec 22, 2026, what this change builds from it (the daily post),
-and what is left to build. The examples use made-up people.
+page holds the plan agreed on Dec 22, 2026 and how each message is turned on. Every message is
+off by default. The examples use made-up people.
 
 ## Why
 
@@ -94,20 +94,91 @@ longer delay of the step's own still wins. Later messages in the sequence are un
 - A blog post reaches the daily post only for a project with a daily brief channel, since the
   hold sits where "Blog published" was sent.
 
-## Still to build
+## The main channel (built)
 
-These need a main-channel setting, which doesn't exist yet (today there are summary
-destinations, the notifications channel and the daily brief channel), and a settled meaning of
-"lead" (#753 and #755 define it differently).
+A project gets a main channel with one command. It names the channel, who to tag, and which
+messages post there. Every message is off until it is named in `--posts`.
 
-| Message | Trigger | Channel | Text | Button |
+```
+tin-lite main-channel <project> <channel> --name tin-acme --tag U0AAAAAAAAA \
+    --posts new_lead,asked,blog_waiting,ai_answers
+```
+
+`--tag none` and `--posts none` clear them, and `tin-lite main-channel <project> none` removes
+the channel. Turning a message on never posts what happened before: each one only picks up what
+came after the main channel was last changed.
+
+| Message | Switch | Trigger | Text | Buttons |
 |---|---|---|---|---|
-| New lead | A reply, or a second signal. Every lead gets one, also someone the founder already answered | Main, tags the founder | Name with title and company; fit with one reason; what they did and when | The person in Leads |
-| Booked call or website question | As it happens; tests and spam dropped | Main, tags the founder | Who, when, what they asked | The person in Leads |
-| Post needs a merge | A post waits unmerged; all waiting posts share one message, at most once a week | Main | The posts and how long each has waited | Blog posts |
-| Weekly update | Their meeting day | Main; leads and work done in the thread | Three charts in this order: website visits, prospects, leads, each with past weeks the way the visits chart shows them. Then "Went well" and "Didn't work", at most three each | Leads for that week |
-| AI answers measured | Each time the questions are asked again | Main | Bar charts for mentioned, then recommended. No "biggest gap", no next line | AI Visibility |
-| Welcome | Once, pinned | Both | What lands where | The page for each number |
+| New lead | `new_lead` | Someone replied or asked for something on the site, or a strong or good fit gave a second, different signal. One post per person, within about five minutes of Tin recording it | Tags the sender the person came through, else the `--tag`. Name with title and company, the fit, one line on why they fit, what they did and when | Open LinkedIn, Open in Tin |
+| Booked call or website question | `asked` | One of the project's conversion events, within about five minutes of PostHog having it | Tags the `--tag`. Who, the fit, where they came from, and the question itself when the site sends it | Open in Tin |
+| Post needs a merge | `blog_waiting` | A blog run ends as an open pull request. At most once per ISO week, on a weekday from 9:00 project time | Tags the founder. One waiting post shows its title and one-line summary; several show as linked titles, newest first, up to five | Read the preview, Approve on GitHub |
+| AI answers measured | `ai_answers` | An AI Visibility run finishes; posted within about five minutes | The share of answers that mention the client against the measurement before it, a chart of Mentioned then Recommended for the last six measurements, and a "What's new" line when the question set grew | Open in Tin |
+
+### New lead
+
+- The signals are a visit, a profile view, a connection, a reaction or comment on a post, and a
+  star. Two different ones make a strong or good fit a lead; the same one again does not. A visit
+  by someone at their company counts as the visit once the person did something themselves.
+- The rule is in `lead_stage.py`, and the weekly update counts with the same one.
+- Everyone who qualifies gets a post, also someone the founder already answered. Customers,
+  existing users, people marked closed, the client's own domain and the `not_leads` in
+  `reports/weekly-update/config.json` are left out.
+- Fit shows as the product names it today (Strong fit, Good fit, Weak fit, Not a fit, or "Fit not
+  scored"). `main_channel_leads.fit_words` is the one place to change when the score changes.
+- A reply posts once the campaigns run has read it. Replies outside a LinkedIn campaign and to
+  email campaigns are not recorded as events yet, so they don't post.
+
+### Booked call or website question
+
+- Tin has no booking or form webhook. The events come from the project's PostHog: the ones listed
+  as `conversion_events` in `reports/weekly-update/config.json` whose names say a booking or a
+  question. Without PostHog connected and those events listed, nothing posts.
+- `main_channel_leads.post_asked_event` is the entry point for a webhook later.
+- Tests and spam are dropped: test words, example domains, the client's own domain, `not_leads`,
+  and questions with no letters or with two or more links.
+
+### Post needs a merge
+
+- While `blog_waiting` is on, a post that ends unmerged gets no "Blog ready for review" note in
+  the daily brief channel. The screenshot, the line about pitches and the LinkedIn draft that
+  note carried are not sent either. A merged post is announced as before.
+- Before posting, Tin reads each pull request on GitHub and drops the ones merged or closed.
+  With none left it posts nothing. A post that still waits the next week is named again.
+- Posts already waiting when the message is turned on are not picked up, only later runs.
+
+### AI answers measured
+
+- The shares come from the same weeks the AI Visibility page reads, rounded to whole percents.
+  "Mentioned" counts answers that name the client or cite its site.
+- A first measurement has no comparison. "What's new" names the topic when the added questions
+  share one, and gives their count otherwise.
+- Skipped runs, failed runs and weeks imported by hand never post. A run older than 48 hours
+  does not post.
+- The chart is stored the way blog screenshots are. If it can't be drawn, or Slack can't read
+  it, the message posts without it.
+
+## The weekly update (built)
+
+`"layout": "went_well"` in the project's `reports/weekly-update/config.json` picks the new shape;
+without it nothing changes. A change starts with the next run.
+
+- One image with three charts in this order: website visits, prospects, leads. Each shows the
+  past weeks, the current one last.
+- "Went well" and "Didn't work", at most three bullets each.
+- In the thread, first the week's leads (Fit, Who, Company, What they did; "Not scored" with no
+  fit), then the work done.
+
+Details are in [the weekly client update](weekly-client-update.md).
+
+## What stops
+
+| Message | What happens to it |
+|---|---|
+| Accepted cards, evening visitors, a note per live blog post | In the daily post while `--daily-post on` |
+| Page visit alert for a strong or good fit | In the daily post, and in a new lead post when it is the second signal, while both `--daily-post on` and `new_lead` are on. The connection request still goes out |
+| Weekly visitor journeys | Stopped by pausing that project's saved workflow; the weekly update's leads thread carries the people |
+| Daily news | Stopped by pausing that project's saved workflow |
 
 Not templated: asking for an OK, asking for one step, and the note after a monthly review. A
 teammate writes those by hand.
@@ -117,7 +188,7 @@ teammate writes those by hand.
 | Word | Meaning | Page |
 |---|---|---|
 | Prospect | A named person who fits and did one thing: accepted, visited or looked at a profile | Leads, Prospects tab |
-| Lead | Replied, asked or booked, or fits and gave two signals | Leads, Leads tab |
+| Lead | Replied, asked or booked, or fits and gave two different signals | Leads, Leads tab |
 | Fit | One scale with one reason, on every page and message (#753 sets it to 0 to 99); "Not scored" when there is none | Leads |
 | Requests sent | Every request that went out that day, by Tin or by hand | Campaigns |
 | Accepted | People who said yes, counted once, kept when someone leaves the campaign | Campaigns |
@@ -131,12 +202,14 @@ the names under it. Something we couldn't read says "not measured", never 0.
 
 ## Open points
 
-1. **Lead and prospect.** #753 and #755 each define "lead"; the main-channel messages and the
-   weekly update's prospects and leads charts wait for one definition.
-2. **A main-channel setting** per project, with who to tag.
-3. **Which time zone.** The post uses `projects.timezone`; say so if the founder's own zone
+1. **Lead and fit.** `lead_stage.py` settles "lead" for Slack and the weekly update on today's
+   1 to 4 fit. #753 and #755 define their own on the Leads page. Once one lands, the rule and the
+   fit words change in `lead_stage.py` and `main_channel_leads.fit_words`.
+2. **Booked calls and questions** aren't recorded on a person, so they post but don't count in
+   the weekly leads chart.
+3. **Which time zone.** The daily post uses `projects.timezone`; say so if the founder's own zone
    should win.
 4. **Merge order.** This change touches the same lines of `campaigns.py` and
-   `linkedin_accepts.py` as #755 and #753 (`_PEOPLE`, `post_accepted`, `FIT_WORDS`), and takes
-   migration 130 after their 127 to 129. It should land after them.
-5. **Turning it on** per client, and stopping the daily news by configuration.
+   `linkedin_accepts.py` as #755 and #753, and takes migrations 130, 131 and 133 after their 127
+   to 129. It should land after them.
+5. **Turning it on** is a separate decision for each client.

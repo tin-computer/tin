@@ -305,8 +305,12 @@ def test_the_lead_rule():
     # Read long after, or happened long ago: not news.
     assert rule(3, visit_, happened("viewed", 1, recorded=3)) is None
     assert rule(3, happened("visited", 20), happened("viewed", 8)) is None
-    # A first signal from last season pairs with nothing.
-    assert rule(3, happened("visited", 120), view) is None
+    # A first signal from last season still pairs with a new one, as in the weekly update.
+    assert rule(3, happened("visited", 120), view) is view
+    # A lead since last month: another visit is not news, their reply is.
+    old = (happened("visited", 40), happened("viewed", 30))
+    reply = happened("replied", 1)
+    assert rule(3, *old, happened("reacted", 1)) is None and rule(3, *old, reply) is reply
     assert rule(3, visit_, view, since=NOW - timedelta(hours=1)) is None
 
 

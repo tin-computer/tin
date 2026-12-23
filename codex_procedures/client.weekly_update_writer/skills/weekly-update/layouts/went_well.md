@@ -198,8 +198,9 @@ Most readers left after the first section."
 ~~~
 ~~~new
   - `leads`: people who became leads that week. A lead replied, asked a question or booked a
-    call; or is rated a good or strong fit (3 or 4 of 4) and gave a second signal: a site
-    visit, a profile view, an accepted connection request, a reaction or a comment.
+    call; or is rated a good or strong fit (3 or 4 of 4) and gave a second, different signal:
+    a site visit, a profile view, a connection, or a reaction or comment on a post.
+    `company_visited` in `did` means someone at their company visited, not the person.
   - `prospects`: people rated a good or strong fit who gave their first signal that week and
     no second one yet.
 ~~~

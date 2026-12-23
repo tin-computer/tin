@@ -45,6 +45,8 @@ def at(day: int, hour: int = 12) -> datetime:
 
 # The stages.
 
+COMPANY = lead_stage.COMPANY_VISIT
+
 
 @pytest.mark.parametrize(
     "events, fit, stage",
@@ -54,18 +56,25 @@ def at(day: int, hour: int = 12) -> datetime:
         ([Event("visited", at(1))], 2, None),
         ([Event("visited", at(1))], None, None),
         ([Event("visited", at(1)), Event("viewed", at(1))], 3, "lead"),
-        ([Event("visited", at(1)), Event("visited", at(2))], 3, "lead"),
-        # One act recorded twice: the same day's visit, and an accepted request's connection.
-        ([Event("visited", at(1)), Event("visited", at(1, 15))], 4, "prospect"),
+        # The same thing again is no second signal, nor is an accepted request's connection.
+        ([Event("visited", at(1)), Event("visited", at(2))], 4, "prospect"),
+        ([Event("reacted", at(1)), Event("commented", at(2))], 4, "prospect"),
         ([Event("accepted", at(1)), Event("new_connection", at(3))], 4, "prospect"),
         ([Event("accepted", at(1)), Event("reacted", at(3))], 4, "lead"),
         # A reply makes a lead whatever the fit; two signals from a poor fit don't.
         ([Event("replied", at(1))], None, "lead"),
         ([Event("replied", at(1))], 1, "lead"),
         ([Event("visited", at(1)), Event("viewed", at(2))], 2, None),
-        # What the team did, an old connection and a company's visit aren't theirs.
+        # Asked for something, by a visitor report; a visit RB2B named carries the tier too.
+        ([Event("visited", at(1), None, "lead")], None, "lead"),
+        ([Event("visited", at(1), "rb2b", "lead")], None, None),
+        # What the team did and an old connection aren't theirs.
         ([Event("invited", at(1)), Event("messaged", at(2)), Event("connected", at(3))], 4, None),
+        # A visit by someone at their company counts once they did something themselves.
         ([Event("visited", at(1), lead_stage.COMPANY_VISIT)], 4, None),
+        ([Event("visited", at(1), COMPANY), Event("accepted", at(2))], 4, "lead"),
+        ([Event("accepted", at(1)), Event("visited", at(2), COMPANY)], 4, "lead"),
+        ([Event("visited", at(1), COMPANY), Event("visited", at(2))], 4, "prospect"),
     ],
 )
 def test_the_stage_of_a_person(events, fit, stage):
@@ -86,7 +95,7 @@ def test_the_stages_use_the_people_records_own_words():
     assert lead_stage.FIT == WARM_FIT
     # Every act that counts as a person engaging is a signal or an answer.
     assert set(lead_stage.KINDS) == set(people_records.ENGAGED)
-    assert set(wu.KIND_WORDS) == set(lead_stage.SIGNALS)
+    assert set(wu.KIND_WORDS) == {*lead_stage.SIGNALS, "company_visited"}
 
 
 # The config.
@@ -444,8 +453,8 @@ async def stage_people(pool, project_id) -> dict[str, object]:
         await add("company only", 4, source=people_records.COMPANY_VISIT)
         # A lead since last week: this week's visit makes nobody a lead twice.
         await add("lead before", 4)
-        for day in (1, 3):
-            await act(conn, project_id, made["lead before"], "viewed", at(day))
+        await act(conn, project_id, made["lead before"], "viewed", at(1))
+        await act(conn, project_id, made["lead before"], "reacted", at(3))
         # Reached both stages this week: a lead only.
         await add("both", 3)
         await act(conn, project_id, made["both"], "reacted", at(11))

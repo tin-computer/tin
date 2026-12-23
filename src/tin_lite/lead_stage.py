@@ -1,23 +1,22 @@
 """Whether a person is a prospect or a lead yet, from what they did and how well they fit.
 
-One rule, used wherever Tin counts or announces prospects and leads:
+One rule, for the new lead post (main_channel_leads.py) and the weekly update's prospects and
+leads (weekly_update_pack.py), so the two never disagree:
 
 - Lead: a person who replied, asked a question or booked a call, whatever their fit; or a
-  person who fits (`icp_fit` of 3 or 4) and has given two or more signals.
+  person who fits (`icp_fit` of 3 or 4) and has given two different signals.
 - Prospect: a person who fits and has given one signal so far.
 
-A signal is something the person did themselves (SIGNALS), read from their `record_events`:
-visited the site, viewed a profile, accepted a connection request or connected, reacted,
-commented, starred the repository. What the team did (`invited`, `messaged`), a connection
-that was there before Tin looked (`connected`) and a visit only their company was identified
-for (COMPANY_VISIT) are not theirs, so they don't count.
+A signal is something the person did (SIGNALS), read from their `record_events`: visited the
+site, viewed a profile, connected, reacted to or commented on a post, starred the repository.
+Doing the same thing again is not a second signal, and an accepted request and the connection
+it made are one. A visit only their company was identified for (COMPANY_VISIT) counts as the
+visit once the person did something themselves; alone it says nothing about them. What the team
+did (`invited`, `messaged`) and a connection from before Tin looked (`connected`) don't count.
 
-One act can be recorded twice, so:
-- an accepted request and the new connection it made are one signal, once per person;
-- the same kind of signal twice on one day is one signal. On another day it counts again.
-
-Today a reply is the only direct answer Tin records on a person (`replied`). A question or a
-booked call counts as soon as it is recorded as an event: add its kind to ANSWERS.
+Two events answer directly: a reply, and a visit whose report says they asked for something
+(`Event.answered`). A booked call counts as soon as it is recorded as an event: add its kind to
+ANSWERS.
 
 Pure: no I/O. Callers pass each person's events from the start, not only this week's, since
 the second signal may come months after the first.
@@ -26,7 +25,7 @@ the second signal may come months after the first.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime
 from typing import NamedTuple
 
 LEAD = "lead"
@@ -35,15 +34,14 @@ PROSPECT = "prospect"
 FIT = 3
 # People who did one of these are leads at once, rated or not.
 ANSWERS = frozenset({"replied"})
-_CONNECTION = "connection"
 # Event kind to the signal it is.
 SIGNALS = {
     "visited": "visit",
     "viewed": "profile view",
-    "accepted": _CONNECTION,
-    "new_connection": _CONNECTION,
-    "reacted": "reaction",
-    "commented": "comment",
+    "accepted": "connection",
+    "new_connection": "connection",
+    "reacted": "post",
+    "commented": "post",
     "starred": "star",
 }
 KINDS = (*SIGNALS, *sorted(ANSWERS))
@@ -53,9 +51,21 @@ COMPANY_VISIT = "rb2b_company"
 
 
 class Event(NamedTuple):
+    """`source` and `tier` are the event's own `detail`."""
+
     kind: str
     at: datetime
     source: str | None = None
+    tier: str | None = None
+
+    @property
+    def answered(self) -> bool:
+        """They wrote back, or a visitor report says they asked for something on the site.
+        Visits RB2B or PostHog showed also carry the tier `lead`, and mean only a visit."""
+
+        return self.kind in ANSWERS or (
+            self.kind == "visited" and self.tier == "lead" and not self.source
+        )
 
 
 class Reached(NamedTuple):
@@ -69,27 +79,27 @@ class Reached(NamedTuple):
         return LEAD if self.lead else PROSPECT if self.prospect else None
 
 
-def reached(events: Iterable[Event], fit: float | None, *, tz: tzinfo = UTC) -> Reached:
+def reached(events: Iterable[Event], fit: float | None) -> Reached:
     """When a person reached each stage, by the rule above. `events` is everything they did so
-    far, in any order; `fit` their `icp_fit`, None when not rated; `tz` the project's time
-    zone, for what counts as one day."""
+    far, in any order; `fit` their `icp_fit`, None when not rated."""
+
     fits = fit is not None and fit >= FIT
     prospect = lead = None
-    seen: set[tuple] = set()
+    signals: set[str] = set()
+    themselves = False
     for event in sorted(events, key=lambda e: e.at):
-        if event.kind in ANSWERS:
+        if event.answered:
             lead = lead or event.at
             continue
         signal = SIGNALS.get(event.kind)
-        if not fits or signal is None or event.source == COMPANY_VISIT:
+        if not fits or signal is None:
             continue
-        key = (signal,) if signal == _CONNECTION else (signal, event.at.astimezone(tz).date())
-        if key in seen:
+        signals.add(signal)
+        themselves = themselves or event.source != COMPANY_VISIT
+        if lead or not themselves:
             continue
-        seen.add(key)
-        if len(seen) == 1:
-            # Someone who had replied already is past this stage.
-            prospect = None if lead else event.at
-        elif len(seen) == 2:
-            lead = lead or event.at
+        if len(signals) > 1:
+            lead = event.at
+        else:
+            prospect = prospect or event.at
     return Reached(prospect, lead)

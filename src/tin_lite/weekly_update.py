@@ -644,9 +644,11 @@ SIGNAL_WORDS = {
     # The Went well layout's leads (lead_stage).
     "replied": "Replied to a message",
 }
-# What a lead did, by event kind, when the writer left it out: the kinds of lead_stage.SIGNALS.
+# What a lead did, by event kind, when the writer left it out: the kinds of lead_stage.SIGNALS,
+# and a visit only their company was identified for.
 KIND_WORDS = {
     "visited": "visited the site",
+    "company_visited": "someone at their company visited the site",
     "viewed": "viewed a profile",
     "accepted": "accepted a connection request",
     "new_connection": "connected on LinkedIn",

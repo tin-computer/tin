@@ -35,8 +35,8 @@ starts with the next run.
 - One image with three tiles: website visits, prospects and leads, unless `chart` names one to
   three others. Prospects and leads count people in the week they reached the stage
   (`lead_stage.py`): a **lead** replied, asked a question or booked a call, or fits (3 or 4) and
-  has given two or more signals; a **prospect** fits and has given one so far. Replies are the
-  only direct answers Tin records on a person today.
+  has given two different signals; a **prospect** fits and has given one so far. The new lead
+  post in the main channel uses the same rule. A booked call isn't recorded on a person yet.
 - **Went well** and **Didn't work**, at most three bullets each, every bullet a bold lead-in and
   one sentence of detail.
 - In the thread, first `Leads, week of <Mon D>: <count>` with a table (Fit, Who, Company, What

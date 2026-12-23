@@ -136,8 +136,8 @@ STAGE_FIELDS = (*TABLE_FIELDS[1:], "did_so_far", "reached_on")
 # What the Went well layout's two people numbers count, for the writer (lead_stage).
 STAGE_NOTES = {
     "leads": "People who became leads that week: they replied, asked a question or booked a "
-    "call, or they are rated a good or strong fit (3 or 4) and gave a second signal (a site "
-    "visit, a profile view, an accepted connection, a reaction, a comment, a star). Each "
+    "call, or they are rated a good or strong fit (3 or 4) and gave a second, different signal "
+    "(a site visit, a profile view, a connection, a reaction or comment on a post, a star). Each "
     "person counts once, in the week it happened. Never counted: customers, people who already "
     "use the product, the team, the client's own team, other clients of the team and "
     "config.json's not_leads.",
@@ -884,25 +884,26 @@ class PackReader:
                    WHERE project_id = $1 AND field = 'icp_fit' GROUP BY record_id)
                SELECT COALESCE(r.merged_into, r.id) AS person, e.kind,
                       COALESCE(e.occurred_at, e.recorded_at) AS at,
-                      e.detail->>'source' AS source, fit.fit
+                      e.detail->>'source' AS source, e.detail->>'tier' AS tier, fit.fit
                FROM record_events e JOIN records r ON r.id = e.record_id
                     LEFT JOIN fit ON fit.record_id = COALESCE(r.merged_into, r.id)
                WHERE e.project_id = $1 AND e.kind = ANY($2::text[])
                  AND COALESCE(e.occurred_at, e.recorded_at) < $3
-                 AND (fit.fit >= $4 OR e.kind = ANY($5::text[]))
-                 AND e.detail->>'source' IS DISTINCT FROM $6""",
+                 AND (fit.fit >= $4 OR e.kind = ANY($5::text[])
+                      OR (e.kind = 'visited' AND e.detail->>'tier' = 'lead'))""",
             self.project.id,
             list(lead_stage.KINDS),
             until,
             lead_stage.FIT,
             list(lead_stage.ANSWERS),
-            lead_stage.COMPANY_VISIT,
         )
         left_out = await self._not_leads({row["person"] for row in rows}, not_leads)
         acts: dict[UUID, list[lead_stage.Event]] = defaultdict(list)
         fits: dict[UUID, float | None] = {}
         for row in rows:
-            acts[row["person"]].append(lead_stage.Event(row["kind"], row["at"], row["source"]))
+            acts[row["person"]].append(
+                lead_stage.Event(row["kind"], row["at"], row["source"], row["tier"])
+            )
             fits[row["person"]] = row["fit"]
 
         def week_of(at: datetime | None) -> date | None:
@@ -918,7 +919,7 @@ class PackReader:
         this_week: dict[str, list[tuple[datetime, UUID]]] = {"prospects": [], "leads": []}
         not_counted: dict[str, set[UUID]] = defaultdict(set)
         for person, events in acts.items():
-            found = lead_stage.reached(events, fits[person], tz=self.tz)
+            found = lead_stage.reached(events, fits[person])
             for name, at, week in (
                 ("leads", found.lead, week_of(found.lead)),
                 ("prospects", found.prospect, week_of(found.prospect)),
@@ -954,15 +955,19 @@ class PackReader:
             this: dict[str, int] = defaultdict(int)
             last = max(event.at for event in acts[person])
             for event in acts[person]:
-                did[event.kind] += 1
+                act = "asked" if event.answered and event.kind == "visited" else event.kind
+                if event.source == lead_stage.COMPANY_VISIT:
+                    act = "company_visited"
+                did[act] += 1
                 if week_of(event.at) == self.start:
-                    this[event.kind] += 1
+                    this[act] += 1
+            answer = next((act for act in ("replied", "asked") if act in did), "signals")
             return {
                 "person_id": str(person),
                 **fields.get(person, {}),
                 "did": dict(sorted(this.items())),
                 "did_so_far": dict(sorted(did.items())),
-                "signal": "replied" if lead_stage.ANSWERS & set(did) else "signals",
+                "signal": answer,
                 "reached_on": reached_at[person].astimezone(self.tz).date().isoformat(),
                 "last_this_week": last.astimezone(self.tz).date().isoformat(),
             }

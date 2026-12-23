@@ -2,7 +2,7 @@
 
 Two messages, each off until an operator turns it on (main_channel.py):
 
-- `new_lead`: someone became a lead (`lead_moment` holds the rule). One post per person, ever.
+- `new_lead`: someone became a lead (`lead_stage` holds the rule). One post per person, ever.
 - `asked`: someone booked a call or asked a question on the site (`asked_kind` says which
   PostHog events count). One post per event. Tests and spam are dropped (`dropped`).
 
@@ -28,7 +28,15 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from tin_lite import campaigns, linkedin_accepts, main_channel, rb2b, rb2b_alerts, rb2b_slack
+from tin_lite import (
+    campaigns,
+    lead_stage,
+    linkedin_accepts,
+    main_channel,
+    rb2b,
+    rb2b_alerts,
+    rb2b_slack,
+)
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite import weekly_update as wu
@@ -40,24 +48,10 @@ logger = logging.getLogger(__name__)
 # Tin recorded it this recently, and it happened no longer than FRESH ago: older isn't news.
 RECENT = timedelta(hours=48)
 FRESH = timedelta(days=7)
-# A first signal older than this no longer pairs with a new one.
-SIGNAL_DAYS = 90
 # Posts one pass may make for a project: a runaway guard well above a day of leads.
 POSTS_PER_PASS = 20
 QUOTE = 600
 LINE = 240
-
-# What counts as one signal. Two events of the same signal are still one: an accepted request
-# also shows up as a new connection, and a second visit is another visit.
-SIGNAL_OF = {
-    "visited": "visit",
-    "viewed": "profile view",
-    "accepted": "connection",
-    "new_connection": "connection",
-    "reacted": "post",
-    "commented": "post",
-    "starred": "star",
-}
 
 
 @dataclass(frozen=True)
@@ -71,45 +65,34 @@ class Event:
     member: str | None = None
 
     @property
-    def asked(self) -> bool:
-        """They wrote back, or a visitor report says they asked for something on the site.
-        Visits RB2B or PostHog showed also carry the tier `lead`, and mean only a visit."""
-
-        return self.kind == "replied" or (
-            self.kind == "visited"
-            and self.detail.get("tier") == "lead"
-            and not self.detail.get("source")
+    def act(self) -> lead_stage.Event:
+        return lead_stage.Event(
+            self.kind, self.at, self.detail.get("source"), self.detail.get("tier")
         )
+
+    @property
+    def asked(self) -> bool:
+        return self.act.answered
 
 
 def lead_moment(
     fit: int | None, events: list[Event], *, since: datetime, now: datetime
 ) -> Event | None:
-    """The event that just made this person a lead, or None.
-
-    A lead is a person who replied, asked for something or booked a call; or a person who fits
-    (a good or strong fit: WARM_FIT and up) and has given a second signal, two different ones
-    of SIGNAL_OF: visited the site, viewed a teammate's profile, connected, reacted to or
-    commented on a post, starred the repository.
+    """The event that just made this person a lead (lead_stage.reached), or None. A reply or a
+    request always counts, also from someone who was a lead before the message was turned on.
 
     Only news counts: it happened after `since` (when the message was turned on) and in the
     last FRESH, and Tin recorded it in the last RECENT. A booked call has no event in People,
     so the `asked` message posts it."""
 
-    events = sorted(events, key=lambda event: event.at)
-    moments = [event for event in events if event.asked]
-    if fit is not None and fit >= WARM_FIT:
-        firsts: dict[str, Event] = {}
-        for event in events:
-            if (signal := SIGNAL_OF.get(event.kind)) and event.at > now - timedelta(
-                days=SIGNAL_DAYS
-            ):
-                firsts.setdefault(signal, event)
-        moments += list(firsts.values())[1:2]
+    became = lead_stage.reached([event.act for event in events], fit).lead
     news = [
         event
-        for event in moments
-        if event.at > since and event.at > now - FRESH and event.recorded > now - RECENT
+        for event in events
+        if (event.asked or (event.at == became and event.kind in lead_stage.SIGNALS))
+        and event.at > since
+        and event.at > now - FRESH
+        and event.recorded > now - RECENT
     ]
     # A reply says more than a second signal.
     return max(news, key=lambda event: (event.kind == "replied", event.at), default=None)
@@ -228,7 +211,7 @@ def did_words(
         return " ".join(clause(moment))
     newest: dict[str, Event] = {}
     for event in sorted(events, key=lambda event: event.at):
-        if (signal := SIGNAL_OF.get(event.kind)) and event.at > now - timedelta(days=SIGNAL_DAYS):
+        if signal := lead_stage.SIGNALS.get(event.kind):
             # An accept says more than the new connection it also is.
             if newest.get(signal) is None or not (
                 newest[signal].kind == "accepted" and event.kind == "new_connection"
@@ -361,10 +344,10 @@ def _own(email: str | None, company: str | None, site: str, not_leads: list[str]
 
 async def _candidates(conn, project_id: UUID, now: datetime) -> dict[UUID, list[Event]]:
     """People with something new on their timeline and no lead post yet, with everything they
-    did in the last SIGNAL_DAYS. Someone a member or Tin closed, a customer, and someone who
+    did so far. Someone a member or Tin closed, a customer, and someone who
     already uses the product are left out."""
 
-    kinds = [*SIGNAL_OF, "replied"]
+    kinds = list(lead_stage.KINDS)
     rows = await conn.fetch(
         """WITH new AS (
                SELECT DISTINCT COALESCE(r.merged_into, r.id) AS person
@@ -390,12 +373,10 @@ async def _candidates(conn, project_id: UUID, now: datetime) -> dict[UUID, list[
            FROM wanted w
            JOIN records m ON m.project_id = $1 AND COALESCE(m.merged_into, m.id) = w.person
            JOIN record_events e ON e.record_id = m.id AND e.kind = ANY($2::text[])
-           LEFT JOIN workflow_runs u ON u.id = e.run_id
-           WHERE COALESCE(e.occurred_at, e.recorded_at) > $4""",
+           LEFT JOIN workflow_runs u ON u.id = e.run_id""",
         project_id,
         kinds,
         now - RECENT,
-        now - timedelta(days=SIGNAL_DAYS),
     )
     found: dict[UUID, list[Event]] = {}
     for row in rows:
