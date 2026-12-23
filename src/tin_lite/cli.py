@@ -452,6 +452,84 @@ async def _notifications_channel(
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _main_channel(
+    project_id: UUID, channel: str, name: str, tag: str | None, posts: str | None
+) -> None:
+    """Operator-only: a managed client's main channel in Tin's own Slack workspace
+    (tin-<client>), who is tagged there and which messages post in it (main_channel.py); or
+    `none` to clear it. `tag` and `posts` left out stay as they are; `--tag none` and
+    `--posts none` clear them."""
+    import re
+
+    from tin_lite import main_channel
+
+    channel = channel.strip()
+    clear = channel.lower() == "none"
+    if not clear and not re.fullmatch(r"[A-Z0-9]{1,32}", channel):
+        raise SystemExit(f"{channel} is not a Slack channel ID (like C0CH02TLTQ8), or none")
+    if tag is not None:
+        tag = tag.strip()
+        if tag.lower() != "none" and not re.fullmatch(r"[UW][A-Z0-9]{1,31}", tag):
+            raise SystemExit(f"{tag} is not a Slack user ID (like U0AAAAAAAAA), or none")
+    kinds: list[str] | None = None
+    if posts is not None:
+        kinds = [] if posts.strip().lower() == "none" else sorted(set(posts.split(",")))
+        unknown = [kind for kind in kinds if kind not in main_channel.KINDS]
+        if unknown:
+            raise SystemExit(
+                f"{', '.join(unknown)} is not a message; choose from "
+                f"{', '.join(main_channel.KINDS)}, or none"
+            )
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        if await database.pool.fetchval("SELECT 1 FROM projects WHERE id = $1", project_id) is None:
+            raise SystemExit(f"project {project_id} does not exist")
+        if clear:
+            await database.pool.execute(
+                "DELETE FROM main_channels WHERE project_id = $1", project_id
+            )
+        else:
+            await database.pool.execute(
+                """INSERT INTO main_channels (project_id, channel_id, channel_name)
+                   VALUES ($1, $2, $3)
+                   ON CONFLICT (project_id) DO UPDATE SET channel_id = EXCLUDED.channel_id,
+                       channel_name = EXCLUDED.channel_name, updated_at = now()""",
+                project_id,
+                channel,
+                name.strip().removeprefix("#")[:100],
+            )
+            if tag is not None:
+                await database.pool.execute(
+                    """UPDATE main_channels SET tag_slack_user = $2, updated_at = now()
+                       WHERE project_id = $1""",
+                    project_id,
+                    None if tag.lower() == "none" else tag,
+                )
+            if kinds is not None:
+                await database.pool.execute(
+                    """UPDATE main_channels SET posts = $2::text[], updated_at = now()
+                       WHERE project_id = $1""",
+                    project_id,
+                    kinds,
+                )
+        row = await database.pool.fetchrow(
+            "SELECT tag_slack_user, posts FROM main_channels WHERE project_id = $1", project_id
+        )
+    finally:
+        await database.close()
+    if clear or row is None:
+        print(f"project {project_id} has no main channel, so Tin posts nothing in one")
+        return
+    on = ", ".join(row["posts"]) or "none, so nothing posts there yet"
+    print(f"project {project_id} has {name or channel} as its main channel")
+    print(f"messages on: {on}")
+    print(f"tagged: {row['tag_slack_user'] or 'no one'}")
+    if settings.rb2b_slack_project_id is None:
+        print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
+
+
 async def _circleback(args) -> None:
     """Operator-only: a project's Circleback webhook address, its signing secret, or how its
     meetings are filing (circleback.py)."""
@@ -1204,6 +1282,22 @@ def main() -> None:
         default=None,
         help="one post each weekday morning in place of a post per accept and the evening digest",
     )
+    main_channel = commands.add_parser(
+        "main-channel",
+        help="a managed client's main channel in Tin's Slack, who is tagged and what posts",
+    )
+    main_channel.add_argument("project_id", type=UUID)
+    main_channel.add_argument("channel", help="the Slack channel ID, or none to clear")
+    main_channel.add_argument("--name", default="", help="the channel's name, for reading")
+    main_channel.add_argument(
+        "--tag", default=None, help="the Slack user ID messages are addressed to, or none"
+    )
+    main_channel.add_argument(
+        "--posts",
+        default=None,
+        help="the messages to post, comma-separated: new_lead, asked, blog_waiting, "
+        "ai_answers; or none",
+    )
     rb2b_alerts = commands.add_parser(
         "rb2b-alerts",
         help="who sends a managed client's visitor alert requests, and which pages count",
@@ -1347,6 +1441,8 @@ def main() -> None:
         asyncio.run(
             _notifications_channel(args.project_id, args.channel, args.name, args.daily_post)
         )
+    elif args.command == "main-channel":
+        asyncio.run(_main_channel(args.project_id, args.channel, args.name, args.tag, args.posts))
     elif args.command == "rb2b-alerts":
         asyncio.run(
             _rb2b_alerts(
