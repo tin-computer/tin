@@ -4,9 +4,11 @@
 saves the workflow with `delivery: main`; Tin then merges that pull request itself once the
 site's own build passes, under the rules `website.change` merges by (required checks, a
 passing deploy preview or CI, never a protected page, never a branch that changed after Tin
-opened it). The choice is the saved run input a project member made, read from Postgres; a
-project file or the agent can't make it. Anything short of a clean merge leaves the pull
-request open with the reason, and the post's run still succeeds.
+opened it). One rule differs: where the repository's rulesets let Tin's app bypass them, a
+missing review doesn't hold the post (`bypass_verdict`). The choice is the saved run input a
+project member made, read from Postgres; a project file or the agent can't make it. Anything
+short of a clean merge leaves the pull request open with the reason, and the post's run still
+succeeds.
 """
 
 from __future__ import annotations
@@ -152,4 +154,7 @@ async def _decide(*, database, integrations, run, manifest, number, branch, slee
         clock=clock,
         ready=REQUIRED_CHECKS_READY,
         record_state=True,
+        # The client asked for no review of each post, so a missing one is no reason to stop
+        # where the repository lets Tin's app past its rules.
+        use_bypass=True,
     )
