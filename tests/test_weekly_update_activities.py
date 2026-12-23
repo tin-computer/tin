@@ -798,7 +798,7 @@ async def test_an_automatic_update_posts_without_a_decision(db):
     assert await env.acts.record_approval(str(env.run_id)) == {"chart": True, "edited": False}
     assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
     assert env.slack.posts[0]["channel"] == "C0GROWTH"
-    assert "Slipped in" not in json.dumps(env.slack.posts)
+    assert "Slipped in" not in json.dumps(env.slack.posts, default=str)
     await env.acts.finish(str(env.run_id))
     finished = await db.get_run(env.run_id)
     assert finished.status.value == "succeeded" and finished.review_decision is None
