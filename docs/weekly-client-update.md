@@ -26,6 +26,26 @@ Tin, waits for one teammate's approval in Decisions, and posts it:
 
 The update names a lead's company, never the person; names appear only in the table.
 
+### The Went well layout
+
+`"layout": "went_well"` in the client's `reports/weekly-update/config.json` picks another shape;
+without it nothing changes. The run pins the layout with the week, so a change to the config
+starts with the next run.
+
+- One image with three tiles: website visits, prospects and leads, unless `chart` names one to
+  three others. Prospects and leads count people in the week they reached the stage
+  (`lead_stage.py`): a **lead** replied, asked a question or booked a call, or fits (3 or 4) and
+  has given two or more signals; a **prospect** fits and has given one so far. Replies are the
+  only direct answers Tin records on a person today.
+- **Went well** and **Didn't work**, at most three bullets each, every bullet a bold lead-in and
+  one sentence of detail.
+- In the thread, first `Leads, week of <Mon D>: <count>` with a table (Fit, Who, Company, What
+  they did) of everyone who became a lead that week, "Not scored" where a person has no fit;
+  then **Work done**.
+- The writer's prompt and skills change by the pairs in
+  `skills/weekly-update/layouts/went_well.md` (`weekly_update_layout.py`), so each writer reads
+  one set of rules. Change a line there too when you change its old words in the prompt.
+
 It replaces the weekly `product.visitor_journeys` reports and ZeroTB's weekly
 `organic.traffic_snapshot`. The content rules come from Emre's 9 December handoff.
 
@@ -171,6 +191,8 @@ On the client's project, as a team member:
 
    `not_leads` lists domains, addresses or company names never counted as warm leads (a
    partner, an investor).
+
+   `layout` is `highlights` (the default) or `went_well` (above).
 
    `chart` names one or two of `visits`, `warm_leads`, `posthog_visitors`, `google_clicks`,
    `google_impressions`, `ai_feature_impressions`, `assistant_visits`. A number with no data

@@ -73,10 +73,10 @@ def _draw_panel(draw: ImageDraw.ImageDraw, panel: Panel, left: int, width: int):
 
 
 def render(panels: list[Panel], start: date | None = None) -> bytes:
-    """The chart as PNG bytes: one tile per entry, one or two. `start` is unused: the tiles
+    """The chart as PNG bytes: one tile per entry, one to three. `start` is unused: the tiles
     carry no dates."""
-    if not 1 <= len(panels) <= 2:
-        raise ValueError("the chart holds one or two panels")
+    if not 1 <= len(panels) <= 3:
+        raise ValueError("the chart holds one to three panels")
     image = Image.new("RGB", (_s(TILE * len(panels)), _s(HEIGHT)), PAPER)
     draw = ImageDraw.Draw(image)
     width = TILE

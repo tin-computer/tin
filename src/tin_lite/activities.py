@@ -6284,6 +6284,10 @@ class TinActivities:
         procedure = procedure.resolve_inputs(
             run.input or {}, started_at=run.created_at, run_id=run.id
         )
+        if workflow_definition.key == "client.weekly_update_writer":
+            from tin_lite.weekly_update_layout import for_layout
+
+            procedure = for_layout(procedure, (run.input or {}).get("layout"))
         from tin_lite import content_draft
 
         if procedure.output_validator in content_draft.VALIDATORS:

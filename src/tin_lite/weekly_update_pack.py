@@ -35,6 +35,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from tin_lite import lead_stage
 from tin_lite import weekly_update as wu
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,33 @@ FEES = re.compile(
 # most are accepted outbound requests. A visit matched to a company only, never to a person,
 # never makes the table.
 SIGNALS = ("asked", "viewed again", "visited", "connected", "viewed")
+# What the table's leads carry in people.json.
+TABLE_FIELDS = (
+    "lead",
+    "person_id",
+    "name",
+    "company",
+    "headline",
+    "position",
+    "intent",
+    "icp_fit",
+    "web_summary",
+    "did",
+    "signal",
+    "last_this_week",
+)
+STAGE_FIELDS = (*TABLE_FIELDS[1:], "did_so_far", "reached_on")
+# What the Went well layout's two people numbers count, for the writer (lead_stage).
+STAGE_NOTES = {
+    "leads": "People who became leads that week: they replied, asked a question or booked a "
+    "call, or they are rated a good or strong fit (3 or 4) and gave a second signal (a site "
+    "visit, a profile view, an accepted connection, a reaction, a comment, a star). Each "
+    "person counts once, in the week it happened. Never counted: customers, people who already "
+    "use the product, the team, the client's own team, other clients of the team and "
+    "config.json's not_leads.",
+    "prospects": "People rated a good or strong fit (3 or 4) who gave their first signal that "
+    "week and no second one by the week's end. Each person counts once.",
+}
 # Words that don't tell two companies apart: "Tom James" and "Tom James Company" are one.
 COMPANY_WORDS = re.compile(
     r"\b(?:the|company|co|corp|corporation|inc|incorporated|llc|ltd|limited|plc|gmbh|ag|sa|"
@@ -277,7 +305,7 @@ class PackReader:
         for name, reader in (
             ("site", self.site),
             ("search", self.search),
-            ("people", lambda: self.people(config.get("not_leads") or [])),
+            ("people", lambda: self._people(config)),
             ("conversions", lambda: self.conversions(config["conversion_events"])),
             ("work", self.work),
         ):
@@ -322,8 +350,9 @@ class PackReader:
             },
             "warm_lead_parts": self.lead_parts,
             "sources": dict(self.status),
-            "labels": {k: wu.METRICS.get(k, k) for k in self.series},
+            "labels": {k: wu.METRICS.get(k) or wu.STAGE_METRICS.get(k, k) for k in self.series},
             "notes": {
+                **({} if "prospects" not in self.series else STAGE_NOTES),
                 "warm_leads": "Each person once a week, rated a good or strong fit (3 or 4): "
                 "who viewed a team member's LinkedIn profile, who connected with a team member "
                 "(a request they accepted or a new connection), and website visitors. People "
@@ -338,6 +367,9 @@ class PackReader:
                 f"generative AI report; it has data from {AI_SCOPE_SINCE.isoformat()} only.",
             },
         }
+        if "warm_leads" not in self.series and "prospects" in self.series:
+            metrics["notes"].pop("warm_leads")
+            metrics.pop("warm_lead_parts")
         out = {
             "metrics.json": _dump(metrics),
             "meetings.md": meetings or "No calls with the client before this week ended.\n",
@@ -655,6 +687,16 @@ class PackReader:
 
     # People.
 
+    async def _people(self, config: dict[str, Any]) -> dict[str, Any]:
+        """The layout's people: this week's warm leads, or in the Went well layout this week's
+        leads and prospects. The warm leads series is then read only for a chart that names it."""
+        not_leads = config.get("not_leads") or []
+        if config.get("layout") != wu.WENT_WELL:
+            return await self.people(not_leads)
+        if "warm_leads" in config["chart"]:
+            await self.people(not_leads)
+        return await self.stages(not_leads)
+
     async def people(self, not_leads: list[str]) -> dict[str, Any]:
         from tin_lite.people_records import COMPANY_VISIT
 
@@ -735,12 +777,52 @@ class PackReader:
             this_week, key=lambda p: (-(this_week[p]["fit"] or 0), this_week[p]["first"])
         )
         chosen = chosen[:MAX_LEADS]
+        fields = await self._lead_fields(chosen)
+        counts = await self._week_counts()
+
+        def day(value) -> str:
+            return value.astimezone(self.tz).date().isoformat()
+
+        leads = [
+            {
+                "lead": index + 1,
+                "person_id": str(person),
+                **fields.get(person, {}),
+                "did": dict(sorted(this_week[person]["did"].items())),
+                "first_this_week": day(this_week[person]["first"]),
+                "last_this_week": day(this_week[person]["last"]),
+            }
+            for index, person in enumerate(chosen)
+        ]
+        top = [
+            {key: lead.get(key) for key in TABLE_FIELDS if lead.get(key) is not None}
+            for lead in top_leads(leads)
+        ]
+        # Names stay in top_leads, for the thread's table; the leads list goes without them.
+        for lead in leads:
+            lead.pop("name", None)
+        return {
+            "warm_leads_this_week": self.series["warm_leads"][-1],
+            "parts_this_week": {part: v[-1] for part, v in self.lead_parts.items()},
+            **counts,
+            "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
+            "leads": leads,
+            "top_leads": top,
+            "note": "Name a lead's company in the update, never the person. top_leads are all "
+            "the week's warm leads Tin posts as a table in the thread, strongest first, one per "
+            "company; give "
+            "each its who and what they did. engaged_on_linkedin_this_week (reactions and "
+            "comments) is not part of the warm-lead count.",
+        }
+
+    async def _lead_fields(self, persons: list[UUID]) -> dict[UUID, dict[str, Any]]:
+        """What the writer reads about each person, by field."""
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
                  AND field IN ('name', 'headline', 'company', 'position', 'location', 'intent',
                                'web_source', 'web_tier', 'web_summary', 'customer', 'icp_fit')""",
-            chosen,
+            persons,
         )
         fields: dict[UUID, dict[str, Any]] = defaultdict(dict)
         for value in values:
@@ -750,6 +832,10 @@ class PackReader:
             if value["field"] in {"web_source", "icp_fit"} and value["reason"]:
                 shown = {"value": shown, "why": value["reason"][:300]}
             fields[value["record_id"]][value["field"]] = shown
+        return fields
+
+    async def _week_counts(self) -> dict[str, Any]:
+        """Counts beside the leads: engagement, people added and customers marked this week."""
         week_since, week_until = self._bounds(self.start, self.end)
         new = await self.db.pool.fetchval(
             """SELECT count(*) FROM records WHERE project_id = $1 AND merged_into IS NULL
@@ -775,59 +861,131 @@ class PackReader:
             week_since,
             week_until,
         )
-
-        def day(value) -> str:
-            return value.astimezone(self.tz).date().isoformat()
-
-        leads = [
-            {
-                "lead": index + 1,
-                "person_id": str(person),
-                **fields.get(person, {}),
-                "did": dict(sorted(this_week[person]["did"].items())),
-                "first_this_week": day(this_week[person]["first"]),
-                "last_this_week": day(this_week[person]["last"]),
-            }
-            for index, person in enumerate(chosen)
-        ]
-        top = [
-            {
-                key: lead.get(key)
-                for key in (
-                    "lead",
-                    "person_id",
-                    "name",
-                    "company",
-                    "headline",
-                    "position",
-                    "intent",
-                    "icp_fit",
-                    "web_summary",
-                    "did",
-                    "signal",
-                    "last_this_week",
-                )
-                if lead.get(key) is not None
-            }
-            for lead in top_leads(leads)
-        ]
-        # Names stay in top_leads, for the thread's table; the leads list goes without them.
-        for lead in leads:
-            lead.pop("name", None)
         return {
-            "warm_leads_this_week": self.series["warm_leads"][-1],
-            "parts_this_week": {part: v[-1] for part, v in self.lead_parts.items()},
             "engaged_on_linkedin_this_week": engaged,
             "people_added_this_week": new,
             "marked_customer_this_week": customers,
+        }
+
+    async def stages(self, not_leads: list[str]) -> dict[str, Any]:
+        """Prospects and leads by the week each person reached the stage (lead_stage.reached,
+        over everything they did so far). Someone who reached both in one week counts as a lead
+        that week. `top_leads` holds every lead of the week, for the thread's table."""
+        known = await self.db.pool.fetchval(
+            "SELECT min(created_at) FROM records WHERE project_id = $1", self.project.id
+        )
+        if known is None:
+            self.status["people"] = "no people yet"
+            return {"status": "no people yet"}
+        _since, until = self._bounds(self.first, self.end)
+        rows = await self.db.pool.fetch(
+            """WITH fit AS (
+                   SELECT record_id, max(value_number) AS fit FROM record_values
+                   WHERE project_id = $1 AND field = 'icp_fit' GROUP BY record_id)
+               SELECT COALESCE(r.merged_into, r.id) AS person, e.kind,
+                      COALESCE(e.occurred_at, e.recorded_at) AS at,
+                      e.detail->>'source' AS source, fit.fit
+               FROM record_events e JOIN records r ON r.id = e.record_id
+                    LEFT JOIN fit ON fit.record_id = COALESCE(r.merged_into, r.id)
+               WHERE e.project_id = $1 AND e.kind = ANY($2::text[])
+                 AND COALESCE(e.occurred_at, e.recorded_at) < $3
+                 AND (fit.fit >= $4 OR e.kind = ANY($5::text[]))
+                 AND e.detail->>'source' IS DISTINCT FROM $6""",
+            self.project.id,
+            list(lead_stage.KINDS),
+            until,
+            lead_stage.FIT,
+            list(lead_stage.ANSWERS),
+            lead_stage.COMPANY_VISIT,
+        )
+        left_out = await self._not_leads({row["person"] for row in rows}, not_leads)
+        acts: dict[UUID, list[lead_stage.Event]] = defaultdict(list)
+        fits: dict[UUID, float | None] = {}
+        for row in rows:
+            acts[row["person"]].append(lead_stage.Event(row["kind"], row["at"], row["source"]))
+            fits[row["person"]] = row["fit"]
+
+        def week_of(at: datetime | None) -> date | None:
+            if at is None:
+                return None
+            day = at.astimezone(self.tz).date()
+            return day - timedelta(days=day.weekday())
+
+        counted: dict[str, dict[date, int]] = {
+            "prospects": defaultdict(int),
+            "leads": defaultdict(int),
+        }
+        this_week: dict[str, list[tuple[datetime, UUID]]] = {"prospects": [], "leads": []}
+        not_counted: dict[str, set[UUID]] = defaultdict(set)
+        for person, events in acts.items():
+            found = lead_stage.reached(events, fits[person], tz=self.tz)
+            for name, at, week in (
+                ("leads", found.lead, week_of(found.lead)),
+                ("prospects", found.prospect, week_of(found.prospect)),
+            ):
+                if at is None or (name == "prospects" and week == week_of(found.lead)):
+                    continue
+                if person in left_out:
+                    if week == self.start:
+                        not_counted[left_out[person]].add(person)
+                    continue
+                counted[name][week] += 1
+                if week == self.start:
+                    this_week[name].append((at, person))
+        known_week = known.astimezone(self.tz).date()
+        for name, by_week in counted.items():
+            self.series[name] = [
+                by_week.get(s, 0) if e >= known_week else None for s, e in self.weeks
+            ]
+        prospects = [person for _at, person in sorted(this_week["prospects"])][:MAX_LEADS]
+        # The best fit first, then who became a lead last.
+        leads = [
+            person
+            for at, person in sorted(
+                this_week["leads"],
+                key=lambda lead: (-(fits[lead[1]] or 0), -lead[0].timestamp(), str(lead[1])),
+            )
+        ]
+        fields = await self._lead_fields([*leads, *prospects])
+        reached_at = {person: at for found in this_week.values() for at, person in found}
+
+        def entry(person: UUID) -> dict[str, Any]:
+            did: dict[str, int] = defaultdict(int)
+            this: dict[str, int] = defaultdict(int)
+            last = max(event.at for event in acts[person])
+            for event in acts[person]:
+                did[event.kind] += 1
+                if week_of(event.at) == self.start:
+                    this[event.kind] += 1
+            return {
+                "person_id": str(person),
+                **fields.get(person, {}),
+                "did": dict(sorted(this.items())),
+                "did_so_far": dict(sorted(did.items())),
+                "signal": "replied" if lead_stage.ANSWERS & set(did) else "signals",
+                "reached_on": reached_at[person].astimezone(self.tz).date().isoformat(),
+                "last_this_week": last.astimezone(self.tz).date().isoformat(),
+            }
+
+        top = [entry(person) for person in leads]
+        return {
+            "leads_this_week": len(leads),
+            "prospects_this_week": self.series["prospects"][-1],
+            **await self._week_counts(),
             "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
-            "leads": leads,
-            "top_leads": top,
-            "note": "Name a lead's company in the update, never the person. top_leads are all "
-            "the week's warm leads Tin posts as a table in the thread, strongest first, one per "
-            "company; give "
-            "each its who and what they did. engaged_on_linkedin_this_week (reactions and "
-            "comments) is not part of the warm-lead count.",
+            # Names stay in top_leads, for the thread's table.
+            "leads": [{k: v for k, v in lead.items() if k != "name"} for lead in top[:MAX_LEADS]],
+            "prospects": [
+                {k: v for k, v in entry(person).items() if k not in {"name", "signal"}}
+                for person in prospects
+            ],
+            "top_leads": [
+                {key: lead[key] for key in STAGE_FIELDS if lead.get(key) is not None}
+                for lead in top
+            ],
+            "note": "Name a lead's company in the update, never the person. top_leads are the "
+            "people who became leads this week, whom Tin posts as a table in the thread; give "
+            "each its who and what they did.",
         }
 
     # PostHog.

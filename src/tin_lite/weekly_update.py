@@ -4,7 +4,9 @@ Every Monday, for the Monday to Sunday that just ended, Tin writes one message f
 main Slack channel: a header, one image with two 13-week charts (website visits and warm leads
 unless the client's config says otherwise), the week's highlights and at most two lowlights; and
 in its thread, the work the team did that week and a table of every warm lead of the week, one
-per company, each name linked to the person in People. It replaces the weekly visitor journeys and
+per company, each name linked to the person in People. A config with `"layout": "went_well"`
+picks the other layout (WENT_WELL): three charts, "Went well" and "Didn't work", and the
+week's leads first in the thread. It replaces the weekly visitor journeys and
 traffic reports the team used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
@@ -95,6 +97,8 @@ WRITER_INPUT_SCHEMA: dict[str, Any] = {
         "parent_run_id": {"type": "string", "format": "uuid"},
         "week_start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
         "client_name": {"type": "string", "minLength": 1, "maxLength": 100},
+        # Only the Went well layout is ever named; without it the writer works as before.
+        "layout": {"type": "string", "enum": ["went_well"]},
     },
     "required": ["project_id", "parent_run_id", "week_start"],
 }
@@ -110,6 +114,21 @@ METRICS: dict[str, str] = {
     "assistant_visits": "Visits from AI assistants",
     "linkedin_impressions": "LinkedIn impressions",
 }
+# People by the week they reached each stage (lead_stage), read for the Went well layout only.
+STAGE_METRICS: dict[str, str] = {"prospects": "Prospects", "leads": "Leads"}
+
+# The message's layout, a config choice each run pins when it prepares. HIGHLIGHTS is the
+# default. WENT_WELL has up to three charts, "Went well" and "Didn't work" with at most three
+# bullets each, every bullet a bold lead-in and its detail, and in the thread the week's leads,
+# then the work done.
+HIGHLIGHTS = "highlights"
+WENT_WELL = "went_well"
+LAYOUTS = (HIGHLIGHTS, WENT_WELL)
+LAYOUT_CHARTS = {
+    HIGHLIGHTS: ["visits", "warm_leads"],
+    WENT_WELL: ["visits", "prospects", "leads"],
+}
+MAX_PANELS = {HIGHLIGHTS: 2, WENT_WELL: 3}
 # Below its floor an earlier value is too small for a percentage: the change is said in plain
 # counts, in the chart and in the text. 100 for visits, page views and impressions; 20 for
 # clicks, people, leads and posts.
@@ -129,7 +148,8 @@ def floor(metric: str) -> int:
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "chart": ["visits", "warm_leads"],
+    "layout": HIGHLIGHTS,
+    "chart": LAYOUT_CHARTS[HIGHLIGHTS],
     # PostHog events that are a booked call, a form, a signup; empty: Tin looks for them.
     "conversion_events": [],
     # The day Tin started working with the client, for "since we started"; empty: the
@@ -155,7 +175,9 @@ DESCRIPTION = (
     " Tin checks it and draws the chart, then waits in Decisions: change update.md, "
     "chart.json or chart.png in reports/weekly-update/<Monday>/ if you like, and approve to "
     "post them as they are to the channels this saved workflow names. Unanswered for six "
-    "days, nothing is posted."
+    'days, nothing is posted. With "layout": "went_well" in config.json the message instead has '
+    "three charts (website visits, prospects, leads), Went well and Didn't work with at most "
+    "three bullets each, and the week's leads first in the thread."
 )
 REVIEW_REASON = "Posts in the client's Slack channel."
 REVIEW_SUMMARY = (
@@ -252,8 +274,16 @@ def header(client: str, start: date) -> str:
     return f"{client}, week of {short_day(start)}"
 
 
-def config(raw: bytes | None) -> tuple[dict[str, Any], str | None]:
-    """The client's config over the defaults, and a sentence when part of it was ignored."""
+def layout_of(pinned: dict[str, Any]) -> str:
+    """The layout a run pinned; a run prepared before layouts existed keeps the default."""
+    return (pinned.get("config") or {}).get("layout") or HIGHLIGHTS
+
+
+def config(
+    raw: bytes | None, *, layouts: tuple[str, ...] = LAYOUTS
+) -> tuple[dict[str, Any], str | None]:
+    """The client's config over the defaults, and a sentence when part of it was ignored.
+    `layouts` are the ones the run's pinned writer knows."""
     found = dict(DEFAULT_CONFIG)
     if not raw:
         return found, None
@@ -264,16 +294,28 @@ def config(raw: bytes | None) -> tuple[dict[str, Any], str | None]:
     if not isinstance(value, dict):
         return found, f"{CONFIG_PATH} is not an object; Tin used its defaults"
     problems = []
+    layout = value.get("layout")
+    if layout is not None:
+        if isinstance(layout, str) and layout in layouts:
+            found["layout"] = layout
+            found["chart"] = LAYOUT_CHARTS[layout]
+        elif layout in LAYOUTS:
+            problems.append(f"layout {layout} starts with the next run")
+        else:
+            problems.append("layout must be one of " + ", ".join(LAYOUTS))
     chart = value.get("chart")
     if chart is not None:
+        wide = found["layout"] == WENT_WELL
+        known = {**METRICS, **STAGE_METRICS} if wide else METRICS
         if (
             isinstance(chart, list)
-            and 1 <= len(chart) <= 2
-            and all(isinstance(m, str) and m in METRICS for m in chart)
+            and 1 <= len(chart) <= MAX_PANELS[found["layout"]]
+            and all(isinstance(m, str) and m in known for m in chart)
         ):
             found["chart"] = list(dict.fromkeys(chart))
         else:
-            problems.append("chart must name one or two of " + ", ".join(METRICS))
+            count = "one to three" if wide else "one or two"
+            problems.append(f"chart must name {count} of " + ", ".join(known))
     events = value.get("conversion_events")
     if events is not None:
         if isinstance(events, list) and all(
@@ -356,7 +398,7 @@ def panel(metric: str, series: list[float | None]) -> Panel:
     values = [None] * (WEEKS - len(values)) + values
     return Panel(
         metric=metric,
-        title=METRICS.get(metric, metric),
+        title=METRICS.get(metric) or STAGE_METRICS.get(metric, metric),
         value=values[-1],
         line=compare_line(values[-1], values[:-1], floor(metric)),
         bars=tuple(values),
@@ -384,10 +426,11 @@ def chart_panels(metrics: dict[str, Any], chosen: list[str]) -> list[Panel]:
     """The chart's tiles: the chosen numbers only, each when it has any data. One number gives
     one tile and none gives no image. Only two things change the choice: visits Tin Analytics
     undercounts show as PostHog's visitors, and a week with no warm leads shows no tile for
-    them."""
+    them. Prospects and leads keep their tile at zero, so the layout's three charts stay in
+    place."""
     series = metrics.get("series") or {}
     panels = []
-    for metric in chosen[:2]:
+    for metric in chosen[: max(MAX_PANELS.values())]:
         if metric == "visits":
             metric = _visits_tile(series)
         if metric == "warm_leads" and not _this_week(series, metric):
@@ -440,12 +483,13 @@ class ChartUnusable(ValueError):
     """chart.json holds nothing Tin can draw; the message says what to fix."""
 
 
-def chart_document(panels: list[Panel], start: date) -> str:
+def chart_document(panels: list[Panel], start: date, *, layout: str = HIGHLIGHTS) -> str:
+    tiles = "one to three" if layout == WENT_WELL else "one or two"
     return (
         json.dumps(
             {
                 "week_start": start.isoformat(),
-                "about": "The chart's tiles, one or two. Change a title, value, line or the 13 "
+                "about": f"The chart's tiles, {tiles}. Change a title, value, line or the 13 "
                 "bars (oldest first, null for a week with no data) and Tin draws chart.png "
                 "again when the update is approved; an empty list posts no image.",
                 "panels": [
@@ -474,15 +518,17 @@ def _figure(value: Any, where: str) -> float | None:
     return value
 
 
-def chart_from_document(raw: bytes) -> list[Panel]:
+def chart_from_document(raw: bytes, *, layout: str = HIGHLIGHTS) -> list[Panel]:
     """The tiles in an edited chart.json; raises ChartUnusable with what to fix."""
     try:
         value = json.loads(raw)
     except ValueError:
         raise ChartUnusable("chart.json is not JSON") from None
     tiles = value.get("panels") if isinstance(value, dict) else None
-    if not isinstance(tiles, list) or len(tiles) > 2:
-        raise ChartUnusable("chart.json needs a panels list of at most two tiles")
+    most = MAX_PANELS[layout]
+    if not isinstance(tiles, list) or len(tiles) > most:
+        words = {2: "two", 3: "three"}[most]
+        raise ChartUnusable(f"chart.json needs a panels list of at most {words} tiles")
     panels = []
     for n, tile in enumerate(tiles, 1):
         where = f"chart.json tile {n}"
@@ -512,6 +558,8 @@ JSON_BLOCK = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 DASHES = re.compile(r"\s*[—–]\s*")
 MAX_HIGHLIGHTS = 8
 MAX_LOWLIGHTS = 3
+# "Went well" and "Didn't work", each.
+MAX_WENT_WELL = 3
 MAX_WORK = 12
 TEXT_LIMIT = 500
 
@@ -546,6 +594,43 @@ def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
     return item
 
 
+def _lead_in_item(raw: Any) -> dict[str, str] | None:
+    """A Went well layout bullet: `bold`, the lead-in, then `text`, its detail. Kept as the
+    whole line with its lead-in in bold. With no lead-in given, the text's first sentence
+    leads when a second follows; a line of one sentence stays plain."""
+    if isinstance(raw, str):
+        raw = {"text": raw}
+    if not isinstance(raw, dict):
+        return None
+    detail = _clean(str(raw.get("text") or "").replace("**", ""))
+    bold = _clean(str(raw.get("bold") or "").replace("**", ""))
+    if not bold:
+        first, _, rest = detail.partition(". ")
+        if rest:
+            bold, detail = f"{first}.", rest
+    elif detail.startswith(bold):
+        rest = detail[len(bold) :]
+        if bold[-1] in ".?" or rest[:1] in {"", ".", ":", ";"}:
+            detail = rest.lstrip(" .:;")
+        else:
+            # The lead-in opens the sentence itself: bold where it stands.
+            item = {"text": detail, "bold": bold}
+            if source := _clean(raw.get("source")):
+                item["source"] = source
+            return item
+    if bold and bold[-1] not in ".?":
+        bold = bold.rstrip(":;,!") + "."
+    text = f"{bold} {detail}".strip()
+    if not text:
+        return None
+    item = {"text": text}
+    if bold:
+        item["bold"] = bold
+    if source := _clean(raw.get("source")):
+        item["source"] = source
+    return item
+
+
 # The thread's table: the leads code ranked (people.json's top_leads), in code's order, with
 # the writer's words for who each is and what they did. A lead the writer skipped gets Tin's
 # own words; one the writer added that code didn't rank is left out.
@@ -556,7 +641,21 @@ SIGNAL_WORDS = {
     "viewed again": "Viewed a profile more than once",
     "visited": "Visited the site",
     "viewed": "Viewed a profile",
+    # The Went well layout's leads (lead_stage).
+    "replied": "Replied to a message",
 }
+# What a lead did, by event kind, when the writer left it out: the kinds of lead_stage.SIGNALS.
+KIND_WORDS = {
+    "visited": "visited the site",
+    "viewed": "viewed a profile",
+    "accepted": "accepted a connection request",
+    "new_connection": "connected on LinkedIn",
+    "reacted": "reacted to a post",
+    "commented": "commented on a post",
+    "starred": "starred the repository",
+}
+STAGE_FIT_WORDS = {1: "Not a fit", 2: "Weak", **FIT_WORDS}
+NOT_SCORED = "Not scored"
 LEAD_LIMITS = {"name": 60, "company": 60, "who": 80, "did": 120}
 
 
@@ -567,16 +666,30 @@ def _cell(text: Any, limit: int) -> str:
     return value[:limit].strip()
 
 
-def _fit_word(lead: dict[str, Any]) -> str:
+def _fit_word(lead: dict[str, Any], layout: str = HIGHLIGHTS) -> str:
     fit = lead.get("icp_fit")
     value = fit.get("value") if isinstance(fit, dict) else fit
+    words, missing = (STAGE_FIT_WORDS, NOT_SCORED) if layout == WENT_WELL else (FIT_WORDS, "")
     if isinstance(value, int | float):
-        return FIT_WORDS.get(round(value), "")
-    return ""
+        return words.get(round(value), missing)
+    return missing
+
+
+def _did_words(lead: dict[str, Any]) -> str:
+    """Tin's own words for what a lead did, when the writer gave none."""
+    if known := SIGNAL_WORDS.get(str(lead.get("signal"))):
+        return known
+    did = lead.get("did_so_far") or {}
+    acts = list(dict.fromkeys(KIND_WORDS[kind] for kind in did if kind in KIND_WORDS))
+    # One act recorded twice: the accepted request is the connection.
+    if "accepted" in did and KIND_WORDS["new_connection"] in acts:
+        acts.remove(KIND_WORDS["new_connection"])
+    said = " and ".join(", ".join(acts).rsplit(", ", 1))
+    return said[:1].upper() + said[1:]
 
 
 def lead_rows(
-    top: list[dict[str, Any]], given: Any, *, people_url: str = ""
+    top: list[dict[str, Any]], given: Any, *, people_url: str = "", layout: str = HIGHLIGHTS
 ) -> tuple[list[dict[str, str]], list[str]]:
     """The thread's table rows, and what Tin changed. `people_url` has `{person}` for the
     person's id in People."""
@@ -584,6 +697,7 @@ def lead_rows(
     for entry in given if isinstance(given, list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("person"), str):
             words.setdefault(entry["person"].strip(), entry)
+    kind = "leads" if layout == WENT_WELL else "warm leads"
     rows, filled = [], 0
     for lead in top[:MAX_TABLE_ROWS]:
         person = str(lead.get("person_id") or "")
@@ -602,15 +716,15 @@ def lead_rows(
                 ),
                 "who": who
                 or _cell(lead.get("position") or lead.get("headline"), LEAD_LIMITS["who"]),
-                "did": did or SIGNAL_WORDS.get(str(lead.get("signal")), ""),
-                "fit": _fit_word(lead),
+                "did": did or _did_words(lead),
+                "fit": _fit_word(lead, layout),
             }
         )
     notes = []
     if filled:
-        notes.append(f"Tin wrote who and what they did for {filled} of the warm leads")
+        notes.append(f"Tin wrote who and what they did for {filled} of the {kind}")
     if words:
-        notes.append(f"{len(words)} warm leads the writer named outside the ranked ones left out")
+        notes.append(f"{len(words)} {kind} the writer named outside the ranked ones left out")
     return rows, notes
 
 
@@ -621,10 +735,13 @@ def read_update(
     start: date,
     leads: list[dict[str, Any]] | None = None,
     people_url: str = "",
+    layout: str = HIGHLIGHTS,
 ) -> tuple[dict[str, Any], list[str]]:
     """The update in the writer's document, checked: what Tin will post, and what it changed
     or dropped. Raises UpdateUnusable when nothing postable is left. `leads` is people.json's
-    top_leads, for the thread's table."""
+    top_leads, for the thread's table. In the Went well layout `highlights` are its "Went well"
+    bullets and `lowlights` its "Didn't work" ones."""
+    went_well = layout == WENT_WELL
     # The last block is the update; an earlier one may be an example.
     blocks = list(JSON_BLOCK.finditer(document or ""))
     match = blocks[-1] if blocks else None
@@ -644,20 +761,31 @@ def read_update(
         title = expected
     lists = {}
     for field, limit in (
-        ("highlights", MAX_HIGHLIGHTS),
-        ("lowlights", MAX_LOWLIGHTS),
+        ("highlights", MAX_WENT_WELL if went_well else MAX_HIGHLIGHTS),
+        ("lowlights", MAX_WENT_WELL if went_well else MAX_LOWLIGHTS),
         ("work_done", MAX_WORK),
     ):
         given = raw.get(field) if isinstance(raw.get(field), list) else []
+        lead_ins = went_well and field != "work_done"
         kept = [
             item
-            for item in (_item(entry, bold_allowed=field == "highlights") for entry in given)
+            for item in (
+                _lead_in_item(entry)
+                if lead_ins
+                else _item(entry, bold_allowed=field == "highlights")
+                for entry in given
+            )
             if item
         ]
+        if lead_ins and any("bold" not in item for item in kept):
+            notes.append(f"a {field} entry has no lead-in: give it one before approving")
         dropped = sum(
             1
             for entry in given
-            if field != "highlights" and isinstance(entry, dict) and entry.get("bold")
+            if field != "highlights"
+            and not lead_ins
+            and isinstance(entry, dict)
+            and entry.get("bold")
         )
         if dropped:
             notes.append(f"bold dropped from {dropped} {field} entries")
@@ -667,19 +795,26 @@ def read_update(
             notes.append(f"{field} cut to {limit}")
             kept = kept[:limit]
         lists[field] = kept
-    if not lists["highlights"]:
+    if went_well:
+        if not lists["highlights"] and not lists["lowlights"]:
+            raise UpdateUnusable("the writer's update has nothing that went well or didn't")
+    elif not lists["highlights"]:
         raise UpdateUnusable("the writer's update has no highlights")
-    if len(lists["lowlights"]) > 1 and len(lists["highlights"]) < 6:
+    if not went_well and len(lists["lowlights"]) > 1 and len(lists["highlights"]) < 6:
         notes.append("two lowlights with fewer than six highlights: keep one before approving")
     if not lists["work_done"]:
         notes.append("no work done listed: the thread reply is left out")
-    rows, lead_notes = lead_rows(leads or [], raw.get("leads"), people_url=people_url)
+    rows, lead_notes = lead_rows(
+        leads or [], raw.get("leads"), people_url=people_url, layout=layout
+    )
     notes += lead_notes
     reviewer = _clean(raw.get("notes_for_reviewer"))
     return {
         "header": title,
         **lists,
         "leads": rows,
+        # The table stops at Slack's limit; its title says how many there were.
+        **({"lead_count": len(leads or [])} if went_well else {}),
         "notes_for_reviewer": reviewer,
     }, notes
 
@@ -690,9 +825,15 @@ WORK_SECTION = "work done"
 LEADS_SECTION = "warm leads"
 THREAD_SECTIONS = frozenset({WORK_SECTION, LEADS_SECTION})
 LEAD_COLUMNS = ("Name", "Company", "Who", "What they did", "Fit")
+# The Went well layout's thread: the leads table first, then the work done.
+STAGE_LEADS_TITLE = "Leads, week of {week}: {count}"
+STAGE_LEADS_SECTION = re.compile(r"leads(?:, week of .*|: ?\d+)?", re.I)
+STAGE_LEAD_COLUMNS = ("Fit", "Who", "Company", "What they did")
 TABLE_ROW = re.compile(r"^\|(.*)\|$")
 TABLE_RULE = re.compile(r"^\|?[\s:|-]*-{3,}[\s:|-]*\|?$")
 MD_LINK = re.compile(r"^\[([^\]]+)\]\((https://[^)\s<>|]+)\)$")
+# The Went well layout's Who cell: the linked name, then the title.
+WHO_LINK = re.compile(r"^\[([^\]]+)\]\((https://[^)\s<>|]+)\)(, .+)?$")
 # The only link the table posts: the name, to the person in Tin's Leads.
 PEOPLE_LINK = re.compile(
     r"^https://[A-Za-z0-9.-]+(?::\d+)?/leads\?project=[0-9a-f-]{36}&person=[0-9a-f-]{36}$"
@@ -713,7 +854,13 @@ def _counted(n: int, one: str, many: str) -> str:
     return f"{n} {one}" if n == 1 else f"{n or 'no'} {many}"
 
 
-def card_line(update: dict[str, Any], destinations: list[dict[str, Any]], *, chart: bool) -> str:
+def card_line(
+    update: dict[str, Any],
+    destinations: list[dict[str, Any]],
+    *,
+    chart: bool,
+    layout: str = HIGHLIGHTS,
+) -> str:
     """The Decisions card's one sentence: what this week's update holds and what approving
     does with it. No file names: the card shows one sentence, and Open shows the update."""
 
@@ -725,6 +872,14 @@ def card_line(update: dict[str, Any], destinations: list[dict[str, Any]], *, cha
         _counted(work, "line of work done", "lines of work done"),
         _counted(leads, "warm lead", "warm leads"),
     ]
+    if layout == WENT_WELL:
+        leads = update.get("lead_count", leads)
+        held = [
+            f"{len(update.get('highlights') or []) or 'none'} under Went well",
+            f"{len(update.get('lowlights') or []) or 'none'} under Didn't work",
+            held[2],
+            _counted(leads, "lead", "leads"),
+        ]
     held_text = f"{', '.join(held[:-1])} and {held[-1]}"
     names = [
         d.get("channel_name") if d.get("via_team") else f"#{d.get('channel_name') or 'Slack'}"
@@ -733,7 +888,10 @@ def card_line(update: dict[str, Any], destinations: list[dict[str, Any]], *, cha
     if not names:
         return f"{held_text}; no Slack channel is set, so approving posts nothing."
     where = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
-    thread = [part for part, n in (("work done", work), ("the warm leads table", leads)) if n]
+    parts = [("work done", work), ("the warm leads table", leads)]
+    if layout == WENT_WELL:
+        parts = [("the leads table", leads), ("work done", work)]
+    thread = [part for part, n in parts if n]
     posted = f"approving posts it to {where}{' with the chart' if chart else ''}"
     replies = f", then {' and '.join(thread)} as thread replies" if thread else ""
     return f"{held_text}; {posted}{replies}."
@@ -766,7 +924,24 @@ def leads_table(rows: list[dict[str, str]]) -> list[str]:
     return out
 
 
-def message(update: dict[str, Any]) -> str:
+def stage_leads_table(rows: list[dict[str, str]]) -> list[str]:
+    """The Went well layout's leads table: how well each fits, then who with the name linked."""
+
+    def who(row: dict[str, str]) -> str:
+        name = f"[{row['name']}]({row['url']})" if row.get("url") else row["name"]
+        return f"{name}, {row['who']}" if row.get("who") else name
+
+    out = [
+        "| " + " | ".join(STAGE_LEAD_COLUMNS) + " |",
+        "|" + "---|" * len(STAGE_LEAD_COLUMNS),
+    ]
+    for row in rows:
+        cells = [row.get("fit") or NOT_SCORED, who(row), row.get("company"), row.get("did")]
+        out.append("| " + " | ".join(c or EMPTY_CELL for c in cells) + " |")
+    return out
+
+
+def message(update: dict[str, Any], *, layout: str = HIGHLIGHTS) -> str:
     """update.md: the message as Tin will post it, in plain Markdown a person or a coding agent
     can edit. `# ` is the header line, each `## ` a section, `- ` a bullet and `**…**` bold;
     the Work done section and the Warm leads table go in the thread, each its own reply."""
@@ -776,6 +951,23 @@ def message(update: dict[str, Any]) -> str:
         if item.get("bold"):
             text = text.replace(item["bold"], f"**{item['bold']}**", 1)
         return f"- {text}"
+
+    if layout == WENT_WELL:
+        good, bad = update["highlights"], update["lowlights"]
+        out = [f"# {update['header']}", ""]
+        if good or not bad:
+            out += ["## Went well", "", *([line(i) for i in good] or ["- "]), ""]
+        if bad:
+            out += ["## Didn't work", "", *(line(i) for i in bad), ""]
+        if rows := update.get("leads"):
+            title = STAGE_LEADS_TITLE.format(
+                week=update["header"].rpartition(", week of ")[2],
+                count=update.get("lead_count", len(rows)),
+            )
+            out += [f"## {title}", "", *stage_leads_table(rows), ""]
+        if update["work_done"]:
+            out += ["## Work done", "", *(line(i) for i in update["work_done"]), ""]
+        return "\n".join(out).rstrip() + "\n"
 
     out = [f"# {update['header']}", "", "## Highlights", ""]
     out += [line(i) for i in update["highlights"]] or ["- "]
@@ -863,7 +1055,15 @@ def _sections(blocks: list[tuple[str, list[str]]]) -> list[dict[str, Any]]:
     return out
 
 
-def read_message(text: str) -> tuple[str, list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:
+def _is_leads(title: str, layout: str) -> bool:
+    if layout == WENT_WELL and STAGE_LEADS_SECTION.fullmatch(title.strip()):
+        return True
+    return title.casefold() == LEADS_SECTION
+
+
+def read_message(
+    text: str, *, layout: str = HIGHLIGHTS
+) -> tuple[str, list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:
     """update.md as (header, the top message's sections, the thread's sections). Raises
     MessageUnusable with what to fix."""
     head = None
@@ -880,7 +1080,8 @@ def read_message(text: str) -> tuple[str, list[tuple[str, list[str]]], list[tupl
         if line.startswith("#"):
             title = line.lstrip("#").strip()
             current = []
-            (thread if title.casefold() in THREAD_SECTIONS else top).append((title, current))
+            threaded = title.casefold() in THREAD_SECTIONS or _is_leads(title, layout)
+            (thread if threaded else top).append((title, current))
             continue
         if current is None:
             current = []
@@ -913,14 +1114,23 @@ def _raw_cell(text: str) -> dict[str, Any]:
     return {"type": "raw_text", "text": text[:200] or EMPTY_CELL}
 
 
-def _rich_cell(element: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [element]}]}
+def _rich_cell(*elements: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": list(elements)}],
+    }
 
 
-def _table_cell(text: str, *, head: bool, name: bool) -> dict[str, Any]:
+def _table_cell(text: str, *, head: bool, name: bool, titled: bool = False) -> dict[str, Any]:
     text = text.replace("**", "").strip()
     if head:
         return _rich_cell({"type": "text", "text": text or EMPTY_CELL, "style": {"bold": True}})
+    if titled and name and (who := WHO_LINK.match(text)):
+        title = who.group(3) or ""
+        if not PEOPLE_LINK.match(who.group(2)):
+            return _raw_cell(who.group(1) + title)
+        linked = {"type": "link", "text": who.group(1)[:200], "url": who.group(2)}
+        return _rich_cell(linked, *([{"type": "text", "text": title[:200]}] if title else []))
     link = MD_LINK.match(text)
     if link and name and PEOPLE_LINK.match(link.group(2)):
         return _rich_cell({"type": "link", "text": link.group(1)[:200], "url": link.group(2)})
@@ -928,19 +1138,28 @@ def _table_cell(text: str, *, head: bool, name: bool) -> dict[str, Any]:
     return _raw_cell(link.group(1) if link else text)
 
 
-def _table_reply(title: str, rows: list[list[str]]) -> dict[str, Any]:
+def _table_reply(title: str, rows: list[list[str]], *, titled: bool = False) -> dict[str, Any]:
     """A Markdown table as one Slack table block, with its title above and the rows as lines
-    in the notification text, which clients without tables show."""
+    in the notification text, which clients without tables show. `titled`: the Went well
+    layout's table, whose linked name sits in its Who column with the person's title."""
     from tin_lite.intel_slack import cut, plain, section
 
     width = len(rows[0])
+    names = 0
+    if titled:
+        names = next((i for i, cell in enumerate(rows[0]) if cell.casefold() == "who"), 1)
     shaped = [(row + [""] * width)[:width] for row in rows[: MAX_TABLE_ROWS + 1]]
     table = [
-        [_table_cell(cell, head=n == 0, name=i == 0) for i, cell in enumerate(row)]
+        [
+            _table_cell(cell, head=n == 0, name=i == names, titled=titled)
+            for i, cell in enumerate(row)
+        ]
         for n, row in enumerate(shaped)
     ]
 
     def words(cell: str) -> str:
+        if titled and (who := WHO_LINK.match(cell)):
+            return who.group(1) + (who.group(3) or "")
         return link.group(1) if (link := MD_LINK.match(cell)) else cell
 
     lines = [", ".join(words(c) for c in row if c and c != EMPTY_CELL) for row in shaped[1:]]
@@ -954,14 +1173,15 @@ def _table_reply(title: str, rows: list[list[str]]) -> dict[str, Any]:
 
 
 def slack_messages(
-    text: str, *, chart_url: str | None, chart_alt: str
+    text: str, *, chart_url: str | None, chart_alt: str, layout: str = HIGHLIGHTS
 ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     """The top message and its thread replies, as Block Kit, from update.md as it is at
     approval: the Work done section as one reply (named "thread") and the Warm leads table as
-    another ("leads"), each only when update.md has it."""
+    another ("leads"), each only when update.md has it. The Went well layout posts the leads
+    first."""
     from tin_lite.intel_slack import cut, plain, section
 
-    head, top, thread = read_message(text)
+    head, top, thread = read_message(text, layout=layout)
     blocks: list[dict[str, Any]] = [section(f"*{plain(head)}*")]
     if chart_url:
         blocks.append({"type": "image", "image_url": chart_url, "alt_text": cut(chart_alt, 1900)})
@@ -972,15 +1192,17 @@ def slack_messages(
     if work:
         replies.append(("thread", {"text": "Work done", "blocks": _sections(work)[:50]}))
     for title, body in thread:
-        if title.casefold() != LEADS_SECTION:
+        if not _is_leads(title, layout):
             continue
         rows = _table_rows(body)
         if rows and len(rows) > 1:
-            replies.append(("leads", _table_reply(title, rows)))
+            replies.append(("leads", _table_reply(title, rows, titled=layout == WENT_WELL)))
         else:
             # Not a table any more after an edit: posted as the lines it holds.
             replies.append(("leads", {"text": title, "blocks": _sections([(title, body)])[:50]}))
         break
+    if layout == WENT_WELL:
+        replies.sort(key=lambda reply: reply[0] != "leads")
     return first, replies
 
 
