@@ -127,6 +127,11 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "## LinkedIn test" in prompt and "Nobody posts the draft automatically" in prompt
     assert "start one fresh subagent as the" in prompt and "$blog-check" in prompt
     assert "The post sells nothing" in prompt
+    # 1.5.0: the title tells the main story at any length beside a 60-character search title,
+    # a claim stays with its example and consequence, and no word target beyond the cap.
+    assert "tells the post's main" in prompt and "search title apart from the heading" in prompt
+    assert "Keep a claim, its example and its consequence in one paragraph" in prompt
+    assert "50 words at most" not in prompt and "about 1,500 words" not in prompt
     for path in (
         "skills/ste-writing/SKILL.md",
         "skills/ste-writing/references/ste-style.md",

@@ -24,18 +24,24 @@ the inputs and where things are, and chooses its own method:
    rewrites with the `ste-writing` skill, a loose plain-English foundation; the client's own
    rules win where they differ.
 5. It writes the post in the site's own code, the way the newest posts are built, and draws
-   the header where the client's posts have one. The title as the page renders it, brand
-   suffix included, keeps to 60 characters and the description to 120–155, so Google shows
-   both whole; this holds for every client, whatever `blog.md` says. A post sells nothing: no
-   call booking or product pitch, only the site's email capture or survey.
+   the header where the client's posts have one. The title on the page tells the post's main
+   story so an outsider understands what happened, at any length. A separate search title, as
+   the page renders it with any brand suffix, keeps to 60 characters and the description to
+   120–155, so Google shows both whole; this holds for every client, whatever `blog.md` says.
+   A claim, its example and its consequence stay in one paragraph, and the length is the
+   subject's, up to 5,000 words. Titles and headings the client's editor picked come from
+   `blog.md`, never from the prompt. A post sells nothing: no call booking or product pitch,
+   only the site's email capture or survey.
 6. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
    width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
 7. When the subject passes a three-question LinkedIn test (reach, size, a hook a stranger
    gets), it drafts a LinkedIn post and renders its image with the skill's `card.py`, in the
    colours and logo of `blog.md`'s "Social image" section. Nothing posts it.
 8. One fresh subagent edits: it reads the post as a reader would, without the research,
-   rewrites the words in place and reviews the survey and LinkedIn draft. Then the agent runs
-   the `blog-check` script on the final text (see below) and fixes what it reports.
+   rewrites the words in place by the same rules (every main finding stays with its evidence
+   and what it means for the reader; a detail with no bearing on a finding goes) and reviews
+   the survey and LinkedIn draft. Then the agent runs the `blog-check` script on the final
+   text (see below) and fixes what it reports.
 9. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
    agent's notes on the run (subject and why, plan, outline, tests, the LinkedIn draft, next
    subjects, sources, what it is unsure of, checks it ran).
@@ -55,9 +61,10 @@ and a retry that fails is not retried again.
 `blog.md` sits at the root of the project's files, next to `company.md`, where a client's own
 agent can read and edit it over MCP. It holds what is specific to this client's blog: readers,
 subjects, the shape of a post, calls to action, where posts live in the repository, how to run
-the site locally, header art, and corrections people have made to earlier posts. The workflow
-works without it and then follows the newest posts in the repository. Facts and banned words
-stay in `company.md`; voice stays in the writing-style files.
+the site locally, header art, titles and headings the client's editor picked (the workflow
+writes new ones that work the same way), and corrections people have made to earlier posts. The
+workflow works without it and then follows the newest posts in the repository. Facts and banned
+words stay in `company.md`; voice stays in the writing-style files.
 
 ## The check script
 
