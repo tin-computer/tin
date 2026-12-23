@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 CONSENT_TEXT = (
     "Send connection requests from my LinkedIn to the people in my campaigns and to anyone I "
-    "choose. A few each weekday, stopping at LinkedIn's first warning. I can turn it off "
+    "choose. A few each day, stopping at LinkedIn's first warning. I can turn it off "
     "anytime."
 )
 

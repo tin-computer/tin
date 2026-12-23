@@ -262,7 +262,14 @@ def _settings(settings: dict) -> dict:
 
 def next_slot(now: datetime, settings: dict, sent: list[datetime], row_id) -> datetime | None:
     return requests.next_slot(
-        now, _settings(settings), sent, row_id, gap=GAP, spread=SPREAD_SECONDS, ramp=False
+        now,
+        _settings(settings),
+        sent,
+        row_id,
+        gap=GAP,
+        spread=SPREAD_SECONDS,
+        ramp=False,
+        weekends=False,
     )
 
 

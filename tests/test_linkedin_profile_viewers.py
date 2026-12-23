@@ -622,6 +622,11 @@ def stubs(calls, reads):
         calls.append("accepted")
         return {"outcome": "read", "accepted": 1}
 
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(control):
+        calls.append(("withdraw", control["read"]))
+        return {"withdrawn": 12 if control["read"] == 0 else 3, "more": control["read"] == 0}
+
     @activity.defn(name="linkedin_viewers_publish")
     async def publish(control):
         calls.append(("publish", control["notes"]))
@@ -630,7 +635,7 @@ def stubs(calls, reads):
     async def failure(argument):
         raise AssertionError("The run must not fail")
 
-    return [prepare, read, score, ids, accepted, publish, failure]
+    return [prepare, read, score, ids, accepted, withdraw, publish, failure]
 
 
 def outcome(*, new=5, more=True, kind="read", reason=None):
@@ -681,6 +686,9 @@ async def test_the_workflow_reads_until_nobody_new_and_keeps_only_counts(reads, 
     stopped = any(r["outcome"] == "stopped" for r in reads[: len(expected)])
     # Who accepted is read after the lookups, unless LinkedIn objected.
     assert ("ids" in calls) is not stopped and ("accepted" in calls) is not stopped
+    # Old requests are withdrawn after that, a dozen at a time while a full read went through.
+    withdrawn = [c[1] for c in calls if isinstance(c, tuple) and c[0] == "withdraw"]
+    assert withdrawn == ([] if stopped else [0, 1])
     notes = next(c[1] for c in calls if isinstance(c, tuple) and c[0] == "publish")
     assert notes.get("accepted") == (None if stopped else 1)
     assert notes["new"] == sum(reads[i]["new"] for i in expected) and notes["total_views"] == 455

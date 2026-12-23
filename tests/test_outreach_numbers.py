@@ -493,6 +493,7 @@ async def test_a_teammate_s_note_never_reaches_the_post(collection_db):
 OWN_COUNTS = {
     "outreach_numbers": "the one place",
     "linkedin_requests": "pacing: how many LinkedIn allows, how many wait",
+    "linkedin_withdrawals": "pacing: how many old requests were tried today",
     "campaign_run": "pacing: the week's ceiling",
     "campaign_run_activities": "the run's own message limit",
     "linkedin_messages_store": "pacing and limits",

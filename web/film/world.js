@@ -47,7 +47,7 @@ export function sending({week, next, timezone = "Europe/Berlin"}) {
     offered: true, reading: true,
     sending: {on: true, paused: false, held: false, paused_reason: null, paused_until: null, daily_cap: 15, weekly_cap: 60, start_minute: 540, end_minute: 1020, timezone},
     pause_text: null,
-    consent: {version: 1, text: "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my posts or viewed my profile, and to anyone I choose. A few each weekday, stopping at LinkedIn’s first warning. I can turn it off anytime."},
+    consent: {version: 1, text: "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my posts or viewed my profile, and to anyone I choose. A few each day, stopping at LinkedIn’s first warning. I can turn it off anytime."},
     week: {...week, next_send: next},
     next_open: next,
   };

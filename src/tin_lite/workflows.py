@@ -1903,6 +1903,31 @@ class LinkedInEngagersWorkflow:
             raise
 
 
+# Reads of withdrawals per run, a dozen requests each: the day's most (linkedin_withdrawals)
+# is reached first.
+WITHDRAW_READS = 3
+
+
+async def _withdraw_old_requests(run_id: str) -> None:
+    """Take back the member's connection requests nobody answered in three weeks, a few at a
+    time. One try each, and never in the way of the run: what is left waits for another day."""
+
+    for read in range(WITHDRAW_READS):
+        try:
+            done = await workflow.execute_activity(
+                "linkedin_requests_withdraw",
+                {"run_id": run_id, "read": read},
+                start_to_close_timeout=timedelta(minutes=8),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            return
+        if not done["more"]:
+            return
+
+
 @workflow.defn(name=LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME)
 class LinkedInProfileViewersWorkflow:
     """Read who viewed the founder's profile, newest first, up to ten pages at a time, until a
@@ -1963,6 +1988,8 @@ class LinkedInProfileViewersWorkflow:
                     # Who accepted the member's connection requests, about once a day.
                     accepted = await call("linkedin_viewers_accepted", minutes=8)
                     notes["accepted"] = accepted["accepted"]
+                if workflow.patched("linkedin-withdraw-v1"):
+                    await _withdraw_old_requests(run_id)
             await call("linkedin_viewers_publish", {"run_id": run_id, "notes": notes})
         except BaseException as exc:
             await call("linkedin_viewers_failure", failure_input(run_id, exc))
@@ -2037,6 +2064,8 @@ class LinkedInCampaignWorkflow:
         enrolled = await call("campaigns_enroll", minutes=8)
         queued = await call("campaigns_top_up")
         accepted = await call("campaigns_accepted", minutes=8)
+        if workflow.patched("linkedin-withdraw-v1"):
+            await _withdraw_old_requests(run_id)
         notes = {
             "campaigns": enrolled["campaigns"],
             "enrolled": enrolled["enrolled"],

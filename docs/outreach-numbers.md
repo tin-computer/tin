@@ -30,7 +30,7 @@ their rows with them.
 
 | Word | Means |
 |---|---|
-| Sent | Every connection request that went out, in a campaign or outside one. On a campaign's line, also people it wrote to directly because they were connected already |
+| Sent | Every connection request that went out, in a campaign or outside one. On a campaign's line, also people it wrote to directly because they were connected already. A request [withdrawn](linkedin-requests.md#withdrawn-after-three-weeks) after three weeks stays sent and not accepted; asking that person again later is another request |
 | Accepted | They accepted our request, counted on the day LinkedIn gives (`accepted_at`), not the day Tin read it (`settled_at`). LinkedIn's date comes from the member's connections list; until Tin has it, the day it noticed stands in |
 | Acceptance rate | Of the requests sent at least 7 days ago, how many were accepted. Newer ones haven't had time to be answered, so they don't count yet, and a campaign with none that old says "too early". Always with its counts: "17% (3 of 18)" |
 | Messaged | People written to, by Tin and by hand apart. By hand counts people a campaign reached, and people asked outside a campaign in the last 30 days, which is whose threads Tin reads: the rest is the sender's own business |

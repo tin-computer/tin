@@ -264,7 +264,7 @@ What a lead is due is derived each run (`campaigns.next_step`) from their reques
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It
 counts messages, not step positions, so saving a sequence again never sends anyone a step
 twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
-or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
+or who declined, or whose request was withdrawn after three weeks, leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open. The send itself first reads the thread with the lead again, from when the run
 began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
@@ -278,8 +278,10 @@ the model's to set, once a week and again after LinkedIn limits or warns the acc
 unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
 holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
 warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
-while more than 300 requests sit unanswered or under 15% of last month's were accepted. Each
-day queues that share of the day's room. Limits, warnings, pauses, cap and target changes are
+while too many requests sit unanswered (over 300, or over three weekly caps when that is more,
+which is what stays open before Tin [withdraws](linkedin-requests.md#withdrawn-after-three-weeks)
+them) or under 15% of last month's were accepted. Each day queues a seventh of the target,
+weekends included. Limits, warnings, pauses, cap and target changes are
 kept in `linkedin_sending_events`.
 
 **Finished.** A campaign that had people, has nobody due or waiting for anything, saw nothing

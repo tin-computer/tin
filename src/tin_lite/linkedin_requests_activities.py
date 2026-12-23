@@ -19,8 +19,11 @@ from zoneinfo import ZoneInfo
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from tin_lite import linkedin_profile_viewers as viewers
 from tin_lite import linkedin_requests as requests
+from tin_lite import linkedin_withdrawals
 from tin_lite import people_records as records
+from tin_lite.campaign_run import KEY as CAMPAIGNS_KEY
 from tin_lite.connection_collection import CollectionError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import IntegrationAuthorizationError, IntegrationUpstreamError
@@ -343,6 +346,26 @@ class LinkedInRequestsActivities:
             self.cloud,
             run,
             key=f"{run.id}:requests:check:{stamp}",
+        )
+
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(self, control: dict) -> dict:
+        """Withdraw the next of the member's old unanswered requests (linkedin_withdrawals), for
+        the daily run that asks: their campaigns, or their own read of who viewed them. A read
+        on a teammate's LinkedIn only counts viewers, so it withdraws nothing."""
+
+        run = await self.db.get_run(UUID(str(control["run_id"])))
+        if run is None or run.status.value not in {"pending", "running"}:
+            raise ApplicationError("This LinkedIn run is no longer active.", non_retryable=True)
+        if run.executor != CAMPAIGNS_KEY and not (run.executor == viewers.KEY and viewers.own(run)):
+            return {"withdrawn": 0, "more": False}
+        return await linkedin_withdrawals.withdraw(
+            self.db,
+            self.settings,
+            self.cipher,
+            self.cloud,
+            run,
+            key=f"{run.id}:withdraw:{int(control['read'])}",
         )
 
     @activity.defn(name="linkedin_requests_finish")

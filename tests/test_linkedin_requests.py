@@ -6,8 +6,11 @@ Synthetic LinkedIn only: an httpx mock transport stands in for www.linkedin.com.
 from __future__ import annotations
 
 import json
+import time
+from collections import Counter
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from urllib.parse import unquote
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -237,7 +240,123 @@ async def test_a_relationship_read_covers_a_few_people_at_a_time():
     assert posts == []
 
 
-# Pacing: weekdays inside the window, a gap after every request, and the caps.
+# Withdrawing: only an invitation LinkedIn still shows, and only its word after a second read.
+
+
+def withdrawing(states: dict, answer=None):
+    """A mock LinkedIn where a withdrawn invitation leaves the person's top card: `states` is
+    each person's relationship, and `answer` what LinkedIn says to the withdrawal."""
+
+    posts = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json=me())
+        if request.url.path == "/voyager/api/identity/dash/profiles":
+            target = request.url.params["memberIdentity"]
+            union = states.get(target)
+            return httpx.Response(200, json=top_card(target, union) if union else {})
+        assert request.method == "POST" and request.url.params["action"] == "withdraw"
+        assert request.headers["csrf-token"]
+        assert json.loads(request.content) == {"invitationType": "CONNECTION"}
+        invitation = unquote(request.url.raw_path.decode().split("?")[0].rsplit("/", 1)[1])
+        posts.append(invitation)
+        reply = answer(request) if answer else httpx.Response(200, json={})
+        if reply.status_code == 200:
+            states[engagement_member(int(invitation.rsplit(":", 1)[1]))] = NOBODY
+        return reply
+
+    return respond, posts
+
+
+async def withdraw(respond, *people, **extra):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        result = await invitations.withdraw_invitations(
+            validate_session(session_envelope()),
+            ACTOR,
+            client=client,
+            requests=[
+                {"member": engagement_member(i), "invitation": f"urn:li:fsd_invitation:{i}"}
+                for i in people
+            ],
+            sleep=no_wait,
+            **extra,
+        )
+    invitations.WithdrawalsResult.model_validate(result)
+    return [item["outcome"] for item in result["requests"]], result["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_only_a_request_still_pending_is_withdrawn():
+    states = {
+        engagement_member(1): INVITED,
+        engagement_member(2): CONNECTED,
+        engagement_member(3): NOBODY,
+    }
+    respond, posts = withdrawing(states)
+    assert await withdraw(respond, 1, 2, 3, 4) == (
+        ["withdrawn", "connected", "gone", "unknown_person"],
+        None,
+    )
+    assert posts == ["urn:li:fsd_invitation:1"]
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawal_linkedin_only_says_it_did_is_not_believed():
+    # 202: LinkedIn took the call, and the person still reads as invited.
+    respond, posts = withdrawing(
+        {engagement_member(1): INVITED}, lambda r: httpx.Response(202, json={})
+    )
+    assert await withdraw(respond, 1) == (["uncertain"], None)
+    assert len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_withdrawing_stops_when_linkedin_keeps_refusing():
+    people = range(1, 7)
+    respond, posts = withdrawing(
+        {engagement_member(i): INVITED for i in people}, lambda r: httpx.Response(400, json={})
+    )
+    assert await withdraw(respond, *people) == (["refused"] * 3, "refused")
+    assert len(posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_warning_while_withdrawing_keeps_what_was_done():
+    answers = iter([httpx.Response(200, json={}), httpx.Response(403)])
+    respond, posts = withdrawing(
+        {engagement_member(i): INVITED for i in (1, 2, 3)}, lambda r: next(answers)
+    )
+    assert await withdraw(respond, 1, 2, 3) == (["withdrawn"], "access_denied")
+    assert len(posts) == 2
+
+
+@pytest.mark.asyncio
+async def test_withdrawing_leaves_the_rest_when_time_runs_out():
+    respond, posts = withdrawing({engagement_member(1): INVITED})
+    assert await withdraw(respond, 1, deadline=time.monotonic() + 5) == ([], None)
+    assert posts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"member": "not-an-id", "invitation": "urn:li:fsd_invitation:1"},
+        {"member": engagement_member(1), "invitation": "urn:li:fsd_invitation:1/../me"},
+    ],
+)
+async def test_a_malformed_withdrawal_calls_nothing(request_):
+    respond, posts = withdrawing({})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(CollectionError, match="unsupported_contract"):
+            await invitations.withdraw_invitations(
+                validate_session(session_envelope()), ACTOR, client=client, requests=[request_]
+            )
+    assert posts == []
+
+
+# Pacing: every day inside the window, a gap after every request, and the caps.
 
 LA = {
     **{k: v for k, v in requests.DEFAULTS.items()},
@@ -255,14 +374,19 @@ def la(day: int, hour: int, minute: int = 0) -> datetime:
     )
 
 
-def test_a_request_waits_for_a_weekday_inside_the_window():
+def test_a_request_goes_any_day_inside_the_window():
     request = uuid4()
     first = MONDAY_10 - timedelta(days=30)
     assert requests.next_slot(MONDAY_10, LA, [], request, first=first) == MONDAY_10
     assert requests.next_slot(la(0, 7), LA, [], request, first=first) == la(0, 9)
     assert requests.next_slot(la(0, 17, 1), LA, [], request, first=first) == la(1, 9)
-    assert requests.next_slot(la(4, 18), LA, [], request, first=first) == la(7, 9)
-    assert requests.next_slot(la(5, 12), LA, [], request, first=first) == la(7, 9)
+    # Friday evening waits for Saturday morning, and the weekend is like any other day.
+    assert requests.next_slot(la(4, 18), LA, [], request, first=first) == la(5, 9)
+    assert requests.next_slot(la(6, 12), LA, [], request, first=first) == la(6, 12)
+    # Messages keep to weekdays.
+    weekdays = {"first": first, "weekends": False}
+    assert requests.next_slot(la(4, 18), LA, [], request, **weekdays) == la(7, 9)
+    assert requests.next_slot(la(6, 12), LA, [], request, **weekdays) == la(7, 9)
 
 
 def test_requests_are_never_together():
@@ -302,6 +426,27 @@ def test_the_caps_hold_and_the_first_week_is_half():
     assert requests.next_slot(la(0, 10), held, [], request, first=long_ago) == la(2, 11)
 
 
+def test_twenty_a_day_all_week_fit_in_an_eight_to_seven_window():
+    settings = {
+        **LA,
+        "daily_cap": 20,
+        "weekly_cap": 140,
+        "start_minute": 8 * 60,
+        "end_minute": 19 * 60,
+    }
+    sent = []
+    now, end = la(0, 8), la(7, 8)
+    while True:
+        slot = requests.next_slot(now, settings, sent, UUID(int=len(sent)), first=la(-60, 8))
+        if slot >= end:
+            break
+        sent.append(slot)
+        now = slot
+    zone = requests.ZoneInfo("America/Los_Angeles")
+    days = Counter(moment.astimezone(zone).weekday() for moment in sent)
+    assert len(sent) == 140 and set(days.values()) == {20} and len(days) == 7
+
+
 def test_a_batch_is_spread_one_at_a_time_inside_the_window():
     ids = [uuid4() for _ in range(12)]
     plan = requests.projection(la(0, 16), LA, [], ids)
@@ -310,7 +455,7 @@ def test_a_batch_is_spread_one_at_a_time_inside_the_window():
         assert later - earlier >= timedelta(minutes=15)
     for moment in plan:
         local = moment.astimezone(requests.ZoneInfo("America/Los_Angeles"))
-        assert local.weekday() < 5 and 9 <= local.hour < 17
+        assert 9 <= local.hour < 17
     # A first week: 8 a day.
     days = {m.astimezone(requests.ZoneInfo("America/Los_Angeles")).date() for m in plan}
     assert len(days) >= 2

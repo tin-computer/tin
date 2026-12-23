@@ -6,7 +6,7 @@ requests on a project wait in one line, sent by one run: a batch
 queued while a run still sends theirs joins it, behind what it already holds. A
 `social.linkedin_requests` run sends them one at a time from the member's saved session:
 
-- on weekdays, inside the member's window in the project's time zone;
+- every day of the week, inside the member's window in the project's time zone;
 - at least 15 minutes after the member's last request, from any project, plus a wait of up to
   25 minutes that each request draws once;
 - under a daily and a weekly cap, halved in the member's first week of sending;
@@ -20,7 +20,7 @@ member cancels it, or the person can't be asked any more (connected, invited, a 
 forgotten); only a failed run lets go of what it held. The run finishes once nothing is left to
 send. Who accepted is read by the member's own LinkedIn reads (profile viewers, daily, and
 engagers) and their campaign runs: about once a day, for three weeks after each request went
-out.
+out. One nobody answered by then is withdrawn (linkedin_withdrawals).
 """
 
 from __future__ import annotations
@@ -52,10 +52,15 @@ CONSENT_VERSION = 1
 # prospect list. The caps set the pace; chosen requests wait in the line until they go.
 MAX_PICKED = 1000
 CHECK_DAYS = 21
+# LinkedIn won't take a new request to someone for up to three weeks after the member withdrew
+# one: nobody on the project asks them until then, with a day to spare.
+REASK_DAYS = 22
 # Who accepted is read about once a day, whichever of the member's LinkedIn reads comes first.
 READ_EVERY = timedelta(hours=20)
 GAP = timedelta(minutes=15)
 JITTER_SECONDS = 25 * 60
+# The most a member can set: 20 a day, every day of the week, is 140.
+DAILY_MOST, WEEKLY_MOST = 25, 140
 # After a check that found the person already connected or invited: no request went out, but
 # their profile was opened, so the next one waits a little.
 CHECK_GAP = timedelta(minutes=2)
@@ -163,11 +168,13 @@ async def set_sending(
     values = {**{k: current[k] for k in ("daily_cap", "weekly_cap", "start_minute", "end_minute")}}
     values.update(merged)
     if not (
-        1 <= values["daily_cap"] <= 25
-        and 1 <= values["weekly_cap"] <= 100
+        1 <= values["daily_cap"] <= DAILY_MOST
+        and 1 <= values["weekly_cap"] <= WEEKLY_MOST
         and 0 <= values["start_minute"] < values["end_minute"] <= 1440
     ):
-        raise RequestError("invalid", "Choose limits within 1–25 a day, 1–100 a week.")
+        raise RequestError(
+            "invalid", f"Choose limits within 1–{DAILY_MOST} a day, 1–{WEEKLY_MOST} a week."
+        )
     await conn.execute(
         """INSERT INTO linkedin_sending (project_id, member, enabled, consent_version,
                consented_at, daily_cap, weekly_cap, start_minute, end_minute)
@@ -299,11 +306,13 @@ def next_slot(
     spread: int = JITTER_SECONDS,
     ramp: bool = True,
     checked: datetime | None = None,
+    weekends: bool = True,
 ) -> datetime | None:
     """The earliest moment this request may be sent: after the gap since the member's last
-    request, inside a weekday window, under the caps. None past a few weeks of searching.
-    Messages pace themselves the same way with their own gap, spread and caps, and no halved
-    first week (`ramp`). `checked` is the member's last check of any kind, sent or not."""
+    request, inside the day's window, under the caps. None past a few weeks of searching.
+    Messages pace themselves the same way with their own gap, spread and caps, on weekdays
+    only (`weekends`) and with no halved first week (`ramp`). `checked` is the member's last
+    check of any kind, sent or not."""
 
     zone = ZoneInfo(settings["timezone"])
     moment = now
@@ -319,9 +328,9 @@ def next_slot(
         day = local.date()
         start = _at(day, settings["start_minute"], zone)
         end = _at(day, settings["end_minute"], zone)
-        if local.weekday() >= 5 or moment >= end:
+        if (local.weekday() >= 5 and not weekends) or moment >= end:
             following = day + timedelta(days=1)
-            while following.weekday() >= 5:
+            while following.weekday() >= 5 and not weekends:
                 following += timedelta(days=1)
             moment = _at(following, settings["start_minute"], zone)
             continue
@@ -398,6 +407,11 @@ async def last_check(conn, member: str) -> datetime | None:
 
 # Who gets asked. Nobody on a project hears from two of its members.
 
+# A request (q) that keeps everyone on the project from asking its person: one that waits or
+# went out, except one Tin withdrew long enough ago that LinkedIn takes a new one.
+_ASKED = f"""q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent')
+    AND (q.withdrawn_at IS NULL OR q.withdrawn_at > now() - interval '{REASK_DAYS} days')"""
+
 
 async def _asks_lock(conn, project_id: UUID) -> None:
     """Who gets asked on a project is settled one choice at a time, so two members can't both
@@ -415,12 +429,13 @@ async def pickable(
     profile ID (`target`), else their profile link's slug, whose ID the sending run looks up
     right before it sends. Someone Tin can name on LinkedIn, not a customer, not the member's
     connection or invitee as far as Tin knows, and not asked by anyone on the project before.
-    A request lapsed, declined or never sent doesn't count."""
+    A request lapsed, declined or never sent doesn't count, nor one Tin withdrew more than
+    REASK_DAYS ago."""
 
     rows = await conn.fetch(
-        """SELECT r.id,
+        f"""SELECT r.id,
                min(i.value) FILTER (WHERE i.kind = 'linkedin_member'
-                                    AND i.value ~ '^ACo[A-Za-z0-9_-]{20,80}$') AS target,
+                                    AND i.value ~ '^ACo[A-Za-z0-9_-]{{20,80}}$') AS target,
                min(i.value) FILTER (WHERE i.kind = 'linkedin_slug') AS slug
            FROM records r
            JOIN record_identifiers i ON i.record_id = r.id
@@ -434,8 +449,8 @@ async def pickable(
              AND NOT EXISTS (
                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
                  WHERE q.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
-                   AND q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent'))
-           GROUP BY r.id""",
+                   AND {_ASKED})
+           GROUP BY r.id""",  # noqa: S608 - constant SQL
         project_id,
         member,
         only,
@@ -515,7 +530,8 @@ async def _campaign_people(
 ) -> tuple[list[UUID], dict[UUID, dict[str, str | None]]]:
     """The open leads with this tag the member hasn't taken out of their line, best ICP fit
     first, then by their `tier NN` tag (tier 01 first, untiered last), and those of them the
-    member can ask now (`pickable`)."""
+    member can ask now (`pickable`). Someone a campaign asked whose request Tin withdrew is left
+    out for good: only a member asks them again."""
 
     rows = await conn.fetch(
         """SELECT r.id FROM records r
@@ -534,6 +550,11 @@ async def _campaign_people(
                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
                  WHERE q.project_id = $1 AND q.member = $2
                    AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+                 JOIN linkedin_request_batches b ON b.id = q.batch_id
+                 WHERE q.project_id = $1 AND q.withdrawn_at IS NOT NULL
+                   AND b.campaign_id IS NOT NULL AND COALESCE(m.merged_into, m.id) = r.id)
            ORDER BY fit.value_number DESC NULLS LAST, tier.tier NULLS LAST,
                     r.created_at, r.id""",
         project_id,
@@ -1028,14 +1049,13 @@ async def still_askable(conn, request_id: UUID) -> str | None:
         if state in ("connected", "pending"):
             return "connected" if state == "connected" else "invited"
         if await conn.fetchval(
-            """SELECT EXISTS (SELECT 1 FROM record_values WHERE record_id = $1
+            f"""SELECT EXISTS (SELECT 1 FROM record_values WHERE record_id = $1
                               AND field = 'customer' AND value_text = 'yes')
                    OR EXISTS (SELECT 1 FROM linkedin_requests q JOIN records m
                               ON m.id = q.record_id
                               WHERE q.project_id = $2 AND q.id <> $3
                                 AND COALESCE(m.merged_into, m.id) = $1
-                                AND q.status NOT IN ('proposed', 'declined', 'lapsed',
-                                                     'not_sent'))""",
+                                AND {_ASKED})""",  # noqa: S608 - constant SQL
             person,
             request["project_id"],
             request_id,

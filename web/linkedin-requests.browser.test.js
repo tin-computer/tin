@@ -23,7 +23,7 @@ function requests({on = false, held = false} = {}) {
     sending: {on, paused: held, held, paused_reason: held ? "challenge" : null, paused_until: null,
       daily_cap: 15, weekly_cap: 60, start_minute: 540, end_minute: 1020, timezone: "Europe/Berlin"},
     pause_text: held ? "LinkedIn asked to verify your account" : null,
-    consent: {version: 1, text: "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my posts or viewed my profile, and to anyone I choose. A few each weekday, stopping at LinkedIn’s first warning. I can turn it off anytime."},
+    consent: {version: 1, text: "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my posts or viewed my profile, and to anyone I choose. A few each day, stopping at LinkedIn’s first warning. I can turn it off anytime."},
     week: {sent: 9, accepted: 3, queued: 5, pending: 6, next_send: inAnHour},
     next_open: on ? inAnHour : null,
   };
@@ -72,7 +72,7 @@ test("turning sending back on starts with the consent box ticked, then shows the
     await page.locator(".toast", {hasText: "Sending is on."}).waitFor();
     assert.deepEqual(served.requestWrites.at(-1), {method: "PUT", path: "/sending", body: {enabled: true, consent_version: 1}});
     const on = page.locator(".requests-sending");
-    assert.match(await on.innerText(), /15 a day · 60 a week · weekdays 9:00–17:00 Europe\/Berlin · 15\+ min apart/);
+    assert.match(await on.innerText(), /15 a day · 60 a week · every day 9:00–17:00 Europe\/Berlin · 15\+ min apart/);
     assert.match(await page.locator(".linkedin-card").innerText(), /This week\s*9 sent · 3 accepted · 5 queued · 6 pending · next send/);
     assert.match(await page.locator(".linkedin-card .integration-health").innerText(), /sending on · 9 sent this week · 3 accepted/);
 
@@ -134,7 +134,7 @@ test("people ticked in People are queued at once, best fit first", {timeout: 120
     assert.equal(await page.locator("#person-panel").count(), 0);
     const bar = page.locator(".people-picked");
     assert.match(await bar.innerText(), /^2 selected\s+Clear/);
-    assert.match(await bar.innerText(), /One at a time from your LinkedIn, weekdays 9:00–17:00 Europe\/Berlin · the first around \d+:\d\d (today|tomorrow)/);
+    assert.match(await bar.innerText(), /One at a time from your LinkedIn, every day 9:00–17:00 Europe\/Berlin · the first around \d+:\d\d (today|tomorrow)/);
     assert.equal(await page.locator('tr[data-person="p-daniel"]').getAttribute("class"), " is-picked");
     await bar.getByRole("button", {name: "Send 2 requests"}).click();
     await page.locator(".toast", {hasText: /Queued\. Tin sends both one at a time from your LinkedIn, the first around \d+:\d\d/}).waitFor();
