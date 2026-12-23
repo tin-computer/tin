@@ -65,10 +65,30 @@ async def taken(f, campaign: dict, limit=10) -> list[UUID]:
 async def test_a_rule_gets_its_defaults_and_its_sources_in_one_order():
     assert campaigns.checked_rule({"sources": ["site_visit", "profile_view"]}) == {
         "sources": ["profile_view", "site_visit"],
-        "fit_min": 3.0,
+        "fit_min": None,
         "daily": 5,
     }
     assert campaigns.checked_rule(None) is None and campaigns.checked_rule({}) is None
+
+
+async def test_a_rule_with_no_fit_takes_the_fit_tin_calls_good(collection_db, monkeypatch):
+    from tin_lite import people_icp
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    campaign = await ruled(f)
+    assert campaign["rule_fit_min"] is None
+    assert campaigns.rule_of(campaign)["fit_min"] == people_icp.FIT_SHOWN == 3
+    good = await lead(f, 1, fit=3)
+    await did(f, good, "viewed")
+    assert await taken(f, campaign) == [good]
+    # The line moves with the scale, and so does the field fit is read from.
+    monkeypatch.setattr(people_icp, "FIT_SHOWN", 4)
+    assert campaigns.rule_of(campaign)["fit_min"] == 4
+    assert await taken(f, campaign) == []
+    monkeypatch.setattr(people_icp, "FIT", "fit_score")
+    monkeypatch.setattr(people_icp, "FIT_SHOWN", 3)
+    assert await taken(f, campaign) == []
 
 
 @pytest.mark.parametrize(
@@ -229,8 +249,16 @@ async def test_the_daily_run_enrolls_a_rule_s_day_and_asks_them(collection_db, n
     assert {r["record_id"] for r in asked} == {people[1], people[2]}
     assert {r["note"] for r in asked} == {None}
 
-    # The next day's run takes the next two, and then nobody is left.
+    # While their requests wait, the campaign takes nobody more.
+    assert (await acts.campaigns_enroll(await a_run(f)))["enrolled"] == 0
+    # Once they went out, the next day's run takes the next two, and then nobody is left.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'sent', attempted_at = now(), sent_at = now()"
+    )
     assert (await acts.campaigns_enroll(await a_run(f)))["enrolled"] == 2
+    await f.db.pool.execute(
+        "UPDATE campaign_enrollments SET ended_at = now(), end_reason = 'handed_over'"
+    )
     assert (await acts.campaigns_enroll(await a_run(f)))["enrolled"] == 0
 
 
@@ -252,3 +280,38 @@ async def test_a_rule_campaign_never_finishes_on_its_own(collection_db):
         found = await cr.active(conn, f.project.id, USER)
         people = await cr.enrolled(conn, f.project.id, USER)
         assert await cr.finish_done(conn, f.project.id, USER, found, people, datetime.now(UTC)) == 0
+
+
+async def test_a_rule_s_people_do_not_wait_behind_a_sender_s_full_campaign(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f, daily_cap=2)
+    # A long list in another campaign: more people due a request than a week of sending.
+    long_list = await a_campaign(f, "Long list", [{"kind": "connection_request", "body": "Hi"}])
+    crowd = [await lead(f, index, fit=4) for index in range(1, 21)]
+    await join(f, long_list, *crowd)
+    campaign = await ruled(f, {**BOTH, "daily": 1})
+    viewers = []
+    for index in (30, 31, 32):
+        viewers.append(await lead(f, index, fit=3))
+        await did(f, viewers[-1], "viewed", days=index - 29)
+    acts = work(f, Cloud(f.db))
+    run_id = await a_run(f)
+    async with f.db.pool.acquire() as conn:
+        found = await cr.active(conn, f.project.id, USER)
+        people = await cr.enrolled(conn, f.project.id, USER)
+        assert await cr.enroll_room(conn, f.project.id, USER, found, people, clock.now) == 0
+
+    # No room for the other campaigns, and the rule still takes its one.
+    assert (await acts.campaigns_enroll(run_id))["enrolled"] == 1
+    # While that one's request is still to go, the rule takes nobody more.
+    assert (await acts.campaigns_enroll(run_id))["enrolled"] == 0
+
+    # Their request is queued ahead of the long list's better fits.
+    assert (await acts.campaigns_top_up(run_id))["queued"] >= 1
+    first = await f.db.pool.fetchrow(
+        "SELECT q.record_id, b.campaign_id FROM linkedin_requests q "
+        "JOIN linkedin_request_batches b ON b.id = q.batch_id ORDER BY q.queued_at, q.id LIMIT 1"
+    )
+    assert (first["record_id"], first["campaign_id"]) == (viewers[0], campaign["id"])

@@ -172,15 +172,23 @@ A campaign can carry a rule that says which leads its sender's daily run puts in
 | Part | Means | Default |
 |---|---|---|
 | `sources` | `profile_view`: viewed the sender's LinkedIn profile. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Either or both | none; required |
-| `fit_min` | The lowest ICP fit | 3 |
+| `fit_min` | The lowest ICP fit | the fit Tin calls good (`people_icp.FIT_SHOWN`), read each run, so a rule that names none follows the scale fit is on |
 | `daily` | How many people a run takes, 1 to 25 | 5 |
 
-Each run takes the day's people before a tag's people and the model's placement share what is
-left of the room (`campaign_run.rule_people`): open leads on LinkedIn at or over the fit who
-did what a source names, best fit first, then whoever did it last. The same people are left out
-as for a tag: anyone in a campaign, anyone who was in this one, anyone a member took out of a
-campaign, customers, and anyone the sender can't ask. The rule never lifts the sender's limits;
-with no room in their line, nobody is taken that day.
+Each run takes the day's people first (`campaign_run.rule_people`): open leads on LinkedIn at
+or over the fit who did what a source names, best fit first, then whoever did it last. The same
+people are left out as for a tag: anyone in a campaign, anyone who was in this one, anyone a
+member took out of a campaign, customers, and anyone the sender can't ask.
+
+- **Not behind the other campaigns.** A rule's people don't wait for the room the sender's
+  other campaigns left (`enroll_room`), which a long list keeps at none for weeks. The run takes
+  `daily` less the people already in the campaign whose request is still to go
+  (`rule_room`), so they don't pile up either.
+- **Asked first.** The day's requests are queued with a rule's ahead of the rest
+  (`rule_first`), so someone who looked yesterday is asked today. `daily` is therefore about how
+  many requests the campaign sends a day, out of the sender's own daily limit, never on top of
+  it: on a day the sender's line has no room (a limit, a pause, a slow week), nothing is queued
+  and the campaign takes nobody more until its waiting people are asked.
 
 With one connection request and no note as its sequence, this is the campaign that asks the
 people who looked: "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day",

@@ -159,16 +159,12 @@ class CampaignsActivities(LinkedInInboxActivities):
             if not every:
                 return counts
             counts["campaigns"] = len(every)
-            room = await cr.enroll_room(
-                conn,
-                run.project_id,
-                sender,
-                every,
-                await cr.enrolled(conn, run.project_id, sender),
-                datetime.now(UTC),
-            )
-            # A campaign with a rule takes its day's people first: a few a day, so the people
-            # who just looked aren't kept waiting behind a long tag.
+            now = datetime.now(UTC)
+            people_in = await cr.enrolled(conn, run.project_id, sender)
+            room = await cr.enroll_room(conn, run.project_id, sender, every, people_in, now)
+            # A campaign with a rule takes its day's people first, whatever room the other
+            # campaigns left: a few a day, queued ahead of the rest, so the people who just
+            # looked aren't kept waiting behind a long list.
             ruled = [campaign for campaign in every if campaign["rule_sources"]]
             for campaign in ruled:
                 people = await cr.rule_people(
@@ -176,7 +172,7 @@ class CampaignsActivities(LinkedInInboxActivities):
                     run.project_id,
                     sender,
                     campaign,
-                    min(campaign["rule_daily"], room),
+                    cr.rule_room(campaign, people_in, now),
                 )
                 if not people:
                     continue
@@ -194,7 +190,7 @@ class CampaignsActivities(LinkedInInboxActivities):
                     continue
                 took = sum(1 for said in outcome.values() if said == "enrolled")
                 counts["enrolled"] += took
-                room -= took
+                room = max(room - took, 0)
             # A campaign that takes a People tag gets its tag's next people, an even share
             # of the room each so one long tag doesn't keep the others waiting.
             tagged = [campaign for campaign in every if campaign["tag"]]
@@ -327,7 +323,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             )
         chosen: dict[UUID, list[dict]] = {}
         notes: dict[UUID, str | None] = {}
-        for item in planned["requests"]:
+        for item in cr.rule_first(planned["requests"]):
             if sum(len(v) for v in chosen.values()) >= room:
                 break
             note, why = cr.note_for(item, mutual.get(item["record_id"]))

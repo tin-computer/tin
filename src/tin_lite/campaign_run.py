@@ -509,6 +509,30 @@ async def tag_people(
     return [person for person in people if person not in gone][:limit]
 
 
+def rule_room(campaign: dict[str, Any], people: list[dict[str, Any]], now: datetime) -> int:
+    """How many people a campaign with a rule takes this run: its day's few, less the ones
+    already in it whose request is still to go. Its people don't wait for room behind the
+    sender's other campaigns (`enroll_room`), since their requests are queued first; this keeps
+    them from piling up when the sender's line has no room for days."""
+
+    due = 0
+    for row in people:
+        if row["campaign_id"] != campaign["id"] or row.get("lead_status") != "open":
+            continue
+        if row.get("request_status") in ("queued", "sending"):
+            due += 1
+        elif campaigns.next_step(campaign["steps"], row, now)["action"] == "request":
+            due += 1
+    return max(campaign["rule_daily"] - due, 0)
+
+
+def rule_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The requests due, with those of campaigns that take a rule ahead of the rest: someone
+    who just looked is asked the same day, whatever waits in the sender's other campaigns."""
+
+    return sorted(items, key=lambda item: not item["campaign"]["rule_sources"])
+
+
 # Why the run put someone in a campaign with a rule, as their pane reads it.
 RULE_REASON = "Viewed your profile or visited the site, and fits"
 
@@ -522,12 +546,14 @@ async def rule_people(
     were never in this one, weren't taken out of one by a member, aren't customers, and the
     sender can ask them now."""
 
+    from tin_lite import people_icp
+
     rule = campaigns.rule_of(campaign)
     if rule is None or limit <= 0:
         return []
     rows = await conn.fetch(
         """SELECT r.id FROM records r
-           JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           JOIN record_values fit ON fit.record_id = r.id AND fit.field = $8
            JOIN LATERAL (
                SELECT max(e.occurred_at) AS at FROM record_events e
                WHERE e.project_id = $1 AND e.record_id = r.id
@@ -553,6 +579,7 @@ async def rule_people(
         records.COMPANY_VISIT,
         campaign["id"],
         max(limit * 4, 40),
+        people_icp.FIT,
     )
     people = [row["id"] for row in rows]
     if not people:

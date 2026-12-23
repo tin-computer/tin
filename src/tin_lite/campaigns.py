@@ -147,8 +147,6 @@ def first_name(name: str | None) -> str:
 # A campaign's rule: which open leads its sender's daily run puts in it by itself.
 RULE_SOURCES = ("profile_view", "site_visit")
 RULE_SOURCE_WORDS = {"profile_view": "profile viewers", "site_visit": "site visitors"}
-# The lowest fit a rule takes when none is given: a good fit on the 1 to 4 scale.
-RULE_FIT_MIN = 3
 RULE_FIT_RANGE = (1, 99)
 RULE_DAILY = 5
 RULE_DAILY_RANGE = (1, 25)
@@ -162,7 +160,8 @@ def _number(value: Any) -> float | None:
 
 def checked_rule(rule: Any) -> dict[str, Any] | None:
     """A rule as it is kept: `sources` (any of RULE_SOURCES, in that order), `fit_min` and
-    `daily`, with the defaults for what wasn't given. None or {} is no rule."""
+    `daily`. A rule given no `fit_min` keeps none and takes the fit Tin calls good
+    (`people_icp.FIT_SHOWN`), so it follows the scale fit is on. None or {} is no rule."""
 
     if rule is None or rule == {}:
         return None
@@ -175,9 +174,11 @@ def checked_rule(rule: Any) -> dict[str, Any] | None:
         or any(source not in RULE_SOURCES for source in sources)
     ):
         raise CampaignError("invalid", "A rule's sources are profile_view, site_visit or both.")
-    fit = _number(rule.get("fit_min", RULE_FIT_MIN))
-    if fit is None or not RULE_FIT_RANGE[0] <= fit <= RULE_FIT_RANGE[1]:
-        raise CampaignError("invalid", "A rule's fit_min is a fit from 1 to 99.")
+    fit = None
+    if rule.get("fit_min") is not None:
+        fit = _number(rule["fit_min"])
+        if fit is None or not RULE_FIT_RANGE[0] <= fit <= RULE_FIT_RANGE[1]:
+            raise CampaignError("invalid", "A rule's fit_min is a fit from 1 to 99.")
     daily = rule.get("daily", RULE_DAILY)
     if (
         isinstance(daily, bool)
@@ -193,13 +194,16 @@ def checked_rule(rule: Any) -> dict[str, Any] | None:
 
 
 def rule_of(campaign: dict[str, Any]) -> dict[str, Any] | None:
-    """The campaign row's rule, or None when it has none."""
+    """The campaign row's rule with the fit it takes from, or None when it has none."""
+
+    from tin_lite import people_icp
 
     if not campaign.get("rule_sources"):
         return None
+    fit = campaign["rule_fit_min"]
     return {
         "sources": list(campaign["rule_sources"]),
-        "fit_min": float(campaign["rule_fit_min"]),
+        "fit_min": float(people_icp.FIT_SHOWN if fit is None else fit),
         "daily": campaign["rule_daily"],
     }
 

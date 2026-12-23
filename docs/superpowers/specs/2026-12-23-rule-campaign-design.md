@@ -53,10 +53,13 @@ and fits" into a campaign by itself.
   a colleague's company visit (`site_visit`). The same exclusions as a tag campaign: in no
   campaign, never in this one, not taken out by a member, not a customer, askable by the sender.
 - **Order.** Best fit first, then whoever viewed or visited last.
-- **Quota.** Each run enrolls up to `rule_daily`, taken from the day's room before tag campaigns
-  and the model's placement share the rest. It never exceeds the room.
-- **Fit scale.** The threshold is stored as a number: 3 on today's 1 to 4 scale. Once #753
-  (fit 0 to 99) lands it is 70; whichever lands second changes the default and the validation.
+- **Quota.** Each run enrolls up to `rule_daily`, less the campaign's own people whose request
+  is still to go. It doesn't wait for the enrollment room the sender's other campaigns left (a
+  sender with a long list has none for weeks), and its requests are queued ahead of the rest, so
+  the quota is about requests a day. It stays inside the sender's daily limit.
+- **Fit scale.** A rule with no `fit_min` stores none and reads `people_icp.FIT_SHOWN` each run
+  (3 today, 70 once #753 lands), and the fit field is `people_icp.FIT`, so either merge order
+  works without a change here. An explicit `fit_min` is on whatever scale it was written for.
 - **Where it is set.** `create_campaign` and `update_campaign` over MCP and the HTTP API take
   `rule`. The campaign page says "Takes profile viewers and site visitors with a fit of 3 or
   more, 5 a day". No editor in the dashboard yet.
