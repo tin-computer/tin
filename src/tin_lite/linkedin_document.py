@@ -24,6 +24,7 @@ DOCUMENT_END = re.compile(r"</html\s*>(\s*(?:<script\b[^>]*>.*?</script>\s*)*)$"
 # "X is a mutual connection", "X & Y are mutual connections", "X, Y & 12 other mutual
 # connections": the named mutuals are profile links, the rest a count.
 MUTUAL = re.compile(r"\bmutual connections?\b", re.I)
+BADGE = re.compile(r"[·•]?\s*([123](?:st|nd|rd))\+?")
 OTHERS = re.compile(r"\b([0-9][0-9,]*)\s+other mutual connections?\b", re.I)
 # LinkedIn's public place search, which its job search uses signed out: a fixed request with no
 # session.
@@ -221,7 +222,7 @@ def relationship(node):
             continue
         for child in item.children:
             if isinstance(child, str):
-                match = re.fullmatch(r"[·•]?\s*([123](?:st|nd|rd))\+?", clean(child))
+                match = BADGE.fullmatch(clean(child))
                 if match:
                     item.require_known_visibility()
                     found.append(match[1])
@@ -398,13 +399,13 @@ def search_results(document, page):
                 break
         if not candidate:
             continue
-        # Some cards wrap everything in a second link to the person; its text is the whole
-        # card. The name is the link beside the "• 2nd" badge, which also leads to the details.
+        # Some cards wrap everything in a link to the person; its text is the whole card. The
+        # name is what stands beside the "• 2nd" badge: a second link when the card has one,
+        # which is preferred, or else the words in the badge's own paragraph.
         wraps = bool(relationship(link))
         if url in people and rank[url] >= (0 if wraps else 1):
             continue
-        if not wraps:
-            candidate.update(card_details(content, link, url, mutual_lines))
+        candidate.update(card_details(content, link, url, mutual_lines))
         people[url], rank[url] = candidate, 0 if wraps else 1
     if len(people) > 10:
         raise CollectionError("unsupported_search_contract")
@@ -466,11 +467,32 @@ def search_results(document, page):
     return {"people": list(people.values()), "next_page": more}
 
 
+def beside_badge(para):
+    """A name paragraph's words without its "• 2nd" badge."""
+
+    words = []
+    for child in para.children:
+        if isinstance(child, str):
+            if not BADGE.fullmatch(clean(child)):
+                words.append(child)
+        elif not child.hidden and not relationship(child):
+            words.append(child.text)
+    return clean(" ".join(words))
+
+
 def card_details(content, link, url, mutual_lines):
-    """Headline, location and mutual connections around a person's name in a result card."""
+    """Headline, location and mutual connections around a person's name in a result card, and
+    the name itself when the card's only link to the person holds the whole card."""
 
     found = {}
-    para = next((n for n in [link, *link.ancestors()] if n.tag == "p"), None)
+    if relationship(link):
+        # A link around the whole card: the name's paragraph is the one inside it with the badge.
+        para = next((n for n in link.nodes() if n.tag == "p" and relationship(n)), None)
+        name = beside_badge(para) if para is not None else ""
+        if name:
+            found["name"] = name[:200]
+    else:
+        para = next((n for n in [link, *link.ancestors()] if n.tag == "p"), None)
     if para is not None and para.parent is not None and relationship(para):
         # The name's paragraph, then the headline's and the location's.
         siblings = [c for c in para.parent.children if isinstance(c, Node) and not c.hidden]
@@ -491,7 +513,9 @@ def card_details(content, link, url, mutual_lines):
         named = []
         for node in line.nodes():
             other = link_profile(node)
-            if other and other != url and node.text and node.text not in named:
+            # Inside a link around the whole card nobody is a link: a name is marked as one.
+            marked = node.attrs.get("role") == "link" and not MUTUAL.search(node.text)
+            if (marked or (other and other != url)) and node.text and node.text not in named:
                 named.append(node.text)
         rest = OTHERS.search(line.text)
         found["mutual_count"] = len(named) + (int(rest[1].replace(",", "")) if rest else 0)

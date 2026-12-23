@@ -916,6 +916,7 @@ class Leads:
         return {"campaigns": rows, "senders": members}
 
     def _campaign_row(self, campaign: dict, names: dict[str, str], counts: dict) -> dict[str, Any]:
+        rule = campaigns.rule_of(campaign)
         return {
             "id": campaign["id"],
             "name": campaign["name"],
@@ -923,6 +924,8 @@ class Leads:
             "sender": names.get(campaign["sender"], "A teammate"),
             "sender_id": campaign["sender"],
             "tag": campaign["tag"],
+            "rule": rule,
+            "rule_words": campaigns.rule_words(rule) if rule else None,
             "created_at": campaign["created_at"],
             **counts,
         }
@@ -1013,7 +1016,14 @@ class Leads:
         }
 
     async def create_campaign(
-        self, project_id: UUID, viewer: str, *, name: Any, sender: Any, steps: Any = None
+        self,
+        project_id: UUID,
+        viewer: str,
+        *,
+        name: Any,
+        sender: Any,
+        steps: Any = None,
+        rule: Any = None,
     ) -> dict[str, Any]:
         project = await self._project(project_id, viewer)
         members = {m.clerk_user_id for m in await self.db.list_project_members(project.id)}
@@ -1026,6 +1036,8 @@ class Leads:
                 )
                 if steps:
                     await campaigns.save_steps(conn, project.id, campaign_id, steps, member=viewer)
+                if rule:
+                    await campaigns.set_rule(conn, project.id, campaign_id, rule)
         except campaigns.CampaignError as error:
             raise _refused(error) from None
         return await self.campaign(project.id, campaign_id, viewer)
@@ -1041,10 +1053,12 @@ class Leads:
         personalize: bool | None = None,
         sender: Any = None,
         description: Any = None,
+        rule: Any = None,
     ) -> dict[str, Any] | None:
         """Rename, pause, resume or archive (the screen's Delete), say whether Tin adapts
         each message to the person, change whose LinkedIn sends it (`change_sender`: only
-        a paused campaign nothing went out from yet), or write its description ("" clears
+        a paused campaign nothing went out from yet), write its description ("" clears
+        it), or set the `rule` that says which leads the daily run puts in it ({} clears
         it). Archived answers None."""
 
         project = await self._project(project_id, viewer)
@@ -1065,6 +1079,8 @@ class Leads:
                     await campaigns.set_personalize(conn, project.id, campaign_id, personalize)
                 if description is not None:
                     await campaigns.describe(conn, project.id, campaign_id, description)
+                if rule is not None:
+                    await campaigns.set_rule(conn, project.id, campaign_id, rule)
                 if status is not None:
                     await campaigns.set_status(conn, project.id, campaign_id, status)
         except campaigns.CampaignError as error:
