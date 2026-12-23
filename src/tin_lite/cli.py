@@ -388,10 +388,13 @@ async def _rb2b_channel(project_id: UUID, channel: str, name: str) -> None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
-async def _notifications_channel(project_id: UUID, channel: str, name: str) -> None:
+async def _notifications_channel(
+    project_id: UUID, channel: str, name: str, daily_post: str | None = None
+) -> None:
     """Operator-only: a managed client's notifications channel in Tin's own Slack workspace
     (tin-<client>-notifications), where accepted connection requests are posted, and its RB2B
-    visitors too; or `none` to clear it."""
+    visitors too; or `none` to clear it. `daily_post` turns the one post each weekday morning
+    on or off (notifications_daily.py); left out, it stays as it is."""
     import re
 
     channel = channel.strip()
@@ -418,12 +421,33 @@ async def _notifications_channel(project_id: UUID, channel: str, name: str) -> N
                 channel,
                 name.strip().removeprefix("#")[:100],
             )
+            if daily_post is not None:
+                await database.pool.execute(
+                    """UPDATE notification_channels SET daily_post = $2, updated_at = now()
+                       WHERE project_id = $1""",
+                    project_id,
+                    daily_post == "on",
+                )
+        daily = await database.pool.fetchrow(
+            """SELECT n.daily_post, p.timezone FROM notification_channels n
+               JOIN projects p ON p.id = n.project_id WHERE n.project_id = $1""",
+            project_id,
+        )
     finally:
         await database.close()
     if clear:
         print(f"project {project_id} has no notifications channel; its RB2B channel, if any, stays")
         return
     print(f"project {project_id} posts its notifications to {name or channel}")
+    if daily is not None and daily["daily_post"]:
+        print(
+            f"one daily post each weekday at 9:00 {daily['timezone'] or 'UTC'} (the project's "
+            "time zone) lists requests, accepts, visitors and blog posts gone live; the post "
+            "per accept, the evening visitor digest and the note about a merged blog post are "
+            "off, and Tin's message after an accept waits one working day past the post"
+        )
+    elif daily_post == "off":
+        print("the daily post is off; each accept and the evening visitor digest post again")
     if settings.rb2b_slack_project_id is None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
@@ -1174,6 +1198,12 @@ def main() -> None:
     notifications_channel.add_argument("project_id", type=UUID)
     notifications_channel.add_argument("channel", help="the Slack channel ID, or none to clear")
     notifications_channel.add_argument("--name", default="", help="the channel's name, for reading")
+    notifications_channel.add_argument(
+        "--daily-post",
+        choices=("on", "off"),
+        default=None,
+        help="one post each weekday morning in place of a post per accept and the evening digest",
+    )
     rb2b_alerts = commands.add_parser(
         "rb2b-alerts",
         help="who sends a managed client's visitor alert requests, and which pages count",
@@ -1314,7 +1344,9 @@ def main() -> None:
     elif args.command == "rb2b-channel":
         asyncio.run(_rb2b_channel(args.project_id, args.channel, args.name))
     elif args.command == "notifications-channel":
-        asyncio.run(_notifications_channel(args.project_id, args.channel, args.name))
+        asyncio.run(
+            _notifications_channel(args.project_id, args.channel, args.name, args.daily_post)
+        )
     elif args.command == "rb2b-alerts":
         asyncio.run(
             _rb2b_alerts(

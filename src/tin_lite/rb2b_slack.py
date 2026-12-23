@@ -513,7 +513,8 @@ async def digest_companies(conn, project_id: UUID, start: datetime, end: datetim
 
 
 async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = None) -> int:
-    """Post every digest that is due. Returns how many were posted."""
+    """Post every digest that is due. Returns how many were posted. A project with a daily
+    post lists the day's visitors there instead (notifications_daily.py)."""
 
     from tin_lite.product_urls import dashboard_url
 
@@ -523,7 +524,9 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
     hooks = await db.pool.fetch(
         """SELECT h.project_id, p.name, p.timezone FROM rb2b_hooks h
            JOIN projects p ON p.id = h.project_id
-           WHERE h.slack_channel_id IS NOT NULL"""
+           WHERE h.slack_channel_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM notification_channels n
+                             WHERE n.project_id = h.project_id AND n.daily_post)"""
     )
     posted = 0
     for hook in hooks:
@@ -585,7 +588,7 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
         # reads of who accepted and the posts about each accept ride on the same pass, each on
         # its own so one that breaks never stops the others. A read that keeps failing reaches
         # Tin's ops channel (ops_watch.accept_reads).
-        from tin_lite import linkedin_accepts
+        from tin_lite import linkedin_accepts, notifications_daily
 
         for step, failed in (
             (rb2b_alerts.follow_up, "RB2B alert follow-ups could not run this time."),
@@ -595,6 +598,7 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
                 "Accepted connection requests could not be posted this time.",
             ),
             (linkedin_accepts.follow_posts, "Accepted posts could not be followed this time."),
+            (notifications_daily.post_daily, "The daily post could not be posted this time."),
         ):
             try:
                 await step(runtime, settings)

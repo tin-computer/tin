@@ -4196,6 +4196,13 @@ class TinActivities:
                 logging.getLogger(__name__).warning(
                     "The blog post's result could not be read: %s", type(exc).__name__
                 )
+        from tin_lite import notifications_daily
+
+        if await notifications_daily.hold_blog_post(
+            self._db, run_id=run_id, project_id=run.project_id, result=result, manifest=manifest
+        ):
+            # Already live: the project's next daily post lists it, in place of a note now.
+            return {"outcome": "daily_post"}
         base = self._settings.switchboard_public_url.rstrip("/")
         images = [
             (name, f"{base}/api/procedure-screenshots/{token}.png")

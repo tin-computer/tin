@@ -95,6 +95,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   reads then read who accepted.
 - [Accepted requests in Slack](linkedin-accepts.md): a post in the client's notifications
   channel when someone accepts, with the campaign and what Tin sends next.
+- [Client messages in Slack](slack-client-messages.md): what a managed client gets in which
+  channel, the one daily post in the notifications channel, and the messages still to build.
 - [People who engaged with your LinkedIn posts](linkedin-engagers.md): the founder's posts,
   who reacted, their ICP ratings and the list in Files.
 - [People who viewed your LinkedIn profile](linkedin-profile-viewers.md): the profile-views
