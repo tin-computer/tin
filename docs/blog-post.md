@@ -97,7 +97,18 @@ post: after the pull request opens, Tin merges it itself (`blog_publish.py`), un
   when there is one, else every check);
 - the branch still holds exactly the files Tin opened it with;
 - no file serves a protected page;
-- never on a conflict, a draft, a required review or checks Tin can't read.
+- never on a conflict, a draft or checks Tin can't read;
+- a required review holds the post, unless the repository lets Tin past it (below).
+
+**A repository that requires a review.** GitHub calls such a pull request `blocked`, and Tin
+can't approve its own. The client can put Tin's GitHub App on the bypass list of every ruleset
+that covers the default branch (Settings → Rules → Rulesets, "For pull requests only"). Tin
+then merges the post while GitHub still says `blocked` (`bypass_verdict`). A bypass covers the
+whole ruleset, so GitHub no longer enforces the required checks on that merge and Tin does:
+each one must have reported and passed, or been skipped. A requested change or an open review
+thread does not hold the post. Classic branch protection gets no such merge, because Tin can't
+read who may bypass it. The receipt records `bypass`: the rulesets and the checks Tin held it
+to. Only posts merge this way; `website.change` never merges on `blocked`.
 
 Anything else leaves the pull request open; Activity and the Slack note say why, and the run
 still succeeds. The choice is the saved input a project member made. The agent and the

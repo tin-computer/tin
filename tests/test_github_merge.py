@@ -448,3 +448,67 @@ async def test_more_checks_than_one_page_are_not_read_as_all_of_them(tmp_path) -
             project_id=PROJECT_ID, repository="example-org/site", sha=HEAD
         )
     assert found == {"readable": False, "checks": [], "truncated": True}
+
+
+class Rulesets(Protection):
+    """GitHub answering what each ruleset lets Tin's app do."""
+
+    def __init__(self, bypasses, *, classic=False, rules=None):
+        super().__init__(
+            branch=httpx.Response(200, json={"name": "main", "protection": {"enabled": classic}}),
+            rules=httpx.Response(
+                200,
+                json=[
+                    {"type": "pull_request", "ruleset_id": 11, "parameters": {}},
+                    {
+                        "type": "required_status_checks",
+                        "ruleset_id": 12,
+                        "parameters": {
+                            "required_status_checks": [{"context": "build"}, {"context": "api"}]
+                        },
+                    },
+                ]
+                if rules is None
+                else rules,
+            ),
+        )
+        self.bypasses = bypasses
+
+    async def __call__(self, request):
+        prefix = "/repos/example-org/site/rulesets/"
+        if request.url.path.startswith(prefix):
+            answer = self.bypasses.get(int(request.url.path.removeprefix(prefix)))
+            if answer is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"current_user_can_bypass": answer})
+        return await super().__call__(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("github", "allowed"),
+    [
+        (Rulesets({11: "pull_requests_only", 12: "always"}), True),
+        # One ruleset still holds Tin, or can't be read.
+        (Rulesets({11: "pull_requests_only", 12: "never"}), False),
+        (Rulesets({11: "pull_requests_only"}), False),
+        # Classic protection may hold it too, and Tin can't read who bypasses that.
+        (Rulesets({11: "always", 12: "always"}, classic=True), False),
+        (Rulesets({}, rules=[]), False),
+        (Rulesets({11: "always"}, rules=[{"type": "pull_request"}]), False),
+        (Protection(), False),
+    ],
+)
+async def test_a_bypass_needs_every_ruleset_on_the_branch(tmp_path, github, allowed) -> None:
+    database = FakeIntegrationDatabase()
+    connected(database)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(github)) as client:
+        service = service_for(tmp_path, database, github, client)
+        found = await service.github_merge_bypass(
+            project_id=PROJECT_ID, repository="example-org/site", branch="main"
+        )
+    assert found == (
+        {"allowed": True, "required": ["build", "api"], "rulesets": [11, 12]}
+        if allowed
+        else {"allowed": False, "required": [], "rulesets": []}
+    )

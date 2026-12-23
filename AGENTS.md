@@ -274,7 +274,9 @@ outside marketing, or were written without ever being run. Full rules:
   Email-send approval, recipients and pacing are a separate contract.
 - `content.blog_post` opens a pull request for each post. It merges that pull request itself
   only when the saved workflow's `delivery` input is `main` (a member's choice in Postgres,
-  never the agent's or a project file's), under website.change's merge rules below. See
+  never the agent's or a project file's), under website.change's merge rules below, with one
+  exception: it merges on `blocked` when every ruleset on the branch lets Tin's app bypass it
+  and Tin itself sees each required check passed or skipped. See
   [blog post](docs/blog-post.md).
 - `website.change` puts approved changes on a founder's site: approved pages, the technical
   fixes the latest audit found (`source: audit`; organic.technical_fix is gone), planned

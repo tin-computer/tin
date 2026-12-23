@@ -204,6 +204,8 @@ GSC_MIN_ROW_BYTES = 70
 
 # Runaway guards for one pull request or commit Tin writes: a technical batch (20 files) or a
 # page with its figures, embeds, route and sitemap. Each procedure declares its own, smaller limit.
+# A ruleset's `current_user_can_bypass` values that let Tin's app merge a pull request.
+RULESET_BYPASSES = frozenset({"always", "pull_requests_only", "exempt"})
 PULL_REQUEST_MAX_FILES = 60
 PULL_REQUEST_MAX_BYTES = 10_000_000
 # GitHub Apps whose pull-request comment carries a site's deploy preview. GitHub reserves the
@@ -2403,6 +2405,68 @@ class IntegrationService:
         except (IntegrationError, httpx.HTTPError):
             pass
         return {"readable": readable, "contexts": contexts[:50]}
+
+    async def github_merge_bypass(
+        self, *, project_id: UUID, repository: str, branch: str
+    ) -> dict[str, Any]:
+        """Whether the repository lets Tin's app merge a pull request past every rule on a
+        branch, and the status checks those rules require.
+
+        `allowed` needs every ruleset with an active rule on the branch to name the app on its
+        bypass list. A bypass covers the whole ruleset, required checks included, so GitHub no
+        longer holds the merge to them: the caller must, with `required`. False when classic
+        branch protection is on (Tin can't read who may bypass it), when no rule applies, or
+        when anything here can't be read.
+        """
+        if not _safe_github_ref(branch):
+            raise IntegrationError("GitHub branch is invalid")
+        refused = {"allowed": False, "required": [], "rulesets": []}
+        token = await self._selected_repository_token(project_id, repository)
+        root = f"https://api.github.com/repos/{quote(repository, safe='/')}"
+        headers = self._github_headers(token)
+        try:
+            summary = _provider_json(
+                await self._client.get(
+                    f"{root}/branches/{quote(branch, safe='')}", headers=headers
+                ),
+                provider="GitHub",
+            )
+            protection = summary.get("protection")
+            if not isinstance(protection, dict) or protection.get("enabled") is not False:
+                return refused
+            rules = _provider_list(
+                await self._client.get(
+                    f"{root}/rules/branches/{quote(branch, safe='')}",
+                    headers=headers,
+                    params={"per_page": 100},
+                ),
+                provider="GitHub",
+            )
+            if not 0 < len(rules) < 100:
+                return refused
+            rulesets: list[int] = []
+            required: list[str] = []
+            for rule in rules:
+                ruleset = rule.get("ruleset_id") if isinstance(rule, dict) else None
+                if type(ruleset) is not int:
+                    return refused
+                if ruleset not in rulesets:
+                    rulesets.append(ruleset)
+                if rule.get("type") != "required_status_checks":
+                    continue
+                for check in (rule.get("parameters") or {})["required_status_checks"]:
+                    if check["context"] not in required:
+                        required.append(check["context"])
+            for ruleset in rulesets:
+                found = _provider_json(
+                    await self._client.get(f"{root}/rulesets/{ruleset}", headers=headers),
+                    provider="GitHub",
+                )
+                if found.get("current_user_can_bypass") not in RULESET_BYPASSES:
+                    return refused
+        except (IntegrationError, httpx.HTTPError, AttributeError, KeyError, TypeError):
+            return refused
+        return {"allowed": True, "required": required, "rulesets": rulesets}
 
     async def github_pull_request_comments(
         self, *, project_id: UUID, repository: str, number: int
