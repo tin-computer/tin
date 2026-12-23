@@ -509,6 +509,58 @@ async def tag_people(
     return [person for person in people if person not in gone][:limit]
 
 
+# Why the run put someone in a campaign with a rule, as their pane reads it.
+RULE_REASON = "Viewed your profile or visited the site, and fits"
+
+
+async def rule_people(
+    conn, project_id: UUID, sender: str, campaign: dict[str, Any], limit: int
+) -> list[UUID]:
+    """The next people a campaign with a rule takes: open leads on LinkedIn at or over its
+    fit who viewed the sender's profile or visited the site themselves (as its sources say),
+    best fit first then whoever did so last. As for a tag's people, they are in no campaign,
+    were never in this one, weren't taken out of one by a member, aren't customers, and the
+    sender can ask them now."""
+
+    rule = campaigns.rule_of(campaign)
+    if rule is None or limit <= 0:
+        return []
+    rows = await conn.fetch(
+        """SELECT r.id FROM records r
+           JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           JOIN LATERAL (
+               SELECT max(e.occurred_at) AS at FROM record_events e
+               WHERE e.project_id = $1 AND e.record_id = r.id
+                 AND (('profile_view' = ANY($3::text[]) AND e.kind = 'viewed'
+                       AND starts_with(e.event_key, $4))
+                   OR ('site_visit' = ANY($3::text[]) AND e.kind = 'visited'
+                       AND e.detail->>'source' IS DISTINCT FROM $5))) seen ON seen.at IS NOT NULL
+           WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
+             AND r.lead_status = 'open' AND fit.value_number >= $2
+             AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
+                         AND i.kind IN ('linkedin_member', 'linkedin_slug'))
+             AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
+                             AND v.field = 'customer' AND v.value_text = 'yes')
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e WHERE e.record_id = r.id
+                             AND (e.ended_at IS NULL OR e.campaign_id = $6
+                                  OR e.end_reason IN ('removed_by_member', 'undeliverable')))
+           ORDER BY fit.value_number DESC, seen.at DESC, r.created_at, r.id
+           LIMIT $7""",
+        project_id,
+        rule["fit_min"],
+        rule["sources"],
+        f"linkedin:viewed:{sender}:",
+        records.COMPANY_VISIT,
+        campaign["id"],
+        max(limit * 4, 40),
+    )
+    people = [row["id"] for row in rows]
+    if not people:
+        return []
+    askable = await requests.pickable(conn, project_id, sender, only=people)
+    return [person for person in people if person in askable][:limit]
+
+
 async def candidates(
     conn, project_id: UUID, sender: str, digest: str, limit: int
 ) -> list[dict[str, Any]]:
@@ -1178,14 +1230,15 @@ async def finish_done(
 ) -> int:
     """Mark the sender's campaigns that have run their course `finished`: someone was in it,
     nobody in it is due or waiting for anything, and nothing went out or came in for
-    FINISH_DAYS. A campaign that takes a People tag never finishes on its own. A member's
+    FINISH_DAYS. A campaign that takes a People tag or a rule never finishes on its own. A member's
     Resume starts it again. Returns how many."""
 
     quiet = now - timedelta(days=FINISH_DAYS)
     done = 0
     for campaign in found:
-        if campaign["tag"] or campaign["updated_at"] > quiet:
-            # People can be given a tag any day: a campaign that takes one keeps waiting.
+        if campaign["tag"] or campaign["rule_sources"] or campaign["updated_at"] > quiet:
+            # People can be given a tag, or come to match a rule, any day: a campaign that
+            # takes either keeps waiting.
             continue
         rows = [row for row in people if row["campaign_id"] == campaign["id"]]
         if any(

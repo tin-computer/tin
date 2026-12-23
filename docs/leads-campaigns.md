@@ -164,6 +164,32 @@ given more steps and given leads by hand. The one difference is where its people
 code enrolls its tag's open people, best fit first then by tier tag, instead of the model
 placing leads in it.
 
+### Campaigns that take a rule
+
+A campaign can carry a rule that says which leads its sender's daily run puts in it by itself
+(`campaigns.checked_rule`, migration 130):
+
+| Part | Means | Default |
+|---|---|---|
+| `sources` | `profile_view`: viewed the sender's LinkedIn profile. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Either or both | none; required |
+| `fit_min` | The lowest ICP fit | 3 |
+| `daily` | How many people a run takes, 1 to 25 | 5 |
+
+Each run takes the day's people before a tag's people and the model's placement share what is
+left of the room (`campaign_run.rule_people`): open leads on LinkedIn at or over the fit who
+did what a source names, best fit first, then whoever did it last. The same people are left out
+as for a tag: anyone in a campaign, anyone who was in this one, anyone a member took out of a
+campaign, customers, and anyone the sender can't ask. The rule never lifts the sender's limits;
+with no room in their line, nobody is taken that day.
+
+With one connection request and no note as its sequence, this is the campaign that asks the
+people who looked: "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day",
+as its page says. It is set with `rule` on `create_campaign` and `update_campaign` (`{}` takes it
+away; the people in it stay), and there is no editor for it in the dashboard yet. A campaign
+that takes a tag can't take a rule. Like a tag campaign it never finishes on its own, since
+someone new can match any day. A visitor alert's own request
+([RB2B](rb2b-webhook.md)) still goes at once; whoever was asked that way isn't asked again.
+
 ## Over MCP
 
 Every tool calls the service the two screens use (`leads.Leads`), as the signed-in member, so

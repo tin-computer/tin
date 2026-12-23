@@ -396,6 +396,7 @@ window.TinCampaigns = (() => {
     const sending = sendingText(campaign);
     if (sending) parts.push(sending);
     if (campaign.tag) parts.push(`takes everyone tagged “${escape(campaign.tag)}”`);
+    if (campaign.rule_words) parts.push(escape(campaign.rule_words.charAt(0).toLowerCase() + campaign.rule_words.slice(1)));
     return `<p class="campaign-numbers">${parts.map((part) => `<span>${part}</span>`).join("")}</p>`;
   }
 
@@ -454,7 +455,7 @@ window.TinCampaigns = (() => {
 
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
-      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
+      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.rule_words ? "Nobody has matched its rule yet. You can add leads from the Leads list too." : campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
     }
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
