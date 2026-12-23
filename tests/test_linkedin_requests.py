@@ -28,7 +28,21 @@ NOBODY = {"noConnection": {"invitationUnion": {"noInvitation": {}}, "memberDista
 INVITED = {"noConnection": {"invitationUnion": {"*invitation": "urn:li:fsd_invitation:42"}}}
 
 
+# As LinkedIn answers after a withdrawal: the card still names the invitation, and only the
+# invitation beside it says that it was withdrawn.
+WITHDRAWN = {**INVITED, "state": "WITHDRAWN"}
+
+
 def top_card(target: str, union) -> dict:
+    union = dict(union)
+    state = union.pop("state", "PENDING")
+    named = union.get("noConnection", {}).get("invitationUnion", {}).get("*invitation")
+    invitation = {
+        "entityUrn": named,
+        "invitationState": state,
+        "invitationType": "SENT",
+        "$type": "com.linkedin.voyager.dash.relationships.invitation.Invitation",
+    }
     return {
         "data": {"*elements": [f"urn:li:fsd_profile:{target}"]},
         "included": [
@@ -38,6 +52,7 @@ def top_card(target: str, union) -> dict:
                 "memberRelationshipUnion": union,
                 "$type": "com.linkedin.voyager.dash.relationships.MemberRelationship",
             },
+            *([invitation] if named else []),
         ],
     }
 
@@ -76,6 +91,18 @@ def test_a_top_card_says_connected_invited_neither_or_unknown():
     assert invitations.relationship_state(top_card(target, CONNECTED), target) == "connected"
     assert invitations.relationship_state(top_card(target, INVITED), target) == "invited"
     assert invitations.relationship_state(top_card(target, NOBODY), target) == "none"
+    assert invitations.relationship_state(top_card(target, WITHDRAWN), target) == "none"
+    # Without the invitation itself, or with another's withdrawn beside it, it is still out.
+    bare = top_card(target, INVITED)
+    bare["included"][-1] |= {
+        "entityUrn": "urn:li:fsd_invitation:9",
+        "invitationState": "WITHDRAWN",
+    }
+    assert invitations.relationship_state(bare, target) == "invited"
+    # An invitation given in place says it itself.
+    for state, reads in (("WITHDRAWN", "none"), ("PENDING", "invited")):
+        inline = {"noConnection": {"invitationUnion": {"invitation": {"invitationState": state}}}}
+        assert invitations.relationship_state(top_card(target, inline), target) == reads
     # Someone else's relationship, an unknown union or no relationship at all: unknown.
     assert invitations.relationship_state(top_card(engagement_member(2), NOBODY), target) == (
         "unknown"
@@ -92,6 +119,15 @@ def test_a_top_card_says_connected_invited_neither_or_unknown():
         (CONNECTED, None, "connected", 0),
         (INVITED, None, "invited", 0),
         (None, None, "unknown_person", 0),
+        # Withdrawn before: they can be asked again.
+        (
+            WITHDRAWN,
+            lambda r: httpx.Response(
+                201, headers={"x-restli-id": "urn:li:fsd_invitation:7"}, json={}
+            ),
+            "sent",
+            1,
+        ),
         (
             NOBODY,
             lambda r: httpx.Response(
@@ -244,7 +280,7 @@ async def test_a_relationship_read_covers_a_few_people_at_a_time():
 
 
 def withdrawing(states: dict, answer=None):
-    """A mock LinkedIn where a withdrawn invitation leaves the person's top card: `states` is
+    """A mock LinkedIn where a withdrawn invitation stays on the person's top card: `states` is
     each person's relationship, and `answer` what LinkedIn says to the withdrawal."""
 
     posts = []
@@ -263,7 +299,7 @@ def withdrawing(states: dict, answer=None):
         posts.append(invitation)
         reply = answer(request) if answer else httpx.Response(200, json={})
         if reply.status_code == 200:
-            states[engagement_member(int(invitation.rsplit(":", 1)[1]))] = NOBODY
+            states[engagement_member(int(invitation.rsplit(":", 1)[1]))] = WITHDRAWN
         return reply
 
     return respond, posts
@@ -292,10 +328,12 @@ async def test_only_a_request_still_pending_is_withdrawn():
         engagement_member(1): INVITED,
         engagement_member(2): CONNECTED,
         engagement_member(3): NOBODY,
+        # Taken back by hand already.
+        engagement_member(5): WITHDRAWN,
     }
     respond, posts = withdrawing(states)
-    assert await withdraw(respond, 1, 2, 3, 4) == (
-        ["withdrawn", "connected", "gone", "unknown_person"],
+    assert await withdraw(respond, 1, 2, 3, 5, 4) == (
+        ["withdrawn", "connected", "gone", "gone", "unknown_person"],
         None,
     )
     assert posts == ["urn:li:fsd_invitation:1"]

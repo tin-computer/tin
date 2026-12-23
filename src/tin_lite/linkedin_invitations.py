@@ -138,7 +138,9 @@ def relationship_state(payload, member: str) -> State:
 
     LinkedIn returns the member's relationship as a `MemberRelationship` whose
     `memberRelationshipUnion` names a connection, or `noConnection` holding either an
-    invitation or `noInvitation`. Anything else is unknown, and nothing is sent.
+    invitation or `noInvitation`. A withdrawn invitation stays on the card, so its own
+    `invitationState` says whether it is still out: withdrawn reads as none. Anything else is
+    unknown, and nothing is sent.
     """
 
     if not isinstance(payload, dict):
@@ -158,9 +160,26 @@ def relationship_state(payload, member: str) -> State:
             if "noInvitation" in found:
                 return "none"
             if found & {"invitation", "*invitation"}:
-                return "invited"
+                return "none" if _withdrawn(payload, union["noConnection"]) else "invited"
         return "unknown"
     return "unknown"
+
+
+def _withdrawn(payload, no_connection) -> bool:
+    """Whether the invitation a card names was withdrawn. LinkedIn names it by its ID and gives
+    it beside the relationship, or gives it in place."""
+
+    for node in _walk(no_connection):
+        inline = node.get("invitation")
+        if isinstance(inline, dict) and "invitationState" in inline:
+            return inline["invitationState"] == "WITHDRAWN"
+        named = node.get("*invitation")
+        if isinstance(named, str):
+            return any(
+                item.get("entityUrn") == named and item.get("invitationState") == "WITHDRAWN"
+                for item in _walk(payload)
+            )
+    return False
 
 
 async def _sleep(gap, sleep):

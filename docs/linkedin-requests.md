@@ -194,7 +194,8 @@ requests nobody answered in 21 days (`linkedin_withdrawals.py`), after reading w
   can age in at 20 a day, so an old pile shrinks.
 - **How:** the sandbox reads the person's top card first. Only while it still says invited does it
   POST `voyagerRelationshipsDashInvitations/<invitation>?action=withdraw`, LinkedIn's own web call,
-  and only a second read that no longer says invited counts as withdrawn. Someone who had accepted
+  and only a second read that no longer says invited counts as withdrawn (LinkedIn keeps a
+  withdrawn invitation on the card, with `invitationState` `WITHDRAWN`). Someone who had accepted
   is recorded as accepted. A request LinkedIn didn't withdraw is tried again after three days;
   three refusals in a row end the read.
 - **When not:** while the member's sending is off or paused. LinkedIn objecting pauses sending, as
