@@ -6,6 +6,10 @@ a campaign's ([Leads and Campaigns](leads-campaigns.md)), a visitor alert's
 ([RB2B](rb2b-webhook.md#slack)), one the profile viewers or engagers reads queued before they stopped asking, and one a
 member picked in People or an agent sent over MCP.
 
+A project with the daily post turned on gets no post per accept: the daily post lists them with
+the same what-follows lines, and Tin's first message waits one working day past it
+([Client messages in Slack](slack-client-messages.md)).
+
 ```
 🟡 Jane Doe accepted Jake's connection request
 Head of TA · Acme · Strong fit

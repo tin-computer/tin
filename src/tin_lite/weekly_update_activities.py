@@ -212,6 +212,12 @@ class WeeklyUpdateActivities:
                     repo_id=project.state_repo_id, commit_sha=head, path=wu.CONFIG_PATH
                 )
             config, note = wu.config(raw)
+            if config["layout"] != wu.HIGHLIGHTS:
+                # The run's own writer must know the layout: one pinned before layouts existed
+                # writes the default one.
+                properties = (await self._writer_definition(run))["input_schema"]["properties"]
+                if "layout" not in properties:
+                    config, note = wu.config(raw, layouts=(wu.HIGHLIGHTS,))
             client = await conn.fetchval(
                 "SELECT name FROM work_clients WHERE project_id = $1", project.id
             )
@@ -290,6 +296,16 @@ class WeeklyUpdateActivities:
         facts = await self._once(f"weekly:{run.id}:pack_facts", keep)
         return {"sources": len(facts["status"])}
 
+    async def _writer_definition(self, run) -> dict:
+        """The writer on the parent's own registry revision."""
+        return json.loads(
+            await self.storage.read_canonical_artifact(
+                repo_id="registry/workflows",
+                commit_sha=run.definition_commit_sha,
+                path=f"workflows/{wu.WRITER_KEY}.json",
+            )
+        )
+
     async def _start_writer(self, run, *, attempt: int, record: dict | None = None) -> dict:
         saved = await self._saved_child(run.id, attempt)
         if saved:
@@ -302,19 +318,14 @@ class WeeklyUpdateActivities:
             start_workflow_run,
         )
 
-        definition = json.loads(
-            await self.storage.read_canonical_artifact(
-                repo_id="registry/workflows",
-                commit_sha=run.definition_commit_sha,
-                path=f"workflows/{wu.WRITER_KEY}.json",
-            )
-        )
+        definition = await self._writer_definition(run)
         template = await self.db.get_registry_workflow(wu.WRITER_KEY)
         if template is None or template.executor != definition.get("executor"):
             raise ApplicationError(
                 "The update's writer is not available in this release.", non_retryable=True
             )
         template = replace(template, definition=definition)
+        layout = wu.layout_of(pinned)
         try:
             child = await start_workflow_run(
                 runtime=SimpleNamespace(
@@ -329,6 +340,7 @@ class WeeklyUpdateActivities:
                     "parent_run_id": str(run.id),
                     "week_start": pinned["week_start"],
                     "client_name": pinned["client_name"],
+                    **({"layout": layout} if layout != wu.HIGHLIGHTS else {}),
                 },
                 definition_commit_sha=run.definition_commit_sha,
                 input_schema=definition["input_schema"],
@@ -422,6 +434,7 @@ class WeeklyUpdateActivities:
         start = date.fromisoformat(pinned["week_start"])
         from tin_lite.product_urls import dashboard_url
 
+        layout = wu.layout_of(pinned)
         people = f"{dashboard_url(self.settings)}/leads?project={run.project_id}"
         people_url = people + "&person={person}"
 
@@ -455,9 +468,10 @@ class WeeklyUpdateActivities:
                     start=start,
                     leads=top,
                     people_url=people_url,
+                    layout=layout,
                 )
             except wu.UpdateUnusable as exc:
-                rows, _ = wu.lead_rows(top, [], people_url=people_url)
+                rows, _ = wu.lead_rows(top, [], people_url=people_url, layout=layout)
                 return {
                     "update": None,
                     "unusable": str(exc),
@@ -528,6 +542,7 @@ class WeeklyUpdateActivities:
         project = await self.db.get_project(run.project_id)
         start = date.fromisoformat(pinned["week_start"])
         panels = wu.chart_panels({"series": facts["series"]}, pinned["config"]["chart"])
+        layout = wu.layout_of(pinned)
         update = checked.get("update") or wu.empty_update(
             pinned["client_name"], start, checked.get("leads")
         )
@@ -539,8 +554,8 @@ class WeeklyUpdateActivities:
             "sources": facts.get("status") or {},
         }
         documents = {
-            "update.md": wu.message(update),
-            "chart.json": wu.chart_document(panels, start),
+            "update.md": wu.message(update, layout=layout),
+            "chart.json": wu.chart_document(panels, start, layout=layout),
             "notes.md": wu.notes_document(
                 update,
                 notes=checked.get("notes") or [],
@@ -595,6 +610,7 @@ class WeeklyUpdateActivities:
                 checked.get("update") or {},
                 pinned.get("destinations") or [],
                 chart=bool(files.get("chart")),
+                layout=wu.layout_of(pinned),
             )
         unreadable = (
             f" The writer's update couldn't be read ({checked['unusable']}): write it in "
@@ -638,7 +654,7 @@ class WeeklyUpdateActivities:
             summary=f"{header} was not approved within {wu.REVIEW_DAYS} days; nothing was posted.",
         )
 
-    async def _approved_files(self, run, project, files: dict) -> dict:
+    async def _approved_files(self, project, files: dict, layout: str) -> dict:
         """update.md and the chart as they are in Files now: what Tin will post."""
         repo = await self.storage.get_repo(project.state_repo_id)
         head = await self.storage.head_sha(repo, project.canonical_branch)
@@ -659,7 +675,7 @@ class WeeklyUpdateActivities:
         if text is None:
             refuse("update.md is no longer in Files, so nothing was posted.")
         try:
-            wu.read_message(text.decode("utf-8"))
+            wu.read_message(text.decode("utf-8"), layout=layout)
         except (UnicodeDecodeError, wu.MessageUnusable) as exc:
             refuse(f"{exc}; nothing was posted. Fix update.md and run the update again.")
         chart_json = await read(files["paths"]["chart.json"])
@@ -670,7 +686,7 @@ class WeeklyUpdateActivities:
             from tin_lite.weekly_update_chart import render
 
             try:
-                panels = wu.chart_from_document(chart_json)
+                panels = wu.chart_from_document(chart_json, layout=layout)
             except wu.ChartUnusable as exc:
                 refuse(f"{exc}; nothing was posted.")
             png = render(panels) if panels else None
@@ -689,7 +705,7 @@ class WeeklyUpdateActivities:
                 source = "chart.png"
                 if chart_json is not None:
                     try:
-                        panels = wu.chart_from_document(chart_json)
+                        panels = wu.chart_from_document(chart_json, layout=layout)
                     except wu.ChartUnusable:
                         panels = []
         edited = (
@@ -715,10 +731,11 @@ class WeeklyUpdateActivities:
             run_id=run.id, decision="approved", summary="You approved the weekly update."
         )
         files = await self._receipt(run, "review_files")
+        layout = wu.layout_of(await self._receipt(run, "prepare"))
         project = await self.db.get_project(run.project_id)
 
         async def snapshot(conn) -> dict:
-            found = await self._approved_files(run, project, files)
+            found = await self._approved_files(project, files, layout)
             url = None
             if found["png"]:
                 from tin_lite import blog_announce
@@ -774,7 +791,10 @@ class WeeklyUpdateActivities:
             await self._progress(run, "post", 7, "No Slack channel is set for the update")
             return {"outcome": "no_destination"}
         top, replies = wu.slack_messages(
-            approved["message"], chart_url=approved.get("chart_url"), chart_alt=approved["alt"]
+            approved["message"],
+            chart_url=approved.get("chart_url"),
+            chart_alt=approved["alt"],
+            layout=wu.layout_of(pinned),
         )
         await self._progress(run, "post", 7, "Posting the update in Slack")
         await intel_slack.recover(self.db)

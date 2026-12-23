@@ -4176,7 +4176,13 @@ class TinActivities:
         poster = getattr(self._settings, "intel_host_project_id", None)
         if (setup or {}).get("slack_via_client"):
             poster = run.project_id
-        if poster is None or not channel:
+        from tin_lite import main_channel_blog
+
+        # The main channel's weekly message asks for this merge, in place of a note now.
+        waits = await main_channel_blog.waits(
+            self._db, self._settings, run_id=run_id, project_id=run.project_id, result=result
+        )
+        if (poster is None or not channel) and not waits:
             return {"outcome": "no_destination"}
         project = await self._db.get_project(run.project_id)
         manifest: dict = {}
@@ -4196,6 +4202,13 @@ class TinActivities:
                 logging.getLogger(__name__).warning(
                     "The blog post's result could not be read: %s", type(exc).__name__
                 )
+        from tin_lite import notifications_daily
+
+        if await notifications_daily.hold_blog_post(
+            self._db, run_id=run_id, project_id=run.project_id, result=result, manifest=manifest
+        ):
+            # Already live: the project's next daily post lists it, in place of a note now.
+            return {"outcome": "daily_post"}
         base = self._settings.switchboard_public_url.rstrip("/")
         images = [
             (name, f"{base}/api/procedure-screenshots/{token}.png")
@@ -4225,10 +4238,21 @@ class TinActivities:
                 await asyncio.sleep(blog_announce.PREVIEW_WAIT_SECONDS)
         from tin_lite import blog_publish, blog_share
 
+        title = str(manifest.get("title") or result.get("summary") or "Today's blog post")
+        if waits:
+            await main_channel_blog.keep(
+                self._db,
+                run_id=run_id,
+                project_id=run.project_id,
+                title=title,
+                result=result,
+                preview=preview,
+            )
+            return {"outcome": "main_channel"}
         body = blog_announce.message(
             merge=await blog_publish.merge_result(self._db, run_id),
             client_name=project.name,
-            title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
+            title=title,
             summary=str(result.get("summary") or ""),
             pull_request_url=pull_request_url,
             preview=preview,
@@ -6260,6 +6284,10 @@ class TinActivities:
         procedure = procedure.resolve_inputs(
             run.input or {}, started_at=run.created_at, run_id=run.id
         )
+        if workflow_definition.key == "client.weekly_update_writer":
+            from tin_lite.weekly_update_layout import for_layout
+
+            procedure = for_layout(procedure, (run.input or {}).get("layout"))
         from tin_lite import content_draft
 
         if procedure.output_validator in content_draft.VALIDATORS:

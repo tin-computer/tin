@@ -7181,7 +7181,10 @@ class Database:
             "DELETE FROM rb2b_slack_posts WHERE project_id = $1",
             "DELETE FROM rb2b_visits WHERE project_id = $1",
             "DELETE FROM rb2b_hooks WHERE project_id = $1",
+            "DELETE FROM daily_post_items WHERE project_id = $1",
             "DELETE FROM notification_channels WHERE project_id = $1",
+            "DELETE FROM waiting_blog_posts WHERE project_id = $1",
+            "DELETE FROM main_channels WHERE project_id = $1",
             "DELETE FROM linkedin_accept_reads WHERE project_id = $1",
             # Request indexing: the pages asked for and the properties an operator opened.
             "DELETE FROM search_indexing_requests WHERE project_id = $1",

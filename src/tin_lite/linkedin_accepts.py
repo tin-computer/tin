@@ -318,7 +318,9 @@ async def post_accepted(
     runtime: Any, settings: Any, *, now: datetime | None = None, profiles: Any = _CLERK
 ) -> int:
     """Post each request accepted in the last WINDOW that has no post yet. Returns how many
-    were posted."""
+    were posted. A project with a daily post lists its accepts there instead
+    (notifications_daily.py), and an accept a daily post already listed gets no post of its
+    own when the daily post is turned off."""
 
     from tin_lite.product_urls import dashboard_url
 
@@ -331,6 +333,11 @@ async def post_accepted(
         + """ WHERE q.status = 'accepted' AND q.settled_at > $1
               AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts p WHERE p.project_id = q.project_id
                               AND p.post_key = 'accepted:' || q.id::text)
+              AND NOT EXISTS (SELECT 1 FROM notification_channels n
+                              WHERE n.project_id = q.project_id AND n.daily_post)
+              AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts d
+                              WHERE d.project_id = q.project_id AND d.post_key LIKE 'daily:%'
+                                AND d.status = 'sent' AND d.created_at > q.settled_at)
             ORDER BY q.settled_at, q.id LIMIT $2""",
         now - WINDOW,
         POSTS_PER_PASS,

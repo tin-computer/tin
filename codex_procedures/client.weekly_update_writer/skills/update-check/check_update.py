@@ -24,6 +24,9 @@ from slop import slop  # noqa: E402  (beside this file)
 # (fewest, most): fewer highlights than five is a check (write fewer rather than pad); the
 # rest are rules.
 COUNTS = {"highlights": (5, 8), "lowlights": (0, 2), "work_done": (5, 10)}
+# The Went well layout: at most three of each, every one a bold lead-in and its detail.
+WENT_WELL = "went_well"
+WENT_WELL_COUNTS = {"highlights": (0, 3), "lowlights": (0, 3), "work_done": (5, 10)}
 WORDS = {"highlights": 40, "lowlights": 45, "work_done": 30}
 BOLD_WORDS = 8
 # One point per sentence: a longer one reads as a run-on on a phone.
@@ -228,6 +231,27 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     return out
 
 
+def check_lead_in(where: str, item: object, field: str) -> list[dict]:
+    """A Went well layout bullet: `bold` is its lead-in, `text` the detail after it."""
+    if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+        return [problem("fix", where, "not an object with text")]
+    bold, text = item.get("bold"), item["text"].strip()
+    if not isinstance(bold, str) or not bold.strip():
+        return [
+            problem("fix", where, "no lead-in", "`bold`: a short sentence that says the point"),
+            *check_item(where, {"text": text, "source": item.get("source")}, "work_done"),
+        ]
+    bold = bold.strip()
+    out = []
+    if not text:
+        out.append(problem("fix", where, "no detail", "`text`: one sentence after the lead-in"))
+    elif bold.rstrip(".").lower() in text.lower():
+        out.append(problem("fix", where, "the detail repeats the lead-in", "say it once", bold))
+    lead = bold if bold[-1] in ".?" else f"{bold}."
+    line = {"text": f"{lead} {text}".strip(), "bold": lead, "source": item.get("source")}
+    return out + check_item(where, line, "highlights")
+
+
 def check_leads(given: object, top: list[dict] | None) -> list[dict]:
     """`leads` against people.json's top_leads: one entry per top lead, by its person_id, with
     a few words of `who` and `did`."""
@@ -268,7 +292,14 @@ def check_leads(given: object, top: list[dict] | None) -> list[dict]:
     return out
 
 
-def check(document: str, client: str, week: str, top: list[dict] | None = None) -> list[dict]:
+def check(
+    document: str,
+    client: str,
+    week: str,
+    top: list[dict] | None = None,
+    layout: str | None = None,
+) -> list[dict]:
+    went_well = layout == WENT_WELL
     blocks = JSON_BLOCK.findall(document)
     if not blocks:
         return [problem("fix", "document", "no ```json block", "end with the update's JSON")]
@@ -282,11 +313,13 @@ def check(document: str, client: str, week: str, top: list[dict] | None = None) 
     header = expected_header(client, week)
     if update.get("header") != header:
         out.append(problem("fix", "header", "not the header Tin expects", header))
-    for field, (low, high) in COUNTS.items():
+    for field, (low, high) in (WENT_WELL_COUNTS if went_well else COUNTS).items():
         items = update.get(field)
         if not isinstance(items, list):
             out.append(problem("fix", field, "missing or not a list"))
             continue
+        if went_well and field == "highlights" and not items:
+            out.append(problem("check", field, "none", "fine when nothing went well"))
         if field == "highlights" and len(items) < low:
             out.append(
                 problem(
@@ -296,9 +329,11 @@ def check(document: str, client: str, week: str, top: list[dict] | None = None) 
         elif not low <= len(items) <= high:
             out.append(problem("fix", field, f"{len(items)} items", f"{low} to {high}"))
         for n, item in enumerate(items, 1):
-            out += check_item(f"{field} {n}", item, field)
+            lead_in = went_well and field != "work_done"
+            out += (check_lead_in if lead_in else check_item)(f"{field} {n}", item, field)
     lows, highs = update.get("lowlights"), update.get("highlights")
-    if isinstance(lows, list) and isinstance(highs, list) and len(lows) == 2 and len(highs) < 6:
+    both = isinstance(lows, list) and isinstance(highs, list) and not went_well
+    if both and len(lows) == 2 and len(highs) < 6:
         out.append(
             problem("fix", "lowlights", "two lowlights", "one, unless there are six highlights")
         )
@@ -315,6 +350,7 @@ def main() -> int:
     parser.add_argument("--client", required=True)
     parser.add_argument("--week", required=True, help="the week's Monday, YYYY-MM-DD")
     parser.add_argument("--people", help="the week's pack/people.json, for top_leads")
+    parser.add_argument("--layout", choices=[WENT_WELL], help="the update's layout, if not usual")
     args = parser.parse_args()
     top = None
     if args.people:
@@ -324,7 +360,7 @@ def main() -> int:
         except (OSError, ValueError):
             print(f"Couldn't read {args.people}; leads checked for shape only.")
     document = pathlib.Path(args.document).read_text(encoding="utf-8")
-    found = check(document, args.client, args.week, top)
+    found = check(document, args.client, args.week, top, args.layout)
     if not found:
         print("Clean.")
     for title, level in (("Fix", "fix"), ("Check (fine when the sense is literal)", "check")):

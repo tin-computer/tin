@@ -451,7 +451,12 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
     """RB2B visitors Tin recorded in [start, end) whose current fit isn't good or strong, and
     good fits Tin never posted (their visit read no page that counts). By when Tin recorded the
     visit, not when it happened: a visit is read about ten minutes after it, so one just before
-    18:00 lands in the next digest rather than none."""
+    18:00 lands in the next digest rather than none. Where visits get no post of their own
+    (main_channel.folds_visits), everyone is listed but those a post already named in it."""
+
+    from tin_lite import main_channel
+
+    folded = await main_channel.folds_visits(conn, project_id)
 
     rows = await conn.fetch(
         """SELECT COALESCE(r.merged_into, r.id) AS id,
@@ -469,13 +474,30 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
         found = await records.people(conn, project_id, only=row["id"])
         if not found:
             continue
+        if folded:
+            if not await _alerted(conn, project_id, row["id"], since=start):
+                people.append(found[0])
+            continue
         fit = _fit(found[0])
         if fit not in POSTED or (fit == GOOD and not await _alerted(conn, project_id, row["id"])):
             people.append(found[0])
     return people
 
 
-async def _alerted(conn, project_id: UUID, person_id: UUID) -> bool:
+async def _alerted(conn, project_id: UUID, person_id: UUID, *, since=None) -> bool:
+    """Whether an alert named this person, or, with `since`, whether its post went out then."""
+
+    if since is not None:
+        return await conn.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM rb2b_alerts a JOIN records m ON m.id = a.record_id
+                              JOIN rb2b_slack_posts p ON p.project_id = a.project_id
+                                AND p.post_key = a.post_key
+                              WHERE a.project_id = $1 AND COALESCE(m.merged_into, m.id) = $2
+                                AND p.status <> 'failed' AND p.created_at >= $3)""",
+            project_id,
+            person_id,
+            since,
+        )
     return await conn.fetchval(
         """SELECT EXISTS (SELECT 1 FROM rb2b_alerts a JOIN records m ON m.id = a.record_id
                           WHERE a.project_id = $1 AND COALESCE(m.merged_into, m.id) = $2)""",
@@ -513,7 +535,8 @@ async def digest_companies(conn, project_id: UUID, start: datetime, end: datetim
 
 
 async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = None) -> int:
-    """Post every digest that is due. Returns how many were posted."""
+    """Post every digest that is due. Returns how many were posted. A project with a daily
+    post lists the day's visitors there instead (notifications_daily.py)."""
 
     from tin_lite.product_urls import dashboard_url
 
@@ -523,7 +546,9 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
     hooks = await db.pool.fetch(
         """SELECT h.project_id, p.name, p.timezone FROM rb2b_hooks h
            JOIN projects p ON p.id = h.project_id
-           WHERE h.slack_channel_id IS NOT NULL"""
+           WHERE h.slack_channel_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM notification_channels n
+                             WHERE n.project_id = h.project_id AND n.daily_post)"""
     )
     posted = 0
     for hook in hooks:
@@ -585,7 +610,13 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
         # reads of who accepted and the posts about each accept ride on the same pass, each on
         # its own so one that breaks never stops the others. A read that keeps failing reaches
         # Tin's ops channel (ops_watch.accept_reads).
-        from tin_lite import linkedin_accepts
+        from tin_lite import (
+            linkedin_accepts,
+            main_channel_ai,
+            main_channel_blog,
+            main_channel_leads,
+            notifications_daily,
+        )
 
         for step, failed in (
             (rb2b_alerts.follow_up, "RB2B alert follow-ups could not run this time."),
@@ -595,6 +626,11 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
                 "Accepted connection requests could not be posted this time.",
             ),
             (linkedin_accepts.follow_posts, "Accepted posts could not be followed this time."),
+            (notifications_daily.post_daily, "The daily post could not be posted this time."),
+            (main_channel_leads.post_leads, "New leads could not be posted this time."),
+            (main_channel_leads.post_asked, "Booked calls could not be posted this time."),
+            (main_channel_blog.post_waiting, "Waiting blog posts could not be posted this time."),
+            (main_channel_ai.post_measured, "AI answers could not be posted this time."),
         ):
             try:
                 await step(runtime, settings)
