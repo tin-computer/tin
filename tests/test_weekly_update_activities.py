@@ -767,6 +767,122 @@ async def test_a_team_channel_posts_through_the_tin_teams_slack(db):
     assert await alone.acts.post(str(alone.run_id)) == {"outcome": "no_destination"}
 
 
+async def started_by(db, env, clerk_user_id):
+    await db.pool.execute(
+        "UPDATE workflow_runs SET started_by_clerk_user_id = $2 WHERE id = $1",
+        env.run_id,
+        clerk_user_id,
+    )
+
+
+async def pending(db, env):
+    return await db.pool.fetchval(
+        "SELECT explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
+        env.run_id,
+    )
+
+
+async def test_an_automatic_update_posts_without_a_decision(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    files = await write_and_publish(db, env, update_document())
+    running = await db.get_run(env.run_id)
+    assert running.status.value == "running" and not running.review_required
+    assert await pending(db, env) is None
+    # A retry says the same.
+    assert await env.acts.request_review(str(env.run_id)) == {"automatic": True}
+
+    assert await env.acts.record_approval(str(env.run_id)) == {"chart": True, "edited": False}
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
+    assert env.slack.posts[0]["channel"] == "C0GROWTH"
+    await env.acts.finish(str(env.run_id))
+    finished = await db.get_run(env.run_id)
+    assert finished.status.value == "succeeded" and finished.review_decision is None
+    assert finished.artifact_path == files["paths"]["update.md"]
+    assert finished.result_summary == "Claw Messenger, week of Dec 7: posted to g"
+
+
+async def test_an_automatic_update_tin_cannot_read_waits_and_the_team_hears(db):
+    from tin_lite import ops_watch
+
+    env = await setup(db, inputs={"posting": "automatic"})
+    await write_and_publish(db, env, '```json\n{"header": "x", "highlights": []}\n```\n')
+    assert (await db.get_run(env.run_id)).status.value == "needs_input"
+    assert (await pending(db, env)).startswith("The writer's update couldn't be read")
+    held = [
+        problem
+        for problem in await ops_watch.weekly_updates_held(db, None)
+        if problem.subject == str(env.run_id)
+    ]
+    assert len(held) == 1 and "waits in Decisions" in held[0].title
+
+
+async def test_an_automatic_update_reaches_the_teams_slack_only_on_the_teams_word(db):
+    team = (await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")).id
+    await db.grant_project_membership(project_id=team, clerk_user_id="user_team")
+    inputs = {"team_channel": "C0TEAM", "posting": "automatic"}
+
+    env = await setup(db, destinations=False, inputs=inputs, team=team)
+    await started_by(db, env, "user_team")
+    await write_and_publish(db, env, update_document())
+    await env.acts.record_approval(str(env.run_id))
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
+    assert {(p["channel"], p["poster"]) for p in env.slack.posts} == {("C0TEAM", team)}
+
+    # A client's member who starts one gets a Decision, and only the team can approve it there.
+    client = await setup(db, destinations=False, inputs=inputs, team=team)
+    await started_by(db, client, "user_client")
+    await write_and_publish(db, client, update_document())
+    assert (await db.get_run(client.run_id)).status.value == "needs_input"
+    assert "outside the Tin team" in await pending(db, client)
+    await approved_by(db, client, "user_client")
+    assert await client.acts.post(str(client.run_id)) == {"outcome": "no_destination"}
+    assert client.slack.posts == []
+
+
+async def test_a_client_who_changed_the_channel_is_behind_the_automatic_post(db, monkeypatch):
+    from dataclasses import replace
+
+    env = await setup(db)
+    saved_id = uuid4()
+
+    async def saved(project_workflow_id, *, include_archived=False):
+        return SimpleNamespace(created_by_clerk_user_id="user_team")
+
+    monkeypatch.setattr(env.acts.db, "get_project_workflow", saved)
+
+    async def changed(person, field):
+        await db.pool.execute(
+            "INSERT INTO activity_events (project_id, event_type, details, summary, audience) "
+            "VALUES ($1, 'workflow_settings_updated', $2::jsonb, 's', 'product')",
+            env.project.id,
+            json.dumps(
+                {
+                    "actor_clerk_user_id": person,
+                    "project_workflow_id": str(saved_id),
+                    "changed_fields": [field],
+                }
+            ),
+        )
+
+    run = replace(
+        await db.get_run(env.run_id),
+        project_workflow_id=saved_id,
+        started_by_clerk_user_id="user_team",
+    )
+    await changed("user_scheduler", "schedule")
+    assert await env.acts._set_by(run) == {"user_team"}
+    await changed("user_client", "team channel")
+    assert await env.acts._set_by(run) == {"user_team", "user_client"}
+
+
+async def test_a_post_slack_refused_is_not_reported_as_posted(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    await write_and_publish(db, env, update_document())
+    await env.acts.record_approval(str(env.run_id))
+    await env.acts.finish(str(env.run_id))
+    assert (await db.get_run(env.run_id)).result_summary.endswith("not confirmed in g")
+
+
 async def test_the_writer_runs_only_inside_its_weekly_update(db):
     from tin_lite.workflow_inputs import WorkflowInputError
 

@@ -1,7 +1,8 @@
 # Weekly client update
 
 Every Monday, `client.weekly_update` writes a client's week for their main Slack channel with
-Tin, waits for one teammate's approval in Decisions, and posts it:
+Tin and posts it, on its own or after one teammate's approval in Decisions (the `posting`
+input):
 
 - the header, `<Client>, week of <Mon D>`;
 - one image with one tile per number, Google clicks and leads unless the client's config
@@ -39,9 +40,10 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 | Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). |
 | Check | Reads the writer's document (`reports/weekly-update/<child run>.md`) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. The leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
 | Publish | Commits the files below to `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a second commit. |
+| Post or wait | With `posting: automatic` the update goes straight to the posting steps below; no Decision is made. It still waits in Decisions when Tin couldn't read the writer's update, or when it posts in the Tin team's Slack and someone outside the team started it, saved the workflow, or changed its channel or `posting`. The ops channel hears of each one that waits or fails (`weekly_held`, [ops alerts](ops-alerts.md)). With `after_approval`, the default, every update waits. |
 | Review | Waits in Decisions ("Approve & post"), showing update.md and chart.png as they are in Files now, as approval will post them (a changed chart.json is noted, since approval draws it again). Once decided, the view keeps the run's own copy. The card's line counts what the update holds (highlights, lowlights, work done, leads) and says where approving posts it; how to change the files follows in the explanation MCP reads. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
-| Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval: what Tin posts. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
-| Post | Posts the top message to each channel, then the Work done section and the Leads table (a Slack table block) as replies in its thread, through the project's own Slack connection. Each post is recorded before Slack is called (`intel_slack_posts`), so a retry never posts twice. Slack never fails the run. |
+| Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval (or right after they are saved, when it posts on its own): what Tin posts. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
+| Post | Posts the top message to each channel, then the Work done section and the Leads table (a Slack table block) as replies in its thread, through the project's own Slack connection. Each post is recorded before Slack is called (`intel_slack_posts`), so a retry never posts twice. Slack never fails the run; its result line says which channels took the update. |
 
 Temporal history holds the run ID, the week's Monday and the writer's identifiers. The pack,
 the update and every message stay in Postgres and Files.
@@ -56,7 +58,7 @@ the update and every message stay in Postgres and Files.
 | `notes.md` | Never posted: the writer's notes, where each claim came from, Tin's changes and each source's status. |
 | `update.json` | The writer's update as Tin checked it. |
 
-So a teammate's coding agent edits a week like this: `read_project_file` on `update.md`,
+So a teammate's coding agent edits a week that waits for approval like this: `read_project_file` on `update.md`,
 `commit_project_changes` with an `edit`, optionally `chart.json` the same way or a new
 `chart.png` through `prepare_file_upload`, then `approve_workflow_run` with the run's ID.
 
@@ -155,9 +157,12 @@ On the client's project, as a team member:
    channels the project's own Slack connection can post to. Never a notifications channel,
    except on Tin's own project. Until the client's channel is ready, or when the project has no
    Slack, set the `team_channel` input to a channel ID in the Tin team's own Slack instead: the
-   approved update posts there through the team project's Slack
-   (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and only when the person who approved it is a member of
+   update posts there through the team project's Slack (`TIN_LITE_WORK_TEAM_PROJECT_ID`), and
+   only when the person who approved it, or everyone who set up an automatic one, is a member of
    that project. Like the destinations, it pins when a run starts.
+
+   Set `posting` to `automatic` once a week or two of approved updates went out unchanged. A
+   workflow saved before version 1.2.0 doesn't have the input: save a new one and archive it.
 4. Optionally commit `reports/weekly-update/config.json`:
 
    ```json

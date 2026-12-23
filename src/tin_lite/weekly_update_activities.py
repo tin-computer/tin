@@ -10,7 +10,8 @@ safe to repeat:
   (intel_judge's rules);
 - collect reads the writer's document and checks it (weekly_update.read_update) once;
 - publish commits update.md, chart.json, notes.md and update.json once (`weekly:<run>:publish`),
-  then chart.png in its own commit (`weekly:<run>:chart_file`), and asks for review;
+  then chart.png in its own commit (`weekly:<run>:chart_file`), and asks for review, or posts
+  without one when the saved workflow says so (`weekly:<run>:posting` keeps which);
 - an unanswered review closes after REVIEW_DAYS (`expire`), nothing posted;
 - at approval, Tin reads update.md, chart.json and chart.png as they are in Files then, draws
   the chart again when chart.json changed, and keeps exactly what it will post
@@ -582,8 +583,60 @@ class WeeklyUpdateActivities:
         files = await self._once(f"weekly:{run.id}:review_files", keep)
         return {"chart": files["chart"], "revision": files["revision"]}
 
+    async def _on_the_team(self, people) -> bool:
+        """Whether every one of `people` is a member of the Tin team's project."""
+        team = getattr(self.settings, "work_team_project_id", None)
+        if team is None or not people or None in people:
+            return False
+        for person in people:
+            if not await self.db.has_project_access(project_id=team, clerk_user_id=person):
+                return False
+        return True
+
+    async def _set_by(self, run) -> set[str | None]:
+        """Who is behind a run that posts on its own: its starter, and whoever saved the
+        workflow or changed its channel or its posting."""
+        people = {run.started_by_clerk_user_id}
+        if run.project_workflow_id:
+            saved = await self.db.get_project_workflow(
+                run.project_workflow_id, include_archived=True
+            )
+            people.add(saved.created_by_clerk_user_id if saved else None)
+            rows = await self.db.pool.fetch(
+                """SELECT DISTINCT details->>'actor_clerk_user_id' AS person
+                   FROM activity_events
+                   WHERE project_id = $1 AND event_type = 'workflow_settings_updated'
+                     AND details->>'project_workflow_id' = $2
+                     AND details->'changed_fields' ?| array['team channel', 'posting']""",
+                run.project_id,
+                str(run.project_workflow_id),
+            )
+            people |= {row["person"] for row in rows}
+        return people
+
+    async def _posting(self, run, checked: dict, pinned: dict) -> dict:
+        """Whether this update posts without an approval, decided once: `automatic`, or `held`
+        with why one set to post on its own waits after all."""
+
+        async def compute(conn) -> dict:
+            if (run.input or {}).get("posting") != wu.AUTOMATIC:
+                return {"automatic": False}
+            if checked.get("unusable"):
+                return {"automatic": False, "held": "the writer's update couldn't be read"}
+            via_team = any(d.get("via_team") for d in pinned.get("destinations") or [])
+            if via_team and not await self._on_the_team(await self._set_by(run)):
+                return {
+                    "automatic": False,
+                    "held": "someone outside the Tin team saved its settings, and it posts in "
+                    "the team's Slack",
+                }
+            return {"automatic": True}
+
+        return await self._once(f"weekly:{run.id}:posting", compute)
+
     @activity.defn(name="weekly_update_request_review")
-    async def request_review(self, run_id: str) -> None:
+    async def request_review(self, run_id: str) -> dict:
+        """Wait in Decisions, or say the update posts on its own (`automatic`)."""
         run = await self._active(run_id)
         files = await self._receipt(run, "review_files")
         checked = await self._receipt(run, "checked")
@@ -591,6 +644,15 @@ class WeeklyUpdateActivities:
         project = await self.db.get_project(run.project_id)
         path = files["paths"]["update.md"]
         folder = path.rsplit("/", 1)[0]
+        posting = await self._posting(run, checked, pinned)
+        if posting["automatic"]:
+            await self._progress(run, "review", 6, "Ready to post")
+            await self.db.pool.execute(
+                "UPDATE workflow_runs SET review_required = false WHERE id = $1 "
+                "AND review_requested_at IS NULL AND review_decision IS NULL",
+                run.id,
+            )
+            return {"automatic": True}
         await self._progress(run, "review", 6, "Waiting for your approval")
         # The card shows the first sentence: what the update holds and where approving posts
         # it. How to change it follows for anyone reading the whole explanation (MCP).
@@ -602,6 +664,8 @@ class WeeklyUpdateActivities:
                 pinned.get("destinations") or [],
                 chart=bool(files.get("chart")),
             )
+            if posting.get("held"):
+                line = f"Tin didn't post this on its own because {posting['held']}. {line}"
         unreadable = (
             f" The writer's update couldn't be read ({checked['unusable']}): write it in "
             "update.md first, or discard."
@@ -627,6 +691,7 @@ class WeeklyUpdateActivities:
             raise ApplicationError(
                 "The weekly update must wait for approval before it posts.", non_retryable=True
             )
+        return {"automatic": False}
 
     @activity.defn(name="weekly_update_expire")
     async def expire(self, run_id: str) -> bool:
@@ -714,12 +779,13 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_record_approval")
     async def record_approval(self, run_id: str) -> dict:
-        """Record the approval, then keep exactly what Tin will post: update.md and the chart as
-        they are in Files now."""
+        """Record the approval, if this update waited for one, then keep exactly what Tin will
+        post: update.md and the chart as they are in Files now."""
         run = await self._active(run_id, waiting=True)
-        await self.db.record_human_review(
-            run_id=run.id, decision="approved", summary="You approved the weekly update."
-        )
+        if run.review_required:
+            await self.db.record_human_review(
+                run_id=run.id, decision="approved", summary="You approved the weekly update."
+            )
         files = await self._receipt(run, "review_files")
         project = await self.db.get_project(run.project_id)
 
@@ -751,26 +817,24 @@ class WeeklyUpdateActivities:
         return {"chart": bool(approved["chart_url"]), "edited": approved["edited"]}
 
     async def _team_poster(self, run) -> UUID | None:
-        """The Tin team's project, when the person who approved this run is a member of it; a
-        client's own member never reaches the team's Slack."""
-        team = getattr(self.settings, "work_team_project_id", None)
-        approver = run.reviewed_by_clerk_user_id
-        if team is None or not approver:
+        """The Tin team's project, when the person who approved this run is a member of it, or,
+        for an update that posts on its own, everyone who set it up is; a client's own member
+        never reaches the team's Slack."""
+        people = {run.reviewed_by_clerk_user_id} if run.review_required else await self._set_by(run)
+        if not await self._on_the_team(people):
             return None
-        if not await self.db.has_project_access(project_id=team, clerk_user_id=approver):
-            return None
-        return team
+        return self.settings.work_team_project_id
 
     @activity.defn(name="weekly_update_post")
     async def post(self, run_id: str) -> dict:
-        """The approved update in each channel the saved workflow names, then in its thread the
+        """The update in each channel the saved workflow names, then in its thread the
         work done and the leads table. Recorded before Slack is called; never fails the
         run."""
         run = await self._active(run_id)
         pinned = await self._receipt(run, "prepare")
         approved = await self._receipt(run, "approved")
         team = await self._team_poster(run)
-        # A team channel posts through the Tin team's Slack: only when a Tin team member approved.
+        # A team channel posts through the Tin team's Slack: only on a Tin team member's word.
         channels = [
             d
             for d in pinned.get("destinations") or []
@@ -822,21 +886,39 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_finish")
     async def finish(self, run_id: str) -> None:
-        """The run succeeds with the reviewed update.md as its artifact, once."""
+        """The run succeeds with update.md as its artifact and says where it posted, once."""
         run = await self._active(run_id)
         files = await self._receipt(run, "review_files")
         approved = await self._receipt(run, "approved")
         project = await self.db.get_project(run.project_id)
         path = files["paths"]["update.md"]
         sha = files["revision"]
-        names = ", ".join(
-            d.get("channel_name") or d.get("channel_id") or ""
-            for d in (await self._receipt(run, "prepare")).get("destinations") or []
-        )
-        summary = (
-            f"{files['header']}: approved{' with edits' if approved.get('edited') else ''}"
-            + (f" and posted to {names}" if names else "; no Slack channel is set")
-        )
+        channels = (await self._receipt(run, "prepare")).get("destinations") or []
+        taken = {
+            row["channel_id"]
+            for row in await self.db.pool.fetch(
+                "SELECT channel_id FROM intel_slack_posts WHERE post_key = $1 AND status = 'sent'",
+                f"weekly:{run.id}:top",
+            )
+        }
+
+        def names(posted: bool) -> str:
+            return ", ".join(
+                d.get("channel_name") or d.get("channel_id") or ""
+                for d in channels
+                if (d.get("channel_id") in taken) is posted
+            )
+
+        parts = []
+        if run.review_required:
+            parts.append(f"approved{' with edits' if approved.get('edited') else ''}")
+        if names(True):
+            parts.append(f"posted to {names(True)}")
+        if names(False):
+            parts.append(f"not confirmed in {names(False)}")
+        if not channels:
+            parts.append("not posted, no Slack channel is set")
+        summary = f"{files['header']}: {' and '.join(parts)}"
 
         key = f"weekly:{run.id}:projection"
         async with self.db.effect_lock(key, KEY) as (conn, saved):

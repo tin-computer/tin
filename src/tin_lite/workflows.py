@@ -3146,11 +3146,12 @@ class IntelDailyWorkflow:
 @workflow.defn(name="client.weekly_update")
 class WeeklyUpdateWorkflow:
     """A client's weekly update (client.weekly_update): pin the week, read it into the pack,
-    the writer as a child procedure, the checked update in Files, one approval in Decisions,
-    then Slack. History holds the run ID, the week's Monday and the writer's ids; the pack, the
-    update and every message stay in Postgres and Files. A source missing or the Slack post
-    failing never fails the run; a failed writer does. Discarding the Decision cancels the
-    run, which then records nothing more; unanswered, it closes after REVIEW_DAYS."""
+    the writer as a child procedure, the checked update in Files, one approval in Decisions
+    (unless the saved workflow posts on its own), then Slack. History holds the run ID, the
+    week's Monday and the writer's ids; the pack, the update and every message stay in Postgres
+    and Files. A source missing or the Slack post failing never fails the run; a failed writer
+    does. Discarding the Decision cancels the run, which then records nothing more; unanswered,
+    it closes after REVIEW_DAYS."""
 
     def __init__(self) -> None:
         self._approved = False
@@ -3214,19 +3215,21 @@ class WeeklyUpdateWorkflow:
                 await writer(again)
             await call("weekly_update_collect")
             await call("weekly_update_publish", minutes=10)
-            await call("weekly_update_request_review")
-            try:
-                await workflow.wait_condition(
-                    lambda: self._approved or self._stopped,
-                    timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
-                )
-            except TimeoutError:
-                # Unanswered, the Decision closes unposted. An approval already on its way
-                # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
-                if not (self._approved or self._stopped):
-                    if await call("weekly_update_expire", minutes=2):
-                        return
-                    await workflow.wait_condition(lambda: self._approved or self._stopped)
+            # Runs from before `posting` recorded no result here: they wait, as they did.
+            review = await call("weekly_update_request_review")
+            if not (review or {}).get("automatic"):
+                try:
+                    await workflow.wait_condition(
+                        lambda: self._approved or self._stopped,
+                        timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
+                    )
+                except TimeoutError:
+                    # Unanswered, the Decision closes unposted. An approval already on its way
+                    # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
+                    if not (self._approved or self._stopped):
+                        if await call("weekly_update_expire", minutes=2):
+                            return
+                        await workflow.wait_condition(lambda: self._approved or self._stopped)
             if self._stopped:
                 return
             await call("weekly_update_record_approval", minutes=5)
