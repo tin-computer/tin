@@ -218,9 +218,9 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
   const app = await open("campaigns");
   const {page} = app;
   const writes = [];
-  const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, daily_cap: 10, created_at: "2026-12-01T09:00:00Z", people: 3, reached: 2, accepted: 1, accepted_rate: 0.5, replied: 1, replied_rate: 0.5});
+  const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, daily_cap: 10, created_at: "2026-12-01T09:00:00Z", people: 3, sent: 2, accepted: 2, acceptance: {rate: 0.5, count: 1, of: 2}, replied: 1, reply: {rate: 0.5, count: 1, of: 2}});
   const running = {status: "active", scheduled: true, next_run_at: "2026-12-19T14:00:00Z"};
-  let list = [{...row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), daily_run: running}, {...row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), daily_run: null}, {...row(C3, "Tagged founders", "active", "founders"), daily_run: running, sending_off: true}, {daily_run: null, ...row(C4, "Ege's 2nd degree", "paused"), people: 0, reached: 0, accepted: null, accepted_rate: null, replied: 0, replied_rate: null}];
+  let list = [{...row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), daily_run: running}, {...row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), daily_run: null}, {...row(C3, "Tagged founders", "active", "founders"), acceptance: null, daily_run: running, sending_off: true}, {daily_run: null, ...row(C4, "Ege's 2nd degree", "paused"), people: 0, sent: 0, accepted: null, acceptance: null, replied: 0, reply: null}];
   const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 3, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
   const people = [
     person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
@@ -258,7 +258,16 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const dots = await page.locator(".campaigns-table .campaign-dot").evaluateAll(nodes => nodes.map(node => [node.className, node.getAttribute("title")]));
     assert.deepEqual(dots, [["campaign-dot is-active", "Active"], ["campaign-dot is-finished", "Finished"], ["campaign-dot is-active", "Active"], ["campaign-dot is-paused", "Paused"]]);
     // A campaign made before it has people reads "No people yet", not "0 of 0".
-    assert.equal(await page.locator(`tr[data-campaign="${C4}"] td.is-reached`).textContent(), "No people yet");
+    assert.equal(await page.locator(`tr[data-campaign="${C4}"] td.is-sent`).textContent(), "No people yet");
+    // How many accepted in all, and the rate with the counts it was worked out from.
+    const cells = async (id) => (await page.locator(`tr[data-campaign="${id}"]`).locator("td.is-sent, td.is-accepted, td.is-rate, td.is-replied").allTextContents()).map(text => text.trim());
+    assert.deepEqual(await cells(C1), ["2 of 3", "2", "50% (1 of 2)", "1 of 2"]);
+    assert.deepEqual(await cells(C3), ["2 of 3", "2", "too early", "1 of 2"]);
+    assert.deepEqual((await cells(C4)).slice(1), ["–", "–", "–"]);
+    // Every heading fits its column: fixed widths once left none for Sent.
+    const cut = await page.locator(".campaigns-table th:not(.is-more)").evaluateAll(cells => cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.textContent.trim()));
+    assert.deepEqual(cut, []);
+    assert.ok((await page.locator(".campaigns-table th.is-sent").boundingBox()).width > 90);
     // The sequence as icons: the first step, then "+2" for the messages after it.
     const sequences = await page.locator(".campaigns-table td.is-sequence").evaluateAll(cells => cells.map(cell => [cell.querySelector("[role=img]")?.getAttribute("aria-label") || "", cell.textContent.trim()]));
     assert.deepEqual(sequences, [["Connect with a note, then 2 messages", "+2"], ["A message", ""], ["Connect, no note", ""], ["Connect, no note", ""]]);
@@ -330,7 +339,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
 
     // No grey box: the line beside the name carries the pace and the day the last request goes.
     assert.equal(await page.locator(".campaign-notice").count(), 0);
-    assert.match(await page.locator(".campaign-numbers").textContent(), /2 of 3 reached.*10 a day from Dec 19 · ends Dec 21/);
+    assert.match(await page.locator(".campaign-numbers").textContent(), /2 of 3 sent.*2 accepted.*acceptance rate 50% \(1 of 2\).*1 of 2 replied.*10 a day from Dec 19 · ends Dec 21/);
 
     // The description box holds only the words, and saves them when the box is left.
     const box = page.locator("[data-description]");

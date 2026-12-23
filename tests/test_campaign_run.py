@@ -25,6 +25,7 @@ from test_linkedin_requests_flow import STARTED, Clock
 from tin_lite import campaign_run as cr
 from tin_lite import campaign_run_activities, campaigns, linkedin_messages_activities
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 from tin_lite.campaign_run_activities import CampaignsActivities
 
@@ -856,6 +857,26 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
     )
 
 
+async def test_half_pace_after_linkedin_s_limit_starts_when_sending_can_go_again():
+    hit = datetime(2026, 12, 10, 15, tzinfo=UTC)
+    limit = {"kind": "limit_hit", "at": hit}
+
+    def slowed(days, *events):
+        return cr.slowed_by_limit([limit, *events], hit + timedelta(days=days))
+
+    # Held for seven days, then half pace for seven.
+    assert [slowed(days) for days in (0, 6, 8, 13.9, 14)] == [True, True, True, True, False]
+    # Resumed by the member on day 2: half pace for a week from then.
+    early = {"kind": "resumed", "at": hit + timedelta(days=2)}
+    assert [slowed(days, early) for days in (3, 8.9, 9)] == [True, True, False]
+    # A resume from before the limit says nothing about it.
+    before = {"kind": "resumed", "at": hit - timedelta(days=2)}
+    assert slowed(10, before) is True
+    # The limit met again after the hold starts both over.
+    assert slowed(20, {"kind": "limit_hit", "at": hit + timedelta(days=7)}) is True
+    assert not cr.slowed_by_limit([{"kind": "warning", "at": hit}], hit)
+
+
 async def test_a_run_with_no_model_places_nobody_and_still_sends_saved_words(
     collection_db, no_temporal, clock
 ):
@@ -920,6 +941,11 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         calls.append("accepted")
         return {"outcome": "read", "accepted": 2}
 
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(control):
+        calls.append(("withdraw", control["read"]))
+        return {"withdrawn": 12 if control["read"] == 0 else 3, "more": control["read"] == 0}
+
     @activity.defn(name="campaigns_conversations")
     async def conversations(control):
         calls.append(("conversations", control["read"]))
@@ -980,6 +1006,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
                 enroll,
                 top_up,
                 accepted,
+                withdraw,
                 conversations,
                 messages,
                 replies,
@@ -1002,6 +1029,9 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         "enroll",
         "top_up",
         "accepted",
+        # A full read asks for one more.
+        ("withdraw", 0),
+        ("withdraw", 1),
         ("conversations", 0),
         ("messages", 0),
         "replies",
@@ -1100,7 +1130,7 @@ async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
     answer = await acts.campaigns_top_up(await a_run(f))
     asked = router.of("campaign_week_target")[0]
     assert asked["ceiling"] == cap and asked["last_target"] is None
-    assert answer["queued"] == min(full, math.ceil((cap // 4) / 5), 10)
+    assert answer["queued"] == min(full, math.ceil((cap // 4) / 7), 10)
     assert answer["slow"].startswith("Many")
     kept = json.loads(
         await f.db.pool.fetchval(
@@ -1216,8 +1246,10 @@ async def test_a_request_nobody_accepted_still_counts_against_the_accepted_share
     await acts.campaigns_top_up(await a_run(f))
     assert (await enrollment(f, two))["end_reason"] == "undeliverable"
     async with f.db.pool.acquire() as conn:
-        found = campaigns.numbers(await campaigns.people(conn, f.project.id, cid))
-    assert (found["reached"], found["accepted"], found["accepted_rate"]) == (2, 1, 0.5)
+        found = (await numbers.of_campaigns(conn, f.project.id, [cid], datetime.now(UTC)))[cid]
+    # Person 1 was asked two days ago: too new for the rate, which is over Person 2 alone.
+    assert (found["sent"], found["accepted"]) == (2, 1)
+    assert found["acceptance"] == {"rate": 0.0, "count": 0, "of": 1}
 
 
 async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns_rows(

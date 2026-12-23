@@ -87,19 +87,20 @@ and their first requests (from a campaign, a visitor alert, or chosen in People 
 card stays off until they turn it on again there (`PUT …/linkedin-requests/sending` with
 `consent_version` 1; the consent box starts ticked). MCP can't turn it back on. The consent
 reads: "Send connection requests from my LinkedIn to people who fit my ICP and engaged with my
-posts or viewed my profile, and to anyone I choose. A few each weekday, stopping at LinkedIn's
+posts or viewed my profile, and to anyone I choose. A few each day, stopping at LinkedIn's
 first warning. I can turn it off anytime."
 
 The run asks `linkedin_requests_next` what to do and follows: send, wait, or finish once
 nothing is left to send. It sends every batch it holds. Every decision about time is made from Postgres, so history holds only request IDs,
 waits and outcomes. A request may go when, for the member across all their projects:
 
-- it's a weekday inside the window (09:00–17:00 by default) in the founder's time zone: the one
-  Start here recorded, else the newest saved schedule's, as the organic system reads it;
+- it's inside the day's window (09:00–17:00 by default), weekends included, in the founder's
+  time zone: the one Start here recorded, else the newest saved schedule's, as the organic
+  system reads it;
 - at least 15 minutes have passed since their last request, plus a wait of up to 25 minutes
   that each request draws once from its ID;
 - they're under the daily and weekly caps (15 and 60 by default, half in their first week of
-  sending; the member can change them within 1–25 and 1–100);
+  sending; the member can change them within 1–25 and 1–140, which is 20 every day);
 - at least 2 minutes have passed since their last check of any kind;
 - sending isn't paused.
 
@@ -120,7 +121,7 @@ migration 111) sends it as LinkedIn's `customMessage`; one without sends no note
 | already connected or invited | `connected` / `invited`, nothing sent | goes on |
 | LinkedIn didn't show the relationship | `unknown_person`, nothing sent | goes on |
 | refused by LinkedIn | `refused` | paused until the member resumes |
-| LinkedIn's weekly limit | queued again | held until Monday's window |
+| LinkedIn's weekly limit | queued again | held for seven days (`LIMIT_HOLD`) |
 | a checkpoint, signed out, blocked, slow down | queued again | paused until the member resumes |
 | may have gone out (no answer, a sandbox that started and stopped) | `uncertain`, never sent again | goes on |
 
@@ -144,8 +145,8 @@ member's that went out who now shows in the member's connections list accepted
 (`linkedin_requests.connected_now`), however long ago it went.
 
 `connection_request_results` (MCP) compares groups: per tag, how many wait, went out, were
-accepted, are pending, weren't asked or are uncertain, and the share of those that went out that
-were accepted.
+accepted, are pending, weren't asked or are uncertain, and the acceptance rate, counted as
+everywhere ([outreach numbers](outreach-numbers.md)).
 
 - **When:** about once a day (`linkedin_requests.reading_due`): while a request of the member's
   on the project waits for an answer, and the last read was 20 hours ago or more, whichever of
@@ -153,16 +154,16 @@ were accepted.
 - **What:** one sandbox read (`linkedin_relationships`) of up to 20 waiting people, never read
   first, then the least recently read (`linkedin_requests.checked_at`), so every waiting request
   comes round even when more than 20 wait, under the run's effect receipt (`<run>:<engagers|viewers>:accepted`):
-  - connected becomes `accepted`, with an `accepted` event;
+  - connected becomes `accepted`, with an `accepted` event. LinkedIn doesn't say here when, so
+    `accepted_at` waits for the connections list, which does (`date_accepts`);
   - still invited stays;
   - neither becomes `not_pending` (declined or withdrawn) or, for an uncertain one, `not_sent`.
 - **How it shows:** People and the LinkedIn card, and the run's line ("1 person accepted your
   connection request.").
 - **Problems:** a read that can't run counts as done for the day. LinkedIn objecting pauses the
   member's sending, as a send would.
-- **Nobody answers:** a request stops being read three weeks after it was sent. The person
-  stays "Invited" in People and the request stays pending on LinkedIn. Withdrawing old requests
-  isn't built yet: no LinkedIn endpoint for it has been verified.
+- **Nobody answers:** a request stops being read three weeks after it was sent, and is
+  [withdrawn](#withdrawn-after-three-weeks).
 
 Between those reads, a quick read every four hours between 9:00 and 17:00 in the founder's time
 zone, every day, catches accepts sooner, for every member with a request waiting
@@ -178,6 +179,48 @@ The daily read needs one of the member's LinkedIn reads or a campaign to run: a 
 none running gets only the quick read, which sees accepts but not declines. Sending runs from before this change still
 read who accepted themselves when they ask to (`linkedin_requests_check`), from the same
 helper, `read_accepted`.
+
+## Withdrawn after three weeks
+
+LinkedIn limits how many requests an account keeps open, and past a point
+(`campaign_run.pending_high`) an open pile slows the member's campaigns. So the member's daily
+runs (their campaigns, and their own [profile viewers](linkedin-profile-viewers.md) read) withdraw
+requests nobody answered in 21 days (`linkedin_withdrawals.py`), after reading who accepted.
+
+- **Which:** requests Tin sent for the member on the project, still `sent`, oldest first, by the
+  invitation ID LinkedIn answered with (`linkedin_requests.invitation`). Never one the member sent
+  by hand.
+- **How many:** up to 12 per sandbox read (`linkedin_withdraw`) and 30 a day per member, more than
+  can age in at 20 a day, so an old pile shrinks.
+- **How:** the sandbox reads the person's top card first. Only while it still says invited does it
+  POST `voyagerRelationshipsDashInvitations/<invitation>?action=withdraw`, LinkedIn's own web call,
+  and only a second read that no longer says invited counts as withdrawn (LinkedIn keeps a
+  withdrawn invitation on the card, with `invitationState` `WITHDRAWN`). Someone who had accepted
+  is recorded as accepted. A request LinkedIn didn't withdraw is tried again after three days;
+  three refusals in a row end the read.
+- **When not:** while the member's sending is off or paused. LinkedIn objecting pauses sending, as
+  a send would. A member whose daily runs are off keeps their old requests.
+- **What it becomes:** `not_pending` with `withdrawn_at`. It counts as asked and not accepted, as
+  before. In a campaign, the lead leaves with `undeliverable`.
+- **Asking again:** LinkedIn takes no new request to that person for up to three weeks after a
+  withdrawal, so nobody on the project can ask them, from a campaign or by hand, for 22 days
+  (`REASK_DAYS`). After that a member can choose them again, or put them in another campaign.
+  Campaign runs don't take back on their own someone a campaign already asked.
+
+When Tin tried at least three of a member's old requests in a day and none went, the ops channel
+hears it (`ops_watch.withdrawals_stuck`): LinkedIn may have changed the call.
+
+## LinkedIn's own weekly limit
+
+LinkedIn publishes neither the number nor when it resets. Its help page says only that the
+restriction "typically lasts one week" and that withdrawing requests doesn't lift it. Outreach
+tools report that it resets seven days after the first request of the cycle, not on Monday. So
+Tin holds sending for seven days after LinkedIn says "limit" (`LIMIT_HOLD`), then goes on in the
+next sending window; a request that meets the limit again holds it for another seven. Campaigns
+then ask at half pace for a week ([the week's target](leads-campaigns.md)), and the ops channel
+hears it, as it hears a warning or a slower week (`ops_watch.sending_slowed`). LinkedIn also
+limits how many requests a free account may send with a note (three to five a month, by its help
+pages), and Tin reads that refusal as the same limit.
 
 ## Where it shows
 

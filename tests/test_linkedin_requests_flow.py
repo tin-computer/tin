@@ -560,10 +560,12 @@ async def test_linkedin_s_warning_pauses_sending_until_you_resume(collection_db,
     assert (await acts.next(run_id))["action"] == "send"
 
 
-async def test_linkedin_s_weekly_limit_holds_sending_until_next_week(collection_db, monkeypatch):
+async def test_linkedin_s_weekly_limit_holds_sending_for_seven_days(collection_db, monkeypatch):
     f = await fixture(collection_db)
     batch, known = await read_and_queue(f, 1)
-    monkeypatch.setattr(linkedin_requests_activities, "datetime", Clock(MONDAY)())
+    # A Thursday: the hold used to end the Monday after, four days later.
+    thursday = MONDAY + timedelta(days=3)
+    monkeypatch.setattr(linkedin_requests_activities, "datetime", Clock(thursday)())
     acts = sender(f, InviteCloud(f.db, outcomes={member(1): "limit"}))
     run_id = await requests_run(f, batch)
     await acts.prepare(run_id)
@@ -575,7 +577,7 @@ async def test_linkedin_s_weekly_limit_holds_sending_until_next_week(collection_
     held = await f.db.pool.fetchval(
         "SELECT paused_until FROM linkedin_sending WHERE member = $1", USER
     )
-    assert held == MONDAY + timedelta(days=7) - timedelta(hours=1)
+    assert held == thursday + timedelta(days=7)
 
 
 async def test_a_send_that_may_have_gone_out_is_never_sent_again(collection_db, monkeypatch):

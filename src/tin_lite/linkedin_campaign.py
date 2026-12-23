@@ -1,4 +1,4 @@
-"""LinkedIn campaigns: connection requests to one People tag, a few each weekday, and the
+"""LinkedIn campaigns: connection requests to one People tag, a few each day, and the
 campaign's numbers by day.
 
 `outreach.linkedin_campaign` runs daily on a member's LinkedIn: its `account` input names a
@@ -62,7 +62,7 @@ INPUT_SCHEMA: dict[str, Any] = {
             "title": "Lead tag",
             "description": (
                 "Everyone in Leads with this tag gets a connection request, best fit first, "
-                "a few each weekday. For example: universe: In-house TA/Frac-TA."
+                "a few each day. For example: universe: In-house TA/Frac-TA."
             ),
         },
         "note": {
@@ -353,7 +353,7 @@ def render(
         f"# LinkedIn campaign: {_cell(tag)}",
         "",
         f"Updated {now.astimezone(zone):%-d %b %Y, %H:%M} ({zone.key}). Connection requests to "
-        "everyone in Leads with this tag, best fit first, a few each weekday.",
+        "everyone in Leads with this tag, best fit first, a few each day.",
         "",
         headline(numbers, tagged, found["left"]),
     ]

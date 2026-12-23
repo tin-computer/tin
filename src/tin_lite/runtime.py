@@ -658,6 +658,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         requests_activities.next,
         requests_activities.send,
         requests_activities.check,
+        requests_activities.withdraw,
         requests_activities.finish,
         requests_activities.failure,
         messages_activities.prepare,

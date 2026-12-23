@@ -1742,7 +1742,7 @@ BUILTIN_WORKFLOWS = (
             "LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.6.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1783,6 +1783,12 @@ BUILTIN_WORKFLOWS = (
                     "your connection requests, about once a day",
                 ),
                 DiagramNode(
+                    "withdraw",
+                    "surface",
+                    "Withdraw old requests",
+                    "unanswered for three weeks, a few at a time",
+                ),
+                DiagramNode(
                     "files",
                     "receipt",
                     "The list in project Files",
@@ -1796,7 +1802,8 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("people", "score"),
                 DiagramEdge("score", "ids", label="on your own LinkedIn"),
                 DiagramEdge("ids", "accepted"),
-                DiagramEdge("accepted", "files"),
+                DiagramEdge("accepted", "withdraw"),
+                DiagramEdge("withdraw", "files"),
                 DiagramEdge("score", "files", label="on a teammate's, counting only"),
             ),
         ),
@@ -2552,14 +2559,15 @@ BUILTIN_WORKFLOWS = (
         title="Send your connection requests",
         description=(
             "Send LinkedIn connection requests to the people in your campaigns and anyone you "
-            "choose, one at a time from your saved session: weekdays in your hours, at least 15 "
+            "choose, one at a time from your saved session: every day in your hours, at least 15 "
             "minutes apart, under a daily and weekly cap, each only after a fresh check that you "
             "aren't connected or already invited. It finishes once the last one is sent; your "
             "LinkedIn reads and campaign runs then see who accepted, about once a day for three "
-            "weeks. Tin starts it when a campaign, a visitor alert or your choice queues people."
+            "weeks, and withdraw the requests nobody answered by then. Tin starts it when a "
+            "campaign, a visitor alert or your choice queues people."
         ),
         executor=linkedin_requests.KEY,
-        version_label="1.4.0",
+        version_label="1.5.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2570,7 +2578,7 @@ BUILTIN_WORKFLOWS = (
                     "wait",
                     "wait",
                     "Wait for the next turn",
-                    "weekdays, in your hours, 15+ min apart",
+                    "every day, in your hours, 15+ min apart",
                 ),
                 DiagramNode(
                     "check",
@@ -2677,7 +2685,8 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Once a day, run every active campaign in Campaigns whose sender is one LinkedIn "
             "account: put open leads into the campaign that fits them or leave them out, queue "
-            "the connection requests due, read who accepted and who replied, hand over or close "
+            "the connection requests due, read who accepted and who replied, withdraw "
+            "requests nobody answered in three weeks, hand over or close "
             "the leads who replied, and send the messages and follow-ups due, each written from "
             "the step's saved words. Requests go out in your connection requests run and "
             "messages under your account's message pacing; the day's numbers are in "
@@ -2685,7 +2694,7 @@ BUILTIN_WORKFLOWS = (
             "pick as the account. One saved run per account covers all of its campaigns."
         ),
         executor=linkedin_campaign.KEY,
-        version_label="2.0.0",
+        version_label="2.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2703,7 +2712,7 @@ BUILTIN_WORKFLOWS = (
                     "read",
                     "surface",
                     "Read who accepted and replied",
-                    "only the campaigns' people",
+                    "and withdraw requests unanswered for 3 weeks",
                 ),
                 DiagramNode(
                     "replies",

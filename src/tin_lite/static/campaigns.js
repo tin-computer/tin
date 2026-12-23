@@ -1,7 +1,7 @@
 "use strict";
 
 // Campaigns (Paper "Leads + Campaigns · round 2", boards 3 to 8): each campaign with its
-// sender, how many of its people it reached and how many accepted and replied; and one
+// sender, how many of its people it sent to and how many accepted and replied; and one
 // campaign at /campaigns/<id> with its people, its sequence and its replies. A lead opens the
 // same panel as in Leads. A campaign that runs from a People tag (outreach.linkedin_campaign)
 // is listed too: its tag picks its people and its run holds its note, so here it is read-only.
@@ -28,7 +28,14 @@ window.TinCampaigns = (() => {
 
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const base = () => `/api/projects/${encodeURIComponent(view.projectId)}/campaigns`;
-  const percent = (rate) => (typeof rate === "number" ? `${Math.round(rate * 100)}%` : "");
+  // The acceptance rate with the counts it was worked out from, which leave out requests too
+  // new to have an answer; "too early" while all of them are (outreach_numbers.acceptance).
+  function rateHtml(campaign) {
+    if (campaign.accepted == null) return "<code>–</code>";
+    const found = campaign.acceptance;
+    if (!found) return '<span class="leads-quiet-cell" title="Counted once a request is 7 days old">too early</span>';
+    return `<code title="Of the requests sent at least 7 days ago">${Math.round(found.rate * 100)}% (${found.count} of ${found.of})</code>`;
+  }
   const leads = () => window.TinLeads;
 
   function route() {
@@ -145,9 +152,10 @@ window.TinCampaigns = (() => {
   const SORTS = {
     name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
     sender: (a, b) => a.sender.localeCompare(b.sender),
-    reached: (a, b) => a.reached - b.reached,
-    accepted: (a, b) => (a.accepted_rate ?? -1) - (b.accepted_rate ?? -1),
-    replied: (a, b) => (a.replied_rate ?? -1) - (b.replied_rate ?? -1),
+    sent: (a, b) => a.sent - b.sent,
+    accepted: (a, b) => (a.accepted ?? -1) - (b.accepted ?? -1),
+    rate: (a, b) => (a.acceptance?.rate ?? -1) - (b.acceptance?.rate ?? -1),
+    replied: (a, b) => a.replied - b.replied,
   };
 
   // A column heading that sorts: `table` names whose rows (the list, a campaign's people or
@@ -303,15 +311,16 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("sent", "Sent")}${heading("accepted", "Accepted")}${heading("rate", "Acceptance rate")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
           <td class="is-daily">${dailyCell(item)}</td>
-          <td class="is-reached">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.round((item.reached / item.people) * 100)}%"></span></span><code>${item.reached} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
-          <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>
-          <td class="is-replied"><code>${percent(item.replied_rate)}</code></td>
+          <td class="is-sent">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.min(100, Math.round((item.sent / item.people) * 100))}%"></span></span><code>${item.sent} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
+          <td class="is-accepted"><code>${item.accepted ?? "–"}</code></td>
+          <td class="is-rate">${rateHtml(item)}</td>
+          <td class="is-replied"><code>${item.reply ? `${item.reply.count} of ${item.reply.of}` : "–"}</code></td>
           <td class="is-more"><span class="leads-menu-anchor" data-stop><button class="campaign-icon is-dots" type="button" data-menu="campaign:${escape(item.id)}" aria-haspopup="menu" aria-expanded="${view.menu === `campaign:${item.id}`}" aria-label="More for ${escape(item.name)}">${DOTS}</button>${menuHtml(item)}</span></td>
         </tr>`).join("")}</tbody>
       </table></div>`;
@@ -394,12 +403,12 @@ window.TinCampaigns = (() => {
 
   // One campaign.
 
-  // The campaign's line: how many it reached, accepted and replied, then the one fact about
+  // The campaign's line: how many it sent, accepted and replied, then the one fact about
   // sending that changes: the pace and the day the last request goes, or why nothing goes out.
   function numbersHtml(campaign) {
-    const parts = [`<code>${campaign.reached} of ${campaign.people}</code> reached`];
-    if (campaign.accepted_rate != null) parts.push(`<code>${percent(campaign.accepted_rate)}</code> accepted`);
-    if (campaign.replied_rate != null) parts.push(`<code>${percent(campaign.replied_rate)}</code> replied`);
+    const parts = [`<code>${campaign.sent} of ${campaign.people}</code> sent`];
+    if (campaign.accepted != null) parts.push(`<code>${campaign.accepted}</code> accepted`, `acceptance rate ${rateHtml(campaign)}`);
+    if (campaign.reply) parts.push(`<code title="Of the people who could write back: they accepted, or were connected already">${campaign.reply.count} of ${campaign.reply.of}</code> replied`);
     const sending = sendingText(campaign);
     if (sending) parts.push(sending);
     if (campaign.tag) parts.push(`takes everyone tagged “${escape(campaign.tag)}”`);
@@ -486,7 +495,7 @@ window.TinCampaigns = (() => {
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
-        const label = ended && lead.state !== "replied" ? leads().statusText(lead.status, lead.close_reason) : word;
+        const label = ended && lead.state !== "replied" ? lead.left || leads().statusText(lead.status, lead.close_reason) : word;
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
           <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>

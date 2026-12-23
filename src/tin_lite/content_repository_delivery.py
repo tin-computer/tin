@@ -890,6 +890,7 @@ async def _merge_when_clean(
     clock,
     ready=MERGE_READY,
     record_state=False,
+    use_bypass=False,
 ):
     """Merge once GitHub reports one of the `ready` states, or say why the PR stays open.
 
@@ -902,6 +903,9 @@ async def _merge_when_clean(
     `unstable` counts only where the base branch requires status checks (Emre, 10/1): with
     none, or none Tin can read, nothing says which checks matter, so Tin waits for every
     check to pass (`clean`). The receipt records which rule applied (`checks_rule`).
+
+    `use_bypass` is the one exception to `blocked`, for a post whose client chose no review:
+    see `bypass_verdict`.
     """
     binding = binding_from(source)
     rule = {}
@@ -934,8 +938,55 @@ async def _merge_when_clean(
         record_state=record_state,
         reason=reason,
         build_check=build_check,
+        use_bypass=use_bypass,
     )
     return {**result, **rule}
+
+
+async def bypass_verdict(integrations, run, binding, sha):
+    """Whether Tin may merge a pull request GitHub calls `blocked`: ("merge", facts) or
+    ("wait", why it is still open).
+
+    GitHub says `blocked` while any rule is unmet, a missing review included, even to an app
+    the repository lets past its rules. So Tin merges when every ruleset on the branch names
+    its app on the bypass list. The bypass also lifts the required checks, so Tin holds the
+    merge to them itself: each must have reported and passed, or been skipped, as GitHub
+    counts it. Where the rules require none, every check must have.
+    """
+    try:
+        bypass = await integrations.github_merge_bypass(
+            project_id=run.project_id,
+            repository=binding.repository,
+            branch=binding.default_branch,
+        )
+    except Exception:
+        bypass = {"allowed": False}
+    if bypass.get("unchecked_rule"):
+        return "wait", (
+            f"Your repository has a rule Tin can't check itself ({bypass['unchecked_rule']}), "
+            "so Tin left it open."
+        )
+    if not bypass.get("allowed"):
+        return "wait", (
+            "GitHub needs a review or a required check before it can merge, so Tin left it open."
+        )
+    try:
+        found = await integrations.github_commit_checks(
+            project_id=run.project_id, repository=binding.repository, sha=sha
+        )
+    except Exception:
+        found = {"readable": False}
+    if not found.get("readable"):
+        return "wait", "Tin couldn't read all of its checks, so Tin left it open."
+    states: dict[str, list[str]] = {}
+    for check in found.get("checks") or []:
+        states.setdefault(check["name"], []).append(check["state"])
+    for name in bypass["required"] or states:
+        if set(states.get(name, ())) != {"success"}:
+            return "wait", f"Its {name} check had not passed, so Tin left it open."
+    return "merge", {
+        "bypass": {"rulesets": bypass["rulesets"], "required_checks": bypass["required"]}
+    }
 
 
 async def build_verdict(integrations, run, binding, sha, *, waited):
@@ -1029,6 +1080,7 @@ async def _merge_loop(
     record_state,
     reason,
     build_check=False,
+    use_bypass=False,
 ):
     started = clock().timestamp()
     deadline = started + (BUILD_WAIT_SECONDS if build_check else MERGE_WAIT_SECONDS)
@@ -1058,6 +1110,13 @@ async def _merge_loop(
         if stop:
             return {"status": "left_open", "reason": stop}
         ready_now = state.get("mergeable") is True and state.get("mergeable_state") in ready
+        bypassed = {}
+        if use_bypass and state.get("mergeable") is True and state["mergeable_state"] == "blocked":
+            verdict, detail = await bypass_verdict(integrations, run, binding, state["head_sha"])
+            if verdict == "merge":
+                ready_now, bypassed = True, detail
+            else:
+                reason = detail
         if ready_now and build_check:
             verdict, detail = await build_verdict(
                 integrations,
@@ -1103,9 +1162,10 @@ async def _merge_loop(
                     "merged_by": "tin",
                     **({"mergeable_state": state["mergeable_state"]} if record_state else {}),
                     **build,
+                    **bypassed,
                 }
             return {"status": "left_open", "reason": merged.get("reason") or reason}
-        if state.get("mergeable_state") == "blocked":
+        if state.get("mergeable_state") == "blocked" and not use_bypass:
             reason = (
                 "GitHub needs a review or a required check before it can merge, "
                 "so Tin left it open."

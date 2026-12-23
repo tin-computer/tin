@@ -125,9 +125,10 @@ place.
 
 The list shows each campaign's sequence as icons (connect, connect with a note, message, "+2"
 for more), its sender, requests a day (the sender's `daily_cap` from `linkedin_sending`, for
-a campaign that opens with a connection request), and Reached, Accepted and Replied, or "No
-people yet". `Leads.campaigns()` counts every campaign in one query (`campaigns.people_of`),
-with the same numbers each campaign's own page shows. An active campaign whose sender's daily
+a campaign that opens with a connection request), and Sent, Accepted, Acceptance rate and
+Replied, or "No people yet". The numbers are `outreach_numbers.of_campaigns`, the same on each
+campaign's own page, in the daily post and in the weekly update
+([outreach numbers](outreach-numbers.md)). An active campaign whose sender's daily
 run isn't on shows "Nothing goes out" in place of the requests a day, with the reason on
 hover, and resuming a campaign says the same in its confirmation. So does one whose sender
 turned their LinkedIn sending off (`sending_off`): the run then queues and sends nothing.
@@ -157,8 +158,10 @@ or nobody, is picked.
 
 Where a lead stands (`queued`, `sent`, `replied`) is read, not stored: from the campaign's
 connection request to them and the first message they wrote the sender afterwards in the
-sender's stored inbox. A campaign's numbers count the people in it and those who left it by
-replying, being handed over or being closed.
+sender's stored inbox. A campaign lists everyone in it now, everyone it sent something to
+wherever they are since, and whoever was closed or handed over from it. Someone who left says
+why (Removed, In another campaign, Not accepted). Taking someone out never changes what was
+sent.
 
 ### Campaigns that take a People tag
 
@@ -259,14 +262,19 @@ Each run, in order:
    was read in the same run: until then Tin can't know they didn't reply or that the sender
    didn't write them. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
    the report.
-6. **Writes the numbers** to `people/linkedin-campaigns/` in Files, with who joined, who was left out
-   and why, and who replied.
+6. **Reports** to `people/linkedin-campaigns/` in Files, with the names behind each number, and
+   posts the summary to the saved workflow's channels: one line for the whole days since the
+   last finished run ("Fri Dec 11 to Sun Dec 13: 10 connection requests sent (2 outside a
+   campaign), 3 accepted, ..."), a table of each campaign so far, and who wrote back with where
+   each stands. A run counts up to yesterday, since today isn't over; replies run up to now, so
+   a new one never waits a day. All counted by [outreach numbers](outreach-numbers.md); what
+   the run itself did goes in the report only.
 
 What a lead is due is derived each run (`campaigns.next_step`) from their request, the
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It
 counts messages, not step positions, so saving a sequence again never sends anyone a step
 twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
-or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
+or who declined, or whose request was withdrawn after three weeks, leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open. The send itself first reads the thread with the lead again, from when the run
 began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
@@ -278,10 +286,13 @@ be read sends nothing and the message waits to be tried again
 the model's to set, once a week and again after LinkedIn limits or warns the account
 (`campaign_run.target_of`). It reads the ceiling, last week's target, what went out, what is
 unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
-holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
-warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
-while more than 300 requests sit unanswered or under 15% of last month's were accepted. Each
-day queues that share of the day's room. Limits, warnings, pauses, cap and target changes are
+holds the ceiling: the member's weekly cap, and half of it for a week after a warning. A limit
+[holds sending](linkedin-requests.md#linkedins-own-weekly-limit) for seven days, so its half-pace
+week starts when the hold ends, or when the member resumes sooner. With no model, or an answer code can't use, code's own rule stands in: half the cap
+while too many requests sit unanswered (over 300, or over three weekly caps when that is more,
+which is what stays open before Tin [withdraws](linkedin-requests.md#withdrawn-after-three-weeks)
+them) or under 15% of last month's were accepted. Each day queues a seventh of the target,
+weekends included. Limits, warnings, pauses, cap and target changes are
 kept in `linkedin_sending_events`.
 
 **Finished.** A campaign that had people, has nobody due or waiting for anything, saw nothing

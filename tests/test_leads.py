@@ -259,7 +259,7 @@ async def test_a_campaign_is_made_given_a_sequence_and_people(collection_db):
         assert other.json()["steps"][1]["missing"] == ["company"]
 
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
-        assert detail["people"] == 2 and detail["reached"] == 0
+        assert detail["people"] == 2 and detail["sent"] == 0
         # Who waits for their request is numbered in the order the run takes them: best fit
         # first, then who joined first. The list shows them in that order.
         assert [(p["name"], p["order"]) for p in detail["leads"]] == [
@@ -335,7 +335,7 @@ async def test_a_tag_campaign_shows_as_a_campaign_with_who_it_asked(collection_d
     async with client(f) as http:
         listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
         assert [(c["name"], c["tag"], c["status"]) for c in listed] == [(TAG, TAG, "active")]
-        assert (listed[0]["people"], listed[0]["reached"], listed[0]["accepted"]) == (2, 1, 1)
+        assert (listed[0]["people"], listed[0]["sent"], listed[0]["accepted"]) == (2, 1, 1)
         assert listed[0]["daily_cap"] == 4
         detail = (await http.get(f"{base}/campaigns/{cid}")).json()
         assert {p["name"]: p["state"] for p in detail["leads"]} == {
@@ -819,7 +819,8 @@ async def test_a_campaign_s_people_show_their_degree_with_its_sender(collection_
 
 async def test_the_campaigns_list_counts_as_each_campaign_s_page_does(collection_db):
     """The list reads every campaign's people in one query (`campaigns.people_of`); its
-    people, states, first replies and numbers are the ones each campaign's page reads."""
+    people, states and first replies are the ones each campaign's page reads, and its numbers
+    are those of the people it lists."""
 
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=25)
@@ -895,20 +896,28 @@ async def test_the_campaigns_list_counts_as_each_campaign_s_page_does(collection
 
     async with f.db.pool.acquire() as conn:
         together = await campaigns.people_of(conn, f.project.id, [cid, other, empty])
-        expected = {}
+        listed = {}
         for campaign_id in (cid, other, empty):
             alone = await campaigns.people(conn, f.project.id, campaign_id)
-            mine = [r for r in together if r["campaign_id"] == campaign_id]
-            assert seen(mine) == seen(alone)
-            assert campaigns.numbers(mine) == campaigns.numbers(alone)
-            expected[str(campaign_id)] = campaigns.numbers(alone)
-    assert expected[str(cid)]["replied"] == 2 and expected[str(cid)]["people"] == 6
-    assert expected[str(other)]["people"] == 2 and expected[str(empty)]["people"] == 0
+            assert seen([r for r in together if r["campaign_id"] == campaign_id]) == seen(alone)
+            listed[str(campaign_id)] = alone
     base = f"/api/projects/{f.project.id}"
     async with client(f) as http:
-        listed = (await http.get(f"{base}/campaigns")).json()["campaigns"]
-        keys = ("people", "reached", "accepted", "accepted_rate", "replied", "replied_rate")
-        assert {row["id"]: {k: row[k] for k in keys} for row in listed} == expected
+        rows = (await http.get(f"{base}/campaigns")).json()["campaigns"]
+        assert {row["id"]: row["people"] for row in rows} == {
+            str(cid): 6,
+            str(other): 2,
+            str(empty): 0,
+        }
+        for row in rows:
+            mine = listed[row["id"]]
+            assert row["people"] == len(mine)
+            assert row["sent"] == sum(p["state"] != "queued" for p in mine)
+            assert row["replied"] == sum(p["state"] == "replied" for p in mine)
+            page = (await http.get(f"{base}/campaigns/{row['id']}")).json()
+            keys = ("people", "sent", "accepted", "acceptance", "replied", "reply")
+            assert {key: page[key] for key in keys} == {key: row[key] for key in keys}
+        assert {row["id"]: row["replied"] for row in rows}[str(cid)] == 2
     replies = await Leads(f.db, f.storage).replies(f.project.id, USER)
     assert sorted(row["reply"] for row in replies["replies"]) == ["Happy to talk", "Sure"]
 
