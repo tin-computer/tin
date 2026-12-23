@@ -65,9 +65,9 @@ itself in `rb2b_slack_posts` as `daily:<local date>`.
 
 | Stays | Why |
 |---|---|
-| The page visit alert and the already-connected post (`rb2b_alerts.post`) | Posting them also claims the person, queues the request and stores state for later edits |
+| The page visit alert and the already-connected post (`rb2b_alerts.post`) | They stay on their own until `new_lead` is on too (see What stops); the claim and the request happen either way |
 | Follow-ups on earlier posts (`follow_posts`) | They edit posts that exist |
-| "Blog ready for review" | It asks for a merge; it moves to the main channel later (below) |
+| "Blog ready for review" | It asks for a merge; with `blog_waiting` on it moves to the main channel (below) |
 | Daily news | It stops by configuration, per project, not here |
 
 The what-follows lines are the accepted post's own lines (`linkedin_accepts.facts`), so the
