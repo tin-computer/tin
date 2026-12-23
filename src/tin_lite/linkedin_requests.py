@@ -55,6 +55,9 @@ CHECK_DAYS = 21
 # LinkedIn won't take a new request to someone for up to three weeks after the member withdrew
 # one: nobody on the project asks them until then, with a day to spare.
 REASK_DAYS = 22
+# How long LinkedIn's weekly limit holds sending. LinkedIn says only that it "typically lasts
+# one week"; nothing says it ends on a Monday.
+LIMIT_HOLD = timedelta(days=7)
 # Who accepted is read about once a day, whichever of the member's LinkedIn reads comes first.
 READ_EVERY = timedelta(hours=20)
 GAP = timedelta(minutes=15)

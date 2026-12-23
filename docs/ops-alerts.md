@@ -14,17 +14,19 @@ looks for these problems and posts each new one to one channel in Tin's Slack:
 | `run_internal` | Runs that failed for a reason of Tin's own (`error_kind` internal) in the last 24 hours, grouped by workflow. | Read the run's `error_detail` and the journal. |
 | `slack_refused` | Tin's own Slack posts that Slack refused in the last 24 hours (client briefs, the world summary), by channel. | Add Tin's app to the channel, or set the right one with `tin-lite intel-channel`. |
 | `withdrawals_stuck` | A member's old unanswered LinkedIn requests that Tin tried to withdraw in the last 24 hours, three or more, with none withdrawn. | Read the receipts whose key holds `:withdraw:`; see [connection requests](linkedin-requests.md#withdrawn-after-three-weeks). |
+| `sending_slowed` | In the last 24 hours, for one member's LinkedIn: its weekly limit on connection requests, its limit on messages, a warning (verify, slow down, a refusal), or campaigns whose weekly target Tin set to a smaller share of the member's cap. Each is posted once. | Usually nothing: a limit ends on its own. After a warning the member resumes sending; see [LinkedIn's own weekly limit](linkedin-requests.md#linkedins-own-weekly-limit). |
 | `numbers` | A project whose [outreach numbers](outreach-numbers.md) don't add up: a request that went out and isn't counted, or a campaign that lists another number of people than its line says. Looked at every six hours. | Find the row `outreach_numbers.py` leaves out or counts twice, before the next daily post or weekly update. |
 | `x_seed` | X List seedings that stopped or ended `unknown` in the last 48 hours. | `tin-lite intel-x-seed`, or pin the List by hand. |
 
 Failures that pass on their own aren't posted: X rate limits, timeouts and 5xx answers. Neither
-are founder-fixable failures, such as a LinkedIn session to reconnect.
+are founder-fixable failures, such as a LinkedIn session to reconnect. LinkedIn's limits and
+warnings are the exception (`sending_slowed`): they slow a client's outreach, so the team hears.
 
 ## How a post is kept to once a day
 
 Each problem has a key, `ops:<check>:<subject>:<UTC day>`, recorded in `intel_slack_posts`
 before Slack is called, through `intel_slack.send`. A problem that lasts several days is
-posted once a day. A restart or a second app slot never posts it twice. A post Slack refused is
+posted once a day; something that happened once (`Problem.day`) is posted once. A restart or a second app slot never posts it twice. A post Slack refused is
 tried again for a few hours. A check that breaks is logged and never hides the others, and
 nothing here touches a run.
 

@@ -91,6 +91,7 @@ REPLY_DAYS = 14
 # run open overnight.
 SEND_WAIT = timedelta(hours=3)
 # Pacing: after one of these the sender's campaigns queue half a day of requests for a week.
+# LinkedIn's weekly limit holds sending for a week first, so its slow week starts after that.
 SLOW_DAYS = 7
 # How far back LinkedIn's limits and warnings are counted for the week's target.
 TROUBLE_DAYS = 28
@@ -143,6 +144,20 @@ def opens_with_request(campaign: dict[str, Any]) -> bool:
 
 
 # ---- pacing ------------------------------------------------------------------------------------
+
+
+def slowed_by_limit(events: list[dict[str, Any]], now: datetime) -> bool:
+    """Whether LinkedIn's weekly limit still slows the sender: for a week after sending could
+    go again, which is when the hold ended or the member resumed before that."""
+
+    resumed = [event["at"] for event in events if event["kind"] == "resumed"]
+    return any(
+        now
+        < min([event["at"] + requests.LIMIT_HOLD, *(at for at in resumed if at > event["at"])])
+        + timedelta(days=SLOW_DAYS)
+        for event in events
+        if event["kind"] == "limit_hit"
+    )
 
 
 async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[str, Any]:
@@ -198,6 +213,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         ),
         "limits_hit_last_28_days": sum(1 for e in trouble if e["kind"] == "limit_hit"),
         "warnings_last_28_days": sum(1 for e in trouble if e["kind"] == "warning"),
+        "slowed_by_limit": slowed_by_limit(events, now),
         "trouble_at": max((e["at"] for e in trouble), default=None),
         "target": target if isinstance(target, int) and not isinstance(target, bool) else None,
         "target_why": detail.get("why") if isinstance(detail.get("why"), str) else None,
@@ -222,10 +238,11 @@ def target_due(found: dict[str, Any], now: datetime) -> bool:
 
 def ceiling(found: dict[str, Any]) -> int:
     """The most a week's target may be: the sender's weekly cap, and half of it for a week
-    after LinkedIn's limit or a warning. Code holds this whatever the model answers."""
+    after a warning or once LinkedIn's limit stops holding sending. Code holds this whatever
+    the model answers."""
 
     cap = found["weekly_cap"]
-    if found["limits_hit_last_7_days"] or found["warnings_last_7_days"]:
+    if found["slowed_by_limit"] or found["warnings_last_7_days"]:
         return max(math.ceil(cap * SLOW_SHARE), 1) if cap > 0 else 0
     return cap
 
@@ -244,8 +261,8 @@ def code_target(found: dict[str, Any]) -> tuple[int, str]:
 
     top = ceiling(found)
     half = min(top, max(math.ceil(found["weekly_cap"] * SLOW_SHARE), 1))
-    if found["limits_hit_last_7_days"]:
-        return top, "LinkedIn's weekly limit was reached in the last week"
+    if found["slowed_by_limit"]:
+        return top, "LinkedIn's weekly limit was reached in the last two weeks"
     if found["warnings_last_7_days"]:
         return top, "LinkedIn gave a warning in the last week"
     if found["pending"] > pending_high(found):

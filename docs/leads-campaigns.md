@@ -276,8 +276,9 @@ be read sends nothing and the message waits to be tried again
 the model's to set, once a week and again after LinkedIn limits or warns the account
 (`campaign_run.target_of`). It reads the ceiling, last week's target, what went out, what is
 unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
-holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
-warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
+holds the ceiling: the member's weekly cap, and half of it for a week after a warning. A limit
+[holds sending](linkedin-requests.md#linkedins-own-weekly-limit) for seven days, so its half-pace
+week starts when the hold ends, or when the member resumes sooner. With no model, or an answer code can't use, code's own rule stands in: half the cap
 while too many requests sit unanswered (over 300, or over three weekly caps when that is more,
 which is what stays open before Tin [withdraws](linkedin-requests.md#withdrawn-after-three-weeks)
 them) or under 15% of last month's were accepted. Each day queues a seventh of the target,

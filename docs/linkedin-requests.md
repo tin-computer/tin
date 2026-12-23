@@ -121,7 +121,7 @@ migration 111) sends it as LinkedIn's `customMessage`; one without sends no note
 | already connected or invited | `connected` / `invited`, nothing sent | goes on |
 | LinkedIn didn't show the relationship | `unknown_person`, nothing sent | goes on |
 | refused by LinkedIn | `refused` | paused until the member resumes |
-| LinkedIn's weekly limit | queued again | held until Monday's window |
+| LinkedIn's weekly limit | queued again | held for seven days (`LIMIT_HOLD`) |
 | a checkpoint, signed out, blocked, slow down | queued again | paused until the member resumes |
 | may have gone out (no answer, a sandbox that started and stopped) | `uncertain`, never sent again | goes on |
 
@@ -214,9 +214,11 @@ hears it (`ops_watch.withdrawals_stuck`): LinkedIn may have changed the call.
 
 LinkedIn publishes neither the number nor when it resets. Its help page says only that the
 restriction "typically lasts one week" and that withdrawing requests doesn't lift it. Outreach
-tools report that it resets seven days after the first request of the cycle, not on Monday. Tin
-holds sending until Monday's window after LinkedIn says "limit", so it can resume too early: the
-first request then meets the limit again and sending waits for the next Monday. LinkedIn also
+tools report that it resets seven days after the first request of the cycle, not on Monday. So
+Tin holds sending for seven days after LinkedIn says "limit" (`LIMIT_HOLD`), then goes on in the
+next sending window; a request that meets the limit again holds it for another seven. Campaigns
+then ask at half pace for a week ([the week's target](leads-campaigns.md)), and the ops channel
+hears it, as it hears a warning or a slower week (`ops_watch.sending_slowed`). LinkedIn also
 limits how many requests a free account may send with a note (three to five a month, by its help
 pages), and Tin reads that refusal as the same limit.
 
