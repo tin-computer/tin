@@ -25,6 +25,7 @@ from test_linkedin_requests_flow import STARTED, Clock
 from tin_lite import campaign_run as cr
 from tin_lite import campaign_run_activities, campaigns, linkedin_messages_activities
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 from tin_lite.campaign_run_activities import CampaignsActivities
 
@@ -1216,8 +1217,10 @@ async def test_a_request_nobody_accepted_still_counts_against_the_accepted_share
     await acts.campaigns_top_up(await a_run(f))
     assert (await enrollment(f, two))["end_reason"] == "undeliverable"
     async with f.db.pool.acquire() as conn:
-        found = campaigns.numbers(await campaigns.people(conn, f.project.id, cid))
-    assert (found["reached"], found["accepted"], found["accepted_rate"]) == (2, 1, 0.5)
+        found = (await numbers.of_campaigns(conn, f.project.id, [cid], datetime.now(UTC)))[cid]
+    # Person 1 was asked two days ago: too new for the rate, which is over Person 2 alone.
+    assert (found["sent"], found["accepted"]) == (2, 1)
+    assert found["acceptance"] == {"rate": 0.0, "count": 0, "of": 1}
 
 
 async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns_rows(

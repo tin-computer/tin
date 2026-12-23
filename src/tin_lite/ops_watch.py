@@ -15,7 +15,9 @@ host project's Slack (Tin's own app), with what to do about it:
 - LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
   quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
   managed client's project with no notifications channel to post them to, and the
-  notifications posts Slack refused.
+  notifications posts Slack refused;
+- outreach numbers that don't add up on a project (outreach_numbers.disagreements), looked at
+  every six hours: a count the client reads would be wrong.
 
 Posts go through intel_slack.send, which records each key before Slack is called, so a post is
 never sent twice and a restart never repeats a day's alert. Nothing here raises into a run.
@@ -31,12 +33,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from tin_lite import intel_slack, linkedin_requests, x_web
+from tin_lite import intel_slack, linkedin_requests, outreach_numbers, x_web
 
 logger = logging.getLogger(__name__)
 
 LOOP_SECONDS = 300
 X_PROBE_SECONDS = 600
+NUMBERS_SECONDS = 6 * 3600
 DETAIL_LIMIT = 300
 # Reader failures an operator fixes (new cookies, new query IDs); the rest pass on their own.
 X_OPERATOR_KINDS = frozenset({"session", "changed"})
@@ -394,6 +397,57 @@ async def notifications_refused(db, settings, *, hours: int = 24) -> list[Proble
     ]
 
 
+class NumbersCheck:
+    """Whether every project's outreach numbers add up, every NUMBERS_SECONDS: it reads each
+    project's whole outreach, so the last answer counts in between."""
+
+    __name__ = "numbers_agree"
+
+    def __init__(self, interval: float = NUMBERS_SECONDS) -> None:
+        self.interval = interval
+        self.checked_at: float | None = None
+        self.last: list[Problem] = []
+
+    async def __call__(self, db, settings) -> list[Problem]:
+        now = time.monotonic()
+        if self.checked_at is None or now - self.checked_at >= self.interval:
+            self.checked_at = now
+            self.last = await numbers_agree(db, settings)
+        return self.last
+
+
+async def numbers_agree(db, settings) -> list[Problem]:
+    """Projects whose outreach numbers don't add up (docs/outreach-numbers.md)."""
+
+    rows = await db.pool.fetch(
+        """SELECT p.id, p.name FROM projects p
+           WHERE EXISTS (SELECT 1 FROM linkedin_requests q WHERE q.project_id = p.id)
+              OR EXISTS (SELECT 1 FROM campaigns c WHERE c.project_id = p.id)
+           ORDER BY p.name"""
+    )
+    problems = []
+    for row in rows:
+        # One snapshot, so someone enrolled between two of its reads isn't a disagreement.
+        async with (
+            db.pool.acquire() as conn,
+            conn.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            await conn.execute("SET LOCAL statement_timeout = '60s'")
+            found = await outreach_numbers.disagreements(conn, row["id"], datetime.now(UTC))
+        if found:
+            problems.append(
+                Problem(
+                    "numbers",
+                    str(row["id"]),
+                    f"{row['name']}'s outreach numbers don't add up",
+                    "; ".join(found),
+                    "find the row outreach_numbers.py leaves out or counts twice before the "
+                    "next daily post or weekly update goes out.",
+                )
+            )
+    return problems
+
+
 CHECKS = (
     runs_failed_internally,
     slack_refused,
@@ -401,6 +455,7 @@ CHECKS = (
     accept_reads,
     accepts_unposted,
     notifications_refused,
+    NumbersCheck(),
 )
 
 

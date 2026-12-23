@@ -124,6 +124,7 @@ async def record_connections(
     counts = {"people": 0, "new": 0, "forgotten": 0, "joined": 0, "known": 0}
     baseline = (await list_state(conn, project_id, member))["baseline_at"]
     asked = await requests.awaiting_answer(conn, project_id, member)
+    dates: dict[UUID, datetime] = {}
     for connection in connections:
         identifiers = {"linkedin_member": connection["member"]}
         if connection.get("slug"):
@@ -160,6 +161,7 @@ async def record_connections(
         counts["people"] += 1
         target = await records.current(conn, project_id, record_id)
         connected_at = datetime.fromisoformat(connection["connected_at"])
+        dates[target] = connected_at
         added = await records.add_event(
             conn,
             project_id,
@@ -178,7 +180,9 @@ async def record_connections(
         counts["known"] += not added
         if target in asked:
             # Someone the member asked to connect is in their list now: they accepted.
-            await requests.connected_now(conn, project_id, member, target, run_id=run_id)
+            await requests.connected_now(
+                conn, project_id, member, target, run_id=run_id, connected_at=connected_at
+            )
         if baseline is not None and connected_at > baseline:
             counts["joined"] += await records.add_event(
                 conn,
@@ -190,6 +194,8 @@ async def record_connections(
                 detail={},
                 run_id=run_id,
             )
+    # Accepts the daily read noticed first came without a date.
+    await requests.date_accepts(conn, project_id, member, dates)
     return counts
 
 
