@@ -537,6 +537,40 @@ async def notifications_refused(db, settings, *, hours: int = 24) -> list[Proble
     ]
 
 
+async def weekly_updates_held(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Weekly updates set to post on their own that didn't: nobody is watching Decisions for
+    them. A failure on Tin's side is runs_failed_internally's."""
+    rows = await db.pool.fetch(
+        """SELECT r.id, p.name, r.status, r.error_message, d.explanation
+           FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+           LEFT JOIN run_decisions d ON d.run_id = r.id AND d.status = 'pending'
+           WHERE r.executor = 'client.weekly_update' AND r.input->>'posting' = 'automatic'
+             AND ((r.status = 'needs_input'
+                   AND r.review_requested_at > now() - make_interval(hours => $1))
+               OR (r.status = 'failed' AND r.error_kind IS DISTINCT FROM 'internal'
+                   AND r.finished_at > now() - make_interval(hours => $1)))
+           ORDER BY p.name, r.created_at""",
+        hours,
+    )
+    problems = []
+    for row in rows:
+        waits = row["status"] == "needs_input"
+        reason = (row["explanation"] if waits else row["error_message"]) or "no reason kept"
+        problems.append(
+            Problem(
+                "weekly_held",
+                str(row["id"]),
+                f"{row['name']}'s weekly update "
+                f"{'waits in Decisions' if waits else 'failed'} instead of posting",
+                reason[:200],
+                "open the client's Decisions, fix update.md if it needs it, and approve."
+                if waits
+                else "fix the cause, then start the client's weekly update again.",
+            )
+        )
+    return problems
+
+
 class NumbersCheck:
     """Whether every project's outreach numbers add up, every NUMBERS_SECONDS: it reads each
     project's whole outreach, so the last answer counts in between."""
@@ -597,6 +631,7 @@ CHECKS = (
     sending_slowed,
     accepts_unposted,
     notifications_refused,
+    weekly_updates_held,
     NumbersCheck(),
 )
 

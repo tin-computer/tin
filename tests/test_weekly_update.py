@@ -247,7 +247,7 @@ def test_read_update_repairs_what_it_can():
     assert any("thread reply is left out" in n for n in notes)
     assert "bold" not in update["lowlights"][0]
     assert any("bold dropped from 1 lowlights" in n for n in notes)
-    assert any("keep one before approving" in n for n in notes)
+    assert any("one would do" in n for n in notes)
 
 
 @pytest.mark.parametrize(
