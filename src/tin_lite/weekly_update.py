@@ -830,8 +830,9 @@ def notes_document(
     out = [
         f"# Notes on {update['header']}",
         "",
-        "Never posted. update.md is the message and chart.png the image; change either in this "
-        "folder before approving and Tin posts them as they are then. Changing chart.json "
+        "Never posted. update.md is the message and chart.png the image. When the update waits "
+        "for approval, change either in this folder first: Tin posts them as they are then. "
+        "Changing chart.json "
         "makes Tin draw chart.png again from it at approval.",
         "",
     ]
