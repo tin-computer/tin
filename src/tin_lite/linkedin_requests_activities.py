@@ -12,9 +12,8 @@ repeated. Who accepted is read by the member's own LinkedIn reads afterwards.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -50,15 +49,6 @@ STOPPING = frozenset(
 def _heartbeat(detail) -> None:
     if activity.in_activity():
         activity.heartbeat(detail)
-
-
-def next_week(now: datetime, settings: dict) -> datetime:
-    """Monday's window start in the project's time zone: when LinkedIn's weekly limit ends."""
-
-    zone = ZoneInfo(settings["timezone"])
-    local = now.astimezone(zone)
-    monday = local.date() + timedelta(days=7 - local.weekday())
-    return requests._at(monday, settings["start_minute"], zone)
 
 
 class LinkedInRequestsActivities:
@@ -110,14 +100,10 @@ class LinkedInRequestsActivities:
         async with self.db.pool.acquire() as conn:
             return await requests.next_step(conn, run.id, datetime.now(UTC))
 
-    async def _pause(self, member: str, code: str, settings: dict | None = None) -> None:
+    async def _pause(self, member: str, code: str) -> None:
+        until = datetime.now(UTC) + requests.LIMIT_HOLD if code == "limit" else None
         async with self.db.pool.acquire() as conn:
-            if code == "limit":
-                await requests.pause(
-                    conn, member, "limit", until=next_week(datetime.now(UTC), settings)
-                )
-            else:
-                await requests.pause(conn, member, code)
+            await requests.pause(conn, member, code, until=until)
 
     @activity.defn(name="linkedin_requests_send")
     async def send(self, control: dict) -> dict:
@@ -135,7 +121,6 @@ class LinkedInRequestsActivities:
         )
         if request is None:
             return {"outcome": "skip", "skip": True}
-        settings = await self._settings(request)
         try:
             session, actor = await saved_session(
                 self.db, self.settings, self.cipher, run.project_id, request["member"]
@@ -178,14 +163,10 @@ class LinkedInRequestsActivities:
             run, request_id, outcome, invitation=answer.invitation if answer else None
         )
         if outcome == "limit":
-            await self._pause(request["member"], "limit", settings)
+            await self._pause(request["member"], "limit")
         elif outcome == "refused" or outcome in STOPPING:
             await self._pause(request["member"], outcome)
         return {"outcome": outcome, "status": status}
-
-    async def _settings(self, request) -> dict:
-        async with self.db.pool.acquire() as conn:
-            return await requests.sending(conn, request["project_id"], request["member"])
 
     async def _settle(self, run, request_id: UUID, outcome: str, *, invitation=None) -> str:
         async with self.db.pool.acquire() as conn, conn.transaction():

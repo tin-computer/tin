@@ -13,6 +13,8 @@ host project's Slack (Tin's own app), with what to do about it:
 - Tin's own Slack posts (client briefs, the world summary) that Slack refused;
 - X List seedings that stopped or ended unknown;
 - old connection requests LinkedIn won't let Tin withdraw (linkedin_withdrawals.py);
+- a member's LinkedIn sending that LinkedIn limited or warned about, and campaigns whose week
+  Tin slowed down (linkedin_sending_events), each once, when it happens;
 - LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
   quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
   managed client's project with no notifications channel to post them to, and the
@@ -35,6 +37,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import intel_slack, linkedin_requests, outreach_numbers, x_web
+from tin_lite.linkedin_messages_store import LIMIT_HOLD as MESSAGES_HOLD
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +56,11 @@ class Problem:
     title: str
     detail: str
     fix: str = ""
+    # The day it happened, for something that happens once: posted once, not again the next day.
+    day: str | None = None
 
     def key(self, day: str) -> str:
-        return f"ops:{self.check}:{self.subject}:{day}"[:100]
+        return f"ops:{self.check}:{self.subject}:{self.day or day}"[:100]
 
 
 def message(problem: Problem) -> dict:
@@ -372,6 +377,108 @@ async def withdrawals_stuck(db, settings, *, hours: int = 24) -> list[Problem]:
     ]
 
 
+WARNED = {
+    "challenge": "LinkedIn asked {who} to verify their account",
+    "rate_limited": "LinkedIn asked {who} to slow down",
+}
+WARNED_DEFAULT = "LinkedIn refused a request from {who}"
+
+
+async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
+    """What LinkedIn limited or warned a member about in the last day, and campaigns whose
+    weekly target Tin set to a smaller share of the member's cap than before. One post each."""
+
+    events = await db.pool.fetch(
+        """WITH events AS (
+               SELECT e.*, (e.detail->>'share')::float8 AS share,
+                      lag((e.detail->>'share')::float8) OVER (
+                          PARTITION BY e.member, e.kind ORDER BY e.at, e.id) AS share_before
+               FROM linkedin_sending_events e
+               WHERE e.kind IN ('limit_hit', 'warning', 'target_changed'))
+           SELECT e.id, e.member, e.kind, e.at, e.detail->>'reason' AS reason,
+                  e.detail->>'why' AS why, e.detail->>'target' AS target,
+                  e.detail->>'cap' AS cap, s.projects, s.held_until
+           FROM events e
+           LEFT JOIN LATERAL (
+               SELECT string_agg(p.name, ', ' ORDER BY p.name) AS projects,
+                      max(x.paused_until) FILTER (WHERE x.paused_reason = 'limit') AS held_until
+               FROM linkedin_sending x JOIN projects p ON p.id = x.project_id
+               WHERE x.member = e.member AND x.enabled) s ON true
+           WHERE e.at > now() - make_interval(hours => $1)
+             AND (e.kind <> 'target_changed'
+                  OR coalesce(e.share, 1) < coalesce(e.share_before, 1))
+           ORDER BY e.at""",
+        hours,
+    )
+    messages = await db.pool.fetch(
+        """SELECT m.member, max(m.settled_at) AS at,
+                  string_agg(DISTINCT p.name, ', ') AS projects
+           FROM linkedin_messages m JOIN projects p ON p.id = m.project_id
+           WHERE m.status = 'limit' AND m.settled_at > now() - make_interval(hours => $1)
+           GROUP BY m.member, (m.settled_at AT TIME ZONE 'UTC')::date ORDER BY at""",
+        hours,
+    )
+    names = await _names(settings, {row["member"] for row in (*events, *messages)})
+
+    def account(row) -> str:
+        name = names.get(row["member"]) or _member(row["member"])
+        return f"{name} ({row['projects']})" if row["projects"] else name
+
+    problems = []
+    for row in events:
+        who, fix = account(row), ""
+        if row["kind"] == "limit_hit":
+            title = f"LinkedIn's weekly limit stopped connection requests from {who}"
+            until = row["held_until"]
+            detail = (
+                f"They wait until {until:%b} {until.day}, {until:%H:%M} UTC, then"
+                if until is not None and until > datetime.now(UTC)
+                else "Sending has been resumed;"
+            ) + " campaigns ask at half pace for a week. Messages to connections still go."
+            fix = (
+                "nothing, unless this is a free LinkedIn account whose campaign adds a note. "
+                "LinkedIn allows a few of those a month and refuses the rest the same way: take "
+                "the note out."
+            )
+        elif row["kind"] == "warning":
+            title = WARNED.get(row["reason"], WARNED_DEFAULT).format(who=who)
+            detail = (
+                "All their LinkedIn sending is paused until they resume it. Campaigns ask at "
+                "half pace for a week after the warning."
+            )
+            fix = (
+                "the member opens LinkedIn, clears anything it asks for, then presses Resume on "
+                "their LinkedIn card in Tin."
+            )
+        else:
+            title = f"Tin slowed connection requests from {who}"
+            detail = (
+                f"Campaigns ask {row['target']} people this week; the weekly cap is "
+                f"{row['cap']}. Reason: {row['why'] or 'none kept'}"
+            )
+        problems.append(
+            Problem(
+                "sending_slowed",
+                str(row["id"]),
+                title,
+                detail,
+                fix,
+                day=row["at"].astimezone(UTC).date().isoformat(),
+            )
+        )
+    for row in messages:
+        problems.append(
+            Problem(
+                "sending_slowed",
+                f"messages:{row['member']}",
+                f"LinkedIn's limit stopped messages from {account(row)}",
+                f"They wait {int(MESSAGES_HOLD.total_seconds() // 3600)} hours, then go on.",
+                day=row["at"].astimezone(UTC).date().isoformat(),
+            )
+        )
+    return problems
+
+
 async def accepts_unposted(db, settings, *, hours: int = 24) -> list[Problem]:
     """Accepts on a managed client's project (invoiced) that had no channel to go to."""
 
@@ -487,6 +594,7 @@ CHECKS = (
     x_seeds_stopped,
     accept_reads,
     withdrawals_stuck,
+    sending_slowed,
     accepts_unposted,
     notifications_refused,
     NumbersCheck(),

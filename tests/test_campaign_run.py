@@ -857,6 +857,26 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
     )
 
 
+async def test_half_pace_after_linkedin_s_limit_starts_when_sending_can_go_again():
+    hit = datetime(2026, 12, 10, 15, tzinfo=UTC)
+    limit = {"kind": "limit_hit", "at": hit}
+
+    def slowed(days, *events):
+        return cr.slowed_by_limit([limit, *events], hit + timedelta(days=days))
+
+    # Held for seven days, then half pace for seven.
+    assert [slowed(days) for days in (0, 6, 8, 13.9, 14)] == [True, True, True, True, False]
+    # Resumed by the member on day 2: half pace for a week from then.
+    early = {"kind": "resumed", "at": hit + timedelta(days=2)}
+    assert [slowed(days, early) for days in (3, 8.9, 9)] == [True, True, False]
+    # A resume from before the limit says nothing about it.
+    before = {"kind": "resumed", "at": hit - timedelta(days=2)}
+    assert slowed(10, before) is True
+    # The limit met again after the hold starts both over.
+    assert slowed(20, {"kind": "limit_hit", "at": hit + timedelta(days=7)}) is True
+    assert not cr.slowed_by_limit([{"kind": "warning", "at": hit}], hit)
+
+
 async def test_a_run_with_no_model_places_nobody_and_still_sends_saved_words(
     collection_db, no_temporal, clock
 ):
