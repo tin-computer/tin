@@ -512,3 +512,22 @@ async def test_a_bypass_needs_every_ruleset_on_the_branch(tmp_path, github, allo
         if allowed
         else {"allowed": False, "required": [], "rulesets": []}
     )
+
+
+@pytest.mark.asyncio
+async def test_a_rule_tin_cannot_check_refuses_the_bypass_by_name(tmp_path) -> None:
+    database = FakeIntegrationDatabase()
+    connected(database)
+    github = Rulesets(
+        {11: "always"},
+        rules=[
+            {"type": "pull_request", "ruleset_id": 11},
+            {"type": "code_scanning", "ruleset_id": 11},
+        ],
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(github)) as client:
+        service = service_for(tmp_path, database, github, client)
+        found = await service.github_merge_bypass(
+            project_id=PROJECT_ID, repository="example-org/site", branch="main"
+        )
+    assert found["allowed"] is False and found["unchecked_rule"] == "code_scanning"

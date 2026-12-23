@@ -206,6 +206,18 @@ GSC_MIN_ROW_BYTES = 70
 # page with its figures, embeds, route and sitemap. Each procedure declares its own, smaller limit.
 # A ruleset's `current_user_can_bypass` values that let Tin's app merge a pull request.
 RULESET_BYPASSES = frozenset({"always", "pull_requests_only", "exempt"})
+# The branch rules a bypassed merge may skip: the review it is for, the required checks Tin
+# holds the merge to itself, and rules about pushing to the branch rather than merging.
+BYPASSED_RULES = frozenset(
+    {
+        "pull_request",
+        "required_status_checks",
+        "creation",
+        "update",
+        "deletion",
+        "non_fast_forward",
+    }
+)
 PULL_REQUEST_MAX_FILES = 60
 PULL_REQUEST_MAX_BYTES = 10_000_000
 # GitHub Apps whose pull-request comment carries a site's deploy preview. GitHub reserves the
@@ -2414,9 +2426,11 @@ class IntegrationService:
 
         `allowed` needs every ruleset with an active rule on the branch to name the app on its
         bypass list. A bypass covers the whole ruleset, required checks included, so GitHub no
-        longer holds the merge to them: the caller must, with `required`. False when classic
-        branch protection is on (Tin can't read who may bypass it), when no rule applies, or
-        when anything here can't be read.
+        longer holds the merge to them: the caller must, with `required`. A rule of any other
+        type (code scanning, signed commits, ...) would be lifted unseen, so it refuses the
+        bypass and is named in `unchecked_rule`. False too when classic branch protection is
+        on (Tin can't read who may bypass it), when no rule applies, or when anything here
+        can't be read.
         """
         if not _safe_github_ref(branch):
             raise IntegrationError("GitHub branch is invalid")
@@ -2450,6 +2464,8 @@ class IntegrationService:
                 ruleset = rule.get("ruleset_id") if isinstance(rule, dict) else None
                 if type(ruleset) is not int:
                     return refused
+                if rule.get("type") not in BYPASSED_RULES:
+                    return {**refused, "unchecked_rule": str(rule.get("type"))[:60]}
                 if ruleset not in rulesets:
                     rulesets.append(ruleset)
                 if rule.get("type") != "required_status_checks":

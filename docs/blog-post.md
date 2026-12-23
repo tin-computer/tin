@@ -105,8 +105,10 @@ can't approve its own. The client can put Tin's GitHub App on the bypass list of
 that covers the default branch (Settings → Rules → Rulesets, "For pull requests only"). Tin
 then merges the post while GitHub still says `blocked` (`bypass_verdict`). A bypass covers the
 whole ruleset, so GitHub no longer enforces the required checks on that merge and Tin does:
-each one must have reported and passed, or been skipped. A requested change or an open review
-thread does not hold the post. Classic branch protection gets no such merge, because Tin can't
+each one must have reported and passed, or been skipped. Any rule beyond the review, the checks
+and pushes to the branch (code scanning, signed commits, a required workflow) keeps the post
+open, since Tin can't check it. A requested change, an open review thread or a branch behind
+the default one does not hold the post. Classic branch protection gets no such merge, because Tin can't
 read who may bypass it. The receipt records `bypass`: the rulesets and the checks Tin held it
 to. Only posts merge this way; `website.change` never merges on `blocked`.
 

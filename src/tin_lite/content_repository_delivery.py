@@ -961,6 +961,11 @@ async def bypass_verdict(integrations, run, binding, sha):
         )
     except Exception:
         bypass = {"allowed": False}
+    if bypass.get("unchecked_rule"):
+        return "wait", (
+            f"Your repository has a rule Tin can't check itself ({bypass['unchecked_rule']}), "
+            "so Tin left it open."
+        )
     if not bypass.get("allowed"):
         return "wait", (
             "GitHub needs a review or a required check before it can merge, so Tin left it open."
