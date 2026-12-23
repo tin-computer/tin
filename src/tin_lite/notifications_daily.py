@@ -10,7 +10,8 @@ It is off until an operator turns it on (`tin-lite notifications-channel <projec
 them: the post per accepted request (linkedin_accepts.post_accepted), the evening visitor
 digest (rb2b_slack.post_digests) and the note about a blog post that is already merged
 (`hold_blog_post`). A strong or good fit's visit still gets its own post at once
-(rb2b_alerts): that post also asks for the connection request and is edited later.
+(rb2b_alerts): that post also asks for the connection request and is edited later. With the main
+channel's `new_lead` on too, it doesn't: the visit is listed here (main_channel.folds_visits).
 
 Tin's first message after an accept waits one working day past the post that names the person
 (campaigns.next_step reads the same clock), so the sender can write first.

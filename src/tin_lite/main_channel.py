@@ -89,6 +89,20 @@ async def projects(db, settings: Any, kind: str) -> list[UUID]:
     return [row["project_id"] for row in rows]
 
 
+async def folds_visits(db, project_id: UUID) -> bool:
+    """Whether a strong or good fit's visit goes without a post of its own: the project has the
+    daily post, which lists the visit, and `new_lead`, which names them on a second signal.
+    `db` is a pool or a connection."""
+
+    return await db.fetchval(
+        """SELECT EXISTS (SELECT 1 FROM main_channels m
+                          JOIN notification_channels n ON n.project_id = m.project_id
+                          WHERE m.project_id = $1 AND n.daily_post AND $2 = ANY(m.posts))""",
+        project_id,
+        NEW_LEAD,
+    )
+
+
 async def post(
     runtime: Any, settings: Any, *, project_id: UUID, kind: str, key: str, body: dict
 ) -> str:
