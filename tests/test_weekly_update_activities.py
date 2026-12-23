@@ -791,14 +791,35 @@ async def test_an_automatic_update_posts_without_a_decision(db):
     # A retry says the same.
     assert await env.acts.request_review(str(env.run_id)) == {"automatic": True}
 
+    # Nobody approves it, so an edit made before it posts never goes out.
+    path = files["paths"]["update.md"]
+    env.storage.repo.edit({path: b"# Claw\n\n## Highlights\n\n- Slipped in.\n"})
+
     assert await env.acts.record_approval(str(env.run_id)) == {"chart": True, "edited": False}
     assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
     assert env.slack.posts[0]["channel"] == "C0GROWTH"
+    assert "Slipped in" not in json.dumps(env.slack.posts)
     await env.acts.finish(str(env.run_id))
     finished = await db.get_run(env.run_id)
     assert finished.status.value == "succeeded" and finished.review_decision is None
     assert finished.artifact_path == files["paths"]["update.md"]
     assert finished.result_summary == "Claw Messenger, week of Dec 7: posted to g"
+
+
+async def test_an_automatic_update_changed_while_it_was_saved_posts_nothing(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    files = await write_and_publish(db, env, update_document())
+    path = files["paths"]["update.md"]
+    changed = env.storage.repo.edit({path: b"# Claw\n\n## Highlights\n\n- Slipped in.\n"})
+    await db.pool.execute(
+        "UPDATE effect_receipts SET result = jsonb_set(result, '{revision}', to_jsonb($2::text)) "
+        "WHERE execution_key = $1",
+        f"weekly:{env.run_id}:review_files",
+        changed,
+    )
+    with pytest.raises(ApplicationError, match="while Tin was saving it"):
+        await env.acts.record_approval(str(env.run_id))
+    assert env.slack.posts == []
 
 
 async def test_an_automatic_update_tin_cannot_read_waits_and_the_team_hears(db):

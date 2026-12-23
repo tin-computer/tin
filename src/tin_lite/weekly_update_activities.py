@@ -710,9 +710,14 @@ class WeeklyUpdateActivities:
         )
 
     async def _approved_files(self, run, project, files: dict) -> dict:
-        """update.md and the chart as they are in Files now: what Tin will post."""
-        repo = await self.storage.get_repo(project.state_repo_id)
-        head = await self.storage.head_sha(repo, project.canonical_branch)
+        """What Tin will post: update.md and the chart as they are in Files now, for whoever
+        approved them there. An update that posts on its own has nobody to read an edit, so it
+        posts only what Tin saved."""
+        if run.review_required:
+            repo = await self.storage.get_repo(project.state_repo_id)
+            head = await self.storage.head_sha(repo, project.canonical_branch)
+        else:
+            head = files["revision"]
 
         async def read(path: str) -> bytes | None:
             return await self.storage.read_canonical_artifact_if_exists(
@@ -768,6 +773,8 @@ class WeeklyUpdateActivities:
             or source == "redrawn from chart.json"
             or (_digest(png) if png else None) != files.get("chart_png_sha256")
         )
+        if edited and not run.review_required:
+            refuse("Someone changed the update while Tin was saving it, so nothing was posted.")
         return {
             "revision": head,
             "message": text.decode("utf-8"),
@@ -780,7 +787,7 @@ class WeeklyUpdateActivities:
     @activity.defn(name="weekly_update_record_approval")
     async def record_approval(self, run_id: str) -> dict:
         """Record the approval, if this update waited for one, then keep exactly what Tin will
-        post: update.md and the chart as they are in Files now."""
+        post (`_approved_files`)."""
         run = await self._active(run_id, waiting=True)
         if run.review_required:
             await self.db.record_human_review(
