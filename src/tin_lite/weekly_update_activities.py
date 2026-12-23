@@ -283,6 +283,7 @@ class WeeklyUpdateActivities:
         async def keep(conn) -> dict:
             return {
                 "series": metrics.get("series") or {},
+                "not_compared": metrics.get("not_compared") or {},
                 "status": metrics.get("sources") or {},
                 "revision": result["canonical_commit_sha"],
             }
@@ -428,6 +429,7 @@ class WeeklyUpdateActivities:
         async def compute(conn) -> dict:
             # The thread's table comes from the pack as committed: people.json's top_leads.
             top: list = []
+            found: dict = {}
             raw = await self.storage.read_canonical_artifact_if_exists(
                 repo_id=project.state_repo_id,
                 commit_sha=facts["revision"],
@@ -435,10 +437,11 @@ class WeeklyUpdateActivities:
             )
             if raw:
                 try:
-                    found = json.loads(raw)
+                    read = json.loads(raw)
                 except ValueError:
-                    found = {}
-                top = (found.get("top_leads") or []) if isinstance(found, dict) else []
+                    read = None
+                found = read if isinstance(read, dict) else {}
+                top = found.get("top_leads") or []
             document = ""
             if child.artifact_path and child.canonical_commit_sha:
                 document = (
@@ -464,6 +467,8 @@ class WeeklyUpdateActivities:
                     "document": document[:50_000],
                     "leads": rows,
                 }
+            if (total := found.get("leads_this_week") or 0) > len(top):
+                notes.append(f"the table shows {len(top)} of the week's {total} leads")
             return {"update": update, "notes": notes}
 
         checked = await self._once(f"weekly:{run.id}:checked", compute)
@@ -527,7 +532,8 @@ class WeeklyUpdateActivities:
         checked = await self._receipt(run, "checked")
         project = await self.db.get_project(run.project_id)
         start = date.fromisoformat(pinned["week_start"])
-        panels = wu.chart_panels({"series": facts["series"]}, pinned["config"]["chart"])
+        numbers = {"series": facts["series"], "not_compared": facts.get("not_compared") or {}}
+        panels = wu.chart_panels(numbers, pinned["config"]["chart"])
         update = checked.get("update") or wu.empty_update(
             pinned["client_name"], start, checked.get("leads")
         )
@@ -758,7 +764,7 @@ class WeeklyUpdateActivities:
     @activity.defn(name="weekly_update_post")
     async def post(self, run_id: str) -> dict:
         """The approved update in each channel the saved workflow names, then in its thread the
-        work done and the warm leads table. Recorded before Slack is called; never fails the
+        work done and the leads table. Recorded before Slack is called; never fails the
         run."""
         run = await self._active(run_id)
         pinned = await self._receipt(run, "prepare")

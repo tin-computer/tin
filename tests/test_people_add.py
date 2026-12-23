@@ -304,7 +304,8 @@ async def test_a_request_to_someone_known_by_their_link_looks_up_their_id_first(
             "pending": 0,
             "not_asked": 1,
             "uncertain": 0,
-            "acceptance_rate": 1.0,
+            # Asked a moment ago: too early for a rate.
+            "acceptance": None,
         }
     ]
 

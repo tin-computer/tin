@@ -592,7 +592,10 @@ async def read_recent(
                     session=session,
                     packet={"kind": "linkedin_connections", "start": 0, "pages": 1, "actor": actor},
                 )
-                listed = {item.member for item in ConnectionsResult.model_validate(raw).connections}
+                listed = {
+                    item.member: datetime.fromisoformat(item.connected_at)
+                    for item in ConnectionsResult.model_validate(raw).connections
+                }
             except (CollectionError, ValueError) as error:
                 code = getattr(error, "code", "unsupported_contract")
                 await db.complete_effect(

@@ -232,9 +232,30 @@ async def test_a_request_from_people_is_posted_too_and_old_or_unplaced_ones_are_
     asked = datetime.now(UTC) - timedelta(days=3)
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-4|Kim Park> accepted Jake's connection request\n"
+        "Not scored yet\n"
         f"Asked by hand · {day(asked)}\n"
         "✍️ No campaign message follows: Jake writes to them"
     )
+
+
+async def test_a_post_keeps_its_fit_until_the_person_is_rated_again(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    slack = Slack(f.db)
+    person = await lead(f, 7, name="Ana Diaz", fit=87)
+    await accepted(f, person, 7)
+    run = runtime(f, slack)
+    await linkedin_accepts.post_accepted(run, settings(), profiles=Profiles())
+    # Written on the old scale, by the release before.
+    await f.db.pool.execute(
+        "UPDATE rb2b_slack_posts SET alert = jsonb_set(alert, '{fit}', '\"Strong fit\"')"
+    )
+    await f.db.pool.execute(
+        "DELETE FROM record_values WHERE record_id = $1 AND field = 'fit_score'", person
+    )
+    assert await linkedin_accepts.follow_posts(run, settings(), every=True) == 0
+    kept = "SELECT alert->>'fit' FROM rb2b_slack_posts"
+    assert await f.db.pool.fetchval(kept) == "Strong fit"
 
 
 async def test_the_post_names_no_sender_when_tin_can_t_read_their_name(collection_db):

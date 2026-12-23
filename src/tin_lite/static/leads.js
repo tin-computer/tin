@@ -89,7 +89,7 @@ window.TinLeads = (() => {
     lead: "person", title: "briefcase", company: "building", fit: "target", icp: "target", added: "calendar",
     engaged: "pulse", source: "source", campaign: "megaphone", intent: "meter", location: "pin", via: "link",
     company_size: "people", industry: "factory", visit: "globe", name: "megaphone", sequence: "lines",
-    sender: "person", daily: "calendar", reached: "send", accepted: "check", replied: "bubble",
+    sender: "person", daily: "calendar", sent: "send", accepted: "check", rate: "half", replied: "bubble",
     state: "half", reply: "bubble", date: "calendar", status: "half",
   };
 

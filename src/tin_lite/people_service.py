@@ -16,6 +16,7 @@ from uuid import UUID
 
 from tin_lite import campaigns, people_icp, record_degrees, warm_paths
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,6 @@ NOT_ADDED = {
     "too_many_tags": f"more than {records.TAGS_PER_PERSON} tags",
 }
 # What a request's status says for comparing groups.
-WENT_OUT = ("sent", "accepted", "not_pending")
 WAITING = ("queued", "sending")
 NOT_ASKED = ("connected", "invited", "unknown_person", "refused", "not_sent", "lapsed")
 
@@ -436,50 +436,70 @@ class People:
     async def request_results(
         self, project_id: UUID, viewer: str, tag: str | None = None
     ) -> dict[str, Any]:
-        """The project's connection requests by tag: how many wait, went out, were accepted or
-        weren't asked, and the share of those that went out that were accepted. Someone with
-        two tags counts in both; people without a tag are under "" (untagged)."""
+        """The project's connection requests by the tags people carry now: how many wait, went
+        out, were accepted or weren't asked, and the acceptance rate, counted as everywhere
+        (outreach_numbers). Someone with two tags counts in both; people without a tag are
+        under None."""
 
         project = await self._project(project_id, viewer)
         only = _tags([tag])[0] if tag else None
-        rows = await self.db.pool.fetch(
-            """SELECT COALESCE(t.tag, '') AS tag, q.status, count(*) AS n
-               FROM linkedin_requests q
-               JOIN records m ON m.id = q.record_id
-               LEFT JOIN record_tags t ON t.record_id = COALESCE(m.merged_into, m.id)
-               WHERE q.project_id = $1 AND q.status NOT IN ('proposed', 'declined')
-                 AND ($2::text IS NULL OR t.tag = $2)
-               GROUP BY 1, 2""",
-            project.id,
-            only,
-        )
-        groups: dict[str, dict[str, int]] = {}
-        for row in rows:
-            group = groups.setdefault(
-                row["tag"],
+        async with self.db.pool.acquire() as conn:
+            waits = await conn.fetch(
+                """SELECT COALESCE(t.tag, '') AS tag, q.status, count(*) AS n
+                   FROM linkedin_requests q
+                   JOIN records m ON m.id = q.record_id
+                   LEFT JOIN record_tags t ON t.record_id = COALESCE(m.merged_into, m.id)
+                   WHERE q.project_id = $1
+                     AND q.status NOT IN ('proposed', 'declined', 'accepted', 'not_pending')
+                     AND ($2::text IS NULL OR t.tag = $2)
+                   GROUP BY 1, 2""",
+                project.id,
+                only,
+            )
+            asked = [
+                contact
+                for contact in await numbers.contacts(conn, project.id)
+                if contact["how"] == "request"
+            ]
+            tagged: dict[UUID, list[str]] = {}
+            for row in await conn.fetch(
+                "SELECT record_id, tag FROM record_tags WHERE record_id = ANY($1::uuid[])",
+                [contact["person"] for contact in asked],
+            ):
+                tagged.setdefault(row["record_id"], []).append(row["tag"])
+        groups: dict[str, dict[str, Any]] = {}
+
+        def group(name: str) -> dict[str, Any]:
+            return groups.setdefault(
+                name,
                 {"waiting": 0, "went_out": 0, "accepted": 0, "pending": 0, "not_asked": 0,
                  "uncertain": 0},
             )  # fmt: skip
-            status, n = row["status"], row["n"]
+
+        for row in waits:
+            status = row["status"]
             if status in WAITING:
-                group["waiting"] += n
-            elif status in WENT_OUT:
-                group["went_out"] += n
-                group["accepted"] += n if status == "accepted" else 0
-                group["pending"] += n if status == "sent" else 0
+                group(row["tag"])["waiting"] += row["n"]
+            elif status == "sent":
+                group(row["tag"])["pending"] += row["n"]
             elif status in NOT_ASKED:
-                group["not_asked"] += n
+                group(row["tag"])["not_asked"] += row["n"]
             else:
-                group["uncertain"] += n
+                group(row["tag"])["uncertain"] += row["n"]
+        sent: dict[str, list[dict[str, Any]]] = {}
+        for contact in asked:
+            for name in tagged.get(contact["person"]) or [""]:
+                if only is None or name == only:
+                    sent.setdefault(name, []).append(contact)
+        now = datetime.now(UTC)
+        for name, reached in sent.items():
+            found = numbers.standing(reached, now)
+            group(name).update(went_out=found["sent"], accepted=found["accepted"])
         result = [
             {
                 "tag": name or None,
                 **counts,
-                "acceptance_rate": (
-                    round(counts["accepted"] / counts["went_out"], 3)
-                    if counts["went_out"]
-                    else None
-                ),
+                "acceptance": numbers.acceptance(sent.get(name, []), now),
             }
             for name, counts in sorted(groups.items(), key=lambda item: (item[0] == "", item[0]))
         ]

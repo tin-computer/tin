@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -101,48 +101,66 @@ def test_config_keeps_valid_choices_and_names_what_it_ignored():
 # The chart's numbers.
 
 
-def test_the_change_is_a_percentage_only_above_the_floor():
-    assert wu.compare_line(557, [569] * 12, 100) == "↓ 2% vs 12-wk avg 569"
-    assert wu.compare_line(12, [4] * 12, 20) == "12-wk avg 4"
-    assert wu.compare_line(600, [500] * 3 + [None] * 9, 100) == "↑ 20% vs 3-wk avg 500"
-    assert wu.compare_line(500, [500] * 12, 100) == "level with 12-wk avg 500"
-    assert wu.compare_line(None, [500] * 12, 100) == "no data this week"
+def test_the_change_is_against_last_week_and_a_percentage_only_above_the_floor():
+    # Only the week before counts: an average over earlier weeks can tell another story.
+    assert wu.compare_line(355, [90] * 11 + [240], 100) == "↑ 48% vs last week (240)"
+    assert wu.compare_line(12, [4] * 12, 20) == "4 last week"
+    assert wu.compare_line(500, [500] * 12, 100) == "level with last week (500)"
+    assert wu.compare_line(None, [500] * 12, 100) == "not measured this week"
+    assert wu.compare_line(600, [500] * 3 + [None] * 9, 100) == "last week not measured"
     assert wu.compare_line(5, [None] * 12, 20) == "first week of data"
-    # Visits need an average of 100, warm leads 20.
-    assert wu.panel("visits", [60] * 12 + [90]).line == "12-wk avg 60"
-    assert wu.panel("warm_leads", [26] * 12 + [34]).line == "↑ 31% vs 12-wk avg 26"
+    assert wu.compare_line(5, [40] * 12, 20, "so far, to Thu Dec 10") == "so far, to Thu Dec 10"
+    # Impressions need 100 last week, leads 20.
+    assert wu.panel("google_impressions", [60] * 12 + [90]).line == "60 last week"
+    assert wu.panel("leads", [26] * 12 + [34]).line == "↑ 31% vs last week (26)"
 
 
 def test_the_chart_shows_only_the_chosen_numbers():
     metrics = {
         "series": {
-            "visits": [None] * 13,
-            "warm_leads": [1] * 13,
-            "google_clicks": list(range(13)),
+            "google_impressions": [None] * 13,
+            "leads": [1] * 13,
+            "google_position": list(range(13)),
         }
     }
-    panels = wu.chart_panels(metrics, ["visits", "warm_leads"])
-    assert [p.metric for p in panels] == ["warm_leads"]  # one tile, nothing stands in
-    assert wu.chart_panels({"series": {}}, ["visits", "warm_leads"]) == []
+    panels = wu.chart_panels(metrics, ["google_impressions", "leads"])
+    assert [p.metric for p in panels] == ["leads"]  # one tile, nothing stands in
+    assert wu.chart_panels({"series": {}}, ["google_clicks", "leads"]) == []
 
 
-def test_undercounted_visits_show_posthog_and_no_warm_leads_show_no_tile():
+def test_google_clicks_stand_for_the_site_s_traffic():
     series = {
         "visits": [10] * 12 + [14],
-        "google_clicks": [5] * 12 + [20],
+        "google_clicks": [30] * 12 + [40],
         "posthog_visitors": [18] * 12 + [32],
-        "warm_leads": [2] * 12 + [0],
+        "leads": [2] * 12 + [0],
     }
-    panels = wu.chart_panels({"series": series}, ["visits", "warm_leads"])
-    # Fewer visits than Google clicks: PostHog's count stands in; zero warm leads: no tile.
+    # One number, whatever else counted visits; a week without leads shows no tile for them.
+    panels = wu.chart_panels({"series": series}, wu.DEFAULT_CONFIG["chart"])
     assert [(p.metric, p.title, p.value) for p in panels] == [
-        ("posthog_visitors", "Website visitors", 32)
+        ("google_clicks", "Google clicks", 40)
     ]
-    # Visits at least the clicks, or PostHog counting no more: Tin Analytics stays.
-    for changed in ({"google_clicks": [5] * 13}, {"posthog_visitors": [9] * 13}):
-        again = wu.chart_panels({"series": {**series, **changed}}, ["visits"])
-        assert [p.metric for p in again] == ["visits"]
-    assert [p.metric for p in wu.chart_panels({"series": series}, ["warm_leads"])] == []
+    # Without Search Console, the site's own count.
+    for gone, stands_in in ((None, "visits"), ("visits", "posthog_visitors")):
+        left = {**series, "google_clicks": [None] * 13}
+        left.pop(gone, None)
+        assert [p.metric for p in wu.chart_panels({"series": left}, ["google_clicks"])] == [
+            stands_in
+        ]
+    # What a config called these before still works.
+    found, note = wu.config(b'{"chart": ["visits", "warm_leads"]}')
+    assert found["chart"] == ["google_clicks", "leads"] and note is None
+    # A run that started before the names changed: its old config over its old numbers.
+    old = {"series": {"visits": [10] * 13, "warm_leads": [2] * 12 + [3]}}
+    assert [
+        (p.metric, p.title, p.value) for p in wu.chart_panels(old, ["visits", "warm_leads"])
+    ] == [
+        ("visits", "Website visits", 10),
+        ("leads", "Leads", 3),
+    ]
+    # Two weeks that can't be set side by side say why.
+    half = {"series": series, "not_compared": {"google_clicks": "so far, to Thu Dec 10"}}
+    assert wu.chart_panels(half, ["google_clicks"])[0].line == "so far, to Thu Dec 10"
 
 
 def test_comparisons_give_a_percentage_only_at_the_floor():
@@ -151,20 +169,27 @@ def test_comparisons_give_a_percentage_only_at_the_floor():
             "google_impressions": [10] * 12 + [40],
             "google_clicks": [18] * 11 + [25, 40],
             "visits": [None] * 13,
-        }
+            "leads": [30] * 13,
+        },
+        {"leads": "profile viewers not measured last week"},
     )
+    assert found["leads"] == {
+        "this_week": 30,
+        "floor": 20,
+        "not_compared": "profile viewers not measured last week",
+    }
     impressions = found["google_impressions"]
     assert impressions["vs_last_week"]["change_percent"] is None
     assert impressions["vs_last_week"]["below_floor"] is True
     assert found["google_clicks"]["vs_last_week"]["change_percent"] == 60
-    assert found["google_clicks"]["vs_average"]["change_percent"] is None  # average 18.6
+    assert "vs_average" not in found["google_clicks"]
     assert "visits" not in found
 
 
 def test_the_chart_renders_one_or_two_tiles():
     panels = wu.chart_panels(
-        {"series": {"visits": [400 + n for n in range(13)], "warm_leads": [None] * 6 + [2] * 7}},
-        ["visits", "warm_leads"],
+        {"series": {"visits": [400 + n for n in range(13)], "leads": [None] * 6 + [2] * 7}},
+        ["visits", "leads"],
     )
     png = render(panels, MONDAY)
     assert png.startswith(b"\x89PNG") and len(png) < wu.CHART_MAX_BYTES
@@ -182,7 +207,7 @@ def test_chart_json_round_trips_and_names_what_to_fix():
     edited["panels"][0]["title"] = "People on the site"
     del edited["panels"][0]["line"]
     again = wu.chart_from_document(json.dumps(edited).encode())
-    assert again[0].title == "People on the site" and again[0].line == "level with 12-wk avg 400"
+    assert again[0].title == "People on the site" and again[0].line == "level with last week (400)"
     assert wu.chart_from_document(b'{"panels": []}') == []
     for bad, reason in (
         (b"nope", "not JSON"),
@@ -536,7 +561,7 @@ def test_the_events_query_stays_within_posthogs_row_limit():
     assert 1 <= limit <= HOGQL_MAX_LIMIT
 
 
-# The warm leads table.
+# The leads table.
 
 PERSON_A = "8e2309d1-5389-4ecb-962b-8035ad1257e4"
 PERSON_B = "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84"
@@ -555,7 +580,7 @@ def top_lead(person: str, **fields) -> dict:
     }
 
 
-def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
+def test_the_table_is_every_lead_strongest_signal_first():
     from tin_lite.weekly_update_pack import company_key, top_leads
 
     assert company_key("eposnow.com") == company_key("Epos Now") == company_key("Epos Now Ltd")
@@ -576,32 +601,26 @@ def test_top_leads_rank_by_signal_and_keep_one_person_per_company():
         lead(2, "Tom James Company", {"viewed": 2}),
         lead(3, "eposnow.com", {"visited": 1}, web_tier="lead"),
         lead(4, "Acme", {"accepted": 1}, fit=87),
-        lead(5, "Unrated Co", {"viewed": 3}, fit=None),
-        lead(6, "Guessed Co", {"visited (company only)": 1}, fit=87),
+        lead(5, "Unrated Co", {"accepted": 1}, fit=None),
         lead(7, "Beta", {"visited": 1}),
         lead(8, "Gamma", {"viewed": 1}, intent=60),
-        lead(9, "Delta", {"viewed": 1}),
-        # A connection is all a good fit did: not enough for the table.
-        lead(10, "Wordsmith", {"new_connection": 1, "viewed": 1}),
+        lead(9, "Delta", {"accepted": 1, "visited": 1}),
     ]
     top = top_leads(leads)
-    # Asked, came back, visited, the strong-fit connection, then single views, most interested
-    # first; one Tom James; nobody unrated, no company-only guess and no good-fit connection on
-    # its own.
-    assert [t["lead"] for t in top] == [3, 2, 7, 4, 8, 9]
-    assert [t["signal"] for t in top] == [
-        "asked",
-        "viewed again",
-        "visited",
-        "connected",
-        "viewed",
-        "viewed",
+    # Asked, came back, visited, accepted, then single views, most interested
+    # first. Two people of one company are two leads, and someone unrated who accepted is one
+    # too: the count is the list.
+    assert [(t["lead"], t["signal"]) for t in top] == [
+        (3, "asked"),
+        (2, "viewed again"),
+        (9, "visited"),
+        (7, "visited"),
+        (4, "accepted"),
+        (5, "accepted"),
+        (8, "viewed"),
+        (1, "viewed"),
     ]
-    # Every warm lead of the week makes the table, not only the first five; count still cuts.
     assert [t["lead"] for t in top_leads(leads, count=2)] == [3, 2]
-    # A good fit who connected and also visited counts as the visit.
-    both = top_leads([lead(1, "Wordsmith", {"accepted": 1, "visited": 1})])
-    assert [t["signal"] for t in both] == ["visited"]
 
 
 def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
@@ -626,15 +645,15 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
     assert first["url"] == PEOPLE_URL.format(person=PERSON_A)
     assert second["did"] == "Connected / twice" and second["company"] == "eposnow.com"
     assert second["name"] == "Ali (Veli)"
-    assert any("outside the ranked ones" in n for n in notes)
+    assert any("aren't the week's leads" in n for n in notes)
 
     # A lead the writer skipped gets Tin's own words.
     rows, notes = wu.lead_rows(top, [], people_url=PEOPLE_URL)
     assert rows[0]["who"] == "Talent Partner" and rows[0]["did"] == "Viewed a profile"
-    assert any("2 of the warm leads" in n for n in notes)
+    assert any("2 of the leads" in n for n in notes)
 
     text = wu.message(update)
-    assert "## Warm leads" in text
+    assert "## Leads" in text
     assert f"| [Jane Doe]({PEOPLE_URL.format(person=PERSON_A)}) | Epos Now |" in text
     assert "| [Ali (Veli)](" in text
 
@@ -642,7 +661,7 @@ def test_the_writer_words_the_top_leads_and_tin_keeps_its_order_and_names():
     assert [name for name, _ in replies] == ["thread", "leads"]
     leads = replies[1][1]
     table = leads["blocks"][1]
-    assert leads["blocks"][0]["text"]["text"] == "*Warm leads*"
+    assert leads["blocks"][0]["text"]["text"] == "*Leads*"
     assert table["type"] == "table" and len(table["rows"]) == 3
     head = table["rows"][0][0]["elements"][0]["elements"][0]
     assert head == {"type": "text", "text": "Name", "style": {"bold": True}}
@@ -711,7 +730,7 @@ def test_the_check_takes_written_outbound_work_and_every_lead_but_not_a_review_c
     assert "work_done 4: unfinished 'scheduled'" in out
     assert "highlights 1: unfinished 'drafted'" in out
     assert "highlights 1: waits on the client" in out
-    # Eight leads are fine: the table lists every warm lead of the week.
+    # Eight leads are fine: the table lists every lead of the week.
     assert "leads:" not in out
 
 
@@ -744,17 +763,33 @@ def test_the_decision_card_says_what_the_update_holds_and_where_it_posts():
     }
     channel = [{"channel_id": "C1", "channel_name": "tin-notifications"}]
     assert wu.card_line(update, channel, chart=True) == (
-        "2 highlights, 1 lowlight, 3 lines of work done and no warm leads; approving posts it "
+        "2 highlights, 1 lowlight, 3 lines of work done and no leads; approving posts it "
         "to #tin-notifications with the chart, then work done as thread replies."
     )
     update["leads"] = [{}] * 5
     team = [{"channel_id": "C2", "channel_name": "the Tin team's Slack", "via_team": True}]
     line = wu.card_line(update, team, chart=False)
     assert line.endswith(
-        "approving posts it to the Tin team's Slack, then work done and the warm leads table as "
+        "approving posts it to the Tin team's Slack, then work done and the leads table as "
         "thread replies."
     )
     assert wu.card_line({}, [], chart=True) == (
-        "no highlights, no lowlights, no lines of work done and no warm leads; no Slack channel "
+        "no highlights, no lowlights, no lines of work done and no leads; no Slack channel "
         "is set, so approving posts nothing."
     )
+
+
+def test_a_source_that_goes_quiet_is_told_from_one_that_stopped():
+    from tin_lite.weekly_update_pack import _measured_weeks
+
+    weeks = [date(2026, 11, 2) + timedelta(days=7 * n) for n in range(6)]
+
+    def ran(*counts):
+        found = _measured_weeks(weeks, dict(zip(weeks, counts, strict=True)))
+        return [week in found for week in weeks]
+
+    # A few people a week: a week with nobody is a 0. Before the first one, it wasn't on.
+    assert ran(0, 2, 0, 1, 0, 0) == [False, True, True, True, True, True]
+    # Many a week, then nobody: it stopped, for as long as nobody comes.
+    assert ran(9, 12, 8, 0, 0, 0) == [True, True, True, False, False, False]
+    assert ran(9, 12, 8, 0, 10, 7) == [True, True, True, False, True, True]

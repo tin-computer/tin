@@ -9,8 +9,8 @@ checkout and the team can see what the update was written from.
 - search.json: this week's Google queries and pages against the week before, overall and in
   Google's AI features;
 - site.json: this week's Tin Analytics report;
-- people.json: this week's warm leads, and the ones Tin ranks for the update's thread, one per
-  company;
+- people.json: this week's leads, all of them with names for the update's thread, the companies
+  seen, and the week's outreach, all counted by outreach_numbers;
 - conversions.json: PostHog's events, week by week;
 - shipped.json: pages Google was asked to index and the site repository's commits this week;
 - work.json: the Work board, the log and Tin's runs this week;
@@ -35,8 +35,11 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tin_lite import people_icp, people_intent
+from tin_lite import campaigns, people_icp, people_intent
+from tin_lite import outreach_numbers as numbers
 from tin_lite import weekly_update as wu
+from tin_lite.domain import LINKEDIN_CONNECTIONS_WORKFLOW_NAME
+from tin_lite.people_records import COMPANY_VISIT
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +68,10 @@ EVENTS_QUERY = (
     "AND event NOT IN ({noise}) GROUP BY event, week ORDER BY people DESC LIMIT 1000"
 )
 MAX_EVENTS = 25
-MAX_LEADS = 60
+# People a week from which a source with nobody in a week has stopped, not had a quiet week.
+USUAL = 5
+# Earlier leads who came back, shown to the writer.
+MAX_RETURNED = 30
 MAX_QUERIES = 150
 MAX_RUNS = 80
 # Calls: every call in the week whole, transcript and all, within these bounds, and the
@@ -91,22 +97,17 @@ SECRETISH = re.compile(
 )
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
-WARM_FIT = people_icp.GOOD
-# A lead whose strongest signal this week is a connection makes the top table only at this fit:
-# an accepted outbound request says little about interest on its own.
-CONNECTED_FIT = people_icp.STRONG
 # What the pack calls a person's two scores, each 0 to 99.
 LEAD_KEYS = {people_icp.FIT: "fit", people_intent.FIELD: "intent"}
 MAX_COMMITS = 100
 MAX_INDEXED = 100
-# Warm leads: who viewed a member's LinkedIn profile, who connected with a member, and visitors,
-# each rated a good or strong fit; nobody unrated counts. Reactions and comments are engagement,
-# not a warm lead.
-LEAD_PARTS = {
-    "viewed": "profile_viewers",
-    "accepted": "new_connections",
-    "new_connection": "new_connections",
-    "visited": "good_fit_visitors",
+# What people did that Tin reads for the week. A lead is outreach_numbers' to say: these are the
+# sources behind it, the companies seen and the connections nobody asked for.
+PEOPLE_EVENTS = ("viewed", "visited", "new_connection")
+SOURCE_WORDS = {
+    "accepted": "connection requests",
+    "viewed": "profile viewers",
+    "visited": "website visitors",
 }
 # A line of call notes about what the client pays Tin never reaches the writer.
 FEES = re.compile(
@@ -115,10 +116,9 @@ FEES = re.compile(
     re.I,
 )
 # What a lead did, strongest first: asked for something on the site, came back to a profile,
-# visited the site, connected, viewed a profile once. A connection ranks below a visit because
-# most are accepted outbound requests. A visit matched to a company only, never to a person,
-# never makes the table.
-SIGNALS = ("asked", "viewed again", "visited", "connected", "viewed")
+# visited the site, accepted a request, viewed a profile once. An accepted request ranks below a
+# visit because Tin did the asking.
+SIGNALS = ("asked", "viewed again", "visited", "accepted", "viewed")
 # Words that don't tell two companies apart: "Tom James" and "Tom James Company" are one.
 COMPANY_WORDS = re.compile(
     r"\b(?:the|company|co|corp|corporation|inc|incorporated|llc|ltd|limited|plc|gmbh|ag|sa|"
@@ -139,6 +139,14 @@ GSC_LAG_NOTE = (
     "Search Console data lags two to three days: the week's last days may be partial, so "
     "compare it with care."
 )
+GSC_LAG = timedelta(days=3)
+GOOGLE_SERIES = (
+    "google_clicks",
+    "google_impressions",
+    "google_position",
+    "ai_feature_impressions",
+    "ai_feature_clicks",
+)
 AI_SCOPE_SINCE = date(2026, 5, 18)
 
 
@@ -158,56 +166,44 @@ def company_key(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", value)
 
 
+def _measured_weeks(weeks: list[date], seen: dict[date, int]) -> list[date]:
+    """The weeks a source was running, oldest first, from how many people it saw in each. From
+    its first week on, a week with nobody is a real 0 where the source sees only a few people a
+    week, and a source that stopped where it usually sees USUAL or more."""
+    found: list[date] = []
+    for week in weeks:
+        usual = [seen.get(w, 0) for w in found[-4:]]
+        if seen.get(week) or (usual and sum(usual) / len(usual) < USUAL):
+            found.append(week)
+    return found
+
+
 def signal(lead: dict[str, Any]) -> str | None:
     """The strongest thing a lead did this week (SIGNALS), or None for a company-only visit."""
-    did = {kind: n for kind, n in (lead.get("did") or {}).items() if "company only" not in kind}
-    if not did:
-        return None
-    if lead.get("web_tier") == "lead":
+    did = lead.get("did") or {}
+    if did and lead.get("web_tier") == "lead":
         return "asked"
     if did.get("viewed", 0) > 1:
         return "viewed again"
-    if did.get("visited"):
-        return "visited"
-    if did.get("accepted") or did.get("new_connection"):
-        return "connected"
-    if did.get("viewed"):
-        return "viewed"
-    return None
+    return next((kind for kind in ("visited", "accepted", "viewed") if did.get(kind)), None)
 
 
 def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dict[str, Any]]:
-    """The update thread's table: every warm lead of the week, the strongest signal first, then
-    intent, fit and the latest activity; one person per company, and only people rated a good
-    or strong fit (strong when a connection is all they did). `count` keeps the first few."""
+    """The update thread's table: every lead of the week, so the count and the names are the
+    same thing. The strongest signal first, then intent, fit and the latest activity. `count`
+    keeps the first few."""
 
-    def fits(lead: dict[str, Any]) -> bool:
-        floor = CONNECTED_FIT if signal(lead) == "connected" else WARM_FIT
-        return _fit_value(lead) >= floor
-
-    eligible = [lead for lead in leads if signal(lead) and fits(lead)]
     # Newest first, then a stable sort on the rest: the latest activity breaks a tie.
-    eligible.sort(key=lambda lead: lead.get("last_this_week") or "", reverse=True)
+    eligible = sorted(leads, key=lambda lead: lead.get("last_this_week") or "", reverse=True)
     ranked = sorted(
-        eligible,
+        ({**lead, "signal": signal(lead) or "accepted"} for lead in eligible),
         key=lambda lead: (
-            SIGNALS.index(signal(lead)),
+            SIGNALS.index(lead["signal"]),
             -float(lead.get("intent") or 0),
             -_fit_value(lead),
         ),
     )
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for lead in ranked:
-        key = company_key(lead.get("company") or lead.get("headline"))
-        if key and key in seen:
-            continue
-        if key:
-            seen.add(key)
-        out.append({**lead, "signal": signal(lead)})
-        if count is not None and len(out) == count:
-            break
-    return out
+    return ranked[:count]
 
 
 def _fit_value(lead: dict[str, Any]) -> float:
@@ -257,10 +253,13 @@ class PackReader:
         self.end = start + timedelta(days=6)
         self.weeks = wu.weeks(start)
         self.first = self.weeks[0][0]
+        self.today = datetime.now(UTC).date()
         self.tz = zone(project.timezone)
         self.status: dict[str, str] = {}
         self.series: dict[str, list[float | None]] = {}
         self.lead_parts: dict[str, list[int | None]] = {}
+        # Numbers whose two last weeks can't be set side by side, and why.
+        self.not_compared: dict[str, str] = {}
 
     def _bounds(self, first: date, last: date) -> tuple[datetime, datetime]:
         """[first 00:00, the day after last 00:00) in the project's timezone, as UTC."""
@@ -313,27 +312,29 @@ class PackReader:
             "week_end": self.end.isoformat(),
             "timezone": str(self.tz),
             "series": self.series,
-            "comparisons": wu.comparisons(self.series),
+            "comparisons": wu.comparisons(self.series, self.not_compared),
+            "not_compared": self.not_compared,
             "floors": {
                 "rule": "A percentage only when the earlier value is at least the floor: 100 for "
                 "visits, page views and impressions, 20 for clicks, people, leads and posts. "
                 "Below it, plain counts, and never in bold.",
                 "by_number": {k: wu.floor(k) for k in self.series},
             },
-            "warm_lead_parts": self.lead_parts,
+            "lead_parts": self.lead_parts,
             "sources": dict(self.status),
             "labels": {k: wu.METRICS.get(k, k) for k in self.series},
             "notes": {
-                "warm_leads": "Each person once a week, rated a good or strong fit "
-                f"({people_icp.GOOD} or more out of {people_icp.FIT_MOST}): "
-                "who viewed a team member's LinkedIn profile, who connected with a team member "
-                "(a request they accepted or a new connection), and website visitors. People "
-                "rated lower or not rated at all are left out; a visit only a "
-                "company was identified for counts once per company. Reactions and comments "
-                "are not counted. Never counted: customers, people who already use the "
-                "product, the team, the client's own team, other clients of the team and "
-                "config.json's not_leads; people.json's not_counted_this_week says how many "
-                "were left out and why.",
+                "leads": "Each person once, ever, in the week they first showed interest: they "
+                "accepted our connection request, or they viewed a team member's LinkedIn "
+                "profile or visited the site as someone rated a good or strong fit. people.json's "
+                "top_leads names every one of this week's. Never counted: customers, people who "
+                "already use the product, the team, the client's own team, other clients of the "
+                "team and config.json's not_leads; people.json's not_counted_this_week says how "
+                "many were left out and why. lead_parts splits them by what made them a lead.",
+                "companies_seen": "Companies that fit whose visit Tin could match to the company "
+                "but to no person. Its own number: never add it to leads.",
+                "new_connections": "People who connected with a team member without a request "
+                "from us. Its own number: never add it to leads.",
                 "google": GSC_LAG_NOTE,
                 "ai_feature": "Google's AI Overviews and AI Mode, from Search Console's "
                 f"generative AI report; it has data from {AI_SCOPE_SINCE.isoformat()} only.",
@@ -360,8 +361,8 @@ class PackReader:
             *(f"- {name}: {status}" for name, status in self.status.items()),
             "",
             "metrics.json has 13 weeks of every weekly number, oldest first; null is a week "
-            "with no data, not a zero. Its comparisons give this week against the week before "
-            "and the 12-week average, with a percentage only above each number's floor.",
+            "with no data, not a zero. Its comparisons give this week against the week "
+            "before, with a percentage only above that number's floor.",
             "",
         ]
         return "\n".join(lines)
@@ -404,7 +405,7 @@ class PackReader:
         )
 
     async def _not_leads(self, persons: set[UUID], listed: list[str]) -> dict[UUID, str]:
-        """Who is never a warm lead, with why: customers, people who already use the product,
+        """Who is never a lead, with why: customers, people who already use the product,
         the team, the client's own team, other clients (on the team's own project), and the
         client's not_leads (domains, addresses or company names)."""
         from tin_lite import circleback
@@ -555,6 +556,18 @@ class PackReader:
         }
         return {"clicks": clicks, "impressions": impressions, "position": position}
 
+    def _google_through(self, rows: list[dict]) -> None:
+        """Google fills a day two to three days late. While the week's last days are missing its
+        numbers are a part of a week, so they aren't compared with a whole one."""
+        last = max((date.fromisoformat(row["keys"][0]) for row in rows), default=None)
+        # Past the lag, a missing day is a day without impressions.
+        if last is None or last >= self.end or self.today > self.end + GSC_LAG:
+            return
+        why = f"so far, to {last:%a %b} {last.day}"
+        for metric in GOOGLE_SERIES:
+            self.not_compared[metric] = why
+        self.status["search"] = f"ok, but Google's numbers for the week run only to {last}"
+
     def _compare(self, now: list[dict], before: list[dict]) -> list[dict]:
         earlier = {tuple(r["keys"]): r for r in before}
         rows = []
@@ -585,6 +598,9 @@ class PackReader:
         found: dict[str, Any] = {"note": GSC_LAG_NOTE}
         daily = await self._gsc("daily", self.first, self.end, ("date",))
         weeks = self._by_week(daily.get("rows") or [])
+        # The weeks Google had anything for: a feature with no rows in one of them is a real 0.
+        counted = set(weeks["impressions"])
+        self._google_through(daily.get("rows") or [])
         self.series["google_clicks"] = weekly(weeks["clicks"], self.weeks)
         self.series["google_impressions"] = weekly(weeks["impressions"], self.weeks)
         self.series["google_position"] = weekly(weeks["position"], self.weeks)
@@ -623,11 +639,12 @@ class PackReader:
             )
             weeks = self._by_week(ai.get("rows") or [])
             self.series["ai_feature_impressions"] = [
-                weeks["impressions"].get(s, 0 if s >= AI_SCOPE_SINCE else None)
+                weeks["impressions"].get(s, 0 if s >= AI_SCOPE_SINCE and s in counted else None)
                 for s, _e in self.weeks
             ]
             self.series["ai_feature_clicks"] = [
-                weeks["clicks"].get(s, 0 if s >= AI_SCOPE_SINCE else None) for s, _e in self.weeks
+                weeks["clicks"].get(s, 0 if s >= AI_SCOPE_SINCE and s in counted else None)
+                for s, _e in self.weeks
             ]
             pages = await self._gsc(
                 "ai:page", self.start, self.end, ("page",), scope="generativeAi", limit=200
@@ -657,8 +674,6 @@ class PackReader:
     # People.
 
     async def people(self, not_leads: list[str]) -> dict[str, Any]:
-        from tin_lite.people_records import COMPANY_VISIT
-
         known = await self.db.pool.fetchval(
             "SELECT min(created_at) FROM records WHERE project_id = $1", self.project.id
         )
@@ -666,83 +681,188 @@ class PackReader:
             self.status["people"] = "no people yet"
             return {"status": "no people yet"}
         since, until = self._bounds(self.first, self.end)
-        rows = await self.db.pool.fetch(
-            """WITH ev AS (
-                   SELECT COALESCE(r.merged_into, r.id) AS person, e.kind,
+        week_since, week_until = self._bounds(self.start, self.end)
+        async with self.db.pool.acquire() as conn:
+            everyone = await numbers.leads(conn, self.project.id)
+            reached = await numbers.contacts(conn, self.project.id)
+            written = await numbers.messages(conn, self.project.id, since, until)
+            # Whoever sent lately: someone who stopped long ago has nothing left to read.
+            lately = week_until - timedelta(days=numbers.HAND_DAYS)
+            asked_by = {c["sender"] for c in reached if c["sent_at"] >= lately}
+            read = [await numbers.reads(conn, self.project.id, who) for who in sorted(asked_by)]
+            lists = await conn.fetchrow(
+                "SELECT min(finished_at) AS first, max(finished_at) AS last FROM workflow_runs "
+                "WHERE project_id = $1 AND executor = $2 AND status = 'succeeded'",
+                self.project.id,
+                LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
+            )
+            events = await conn.fetch(
+                """SELECT COALESCE(r.merged_into, r.id) AS person, e.kind,
                           COALESCE(e.occurred_at, e.recorded_at) AS at,
-                          e.detail->>'source' AS source
+                          e.detail->>'source' AS source,
+                          (SELECT v.value_number FROM record_values v
+                           WHERE v.record_id = COALESCE(r.merged_into, r.id)
+                             AND v.field = $5) AS fit,
+                          (SELECT v.value_text FROM record_values v
+                           WHERE v.record_id = COALESCE(r.merged_into, r.id)
+                             AND v.field = 'company') AS company
                    FROM record_events e JOIN records r ON r.id = e.record_id
                    WHERE e.project_id = $1 AND e.kind = ANY($2::text[])
                      AND COALESCE(e.occurred_at, e.recorded_at) >= $3
-                     AND COALESCE(e.occurred_at, e.recorded_at) < $4),
-               fit AS (
-                   SELECT record_id, max(value_number) AS fit FROM record_values
-                   WHERE project_id = $1 AND field = 'fit_score' GROUP BY record_id),
-               company AS (
-                   SELECT record_id, min(lower(btrim(value_text))) AS company FROM record_values
-                   WHERE project_id = $1 AND field = 'company' GROUP BY record_id)
-               SELECT ev.person, ev.kind, ev.at, ev.source, fit.fit, company.company
-               FROM ev LEFT JOIN fit ON fit.record_id = ev.person
-                       LEFT JOIN company ON company.record_id = ev.person
-               WHERE fit.fit >= $5""",
-            self.project.id,
-            list(LEAD_PARTS),
-            since,
-            until,
-            WARM_FIT,
-        )
-        units: dict[date, set[str]] = defaultdict(set)
-        parts: dict[str, dict[date, set[str]]] = defaultdict(lambda: defaultdict(set))
-        this_week: dict[UUID, dict[str, Any]] = {}
-        left_out = await self._not_leads({row["person"] for row in rows}, not_leads)
-        not_counted: dict[str, set[UUID]] = defaultdict(set)
-        for row in rows:
-            day = row["at"].astimezone(self.tz).date()
-            week = day - timedelta(days=day.weekday())
-            if row["person"] in left_out:
-                if week == self.start:
-                    not_counted[left_out[row["person"]]].add(row["person"])
-                continue
-            company_visit = row["kind"] == "visited" and row["source"] == COMPANY_VISIT
-            unit = (
-                f"company:{company_key(row['company']) or row['company']}"
-                if company_visit and row["company"]
-                else f"person:{row['person']}"
+                     AND COALESCE(e.occurred_at, e.recorded_at) < $4""",
+                self.project.id,
+                list(PEOPLE_EVENTS),
+                since,
+                until,
+                people_icp.FIT,
             )
-            units[week].add(unit)
-            parts[LEAD_PARTS[row["kind"]]][week].add(unit)
-            if week == self.start:
-                lead = this_week.setdefault(
-                    row["person"],
-                    {
-                        "fit": row["fit"],
-                        "did": defaultdict(int),
-                        "first": row["at"],
-                        "last": row["at"],
-                    },
-                )
-                lead["did"][row["kind"] + (" (company only)" if company_visit else "")] += 1
-                lead["first"] = min(lead["first"], row["at"])
-                lead["last"] = max(lead["last"], row["at"])
-        known_week = known.astimezone(self.tz).date()
-        self.series["warm_leads"] = [
-            len(units.get(s, ())) if e >= known_week else None for s, e in self.weeks
-        ]
-        self.lead_parts = {
-            part: [len(parts[part].get(s, ())) if e >= known_week else None for s, e in self.weeks]
-            for part in dict.fromkeys(LEAD_PARTS.values())
-        }
-        chosen = sorted(
-            this_week, key=lambda p: (-(this_week[p]["fit"] or 0), this_week[p]["first"])
+        left_out = await self._not_leads(
+            {lead["person"] for lead in everyone} | {event["person"] for event in events},
+            not_leads,
         )
-        chosen = chosen[:MAX_LEADS]
+
+        def monday(at: datetime) -> date:
+            local = at.astimezone(self.tz).date()
+            return local - timedelta(days=local.weekday())
+
+        # Leads: each once, in the week of their first sign of interest.
+        by_week: dict[date, list[dict[str, Any]]] = defaultdict(list)
+        not_counted: dict[str, set[UUID]] = defaultdict(set)
+        for lead in everyone:
+            week = monday(lead["at"])
+            if lead["person"] not in left_out:
+                by_week[week].append(lead)
+            elif week == self.start:
+                not_counted[left_out[lead["person"]]].add(lead["person"])
+
+        # Which sources had anything to say, week by week. A week without one isn't a 0 there.
+        seen_from: dict[str, dict[date, int]] = defaultdict(lambda: defaultdict(int))
+        companies: dict[date, dict[str, str]] = defaultdict(dict)
+        connected: dict[date, set[UUID]] = defaultdict(set)
+        viewers: dict[UUID, bool] = {}
+        did: dict[UUID, dict[str, Any]] = {}
+
+        def note(person: UUID, kind: str, at: datetime) -> None:
+            seen = did.setdefault(person, {"did": defaultdict(int), "first": at, "last": at})
+            seen["did"][kind] += 1
+            seen["first"], seen["last"] = min(seen["first"], at), max(seen["last"], at)
+
+        accepted = {c["person"] for c in reached if c["accepted_at"] is not None}
+        for event in events:
+            person, kind, week = event["person"], event["kind"], monday(event["at"])
+            fits = (event["fit"] or 0) >= people_icp.FIT_SHOWN
+            if kind == "new_connection":
+                if person not in accepted and person not in left_out:
+                    connected[week].add(person)
+                continue
+            seen_from[kind][week] += 1
+            if person in left_out:
+                continue
+            if kind == "visited" and event["source"] == COMPANY_VISIT:
+                if fits and (key := company_key(event["company"])):
+                    companies[week].setdefault(key, " ".join(event["company"].split()))
+                continue
+            if week == self.start:
+                note(person, kind, event["at"])
+                if kind == "viewed":
+                    viewers[person] = fits
+        for contact in reached:
+            if contact["accepted_at"] and week_since <= contact["accepted_at"] < week_until:
+                note(contact["person"], "accepted", contact["accepted_at"])
+        bounds = {s: self._bounds(s, e) for s, e in self.weeks}
+        weekly_outreach = {s: numbers.period(reached, written, *b) for s, b in bounds.items()}
+        ran = {s: set() for s, _e in self.weeks}
+        for kind, by in seen_from.items():
+            for week in _measured_weeks([s for s, _e in self.weeks], by):
+                ran[week].add(kind)
+        first_asked = min((c["sent_at"] for c in reached if c["how"] == "request"), default=None)
+
+        def was_read(source: str, week: date) -> bool:
+            return all(r[source] is not None and r[source] >= bounds[week][1] for r in read)
+
+        asking = [s for s, _e in self.weeks if first_asked and monday(first_asked) <= s]
+        for week in asking:
+            if weekly_outreach[week]["accepted"] or was_read("accepts", week):
+                ran[week].add("accepted")
+
+        # Weeks before Tin kept this project's people hold only what was read back later, so they
+        # have no number. The week reported always has one: the update names its leads.
+        known_week = min(known.astimezone(self.tz).date(), self.end)
+        for week, last in self.weeks:
+            if last < known_week:
+                ran[week].clear()
+        self.series["leads"] = [len(by_week[s]) if ran[s] else None for s, _e in self.weeks]
+        self.lead_parts = {
+            kind: [
+                sum(lead["kind"] == kind for lead in by_week[s]) if kind in ran[s] else None
+                for s, _e in self.weeks
+            ]
+            for kind in numbers.LEAD_KINDS
+        }
+        self.series["companies_seen"] = [
+            len(companies[s]) if "visited" in ran[s] else None for s, _e in self.weeks
+        ]
+        # Each read of a member's connections list dates everyone new on it, so the weeks from
+        # the first read to the last are known.
+        self.series["new_connections"] = [
+            len(connected[s])
+            if connected[s] or (lists["first"] and lists["first"] < bounds[s][1] <= lists["last"])
+            else None
+            for s, _e in self.weeks
+        ]
+        self.series["connection_requests_sent"] = [
+            weekly_outreach[s]["sent"] if s in asking else None for s, _e in self.weeks
+        ]
+        self.series["connection_requests_accepted"] = [
+            weekly_outreach[s]["accepted"] if "accepted" in ran[s] else None for s, _e in self.weeks
+        ]
+        not_measured = self._people_sources(ran)
+
+        def week_line(week: date) -> dict[str, Any]:
+            line = weekly_outreach[week]
+            read_accepts = "accepted" in ran[week] or not asking
+            read_inbox = line["replied"] or was_read("inbox", week)
+            return {
+                **line,
+                "accepted": line["accepted"] if read_accepts else numbers.NOT_MEASURED,
+                "replied": line["replied"] if read_inbox else numbers.NOT_MEASURED,
+            }
+
+        titles = {}
+        if reached:
+            async with self.db.pool.acquire() as conn:
+                titles = {c["id"]: c["name"] for c in await campaigns.listed(conn, self.project.id)}
+        outreach = {
+            "this_week": week_line(self.start),
+            "last_week": week_line(self.start - timedelta(days=7)),
+            "so_far": self._so_far(reached, titles),
+        }
+
+        leads_now = {lead["person"]: lead for lead in by_week[self.start]}
+        fit = {
+            row["record_id"]: row["value_number"]
+            for row in await self.db.pool.fetch(
+                "SELECT record_id, value_number FROM record_values "
+                "WHERE field = $1 AND record_id = ANY($2::uuid[])",
+                people_icp.FIT,
+                list(leads_now),
+            )
+        }
+        chosen = sorted(leads_now, key=lambda p: (-(fit.get(p) or 0), leads_now[p]["at"]))
+        chosen = chosen[: wu.MAX_TABLE_ROWS]
+        earlier = {lead["person"] for lead in everyone if monday(lead["at"]) < self.start}
+        returned = sorted(
+            (p for p in did if p in earlier and p not in left_out),
+            key=lambda p: did[p]["last"],
+            reverse=True,
+        )
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
                  AND field IN ('name', 'headline', 'company', 'position', 'location',
                                'web_source', 'web_tier', 'web_summary', 'customer',
                                'fit_score', 'intent_score')""",
-            chosen,
+            [*chosen, *returned[:MAX_RETURNED]],
         )
         fields: dict[UUID, dict[str, Any]] = defaultdict(dict)
         for value in values:
@@ -753,7 +873,6 @@ class PackReader:
                 shown = {"value": shown, "why": value["reason"][:300]}
             key = LEAD_KEYS.get(value["field"], value["field"])
             fields[value["record_id"]][key] = shown
-        week_since, week_until = self._bounds(self.start, self.end)
         new = await self.db.pool.fetchval(
             """SELECT count(*) FROM records WHERE project_id = $1 AND merged_into IS NULL
                AND created_at >= $2 AND created_at < $3""",
@@ -782,17 +901,21 @@ class PackReader:
         def day(value) -> str:
             return value.astimezone(self.tz).date().isoformat()
 
-        leads = [
-            {
-                "lead": index + 1,
+        def about(person: UUID) -> dict[str, Any]:
+            seen = did[person]
+            return {
                 "person_id": str(person),
                 **fields.get(person, {}),
-                "did": dict(sorted(this_week[person]["did"].items())),
-                "first_this_week": day(this_week[person]["first"]),
-                "last_this_week": day(this_week[person]["last"]),
+                "did": dict(sorted(seen["did"].items())),
+                "first_this_week": day(seen["first"]),
+                "last_this_week": day(seen["last"]),
             }
+
+        leads = [
+            {"lead": index + 1, "lead_since": day(leads_now[person]["at"]), **about(person)}
             for index, person in enumerate(chosen)
         ]
+        back = [about(person) for person in returned[:MAX_RETURNED]]
         top = [
             {
                 key: lead.get(key)
@@ -814,24 +937,72 @@ class PackReader:
             }
             for lead in top_leads(leads)
         ]
-        # Names stay in top_leads, for the thread's table; the leads list goes without them.
-        for lead in leads:
+        # Names stay in top_leads, for the thread's table; the lists go without them.
+        for lead in (*leads, *back):
             lead.pop("name", None)
         return {
-            "warm_leads_this_week": self.series["warm_leads"][-1],
+            "leads_this_week": self.series["leads"][-1],
             "parts_this_week": {part: v[-1] for part, v in self.lead_parts.items()},
+            "not_measured_this_week": not_measured,
+            "profile_viewers_this_week": {"named": len(viewers), "fit": sum(viewers.values())}
+            if "viewed" in ran[self.start]
+            else numbers.NOT_MEASURED,
+            "companies_seen_this_week": sorted(companies[self.start].values(), key=str.casefold),
+            "new_connections_this_week": self.series["new_connections"][-1],
+            "outreach": outreach if reached else "no outreach yet",
             "engaged_on_linkedin_this_week": engaged,
             "people_added_this_week": new,
             "marked_customer_this_week": customers,
             "not_counted_this_week": {why: len(who) for why, who in sorted(not_counted.items())},
             "leads": leads,
             "top_leads": top,
-            "note": "Name a lead's company in the update, never the person. top_leads are all "
-            "the week's warm leads Tin posts as a table in the thread, strongest first, one per "
-            "company; give "
-            "each its who and what they did. engaged_on_linkedin_this_week (reactions and "
-            "comments) is not part of the warm-lead count.",
+            "earlier_leads_back_this_week": {"count": len(returned), "people": back},
+            "note": "Name a lead's company in the update, never the person. top_leads are the "
+            "week's leads, all of leads_this_week, and Tin posts them as a table in the thread; "
+            "give each its who and what they did. A person is a lead once: "
+            "earlier_leads_back_this_week were counted in an earlier week and came back, worth a "
+            "highlight when they did something strong, never added to this week's leads. "
+            "companies_seen, new_connections and engaged_on_linkedin are each their own number. "
+            "'not measured' means Tin couldn't read it: never write it as 0 or as a fall.",
         }
+
+    def _so_far(self, reached: list[dict[str, Any]], titles: dict[UUID, str]) -> list[dict]:
+        """Each campaign so far, and everything sent, as the Campaigns page and the daily post
+        say it on the day this is read."""
+        now = datetime.now(UTC)
+
+        def line(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+            found = numbers.standing(rows, now)
+            return {
+                "campaign": name,
+                "sent": found["sent"],
+                "accepted": found["accepted"],
+                "acceptance_rate": numbers.acceptance_words(found),
+                "replied": found["replied"],
+            }
+
+        groups = numbers.by_campaign(reached)
+        outside = groups.pop(None, [])
+        lines = [line(titles.get(key, "An earlier campaign"), rows) for key, rows in groups.items()]
+        if outside:
+            lines.append(line("Outside a campaign", outside))
+        return [*lines, line("Everything", reached)]
+
+    def _people_sources(self, ran: dict[date, set[str]]) -> list[str]:
+        """What wasn't measured this week, by name. Weeks that didn't have the same sources
+        aren't compared: the chart has room to name one of them, so more are only said."""
+        now, last = ran[self.start], ran[self.start - timedelta(days=7)]
+        ever = set().union(*ran.values())
+        stopped = [SOURCE_WORDS[kind] for kind in numbers.LEAD_KINDS if kind in ever - now]
+        if stopped:
+            self.status["people"] = f"ok, but not measured this week: {', '.join(stopped)}"
+        for kinds, week in ((last - now, "this week"), (now - last, "last week")):
+            if kinds:
+                names = [SOURCE_WORDS[kind] for kind in kinds]
+                what = names[0] if len(names) == 1 else "some sources"
+                self.not_compared["leads"] = f"{what} not measured {week}"
+                break
+        return stopped
 
     # PostHog.
 
@@ -872,14 +1043,18 @@ class PackReader:
         chosen += [
             e for e, _n in sorted(totals.items(), key=lambda item: -item[1]) if e not in chosen
         ][: max(0, MAX_EVENTS - len(chosen))]
-        series = {
-            event: [by_event[event].get(s, {}).get("people", 0) for s, _e in self.weeks]
-            for event in chosen
-        }
-        if "$pageview" in by_event:
-            self.series["posthog_visitors"] = series.get("$pageview") or [
-                by_event["$pageview"].get(s, {}).get("people", 0) for s, _e in self.weeks
+        # A week PostHog got nothing at all is a week it wasn't measuring, not a week of zeros.
+        measured = {start for weeks in by_event.values() for start in weeks}
+
+        def people(event: str) -> list[int | None]:
+            return [
+                by_event[event].get(s, {}).get("people", 0) if s in measured else None
+                for s, _e in self.weeks
             ]
+
+        series = {event: people(event) for event in chosen}
+        if "$pageview" in by_event:
+            self.series["posthog_visitors"] = people("$pageview")
         for event in configured:
             if event in series:
                 self.series[f"event:{event}"] = series[event]

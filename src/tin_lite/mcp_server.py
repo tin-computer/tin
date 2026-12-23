@@ -1660,9 +1660,11 @@ def create_mcp_app(
     async def connection_request_results(project_id: str, tag: str | None = None) -> dict[str, Any]:
         """How the project's connection requests went, by tag: per group, how many wait to go
         out, went out, were accepted, are still pending, weren't asked (already connected or
-        invited, nobody at that link, refused) or are uncertain, and acceptance_rate (accepted
-        of those that went out). A person with two tags counts in both; untagged people are
-        the group with tag null. Tin learns who accepted from the member's LinkedIn reads:
+        invited, nobody at that link, refused) or are uncertain, and `acceptance` ({rate, count,
+        of}: only requests sent 7 or more days ago; null means too early to say). Groups go by
+        the tags people carry now, so they move when tags change; for a campaign's numbers use
+        list_campaigns. A person with two tags counts in both; untagged people are the group
+        with tag null. Tin learns who accepted from the member's LinkedIn reads:
         the connections export, engagers or profile viewers runs."""
         parsed, viewer, service = await people_service(project_id, "connection_request_results")
         return await people_result(service.request_results(parsed, viewer, tag))
@@ -2072,8 +2074,13 @@ def create_mcp_app(
         query: str | None = None,
     ) -> dict[str, Any]:
         """List the project's LinkedIn campaigns as the Campaigns screen does: each one's
-        name, status, the teammate whose LinkedIn sends it, how many people it holds and
-        reached, and the share who accepted and replied. Filter by `sender` (a teammate's id
+        name, status, the teammate whose LinkedIn sends it, `people` in it or sent to, and its
+        numbers so far, counted as every Tin screen and post counts them: `sent` (requests, or
+        first messages to connections), `accepted`, `acceptance` ({rate, count, of}: only
+        requests sent 7 or more days ago; null means too early to say, so say that, not 0),
+        `replied` and `reply` ({rate, count, of} those who could write back). What was sent stays
+        counted when someone is removed or moved. Quote these; don't work out your own rate.
+        Filter by `sender` (a teammate's id
         from `senders`), `status` (active, paused or finished; archived campaigns are deleted
         and never listed) or `query` (part of the name). `tag` is set on a campaign that
         also takes everyone with that tag, best fit first, on its own.
@@ -2091,10 +2098,12 @@ def create_mcp_app(
     async def get_campaign(
         project_id: str, campaign_id: str, offset: int = 0, replies_only: bool = False
     ) -> dict[str, Any]:
-        """Read one campaign: its numbers, its sequence (each step's kind, wait in days and
-        words) and its people with where each stands (queued, sent, replied), their reply and
-        the LinkedIn thread. `replies_only` lists just the people who wrote back. `next` is
-        the offset of the next page of people."""
+        """Read one campaign: its numbers (as list_campaigns gives them), its sequence (each
+        step's kind, wait in days and words) and its people with where each stands (queued,
+        sent, replied), their reply and the LinkedIn thread. Someone it sent to who has since
+        left it is listed with `in_it` false and, when moved or removed, `left`.
+        `replies_only` lists just the people who wrote back. `next` is the offset of the next
+        page of people."""
         parsed, viewer, service = await leads_service(project_id, "get_campaign")
         found = await people_result(
             service.campaign(parsed, _mcp_uuid(campaign_id, field="campaign_id"), viewer)
