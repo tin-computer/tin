@@ -15,8 +15,8 @@ project's notifications channel gets one 🟡 post:
 The last line says what comes next from Tin, read the way the campaigns run reads it
 (`campaigns.next_step`): the day the campaign's message goes, that the campaign has no message
 so the sender writes, that the campaign or its run is paused. The post is edited in place as
-that changes: the message went, they replied, the lead was handed over or closed
-(`follow_posts`), for as long as FOLLOW lasts.
+that changes: they were scored, the message went, they replied, the lead was handed over or
+closed (`follow_posts`), for as long as FOLLOW lasts.
 
 Nobody is mentioned: the posts name the sender by first name only. Where they go is
 rb2b_slack.destination: the project's notifications channel in Tin's own Slack (`tin-lite
@@ -37,7 +37,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from tin_lite import campaigns, rb2b_slack
+from tin_lite import campaigns, people_icp, rb2b_slack
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.domain import (
@@ -58,7 +58,6 @@ FOLLOW_EVERY = timedelta(minutes=15)
 # Posts one pass may make: a runaway guard well above a day of accepts.
 POSTS_PER_PASS = 100
 KIND = "accepted"
-FIT_WORDS = {4: "Strong fit", 3: "Good fit"}
 CLOSED = {
     "not_a_fit": "not a fit",
     "dont_contact": "don't contact",
@@ -251,20 +250,32 @@ async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: da
         "member": request["member"],
         "person": person,
         "sender": sender,
-        "fit": FIT_WORDS.get(fit, ""),
+        "fit": fit_words(fit),
         "why": await _why(conn, request, sender, zone),
         "next": await next_line(
             conn, project_id, record_id, request.get("campaign_id"), sender, zone, now
         ),
         "lead_url": f"{app}/leads?project={project_id}&person={record_id}",
     }
-    post["final"] = _final(post["next"])
+    post["final"] = _final(post)
     return post
 
 
-def _final(line: str) -> bool:
-    """Handed over or closed: nothing Tin does changes the line any more."""
+NOT_SCORED = "Not scored yet"
 
+
+def fit_words(fit: int | None) -> str:
+    """The person's fit whatever it is: a blank would read as a good one left out."""
+
+    return people_icp.RATINGS.get(int(fit), NOT_SCORED) if fit is not None else NOT_SCORED
+
+
+def _final(post: dict) -> bool:
+    """Scored, and handed over or closed: nothing Tin does changes the post any more."""
+
+    line = post["next"]
+    if post.get("fit") == NOT_SCORED:
+        return False
     return line.startswith(("🤝", "Closed")) or line.endswith((", handed over", ")"))
 
 
@@ -370,9 +381,9 @@ _FOLLOWED: dict[str, datetime] = {}
 async def follow_posts(
     runtime: Any, settings: Any, *, now: datetime | None = None, every: bool = False
 ) -> int:
-    """Redraw each accepted post of the last FOLLOW whose line about what comes next changed:
-    the message went, they replied, the lead was handed over. At most once every FOLLOW_EVERY
-    (`every` reads regardless). Returns how many were edited."""
+    """Redraw each accepted post of the last FOLLOW whose fit or line about what comes next
+    changed: they were scored, the message went, they replied, the lead was handed over. At
+    most once every FOLLOW_EVERY (`every` reads regardless). Returns how many were edited."""
 
     db, slack = runtime.database, runtime.integrations.slack
     if getattr(settings, "rb2b_slack_project_id", None) is None:
@@ -409,10 +420,17 @@ async def follow_posts(
                 zone,
                 now,
             )
-        if line == post.get("next"):
+            person = await records.current(conn, row["project_id"], UUID(post["record_id"]))
+            fit = await conn.fetchval(
+                "SELECT value_number FROM record_values WHERE record_id = $1 AND field = $2",
+                person,
+                people_icp.FIT,
+            )
+        fit = fit_words(fit)
+        if (line, fit) == (post.get("next"), post.get("fit")):
             continue
-        post["next"] = line
-        post["final"] = _final(line)
+        post.update(next=line, fit=fit)
+        post["final"] = _final(post)
         body = message(post)
         try:
             await slack.update(

@@ -291,16 +291,44 @@ async def person(
     return record
 
 
+async def accepted(conn, project_id, record, at):
+    """A request that went out two weeks before `at`, when LinkedIn says they accepted."""
+    batch = uuid4()
+    await conn.execute(
+        "INSERT INTO linkedin_request_batches (id, project_id, member, status) "
+        "VALUES ($1, $2, 'user_x', 'approved')",
+        batch,
+        project_id,
+    )
+    await conn.execute(
+        "INSERT INTO linkedin_requests (id, project_id, batch_id, record_id, member, target, "
+        "status, attempted_at, sent_at, accepted_at, settled_at) "
+        "VALUES ($1, $2, $3, $4, 'user_x', $5, 'accepted', $6, $6, $7, $8)",
+        uuid4(),
+        project_id,
+        batch,
+        record,
+        f"ACo{uuid4().hex}",
+        at - timedelta(days=14),
+        at,
+        # Tin noticed a week later: the date LinkedIn gives is the one that counts.
+        at + timedelta(days=7),
+    )
+
+
 async def people(db, project_id):
-    """Who counts as a warm lead in the reported week, and who doesn't."""
+    """Who counts as a lead in the reported week, and who doesn't."""
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, project_id)
-        # Counted: good-fit visitors, a rated profile viewer, a new connection, and two
-        # people looked up for one company's visit ("Acme" and "Acme Ltd"), once.
+        # Leads: good-fit visitors, a rated profile viewer, and whoever accepted a request.
         await person(conn, project_id, fit=4, headline="Head of Support at Lorry")
         await person(conn, project_id, fit=3, headline="CTO at Fleet")
         await person(conn, project_id, fit=3, headline="Ops lead", kind="viewed")
-        await person(conn, project_id, fit=4, headline="VP Sales", kind="new_connection")
+        sales = await person(conn, project_id, fit=4, headline="VP Sales", kind="new_connection")
+        await accepted(conn, project_id, sales, datetime(2026, 12, 9, 12, tzinfo=UTC))
+        # Each its own number: someone who connected with no request of ours, and two people
+        # looked up for one company's visit ("Acme" and "Acme Ltd").
+        await person(conn, project_id, fit=4, headline="Old friend", kind="new_connection")
         for headline, company in (("Analyst at Acme", "Acme"), ("Engineer at Acme", "Acme Ltd")):
             await person(
                 conn,
@@ -349,7 +377,7 @@ def update_document(leads=None) -> str:
     update = {
         "header": "Claw Messenger, week of Dec 7",
         "highlights": [
-            {"text": f"Highlight {n} with 9 warm leads.", "bold": "9 warm leads", "source": "m"}
+            {"text": f"Highlight {n} with 9 leads.", "bold": "9 leads", "source": "m"}
             for n in range(5)
         ],
         "lowlights": [{"text": "Clicks fell to 70.", "bold": "fell to 70"}],
@@ -422,13 +450,21 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert len(metrics["series"]["visits"]) == 13
     # Weeks that ended before Tin Analytics was connected (Nov 1) have no data, not zeros.
     assert metrics["series"]["visits"][:7] == [None] * 7 and metrics["series"]["visits"][-1]
-    assert metrics["series"]["warm_leads"][-1] == 5
-    assert metrics["warm_lead_parts"]["good_fit_visitors"][-1] == 3
-    assert metrics["warm_lead_parts"]["profile_viewers"][-1] == 1
-    assert metrics["warm_lead_parts"]["new_connections"][-1] == 1
+    assert metrics["series"]["leads"][-1] == 4
+    assert {part: values[-1] for part, values in metrics["lead_parts"].items()} == {
+        "accepted": 1,
+        "viewed": 1,
+        "visited": 2,
+    }
+    assert metrics["series"]["companies_seen"][-1] == 1
+    assert metrics["series"]["new_connections"][-1] == 1
+    # Nobody viewed or visited the week before: Tin wasn't measuring, so nothing is compared.
+    assert metrics["series"]["leads"][0] is None
+    assert metrics["comparisons"]["leads"]["not_compared"] == (
+        "some sources not measured last week"
+    )
     assert metrics["series"]["google_clicks"][-1] == 70
     assert metrics["comparisons"]["google_clicks"]["vs_last_week"]["change_percent"] == 0
-    assert metrics["comparisons"]["warm_leads"]["vs_last_week"]["below_floor"] is True
     assert metrics["series"]["ai_feature_impressions"][-1] == 700
     assert metrics["series"]["posthog_visitors"][-1] == 300
     assert metrics["sources"]["site"] == "ok"
@@ -441,10 +477,23 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert "Student" not in shown and "Recruiter" not in shown and "Fan" not in shown
     assert "Human" not in shown
     assert people_pack["engaged_on_linkedin_this_week"] == 1
-    # The thread's table: the visitors, then the strong-fit connection and the viewer; never a
-    # company-only visit. Names are there for the table only.
+    # The thread's table: the visitors, then who accepted and the viewer; never a company-only
+    # visit. Names are there for the table only, and there are as many as the count says.
     top_leads = people_pack["top_leads"]
-    assert [lead["signal"] for lead in top_leads] == ["visited", "visited", "connected", "viewed"]
+    assert [lead["signal"] for lead in top_leads] == ["visited", "visited", "accepted", "viewed"]
+    assert len(top_leads) == people_pack["leads_this_week"] == metrics["series"]["leads"][-1]
+    assert people_pack["profile_viewers_this_week"] == {"named": 3, "fit": 1}
+    assert people_pack["companies_seen_this_week"] == ["Acme"]
+    assert people_pack["outreach"]["this_week"]["accepted"] == 1
+    assert people_pack["outreach"]["last_week"]["sent"] == 0
+    assert people_pack["outreach"]["so_far"][-1] == {
+        "campaign": "Everything",
+        "sent": 1,
+        "accepted": 1,
+        "acceptance_rate": "100% (1 of 1)",
+        "replied": 0,
+    }
+    assert "Old friend" not in shown
     assert top_leads[2]["headline"] == "VP Sales" and top_leads[2]["name"] == "Never Shown"
     shipped = json.loads(tree[wu.pack_path(MONDAY, "shipped.json")][1])
     assert shipped["indexing_requested"][0]["url"] == "https://claw.example/pricing"
@@ -484,7 +533,9 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert "procedure-screenshots" not in text
     assert tree[f"{folder}/chart.png"][1].startswith(b"\x89PNG")
     chart = json.loads(tree[f"{folder}/chart.json"][1])
-    assert [p["metric"] for p in chart["panels"]] == ["visits", "warm_leads"]
+    assert [p["metric"] for p in chart["panels"]] == ["google_clicks", "leads"]
+    # The image says the same as the writer was told: these two weeks can't be compared.
+    assert chart["panels"][1]["line"] == "some sources not measured last week"
     assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
     people_link = f"https://app.example/leads?project={env.project.id}&person={connection}"
     row = f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | Strong |"
@@ -503,7 +554,7 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert decision["kind"] == "review" and "chart.png" in decision["explanation"]
     # The card's sentence: what the update holds and what approving does, no file names.
     card = decision["explanation"].split(". ")[0]
-    assert card.startswith("5 highlights, ") and "warm leads" in card
+    assert card.startswith("5 highlights, ") and " 4 leads;" in card
     assert "approving posts it to" in card and ".md" not in card
 
     # The reviewer edits the message and the chart's numbers in Files, then approves.
@@ -524,7 +575,7 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     top, thread, leads = env.slack.posts
     assert top["thread_ts"] is None and top["blocks"][1]["type"] == "image"
     assert "procedure-screenshots" in top["blocks"][1]["image_url"]
-    assert "• Edited highlight with *9 warm leads*" in top["blocks"][2]["text"]["text"]
+    assert "• Edited highlight with *9 leads*" in top["blocks"][2]["text"]["text"]
     assert thread["thread_ts"] == "1765700000.000101"
     assert thread["blocks"][0]["text"]["text"].startswith("*Work done*")
     assert leads["thread_ts"] == "1765700000.000101"
@@ -541,6 +592,32 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert finished.status.value == "succeeded"
     assert finished.artifact_path == f"{folder}/update.md"
     assert "approved with edits and posted to g" in finished.result_summary
+
+
+async def test_a_project_started_after_the_week_still_counts_the_leads_it_names(db):
+    env = await setup(db)
+    await people(db, env.project.id)
+    async with db.pool.acquire() as conn:
+        # Read back from LinkedIn's dates: weeks before Tin kept anyone hold only some of them.
+        early = await person(conn, env.project.id, fit=4, headline="COO", kind="new_connection")
+        await accepted(conn, env.project.id, early, datetime(2026, 11, 25, tzinfo=UTC))
+        await conn.execute(
+            "UPDATE records SET created_at = $2 WHERE project_id = $1",
+            env.project.id,
+            datetime(2026, 12, 15, tzinfo=UTC),
+        )
+    await env.acts.prepare(str(env.run_id))
+    await env.acts.gather(str(env.run_id))
+    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
+    tree = files_at(env.storage, pack["canonical_commit_sha"])
+    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    named = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    assert metrics["series"]["leads"] == [None] * 12 + [4]
+    assert named["leads_this_week"] == len(named["top_leads"]) == 4
+    parts = metrics["lead_parts"]
+    assert sum(values[-1] for values in parts.values()) == 4
+    assert all(values[:-1] == [None] * 12 for values in parts.values())
+    assert "leads" in metrics["not_compared"]
 
 
 async def test_an_untouched_update_posts_tins_chart_and_an_upload_replaces_it(db):
@@ -723,7 +800,7 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, env.project.id)
         await person(conn, env.project.id, fit=4, headline="Head of Support at Lorry")
-        # Never warm leads: a customer, a user, the team, the client's own team, and a
+        # Never leads: a customer, a user, the team, the client's own team, and a
         # company the client listed.
         await person(conn, env.project.id, fit=4, headline="Buyer", customer="yes")
         await person(conn, env.project.id, fit=4, headline="User", web_tier="user")
@@ -786,7 +863,7 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     tree = files_at(env.storage, pack["canonical_commit_sha"])
 
     metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
-    assert metrics["series"]["warm_leads"][-1] == 1
+    assert metrics["series"]["leads"][-1] == 1
     people_pack = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
     assert people_pack["not_counted_this_week"] == {
         "a customer": 1,

@@ -14,7 +14,8 @@ Campaign: Hiring leads · asked Dec 16
 [Open chat] [Open in Tin]
 ```
 
-- **Who:** their name linked to LinkedIn, title, company and fit (strong or good only).
+- **Who:** their name linked to LinkedIn, title, company and fit, whatever it is, or "Not scored yet".
+  The post is edited once they are scored, or scored again.
 - **Why they were asked:** the campaign's name; or "Asked after they read /pricing" for a visitor
   alert, "Asked after they viewed Jake's LinkedIn profile" or "engaged with Jake's LinkedIn
   posts" for those reads, "Asked by hand" for a member's pick, with the day it went out.

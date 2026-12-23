@@ -17,6 +17,7 @@ from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import fixture, member
 
 from tin_lite import campaigns
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 
 pytestmark = pytest.mark.asyncio
@@ -104,30 +105,20 @@ async def test_time_the_campaigns_list(collection_db):
     f = await fixture(collection_db)
     made = await seed(f)
     pid = f.project.id
-
-    async def old():
-        async with f.db.pool.acquire() as conn:
-            return {c: campaigns.numbers(await campaigns.people(conn, pid, c)) for c in made}
-
-    async def new():
-        async with f.db.pool.acquire() as conn:
-            rows = await campaigns.people_of(conn, pid, made)
-        return {c: campaigns.numbers([r for r in rows if r["campaign_id"] == c]) for c in made}
+    now = datetime.now(UTC)
 
     async def timed(label, read):
         start = time.perf_counter()
-        found = await read()
-        print(f"{label}: {time.perf_counter() - start:.2f}s {found}")
+        async with f.db.pool.acquire() as conn:
+            found = await read(conn)
+        print(f"{label}: {time.perf_counter() - start:.2f}s")
         return found
 
     print()
-    with_index = await timed("old path, with the new index", old)
-    await f.db.pool.execute("DROP INDEX record_identifiers_lower_value")
-    without = await timed("old path, without the index (before)", old)
-    await f.db.pool.execute(
-        "CREATE INDEX record_identifiers_lower_value ON record_identifiers "
-        "(project_id, kind, lower(value))"
+    lines = await timed(
+        "the campaigns' lines", lambda conn: numbers.of_campaigns(conn, pid, made, now)
     )
-    await f.db.pool.execute("ANALYZE")
-    after = await timed("new path, one query (after)", new)
-    assert without == with_index == after
+    rows = await timed("their people", lambda conn: campaigns.people_of(conn, pid, made))
+    for campaign_id, line in lines.items():
+        print(line)
+        assert line["people"] == sum(row["campaign_id"] == campaign_id for row in rows)

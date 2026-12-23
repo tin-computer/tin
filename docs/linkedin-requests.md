@@ -95,7 +95,8 @@ nothing is left to send. It sends every batch it holds. Every decision about tim
 waits and outcomes. A request may go when, for the member across all their projects:
 
 - it's inside the day's window (09:00–17:00 by default), weekends included, in the founder's
-  time zone: the one Start here recorded, else the newest saved schedule's, as the organic system reads it;
+  time zone: the one Start here recorded, else the newest saved schedule's, as the organic
+  system reads it;
 - at least 15 minutes have passed since their last request, plus a wait of up to 25 minutes
   that each request draws once from its ID;
 - they're under the daily and weekly caps (15 and 60 by default, half in their first week of
@@ -144,8 +145,8 @@ member's that went out who now shows in the member's connections list accepted
 (`linkedin_requests.connected_now`), however long ago it went.
 
 `connection_request_results` (MCP) compares groups: per tag, how many wait, went out, were
-accepted, are pending, weren't asked or are uncertain, and the share of those that went out that
-were accepted.
+accepted, are pending, weren't asked or are uncertain, and the acceptance rate, counted as
+everywhere ([outreach numbers](outreach-numbers.md)).
 
 - **When:** about once a day (`linkedin_requests.reading_due`): while a request of the member's
   on the project waits for an answer, and the last read was 20 hours ago or more, whichever of
@@ -153,7 +154,8 @@ were accepted.
 - **What:** one sandbox read (`linkedin_relationships`) of up to 20 waiting people, never read
   first, then the least recently read (`linkedin_requests.checked_at`), so every waiting request
   comes round even when more than 20 wait, under the run's effect receipt (`<run>:<engagers|viewers>:accepted`):
-  - connected becomes `accepted`, with an `accepted` event;
+  - connected becomes `accepted`, with an `accepted` event. LinkedIn doesn't say here when, so
+    `accepted_at` waits for the connections list, which does (`date_accepts`);
   - still invited stays;
   - neither becomes `not_pending` (declined or withdrawn) or, for an uncertain one, `not_sent`.
 - **How it shows:** People and the LinkedIn card, and the run's line ("1 person accepted your

@@ -24,7 +24,8 @@ It reads the last ```json block in the document, and people.json's `top_leads` t
   highlight's `bold` that isn't in its sentence, a bold change below the floor ("up from 18"),
   a percentage on an earlier value below 20, a line that is too long, a sentence over 25
   words, a lead that isn't in `top_leads` or lacks its `who` or `did`, an em or en dash,
-  Markdown or a link, "queued", a call or meeting mentioned, Tin's workings mentioned, or a
+  Markdown or a link, "warm leads", a rate without its counts, a change against an average,
+  "queued", a call or meeting mentioned, Tin's workings mentioned, or a
   hard entry of the slop list. Fix each one.
 - **Check**: worth a look and fine when the sense is literal: fewer than five highlights (fine
   when the week holds no more), a percentage to compare with its floor, an unfinished word

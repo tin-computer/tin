@@ -11,20 +11,22 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from test_campaign_run import a_run
+from test_campaign_run import REQUEST, a_run, campaign, join
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_leads import lead
 from test_linkedin_accepts import settings as ops_settings
-from test_linkedin_campaign import sending_on
+from test_linkedin_campaign import TAG, sending_on
 from test_linkedin_engagers import fixture, member
 from test_linkedin_per_member import TEAMMATE, add_teammate
 from test_linkedin_profile_viewers import viewers_run
 from test_linkedin_requests_flow import client, sender
 
 from tin_lite import campaign_run as cr
+from tin_lite import campaigns, ops_watch
 from tin_lite import linkedin_requests as requests
-from tin_lite import ops_watch
+from tin_lite import outreach_numbers as numbers
+from tin_lite import people_records as records
 from tin_lite.connection_collection import CollectionError
 
 pytestmark = pytest.mark.asyncio
@@ -166,6 +168,93 @@ async def test_what_linkedin_shows_settles_each_request(collection_db):
     cloud.outcomes = {member(3): "gone"}
     assert (await withdraw(f, cloud))["withdrawn"] == 1
     assert (await request(f, stuck))["withdrawn_at"]
+
+
+async def test_a_withdrawn_request_stays_counted_and_asking_again_is_another(collection_db):
+    """What the page, the posts and the weekly update say (outreach_numbers.py) doesn't move
+    when a request is withdrawn, and a later request to the same person is its own."""
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    first = await campaign(f, "Founders", [REQUEST])
+    second = await campaign(f, "Second try", [REQUEST])
+    one, late = await out(f, 1, days=30), await out(f, 2, days=30)
+    await f.db.pool.execute("UPDATE linkedin_request_batches SET campaign_id = $1", first)
+    await join(f, first, one, late)
+
+    async def counted():
+        now = datetime.now(UTC)
+        async with f.db.pool.acquire() as conn:
+            lines = await numbers.of_campaigns(conn, f.project.id, [first, second], now)
+            assert await numbers.disagreements(conn, f.project.id, now) == []
+            return lines, await numbers.leads(conn, f.project.id)
+
+    before, _ = await counted()
+    assert before[first]["acceptance"] == {"rate": 0.0, "count": 0, "of": 2}
+    # One is withdrawn; the other turns out to have accepted, which LinkedIn gives no date for.
+    await withdraw(f, Cloud(f.db, outcomes={member(2): "connected"}))
+    after, leads = await counted()
+    assert (after[first]["sent"], after[first]["people"]) == (2, 2)
+    assert after[first]["acceptance"] == {"rate": 0.5, "count": 1, "of": 2}
+    assert [lead["person"] for lead in leads] == [late]
+    row = await request(f, late)
+    assert row["accepted_at"] is None and row["settled_at"]
+    # The connections list dates it on its next read.
+    accepted = row["sent_at"] + timedelta(days=3)
+    async with f.db.pool.acquire() as conn:
+        assert await requests.date_accepts(conn, f.project.id, USER, {late: accepted}) == 1
+    assert (await request(f, late))["accepted_at"] == accepted
+
+    # Three weeks on, another campaign asks the withdrawn person again.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET withdrawn_at = now() - interval '30 days' "
+        "WHERE withdrawn_at IS NOT NULL"
+    )
+    async with f.db.pool.acquire() as conn:
+        await campaigns.leave(conn, f.project.id, [one], "undeliverable")
+    assert await join(f, second, one) == {str(one): "enrolled"}
+    batch_id = uuid4()
+    await f.db.pool.execute(
+        "INSERT INTO linkedin_request_batches (id, project_id, member, status, campaign_id) "
+        "VALUES ($1, $2, $3, 'approved', $4)",
+        batch_id,
+        f.project.id,
+        USER,
+        second,
+    )
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_requests (id, project_id, batch_id, record_id, member, target,
+               status, queued_at, attempted_at, sent_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'sent', now(), now(), now())""",
+        uuid4(),
+        f.project.id,
+        batch_id,
+        one,
+        USER,
+        member(1),
+    )
+    again, _ = await counted()
+    assert (again[first]["sent"], again[second]["sent"]) == (2, 1)
+    assert again[second]["acceptance"] is None
+
+
+async def test_a_tag_campaign_never_asks_a_withdrawn_person_again_by_itself(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    asked, fresh = await out(f, 1, days=30), await lead(f, 2, tag=TAG)
+    async with f.db.pool.acquire() as conn:
+        await records.add_tags(conn, f.project.id, [asked], [TAG], member=USER)
+    cid = await campaign(f, "Founders", [REQUEST])
+    await f.db.pool.execute("UPDATE linkedin_request_batches SET campaign_id = $1", cid)
+    await withdraw(f, Cloud(f.db))
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET withdrawn_at = now() - interval '60 days'"
+    )
+    async with f.db.pool.acquire() as conn:
+        people, _ = await requests._campaign_people(conn, f.project.id, USER, TAG)
+    assert people == [fresh]
+    # A member still can.
+    assert await pickable(f, asked)
 
 
 async def test_a_day_withdraws_a_bounded_number(collection_db):

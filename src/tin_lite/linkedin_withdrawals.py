@@ -94,12 +94,14 @@ async def settle(
     reached is due again, as it was."""
 
     counts = {"withdrawn": 0, "accepted": 0, "left": 0}
-    accepted = set()
+    # LinkedIn says that they accepted, not when: the connections list dates it later
+    # (requests.date_accepts).
+    accepted: dict[str, datetime | None] = {}
     async with conn.transaction():
         for row in claimed:
             outcome = outcomes.get(str(row["id"]))
             if outcome == "connected":
-                accepted.add(row["target"])
+                accepted[row["target"]] = None
             elif outcome in ("withdrawn", "gone"):
                 # One that is gone after an earlier try was withdrawn by it; otherwise the
                 # person declined it, or the member took it back by hand.
