@@ -8,14 +8,12 @@ from uuid import UUID
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from tin_lite import lead_phones, people_icp, people_rate, people_rating
+from tin_lite import people_icp, people_rate, people_rating
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.organic_audit_publication import publish_artifacts
 
 KEY = people_rate.KEY
-STEPS = 3
-# How long one phones step looks numbers up, inside its activity's twenty minutes.
-PHONE_SECONDS = 12 * 60
+STEPS = 2
 FALLBACK = "Tin couldn't finish rating your people. Starting it again continues where it stopped."
 
 
@@ -25,9 +23,8 @@ def _heartbeat(detail) -> None:
 
 
 class PeopleRateActivities:
-    def __init__(self, *, database, storage, router, delegate=None):
+    def __init__(self, *, database, storage, router):
         self.db, self.storage, self.router = database, storage, router
-        self.delegate = delegate
 
     async def _active(self, run_id, *, conn=None):
         run = await self.db.get_run(UUID(str(run_id)), conn=conn)
@@ -110,29 +107,16 @@ class PeopleRateActivities:
 
     @activity.defn(name="people_rate_phones")
     async def phones(self, run_id: str) -> dict:
-        """Phone numbers for the project's good and strong leads who have none yet (lead_phones),
-        for up to PHONE_SECONDS. Returns counts."""
+        """Tin looks up no phone numbers. Kept for runs open since it did."""
 
-        run = await self._active(run_id)
-        if people_rate.tag_of(run.input):
-            # A tagged list is rated for a campaign; its numbers aren't wanted, nor paid for.
-            return {"looked_up": 0, "found": 0, "left": 0, "held": False, "later": 0}
-        await self._progress(run, "phones", 2, "Finding phone numbers for your best leads")
-        return await lead_phones.look_up_wanted(
-            self.db,
-            self.delegate,
-            run.project_id,
-            run_id=run.id,
-            seconds=PHONE_SECONDS,
-            heartbeat=_heartbeat,
-        )
+        return {"looked_up": 0, "found": 0, "left": 0, "held": False}
 
     @activity.defn(name="people_rate_publish")
     async def publish(self, control: dict) -> None:
         """people/ratings.md and the run's one line."""
 
         run = await self._active(control["run_id"])
-        await self._progress(run, "publish", 3, "Listing whom Tin rated")
+        await self._progress(run, "publish", 2, "Listing whom Tin rated")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:people_rate:files"
         async with self.db.effect_lock(key, KEY) as (conn, receipt):
@@ -151,7 +135,6 @@ class PeopleRateActivities:
                     available=bool(control.get("available")),
                     has_icp=bool(control.get("has_icp")),
                     held=str(control.get("held") or ""),
-                    phones=int(control.get("phones") or 0),
                     tag=tag,
                 )
                 document = people_rate.report(

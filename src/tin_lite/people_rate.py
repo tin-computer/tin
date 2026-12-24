@@ -8,8 +8,8 @@ the rater, how everyone moves to a new scale, and, with `again`, how everyone is
 the ICP file changes. Imported connections with
 nothing but a `connected` event are never picked up on their own; a member who wants a list
 rated (a second-degree pull for a campaign, say) names its People tag, and the run then rates
-the people with that tag instead, whatever they did, and looks up no phone numbers. A member's
-own rating is never replaced.
+the people with that tag instead, whatever they did. A member's own
+rating is never replaced.
 
 A run rates in rounds that each fit one activity, and keeps going until nobody is left, a round
 gives nobody a rating (the model failing for everyone it tried) or the project's daily guard
@@ -38,8 +38,7 @@ INPUT_SCHEMA: dict[str, Any] = {
             "maxLength": 60,
             "description": (
                 "Leave empty to rate everyone who visited or engaged. Or name a People tag to "
-                "rate the people with it instead, such as a list pulled for a campaign; that run "
-                "looks up no phone numbers."
+                "rate the people with it instead, such as a list pulled for a campaign."
             ),
         },
         "again": {
@@ -133,7 +132,6 @@ def summary(
     available: bool,
     has_icp: bool,
     held: str = "",
-    phones: int = 0,
     tag: str | None = None,
 ) -> str:
     if held == "running":
@@ -144,13 +142,10 @@ def summary(
         return "Rating isn't available on this deployment, so nobody was rated."
     if not has_icp:
         return "Add strategy/ICP.md so Tin can rate people against it."
-    found = (
-        f" Found phone numbers for {phones} {'lead' if phones == 1 else 'leads'}." if phones else ""
-    )
     if not rated:
         if tag:
             return f"Everyone tagged {tag} already has a current rating."
-        return "Everyone who did something already has a current rating." + found
+        return "Everyone who did something already has a current rating."
     said = f"Rated {rated} {'person' if rated == 1 else 'people'}"
     said += f", {good} a good or strong fit" if good else ", none a good or strong fit"
-    return said + (f"; {left} still to rate." if left else ".") + found
+    return said + (f"; {left} still to rate." if left else ".")

@@ -2039,16 +2039,13 @@ BUILTIN_WORKFLOWS = (
             "has no current rating: their fit from 0 to 100 against strategy/ICP.md, with a web "
             "search, the same rating each visitor gets. Use it once your earlier visitors are in "
             "Leads, or, with `again`, after you change the ICP file. Your own ratings are kept. It "
-            "goes on until everyone is rated, then finds the phone numbers on file for each good "
-            "or "
-            "strong lead with a LinkedIn profile (ContactOut, through Delegate), shown in their "
-            "lead's panel. "
+            "goes on until everyone is rated. "
             "Or name a People tag to rate the people with it instead, such as second-degree "
-            "connections pulled for a campaign, with no phone numbers looked up. "
+            "connections pulled for a campaign. "
             "Lists whom it rated in people/ratings.md."
         ),
         executor=people_rate.KEY,
-        version_label="1.3.0",
+        version_label="1.4.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2060,19 +2057,12 @@ BUILTIN_WORKFLOWS = (
                 ),
                 DiagramNode("icp", "store", "strategy/ICP.md", "the profiles to rate against"),
                 DiagramNode("rate", "step", "Rate their fit", "each person, with a web search"),
-                DiagramNode(
-                    "phones",
-                    "step",
-                    "Find phone numbers",
-                    "good and strong leads, none for a tag",
-                ),
                 DiagramNode("files", "receipt", "Whom Tin rated, in Files", "people/ratings.md"),
             ),
             edges=(
                 DiagramEdge("people", "rate"),
                 DiagramEdge("icp", "rate"),
-                DiagramEdge("rate", "phones"),
-                DiagramEdge("phones", "files"),
+                DiagramEdge("rate", "files"),
             ),
         ),
         schedule_modes=("on_demand",),
@@ -2483,12 +2473,11 @@ BUILTIN_WORKFLOWS = (
             "find people there through Delegate (at the owner when it was bought), read their "
             "LinkedIn profiles, drop the same person listed twice and abandoned profiles, keep "
             "up to three and rate them together in Leads, and post a good or strong company "
-            "with them. A good or strong fit with a LinkedIn profile gets the phone "
-            "numbers on file for them (ContactOut, through Delegate), shown in Leads. Tin starts "
+            "with them. Tin starts "
             "it for each visit RB2B posts to your project's webhook, set up under Integrations."
         ),
         executor=rb2b.KEY,
-        version_label="1.6.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(

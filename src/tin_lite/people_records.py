@@ -104,7 +104,7 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "web_tier": ("choice", "On the site", WEB_TIERS),
     "web_summary": ("text", "Last visit", None),
     "web_source": ("choice", "Came from", WEB_SOURCES),
-    # Numbers on file for a good or strong lead (lead_phones), comma-separated.
+    # Numbers Tin found while it still looked them up (until December 2026), comma-separated.
     "phone": ("text", "Phone", None),
     # Their company, as a source that knows it says (RB2B today) or a member corrects it:
     # how many people work there and its yearly revenue as numbers (of a range, its lower

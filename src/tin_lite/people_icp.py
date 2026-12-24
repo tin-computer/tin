@@ -50,7 +50,7 @@ OLD_FIT = "icp_fit"
 TRIGGER = "company_trigger"
 FIT_MOST = 100
 GOOD, STRONG = 70, 80
-# People at this fit or higher count as fitting: the People segment, phone lookups and alerts.
+# People at this fit or higher count as fitting: the People segment and alerts.
 FIT_SHOWN = GOOD
 # What each level means, as the model reads it.
 ROLE = {
