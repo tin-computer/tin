@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -13,6 +14,7 @@ from intel_fixtures import project, run
 from ops_fixtures import client, scheduled
 
 from tin_lite import model_logs, ops_checks
+from tin_lite.growth_report_evidence import sitemap_locs
 from tin_lite.intel_fetch.http import Response
 from tin_lite.model_providers import ModelProviderError
 
@@ -234,6 +236,28 @@ async def test_a_merged_post_can_be_missing_or_unlisted(db):
     site.set("/blog/gone", status=403)
     site.pages.pop("/posts.xml")
     assert await ops_checks.BlogPosts(site)(db, SETTINGS, now=NOW) == []
+
+
+async def test_one_odd_site_never_hides_another_clients_post(db):
+    cruvo, harla = await client(db, "Cruvo"), await client(db, "Harla")
+    await merged(db, cruvo, NOW - 5 * HOUR, url="https://c.example/blog/a")
+    await merged(db, harla, NOW - 5 * HOUR, url="https://h.example/blog/gone")
+    site = Site()
+    site.set("/blog/a")
+    # An address that isn't one, and a megabyte of tags that never close.
+    site.set("/sitemap.xml", body=sitemap("http://[bad") + "<loc>" * 200_000)
+    began = time.perf_counter()
+    gone, *_ = await ops_checks.BlogPosts(site)(db, SETTINGS, now=NOW)
+    assert time.perf_counter() - began < 5
+    assert gone.key == f"blog_not_live:{harla}"
+
+
+def test_sitemap_addresses_are_read_from_cdata_too():
+    locs, is_index = sitemap_locs(
+        b"<urlset><loc> https://a.example/?a=1&amp;b=2 </loc>"
+        b"<LOC><![CDATA[ https://a.example/b ]]></LOC></urlset>"
+    )
+    assert locs == ["https://a.example/?a=1&b=2", "https://a.example/b"] and not is_index
 
 
 async def test_posts_the_client_merges_are_not_tins_to_publish(db):

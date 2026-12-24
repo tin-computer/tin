@@ -13,6 +13,7 @@ past days.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -291,6 +292,7 @@ PAGE_AGAIN_SECONDS = 600
 REFUSED = frozenset({401, 403, 429})
 SITEMAPS_READ = 12
 SITEMAP_BYTES = 10 * 1024 * 1024
+SITEMAP_SECONDS = 60
 
 
 class BlogPosts:
@@ -395,13 +397,28 @@ class BlogPosts:
         return reason
 
     async def _read(self, reader, run_id: UUID, url: str) -> str | None:
-        page = await reader.get(url, retries=1)
+        try:
+            page = await reader.get(url, retries=1)
+        except Exception as exc:  # noqa: BLE001 - said on this post, so the others are still read
+            return f"Tin couldn't read the page ({type(exc).__name__})"
         if page.status in REFUSED:
             return None  # Nothing to go on: asked again later, and never called missing.
         if page.status != 200:
             return f"the page answers {page.status}" if page.status else "the page doesn't answer"
-        listed = await in_sitemap(reader, url)
+        try:
+            async with asyncio.timeout(SITEMAP_SECONDS):
+                listed = await in_sitemap(reader, url)
+        except Exception:  # noqa: BLE001 - one site's odd sitemap never stops the other clients' posts
+            logger.warning("reading the sitemap for run %s failed", run_id, exc_info=True)
+            listed = None
         self.live[run_id] = listed is not False
+        return None
+
+
+def _path(url: str) -> str | None:
+    try:
+        return urlsplit(url).path.rstrip("/")
+    except ValueError:
         return None
 
 
@@ -411,10 +428,10 @@ async def in_sitemap(reader, url: str) -> bool | None:
     from tin_lite.growth_report_evidence import sitemap_locs
     from tin_lite.intel_fetch.http import sitemap_body
 
-    wanted = urlsplit(url).path.rstrip("/")
+    wanted = _path(url)
     robots = await reader.get(urljoin(url, "/robots.txt"), retries=0)
     named = (
-        re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots.body.decode("utf-8", "replace"))
+        re.findall(r"(?im)^[ \t]*+sitemap:[ \t]*+(\S+)", robots.body.decode("utf-8", "replace"))
         if robots.status == 200
         else []
     )
@@ -443,7 +460,7 @@ async def in_sitemap(reader, url: str) -> bool | None:
             queue = sorted(locs, key=lambda loc: "blog" not in loc and "post" not in loc) + queue
             continue
         read += 1
-        if any(urlsplit(loc).path.rstrip("/") == wanted for loc in locs):
+        if any(_path(loc) == wanted for loc in locs):
             return True
     return False if read and whole else None
 
