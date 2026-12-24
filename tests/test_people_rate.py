@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -327,10 +328,6 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
         calls.append(run_id)
         return rounds[len(calls) - 1]
 
-    @activity.defn(name="people_rate_phones")
-    async def phones(run_id):
-        return {"looked_up": 0, "found": 0, "left": 0, "held": False}
-
     @activity.defn(name="people_rate_publish")
     async def publish(control):
         published.append(control)
@@ -345,7 +342,7 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
             env.client,
             task_queue=queue,
             workflows=[PeopleRateWorkflow],
-            activities=[score, phones, publish, failure],
+            activities=[score, publish, failure],
         ):
             handle = await env.client.start_workflow(
                 PeopleRateWorkflow.run, run_id, id=f"{people_rate.KEY}:{run_id}", task_queue=queue
@@ -358,65 +355,22 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
     assert published[0]["left"] == rounds[expected_rounds - 1]["left"]
 
 
-@pytest.mark.parametrize(
-    ("steps", "expected_steps", "found"),
-    [
-        # Phones are looked up step after step until no lead is left without one.
-        ([(5, 5, 20), (5, 4, 15), (5, 3, 0)], 3, 12),
-        # A step that looks nobody up (Delegate refusing everyone) ends it.
-        ([(5, 2, 20), (0, 0, 20)], 2, 2),
-        # The daily guard ends it.
-        ([(5, 5, 20, True)], 1, 5),
-    ],
-)
-async def test_the_workflow_finds_phones_for_leads_after_rating(steps, expected_steps, found):
-    from temporalio import activity
-    from temporalio.testing import WorkflowEnvironment
-    from temporalio.worker import Replayer, Worker
+async def test_a_run_from_when_tin_looked_up_phone_numbers_goes_on():
+    """tests/fixtures/people_rate_phones_history.json: two lookup steps after the rating. A run
+    open then, at any point of them, replays."""
+
+    from temporalio.client import WorkflowHistory
+    from temporalio.worker import Replayer
 
     from tin_lite.workflows import PeopleRateWorkflow
 
-    calls, published = [], []
-
-    @activity.defn(name="people_rate_score")
-    async def score(run_id):
-        return round_(3, 0)
-
-    @activity.defn(name="people_rate_phones")
-    async def phones(run_id):
-        calls.append(run_id)
-        looked, got, left, *held = steps[len(calls) - 1]
-        return {"looked_up": looked, "found": got, "left": left, "held": bool(held)}
-
-    @activity.defn(name="people_rate_publish")
-    async def publish(control):
-        published.append(control)
-
-    @activity.defn(name="people_rate_failure")
-    async def failure(argument):
-        raise AssertionError("The run must not fail")
-
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        queue, run_id = f"rate-{uuid4()}", str(uuid4())
-        async with Worker(
-            env.client,
-            task_queue=queue,
-            workflows=[PeopleRateWorkflow],
-            activities=[score, phones, publish, failure],
-        ):
-            handle = await env.client.start_workflow(
-                PeopleRateWorkflow.run, run_id, id=f"{people_rate.KEY}:{run_id}", task_queue=queue
-            )
-            await handle.result()
-            history = await handle.fetch_history()
-    await Replayer(workflows=[PeopleRateWorkflow]).replay_workflow(history)
-    assert len(calls) == expected_steps
-    assert published[0]["phones"] == found
-
-
-def test_the_summary_says_how_many_leads_got_phones():
-    said = people_rate.summary(rated=4, good=2, left=0, available=True, has_icp=True, phones=2)
-    assert said == "Rated 4 people, 2 a good or strong fit. Found phone numbers for 2 leads."
+    path = Path(__file__).parent / "fixtures" / "people_rate_phones_history.json"
+    events = json.loads(path.read_text())["events"]
+    done = [i for i, e in enumerate(events) if e["eventType"].endswith("WORKFLOW_TASK_STARTED")]
+    assert len(done) >= 4
+    for upto in [*(i + 1 for i in done), len(events)]:
+        history = WorkflowHistory.from_json("people.rate", {"events": events[:upto]})
+        await Replayer(workflows=[PeopleRateWorkflow]).replay_workflow(history)
 
 
 async def tagged(f, record_id, tag):
@@ -424,7 +378,7 @@ async def tagged(f, record_id, tag):
         await records.add_tags(conn, f.project.id, [record_id], [tag], member="member-1")
 
 
-async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(collection_db):
+async def test_a_tag_rates_its_people_whatever_they_did(collection_db):
     f = await fixture(collection_db)
     # Pulled for a campaign: nothing but a connection, which a plain run never rates.
     pulled = await person(f, "Dee Link", "Founder at Elsewhere", event="connected")
@@ -444,9 +398,7 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     )
     counts = await work.score(run_id)
     assert counts["left"] == 0 and len(router.requests) == 1
-    phones = await work.phones(run_id)
-    assert phones["looked_up"] == 0 and phones["left"] == 0
-    await work.publish({"run_id": run_id, **counts, "phones": 0})
+    await work.publish({"run_id": run_id, **counts})
 
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
     assert people[pulled]["fields"]["fit_score"]["number"] == 92
@@ -469,51 +421,52 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     assert summary == "Everyone tagged 2nd-degree · Ege already has a current rating."
 
 
-async def test_moving_to_the_new_scale_rates_who_is_active_and_lists_whom_the_team_had_differently(
-    collection_db,
-):
+async def test_old_ratings_become_fits_and_nobody_is_rated_again_for_it(collection_db):
     f = await fixture(collection_db)
-    ada = await person(f, "Ada Byron", "Founder at Acme", event="connected")
-    bob = await person(f, "Bob Stone", "Student", event="connected")
-    cy = await person(f, "Cy Ray", "Student", event="connected")
+    old = {
+        await person(f, f"Person {rating}", f"Founder {rating}", event="connected"): rating
+        for rating in (1, 2, 3, 4)
+    }
+    team = await person(f, "Ada Byron", "Founder at Acme", event="connected")
+    blank = await person(f, "Bo Yu", "Analyst")
+    kept = await person(f, "Cy Ray", "Student", event="connected")
     async with f.db.pool.acquire() as conn:
-        # The field of the old scale: projects have it from before, and nothing writes it now.
         await conn.execute(
             "INSERT INTO record_fields (project_id, key, label, type) "
             "VALUES ($1, 'icp_fit', 'ICP fit', 'number')",
             f.project.id,
         )
-        for record_id, rating, kind in ((ada, 4, "member"), (bob, 3, "member"), (cy, 3, "run")):
+
+        async def rated(record_id, field, value, kind="run", definition="strategy/ICP.md@abc:v3"):
             await records.set_values(
-                conn,
-                f.project.id,
-                record_id,
-                [Value("icp_fit", rating, "We know them")],
-                set_by_kind=kind,
-                set_by="someone",
-            )
-        await conn.execute("UPDATE records SET last_engaged_at = now() - interval '3 days'")
-    router = Router()
-    work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
-    run_id = await rate_run(f)
-    await through(work, run_id)
-    # Rated before and active lately, so rated again.
+                conn, f.project.id, record_id, [Value(field, value, "Why they said so")],
+                set_by_kind=kind, set_by="someone",
+                definition=definition if kind == "run" else "",
+            )  # fmt: skip
+
+        for record_id, rating in old.items():
+            await rated(record_id, "icp_fit", rating)
+        await rated(team, "icp_fit", 4, kind="member")
+        await rated(blank, "icp_fit", None)
+        await rated(kept, "icp_fit", 4)
+        await rated(kept, "fit_score", 12, definition="strategy/ICP.md@abc:v4")
+        sql = Path("migrations/132_convert_old_fit.sql").read_text()  # noqa: ASYNC240
+        await conn.execute(sql)
+        await conn.execute(sql)
     people = {p["id"]: p["fields"] for p in await records.people(f.db.pool, f.project.id)}
-    assert [people[who]["fit_score"]["number"] for who in (ada, bob, cy)] == [92, 0, 0]
-    # The old ratings stay where they were, and none of them is read as a fit out of 100.
-    assert people[ada]["icp_fit"]["number"] == 4
-    listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
-    crossed = listed[listed.index("## Rated by hand before") : listed.index("## Everyone rated")]
-    assert "Bob Stone" in crossed and "3 of 4 | 0 · Not a fit" in crossed
-    # The two agree on Ada, and nobody on the team had rated Cy.
-    assert "Ada Byron" not in crossed and "Cy Ray" not in crossed
-    summary = await f.db.pool.fetchval(
-        "SELECT result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
-    )
-    assert "; 1 your team had rated otherwise by hand" in summary
-    # What the team had said of them is in front of the rater.
-    sent = next(r.messages[0].content for r in router.requests if "Bob Stone" in str(r.messages))
-    assert "We know them" in sent and "icp_fit" not in sent
+    fits = {rating: people[who]["fit_score"]["number"] for who, rating in old.items()}
+    assert fits == {1: 0, 2: 45, 3: 75, 4: 85}
+    # The numbers a member's own pick of the same word gives.
+    assert set(fits.values()) == set(people_icp.BY_HAND)
+    assert people[team]["fit_score"]["number"] == 85
+    assert people[team]["fit_score"]["set_by_kind"] == "member"
+    assert people[team]["fit_score"]["reason"] == "Why they said so"
+    assert "fit_score" not in people[blank]
+    assert people[kept]["fit_score"]["number"] == 12
+    # A converted rating is a current one: a run buys nobody a second.
+    async with f.db.pool.acquire() as conn:
+        due = await people_icp.unscored(conn, f.project.id, "strategy/ICP.md:v4", limit=9)
+    assert not {row["id"] for row in due} & {*old, team}
 
 
 async def test_an_icp_edit_rates_people_again_only_when_the_run_is_asked_to(collection_db):
@@ -573,42 +526,6 @@ async def test_a_new_job_or_an_old_rating_with_something_new_rates_someone_again
     assert await rated_again() == 0
     await did("reacted", "reacted:new")
     assert await rated_again() == 1
-
-
-async def test_an_old_rating_is_replaced_only_when_the_person_did_something_lately(collection_db):
-    f = await fixture(collection_db)
-    weak = await person(f, "Bo Yu", "Analyst")
-    good = await person(f, "Ada Byron", "Founder at Acme")
-    async with f.db.pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO record_fields (project_id, key, label, type) "
-            "VALUES ($1, 'icp_fit', 'ICP fit', 'number')",
-            f.project.id,
-        )
-        for record_id, rating in ((weak, 2), (good, 3)):
-            await records.set_values(
-                conn,
-                f.project.id,
-                record_id,
-                [Value("icp_fit", rating)],
-                set_by_kind="run",
-                set_by="test",
-            )
-
-        async def waiting(**which):
-            found = await people_icp.unscored(conn, f.project.id, "x", limit=9, **which)
-            return {row["id"] for row in found}
-
-        assert await waiting() == await waiting(among=[weak, good]) == {good}
-        # Asked for by name they are rated, and so they are once they do something new.
-        assert await waiting(only=weak) == {weak}
-        await conn.execute(
-            "UPDATE records SET last_engaged_at = now() + interval '1 minute' WHERE id = $1", weak
-        )
-        assert await waiting() == {weak, good}
-        await conn.execute("UPDATE records SET last_engaged_at = now() - interval '91 days'")
-        assert await waiting() == set()
-        assert await waiting(only=good) == {good}
 
 
 def test_a_blank_tag_means_everyone_who_did_something():

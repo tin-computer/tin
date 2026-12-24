@@ -1438,7 +1438,7 @@ def create_mcp_app(
             "company": person.get("company") or None,
             "position": value("position"),
             "profile_url": person["profile_url"],
-            # Numbers ContactOut has on file for a good or strong lead, comma-separated.
+            # Numbers Tin has on file; it looks up no new ones.
             "phone": value("phone"),
             # Reacted, commented, viewed a member's profile, connected with a member since Tin
             # first read their connections, or starred the project's repository.
@@ -1511,8 +1511,8 @@ def create_mcp_app(
         "good_fit" (rated fit_shown or more), "not_connected" (not connected on LinkedIn),
         "on_the_site" (named by a visitor journeys run, with their email, tier and last visit)
         or "from_ads" (their last visit came from an ad click). came_from is how the last visit
-        arrived (ad, organic, ai, social, referral, direct). phone is the numbers on file for
-        a good or strong lead. query matches name, headline, company, email, phone, last visit,
+        arrived (ad, organic, ai, social, referral, direct). phone is the numbers on
+        file, if any. query matches name, headline, company, email, phone, last visit,
         ICP, notes and tags. tag keeps only people with that tag (tag_people), within the segment.
         `profiles` are the ICP file's profiles.
 

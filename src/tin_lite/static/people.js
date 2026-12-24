@@ -1075,7 +1075,7 @@ window.TinPeople = (() => {
     const intent = field(person, "intent_score");
     const block = (title, value, parts) => {
       const added = partsHtml(value, parts);
-      return added ? `<div class="lead-score"><h3>${title} ${escape(value.value)}</h3>${parts === FIT_PARTS && value.reason ? `<p>${escape(value.reason)}</p>` : ""}${added}</div>` : "";
+      return added || (parts === FIT_PARTS && value?.value && value.reason) ? `<div class="lead-score"><h3>${title} ${escape(value.value)}</h3>${parts === FIT_PARTS && value.reason ? `<p>${escape(value.reason)}</p>` : ""}${added}</div>` : "";
     };
     // A fit of 0, or one with no parts, still says why.
     const ruled = fit && !memberValue(fit) && !fit.value && fit.reason ? `<div class="lead-score"><h3>${fit.value === 0 ? "Fit 0" : "No fit yet"}</h3><p>${escape(fit.reason)}</p></div>` : "";

@@ -2515,9 +2515,11 @@ class PeopleRateWorkflow:
                     counts = await score()
                     rated += counts["rated"]
                 counts = {**counts, "rated": rated}
-            if workflow.patched("people-rate-phones-v1"):
-                # Phone numbers for the good and strong leads, step after step until nobody is
-                # left, a step looks nobody up, or the project's daily guard holds it.
+            if not workflow.patched("people-rate-no-phones-v1") and workflow.patched(
+                "people-rate-phones-v1"
+            ):
+                # Runs from when this workflow bought phone numbers replay the step; the activity
+                # looks nobody up any more.
                 found = 0
                 while True:
                     phones = await workflow.execute_activity(

@@ -43,16 +43,14 @@ MAX_PROFILES = 12
 # The scoring's version, part of every score's definition: changing how Tin rates marks every
 # earlier score stale, so the next run rates everyone again. 4 is the 0 to 100 scale.
 SCORER = 4
-# The field a fit is kept in. The 1 to 4 ratings before SCORER 4 stay in `icp_fit`, unread but
-# for whom to rate and what a member had set (people_rate): one is never read as 4 out of 100.
+# The field a fit is kept in. The 1 to 4 ratings before SCORER 4 stay in `icp_fit`, unread:
+# migration 132 gave everyone who had one the fit BY_HAND gives the same word.
 FIT = "fit_score"
 OLD_FIT = "icp_fit"
-# On that scale, 1 was not a fit and 2 a weak one.
-OLD_WEAK = 2
 TRIGGER = "company_trigger"
 FIT_MOST = 100
 GOOD, STRONG = 70, 80
-# People at this fit or higher count as fitting: the People segment, phone lookups and alerts.
+# People at this fit or higher count as fitting: the People segment and alerts.
 FIT_SHOWN = GOOD
 # What each level means, as the model reads it.
 ROLE = {
@@ -629,11 +627,9 @@ async def unscored(
     rating is anyone who did something Tin saw, and anyone rated before. A score is current
     under the scorer and the ICP file's path, newer than the person's notes, for the job they
     hold now, and under RATED_DAYS old or with nothing new from them since; one a member set is
-    never replaced. Someone with only a rating on the scale before is rated again when it can
-    matter: a 3 or 4 who did something in the last RATED_DAYS, a 1 or 2 who did something new
-    since that rating. `only` limits it to one person,
-    `among` to those people. `tag` takes the people with that People tag instead of those worth
-    rating. `again` counts a score as old once the ICP file's words changed at all."""
+    never replaced. `only` limits it to one person, `among` to those people. `tag` takes the
+    people with that People tag instead of those worth rating. `again` counts a score as old
+    once the ICP file's words changed at all."""
 
     rows = await conn.fetch(
         f"""SELECT r.id, {ABOUT} AS about
@@ -647,7 +643,7 @@ async def unscored(
                                    ON e.record_id = w.id WHERE w.merged_into = r.id
                                    AND e.kind = ANY($5::text[]))
                         OR EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
-                                   AND v.field IN ('{FIT}', '{OLD_FIT}')
+                                   AND v.field = '{FIT}'
                                    AND v.value_number IS NOT NULL)
                       ELSE EXISTS (SELECT 1 FROM record_tags t WHERE t.project_id = $1
                                    AND t.record_id = r.id AND t.tag = $9::text) END
@@ -661,14 +657,6 @@ async def unscored(
                  AND (fit.set_at > now() - make_interval(days => $6)
                       OR r.last_engaged_at IS NULL OR r.last_engaged_at <= fit.set_at),
                  false)
-             AND NOT ($7::uuid IS NULL AND $9::text IS NULL AND NOT $10
-                      AND fit.record_id IS NULL
-                      AND EXISTS (SELECT 1 FROM record_values old WHERE old.record_id = r.id
-                                  AND old.field = '{OLD_FIT}' AND old.value_number IS NOT NULL
-                                  AND (r.last_engaged_at IS NULL
-                                       OR r.last_engaged_at <= now() - make_interval(days => $6)
-                                       OR (old.value_number <= {OLD_WEAK}
-                                           AND r.last_engaged_at <= old.set_at))))
              AND NOT (r.id = ANY($4::uuid[]))
              AND ($7::uuid IS NULL OR r.id = $7)
              AND ($8::uuid[] IS NULL OR r.id = ANY($8::uuid[]))

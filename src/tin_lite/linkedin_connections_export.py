@@ -13,7 +13,7 @@ positions over a few daily runs; the summary says how many are still to come.
 
 Someone who connects with the member after Tin first read their list (the list's baseline) also
 gets a `new_connection` event: they did something Tin saw, so People lists them with everyone
-who engaged, and the rater and phone lookups treat them like anyone who did. Everyone already
+who engaged, and the rater treats them like anyone who did. Everyone already
 connected at the baseline stays a connection, under People's Connections.
 
 The list is newest first, so once a run has read it to the end, the next run reads only until

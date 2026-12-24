@@ -510,7 +510,6 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         database=database,
         storage=storage,
         router=model_router,
-        delegate=Delegate(delegate_key) if delegate_key else None,
     )
     meeting_tasks_activities = MeetingTasksActivities(
         database=database,
