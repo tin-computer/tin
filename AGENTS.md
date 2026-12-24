@@ -141,9 +141,10 @@ outside marketing, or were written without ever being run. Full rules:
   that still has open runs; end them first.
 - Receipt external effects before dispatch. Reuse completed effects on retries;
   uncertain paid/provider attempts are not silently purchased again or counted as zero.
-  The one exception: a Gemini request the agent relay abandoned (no answer in time, or a
-  broken stream) may be bought again, up to `MAX_ABANDONED` times a run. It is recorded on its
-  receipt, and Tin absorbs its unknown cost, never the founder
+  The one exception: a procedure's model request that Tin's relay abandoned (no answer in time,
+  a provider 5xx or a broken stream). The agent goes on with its next request, up to
+  `MAX_ABANDONED` lost requests a run. Each is recorded on its receipt, and Tin absorbs its
+  unknown cost, never the founder
   ([agent harnesses](docs/agent-harnesses.md#when-a-provider-fails)).
 - Preserve retained output and later edits on publication conflicts. Applying a saved
   version requires the existing authenticated exact-change/revision contract.

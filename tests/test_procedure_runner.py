@@ -25,8 +25,8 @@ DONE = {"summary": "s", "message": "m", "title": "t", "body": "b"}
 class Agent:
     """A scripted harness: each wait hands back the next turn."""
 
-    def __init__(self, turns, delays=()):
-        self.turns, self.RESUME_DELAYS = list(turns), delays
+    def __init__(self, turns):
+        self.turns = list(turns)
         self.sent, self.calls = [], []
 
     def opening(self, context, skills):
@@ -175,19 +175,18 @@ def test_an_incomplete_result_goes_back_to_the_agent_a_few_times(monkeypatch):
     assert raised.value.code == "incomplete_result"
 
 
-def test_only_a_harness_that_can_resume_is_resumed(monkeypatch):
+def test_a_stopped_agent_is_resumed_a_few_times_and_then_names_its_cause(monkeypatch):
     module = load_sandbox_module("procedure")
-    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    waits = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
     stopped = module_turn(stopped=True)
-    agent = Agent([stopped, module_turn(result=DONE)], delays=(1,))
+    agent = Agent([stopped, module_turn(result=DONE)])
     assert module.converse(agent, "brief", PULL_REQUEST) == DONE
-    assert agent.calls == ["start", "close", "resume"]
+    assert agent.calls == ["start", "resume"] and waits == [30]
+    lost = module_turn(stopped=True, cause="model_turn_failed")
     with pytest.raises(module.RunFailed) as raised:
-        module.converse(Agent([stopped]), "brief", PULL_REQUEST)
-    assert raised.value.code == "agent_stopped"
-    # An unanswered Codex request may have been billed: the relay never buys it again.
-    codex = importlib.import_module("harness_codex")
-    assert codex.CodexHarness.RESUME_DELAYS == ()
+        module.converse(Agent([stopped] * 5 + [lost]), "brief", PULL_REQUEST)
+    assert raised.value.code == "model_turn_failed" and waits[1:] == [30, 60, 120, 240, 300]
 
 
 def test_the_pinned_contract_picks_the_harness(monkeypatch):
@@ -541,10 +540,42 @@ def test_codex_is_sent_back_on_the_same_thread_and_counted_once(monkeypatch, cap
     assert usage[-1]["total"]["totalTokens"] == 220 and usage[-1]["model"] == "gpt-6.1-sol"
 
 
+def failed(info, message="private"):
+    return {"status": "failed", "error": {"codexErrorInfo": info, "message": message}}
+
+
+# What the pinned Codex (0.159.1) reports when Tin's relay answers 502 or can't be reached, and
+# when a stream breaks.
+LOST = [
+    failed({"httpConnectionFailed": {"httpStatusCode": 502}}),
+    failed({"httpConnectionFailed": {"httpStatusCode": None}}),
+    failed("other", "stream disconnected before completion: stream closed"),
+]
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_codex_continues_on_its_thread_after_losing_the_model_connection(monkeypatch, capsys, lost):
+    module, codex = codex_over(monkeypatch, [lost, {"text": json.dumps(DONE)}])
+    monkeypatch.setattr(module, "RESUME_DELAYS", (0,))
+    harness = codex.CodexHarness({}, {})
+    sent, send = [], harness.send
+    monkeypatch.setattr(harness, "send", lambda content: (sent.append(content), send(content)))
+    assert module.converse(harness, "brief", PULL_REQUEST) == DONE
+    harness.close()
+    # The thread kept the job, so only the note is sent; usage stays one session.
+    assert sent == ["brief", codex.RESUME_NOTE]
+    usage = usage_lines(capsys.readouterr().out)
+    assert usage[-1]["total"]["totalTokens"] == 220 and usage[-1]["turn_status"] == "completed"
+
+
 @pytest.mark.parametrize(
     ("turn", "cause"),
     [
         ("exit", "agent_stopped"),
+        # The relay refused: the next request would be refused too.
+        (failed({"httpConnectionFailed": {"httpStatusCode": 409}}), "model_turn_failed"),
+        (failed({"httpConnectionFailed": {"httpStatusCode": 424}}), "model_turn_failed"),
+        (failed({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}), "model_turn_failed"),
         ({"status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}}, "model_limit"),
         ({"status": "failed", "error": {"message": "private"}}, "model_turn_failed"),
     ],

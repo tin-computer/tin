@@ -20,7 +20,7 @@ import boundary
 import procedure_brief
 import procedure_result
 from boundary import RunFailed
-from harness import Harness
+from harness import RESUME_DELAYS, Harness
 
 # Runaway guards, not a pace: the sandbox timeout bounds the run.
 MAX_FIX_TURNS = 3
@@ -79,13 +79,12 @@ def converse(harness: Harness, brief: str, output: dict[str, Any], review=None) 
     left something out goes back to the agent with what is missing."""
     fixes = resumes = 0
 
-    def resume() -> None:
+    def resume(cause: str = "agent_stopped") -> None:
         nonlocal resumes
-        if resumes >= len(harness.RESUME_DELAYS):
-            raise RunFailed("agent_stopped", "The agent stopped before the procedure finished")
-        harness.close()
+        if resumes >= len(RESUME_DELAYS):
+            raise RunFailed(cause, "The agent stopped before the procedure finished")
         boundary.progress("Waiting for the model service to recover, then continuing")
-        time.sleep(harness.RESUME_DELAYS[resumes])
+        time.sleep(RESUME_DELAYS[resumes])
         resumes += 1
         harness.resume(brief)
 
@@ -93,7 +92,7 @@ def converse(harness: Harness, brief: str, output: dict[str, Any], review=None) 
     while True:
         turn = harness.wait()
         if turn.stopped:
-            resume()
+            resume(turn.cause)
             continue
         if turn.unfinished:
             missing, reply = ["The agent's turn did not finish."], UNFINISHED

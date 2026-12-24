@@ -18,7 +18,7 @@ from typing import Any
 import boundary
 from boundary import RunFailed
 from codex_usage import CodexUsage
-from harness import Turn
+from harness import RESUME_NOTE, Turn
 
 CONTROLLER_DIR = "/home/user/.tin-lite/controller"
 EXEC_SERVER = "ws://127.0.0.1:8788"
@@ -95,6 +95,30 @@ def turn_failure(turn: object) -> RunFailed:
     if info in ("usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded"):
         return RunFailed("model_limit", "Codex usage limit reached")
     return RunFailed("model_turn_failed", "Codex turn failed")
+
+
+def lost_connection(turn: object) -> bool:
+    """Whether a turn failed only because the model connection did.
+
+    Checked against the pinned Codex: Tin's relay answering 5xx, or not at all, is
+    `httpConnectionFailed`; a stream that broke is `other` with this fixed message. A 4xx is
+    the relay's refusal, which the next request would meet again.
+    """
+    error = turn.get("error") if isinstance(turn, dict) else None
+    if not isinstance(error, dict):
+        return False
+    info = error.get("codexErrorInfo")
+    if isinstance(info, dict):
+        kind, facts = next(iter(info.items()), ("", None))
+        status = facts.get("httpStatusCode") if isinstance(facts, dict) else None
+        return kind in {
+            "httpConnectionFailed",
+            "responseStreamConnectionFailed",
+            "responseStreamDisconnected",
+        } and (status is None or status >= 500)
+    return info in {"serverOverloaded", "internalServerError"} or str(
+        error.get("message", "")
+    ).startswith("stream disconnected before completion")
 
 
 class AppServer:
@@ -267,8 +291,6 @@ class CodexHarness:
     """The driver for a procedure on Codex (see harness.Harness)."""
 
     IDLE_SECONDS = 15 * 60
-    # The relay never buys an unanswered Codex request again, so a stopped run is not resumed.
-    RESUME_DELAYS: tuple[int, ...] = ()
 
     def __init__(self, context: dict[str, Any], schema: dict[str, Any]) -> None:
         self.schema = schema
@@ -345,7 +367,7 @@ class CodexHarness:
             except queue.Empty:
                 raise RunFailed("agent_idle", "Codex produced no event for 15 minutes") from None
             if message is None:
-                return Turn(stopped=True)
+                raise RunFailed("agent_stopped", "Codex app-server stopped unexpectedly")
             method, params = message.get("method"), message.get("params")
             if self.usage.observe(message) or self.usage.observe_subagent(message):
                 self._report_usage()
@@ -368,6 +390,8 @@ class CodexHarness:
                 self.turn_status = (
                     status if status in {"completed", "failed", "interrupted"} else "unknown"
                 )
+                if lost_connection(turn):
+                    return Turn(stopped=True, cause="model_turn_failed")
                 if status != "completed":
                     raise turn_failure(turn)
                 try:
@@ -376,7 +400,11 @@ class CodexHarness:
                     return Turn()
 
     def resume(self, brief: str) -> None:
-        raise AssertionError("Codex runs are not resumed")
+        """Continue on the same thread, which kept the work of the turn that was cut off."""
+        try:
+            self.send(RESUME_NOTE)
+        except OSError:
+            raise RunFailed("agent_stopped", "Codex app-server stopped unexpectedly") from None
 
     def _report_usage(self, **facts: Any) -> None:
         assert self.usage is not None

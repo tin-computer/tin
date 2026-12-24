@@ -169,6 +169,7 @@ REJECTION_STATUS_REASONS = {
 
 # Plain causes for rejections a founder should read as such; others name the code.
 REJECTION_MESSAGES = {
+    "model_unanswered": "The model provider left too many of this run's requests unanswered.",
     "rate_limited": "OpenAI rate-limited this run's model calls.",
     "upstream_failed": "OpenAI failed one of this run's model requests.",
 }
@@ -212,8 +213,9 @@ async def record_relay_rejection(
     """Name why the relay refused this attempt's request on its receipt, in Postgres.
 
     Additive: only the running attempt holding this grant is updated, and only Tin's own
-    code, HTTP statuses and the operation name are stored. The first rejection wins: the
-    controller does not retry, so later refusals are consequences, not the cause.
+    code, HTTP statuses and the operation name are stored. The first rejection wins: later
+    refusals are consequences, not the cause. A lost connection the run came back from is
+    dropped when its next request is admitted (codex_api_relay.RECOVERABLE).
     """
     if not is_rejection_reason(reason):
         reason = REJECTION_STATUS_REASONS.get(status, "rejected")
