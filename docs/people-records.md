@@ -74,9 +74,8 @@ The built-in fields are:
 - `web_source` (`ad`, `organic`, `ai`, `social`, `referral` or `direct`): how their last visit
   arrived, from its UTM tags, ad click IDs and referrer, with the source as the reason
   ("Google Ads, keyword “epic data warehouse”").
-- `phone`: the numbers ContactOut has on file for a good or strong lead, comma-separated, with
-  their count as the reason (`lead_phones`, see [RB2B webhook](rb2b-webhook.md#phone-numbers-for-leads)).
-  People's panel shows each as a call link.
+- `phone`: numbers Tin found while it still looked them up, comma-separated. It looks up no new
+  ones since December 2026; People's panel shows each as a call link.
 - `company_staff` and `company_revenue` (numbers), `industry` and `company_owner` (text):
   their company as a source names it. RB2B's "Employee Count" fills `company_staff` (a
   range such as "11-50" is kept as its lower end, with RB2B's words as the reason) and its
@@ -274,8 +273,8 @@ the same tag.
     connections export first read their list (a `new_connection` event, see
     [connections](linkedin-connections.md#new-connections)); everyone connected before then
     stays here.
-    Every other segment, All people included, leaves them out, and Tin buys nothing for them
-    (no phone lookup). Once one does something, they move out of Connections. The page opens on Visitors when anyone has visited, else on
+    Every other segment, All people included, leaves them out, and Tin buys nothing for them.
+    Once one does something, they move out of Connections. The page opens on Visitors when anyone has visited, else on
     all people.
   - With the viewer's own LinkedIn reading on the project, a tick lane before the name lets
     them choose people to ask to connect (Paper REQ-A). Only people they can ask get a box:

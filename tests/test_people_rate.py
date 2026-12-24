@@ -328,10 +328,6 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
         calls.append(run_id)
         return rounds[len(calls) - 1]
 
-    @activity.defn(name="people_rate_phones")
-    async def phones(run_id):
-        return {"looked_up": 0, "found": 0, "left": 0, "held": False}
-
     @activity.defn(name="people_rate_publish")
     async def publish(control):
         published.append(control)
@@ -346,7 +342,7 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
             env.client,
             task_queue=queue,
             workflows=[PeopleRateWorkflow],
-            activities=[score, phones, publish, failure],
+            activities=[score, publish, failure],
         ):
             handle = await env.client.start_workflow(
                 PeopleRateWorkflow.run, run_id, id=f"{people_rate.KEY}:{run_id}", task_queue=queue
@@ -359,65 +355,22 @@ async def test_the_workflow_rates_in_rounds_until_nobody_is_left(rounds, expecte
     assert published[0]["left"] == rounds[expected_rounds - 1]["left"]
 
 
-@pytest.mark.parametrize(
-    ("steps", "expected_steps", "found"),
-    [
-        # Phones are looked up step after step until no lead is left without one.
-        ([(5, 5, 20), (5, 4, 15), (5, 3, 0)], 3, 12),
-        # A step that looks nobody up (Delegate refusing everyone) ends it.
-        ([(5, 2, 20), (0, 0, 20)], 2, 2),
-        # The daily guard ends it.
-        ([(5, 5, 20, True)], 1, 5),
-    ],
-)
-async def test_the_workflow_finds_phones_for_leads_after_rating(steps, expected_steps, found):
-    from temporalio import activity
-    from temporalio.testing import WorkflowEnvironment
-    from temporalio.worker import Replayer, Worker
+async def test_a_run_from_when_tin_looked_up_phone_numbers_goes_on():
+    """tests/fixtures/people_rate_phones_history.json: two lookup steps after the rating. A run
+    open then, at any point of them, replays."""
+
+    from temporalio.client import WorkflowHistory
+    from temporalio.worker import Replayer
 
     from tin_lite.workflows import PeopleRateWorkflow
 
-    calls, published = [], []
-
-    @activity.defn(name="people_rate_score")
-    async def score(run_id):
-        return round_(3, 0)
-
-    @activity.defn(name="people_rate_phones")
-    async def phones(run_id):
-        calls.append(run_id)
-        looked, got, left, *held = steps[len(calls) - 1]
-        return {"looked_up": looked, "found": got, "left": left, "held": bool(held)}
-
-    @activity.defn(name="people_rate_publish")
-    async def publish(control):
-        published.append(control)
-
-    @activity.defn(name="people_rate_failure")
-    async def failure(argument):
-        raise AssertionError("The run must not fail")
-
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        queue, run_id = f"rate-{uuid4()}", str(uuid4())
-        async with Worker(
-            env.client,
-            task_queue=queue,
-            workflows=[PeopleRateWorkflow],
-            activities=[score, phones, publish, failure],
-        ):
-            handle = await env.client.start_workflow(
-                PeopleRateWorkflow.run, run_id, id=f"{people_rate.KEY}:{run_id}", task_queue=queue
-            )
-            await handle.result()
-            history = await handle.fetch_history()
-    await Replayer(workflows=[PeopleRateWorkflow]).replay_workflow(history)
-    assert len(calls) == expected_steps
-    assert published[0]["phones"] == found
-
-
-def test_the_summary_says_how_many_leads_got_phones():
-    said = people_rate.summary(rated=4, good=2, left=0, available=True, has_icp=True, phones=2)
-    assert said == "Rated 4 people, 2 a good or strong fit. Found phone numbers for 2 leads."
+    path = Path(__file__).parent / "fixtures" / "people_rate_phones_history.json"
+    events = json.loads(path.read_text())["events"]
+    done = [i for i, e in enumerate(events) if e["eventType"].endswith("WORKFLOW_TASK_STARTED")]
+    assert len(done) >= 4
+    for upto in [*(i + 1 for i in done), len(events)]:
+        history = WorkflowHistory.from_json("people.rate", {"events": events[:upto]})
+        await Replayer(workflows=[PeopleRateWorkflow]).replay_workflow(history)
 
 
 async def tagged(f, record_id, tag):
@@ -425,7 +378,7 @@ async def tagged(f, record_id, tag):
         await records.add_tags(conn, f.project.id, [record_id], [tag], member="member-1")
 
 
-async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(collection_db):
+async def test_a_tag_rates_its_people_whatever_they_did(collection_db):
     f = await fixture(collection_db)
     # Pulled for a campaign: nothing but a connection, which a plain run never rates.
     pulled = await person(f, "Dee Link", "Founder at Elsewhere", event="connected")
@@ -445,9 +398,7 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     )
     counts = await work.score(run_id)
     assert counts["left"] == 0 and len(router.requests) == 1
-    phones = await work.phones(run_id)
-    assert phones["looked_up"] == 0 and phones["left"] == 0
-    await work.publish({"run_id": run_id, **counts, "phones": 0})
+    await work.publish({"run_id": run_id, **counts})
 
     people = {p["id"]: p for p in await records.people(f.db.pool, f.project.id)}
     assert people[pulled]["fields"]["fit_score"]["number"] == 92

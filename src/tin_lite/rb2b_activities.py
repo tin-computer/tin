@@ -18,7 +18,6 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from tin_lite import (
-    lead_phones,
     people_icp,
     people_intent,
     people_rating,
@@ -43,8 +42,6 @@ from tin_lite.organic_audit_publication import publish_artifacts
 logger = logging.getLogger(__name__)
 
 KEY = rb2b.KEY
-# How long a visit's phone lookups may take, inside the rate step's twenty minutes.
-PHONE_SECONDS = 4 * 60
 FALLBACK = "Tin couldn't finish reading this visitor. The next visitor RB2B posts tries again."
 STEPS = 6
 # The receipt of a warm path's one LinkedIn search, counted per project per day.
@@ -395,16 +392,6 @@ class RB2BActivities:
             definition=people_rating.definition_for(icp),
             operation=KEY,
             step="rb2b",
-            only=record_id,
-            heartbeat=_heartbeat,
-        )
-        # A good or strong fit gets their phone numbers on file, once (lead_phones).
-        await lead_phones.look_up_wanted(
-            self.db,
-            getattr(self, "delegate", None),
-            run.project_id,
-            run_id=run.id,
-            seconds=PHONE_SECONDS,
             only=record_id,
             heartbeat=_heartbeat,
         )
