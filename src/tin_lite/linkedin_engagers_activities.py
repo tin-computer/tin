@@ -8,8 +8,10 @@ offsets and counts.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -72,6 +74,28 @@ SAYS = {
 def _heartbeat(detail) -> None:
     if activity.in_activity():
         activity.heartbeat(detail)
+
+
+# A paced read of 20 people takes about three minutes; it heartbeats this often meanwhile, well
+# inside the workflows' two-minute heartbeat timeout.
+BEAT_SECONDS = 30
+
+
+@asynccontextmanager
+async def beating(kind: str):
+    """Heartbeat while a sandbox read runs, so one longer than the heartbeat timeout isn't
+    cancelled and then refused as interrupted."""
+
+    async def beat():
+        while True:
+            await asyncio.sleep(BEAT_SECONDS)
+            _heartbeat({"waiting": kind})
+
+    task = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
 
 
 def refusal(code: str) -> Exception:
@@ -162,17 +186,18 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
         elif receipt is None:
             await db.start_effect(conn, execution_key=key, operation=ENGAGEMENT_OPERATION)
             try:
-                raw = await cloud.engagement(
-                    conn,
-                    execution_key=key,
-                    run_id=run.id,
-                    session=session,
-                    packet={
-                        "kind": "linkedin_relationships",
-                        "members": [row["target"] for row in waiting],
-                        "actor": actor,
-                    },
-                )
+                async with beating("linkedin_relationships"):
+                    raw = await cloud.engagement(
+                        conn,
+                        execution_key=key,
+                        run_id=run.id,
+                        session=session,
+                        packet={
+                            "kind": "linkedin_relationships",
+                            "members": [row["target"] for row in waiting],
+                            "actor": actor,
+                        },
+                    )
                 result = RelationshipsResult.model_validate(raw)
                 states = {p.member: p.state for p in result.people}
                 await db.complete_effect(conn, execution_key=key, result={"states": states})

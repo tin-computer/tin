@@ -635,17 +635,12 @@ def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_t
 
 
 def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, monkeypatch) -> None:
-    import importlib.util
     import os
     import pwd
-    from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location(
-        "isolated_procedure_for_test",
-        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
-    )
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
+    from test_codex_isolation import load_sandbox_module
+
+    helper = load_sandbox_module("sandbox_guard")
     source, target = tmp_path / "home" / "scratch" / "screenshots", tmp_path / "kept"
     source.mkdir(parents=True)
     (source / "1-phone-top.png").write_bytes(PNG + b"phone")

@@ -94,6 +94,7 @@ def analyze(
         search_queries=queries,
         angles=bool(policy.get("site_angles")),
         basics=bool(policy.get("site_basics")),
+        canonical_missing=bool(policy.get("canonical_missing")),
     )
     cover = coverage(view, site.get("plan"), page_cap=scope.get("page_cap"))
     titles = {}

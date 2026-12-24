@@ -37,7 +37,7 @@ from tin_lite.codex_api_pricing import (
     isolated_v1_terms,
     price_response,
 )
-from tin_lite.codex_api_relay import CodexAPIRelay, router
+from tin_lite.codex_api_relay import MAX_ABANDONED, CodexAPIRelay, router
 from tin_lite.procedures import SandboxProfile
 from tin_lite.run_usage import read_run_usage
 from tin_lite.workflow_costs import configured_terms
@@ -310,6 +310,135 @@ async def test_an_abandoned_request_frees_its_slot_and_is_absorbed_not_charged(b
         )
         # Only the answered request is charged; the abandoned one adds nothing.
         assert charged == final_charge(observed, 10**12) > 0
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+def completed():
+    return httpx.Response(
+        200,
+        content=result_event(
+            status="completed",
+            usage={
+                "input_tokens": 200_000,
+                "output_tokens": 1000,
+                "total_tokens": 201_000,
+                "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            },
+        ),
+    )
+
+
+def unanswered(request):
+    raise httpx.ReadTimeout("no answer")
+
+
+LOSSES = {
+    "no_answer": unanswered,
+    "upstream_error": lambda request: httpx.Response(503),
+    "broken_stream": lambda request: httpx.Response(200, content=b'data: {"type": "x"}\n\n'),
+    "failed_response": lambda request: httpx.Response(
+        200, content=result_event(status="failed", usage=None)
+    ),
+}
+
+
+@pytest.mark.parametrize("reason", LOSSES)
+@pytest.mark.parametrize("contract", [SESSION_CONTRACT, SESSION_CONTRACT_V4])
+async def test_a_session_goes_on_after_a_lost_request_that_tin_absorbs(billed, reason, contract):
+    """A Codex session's request holds all the session has left. One that is lost gives that
+    back at once, stays an unknown cost on its receipt, and never reaches the founder."""
+    f = billed
+    run, relay, client, sent = await paid_relay(f, contract=contract)
+    answers = [LOSSES[reason], lambda request: completed()]
+    relay.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: answers.pop(0)(request))
+    )
+    try:
+        await post(client, run)
+        lost = await f.db.pool.fetchrow("SELECT * FROM billing_operations")
+        assert lost["status"] == "absorbed" and lost["observed_nanos"] is None
+        assert json.loads(lost["observation"])["absorbed_reason"] == reason
+        assert await f.db.pool.fetchval("SELECT committed_nanos FROM billing_run_budgets") == 0
+        # The same bytes are never bought again; the resumed turn's request is another one.
+        assert (await post(client, run)).status_code == 409
+        assert (await post(client, run, {**BODY, "input": "resumed"})).status_code == 200
+        attempt = json.loads(
+            await f.db.pool.fetchval(
+                "SELECT result FROM effect_receipts WHERE execution_key=$1", attempt_key(run.id)
+            )
+        )
+        receipts = [
+            json.loads(row["result"])
+            for row in await f.db.pool.fetch(
+                "SELECT result FROM effect_receipts WHERE operation=$1 ORDER BY created_at", USAGE
+            )
+        ]
+        assert [r["outcome"] for r in receipts] == ["abandoned", "response_received"]
+        assert receipts[0]["abandoned_reason"] == reason and not answers
+        # The run came back from the loss, so it is no longer the cause of anything.
+        assert (attempt.get("relay_rejection") or {}).get("reason") != "upstream_unreachable"
+        await finish(f, run)
+        # Nothing is left pending: it settles without waiting for the reconcile deadline.
+        price = price_response(RATE_CARD, receipts[1])[0]
+        assert await f.billing.settle(run.id) == final_charge(price, 10**12) > 0
+        assert await f.db.pool.fetchval("SELECT reserved_nanos FROM billing_accounts") == 0
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_run_that_keeps_losing_requests_stops_buying_them(billed):
+    f = billed
+    run, relay, client, sent = await paid_relay(f, contract=SESSION_CONTRACT)
+    calls = []
+
+    def lose(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("no answer")
+
+    relay.client = httpx.AsyncClient(transport=httpx.MockTransport(lose))
+    try:
+        for n in range(MAX_ABANDONED):
+            assert (await post(client, run, {**BODY, "input": str(n)})).status_code == 502
+        refused = await post(client, run, {**BODY, "input": "again"})
+        assert refused.status_code == 409 and "unanswered" in refused.json()["detail"]
+        assert len(calls) == MAX_ABANDONED
+        await finish(f, run)
+        assert await f.billing.settle(run.id) == 0
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_request_that_never_left_costs_nothing_and_is_not_counted(billed):
+    f = billed
+    run, relay, client, sent = await paid_relay(f, contract=SESSION_CONTRACT)
+
+    def refuse(request):
+        raise httpx.ConnectError("no route")
+
+    relay.client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    try:
+        for n in range(MAX_ABANDONED + 2):
+            assert (await post(client, run, {**BODY, "input": str(n)})).status_code == 502
+        rows = await f.db.pool.fetch("SELECT status, observed_nanos FROM billing_operations")
+        assert {(row["status"], row["observed_nanos"]) for row in rows} == {("observed", 0)}
+    finally:
+        await client.aclose()
+        await relay.close()
+
+
+async def test_a_request_openai_refused_is_not_offered_again(billed):
+    f = billed
+    run, relay, client, sent = await paid_relay(f, contract=SESSION_CONTRACT)
+    relay.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400))
+    )
+    try:
+        # A 4xx: the controller resumes only after a 5xx.
+        assert (await post(client, run)).status_code == 424
     finally:
         await client.aclose()
         await relay.close()

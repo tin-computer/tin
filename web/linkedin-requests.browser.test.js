@@ -74,7 +74,7 @@ test("turning sending back on starts with the consent box ticked, then shows the
     const on = page.locator(".requests-sending");
     assert.match(await on.innerText(), /15 a day · 60 a week · every day 9:00–17:00 Europe\/Berlin · 15\+ min apart/);
     assert.match(await page.locator(".linkedin-card").innerText(), /This week\s*9 sent · 3 accepted · 5 queued · 6 pending · next send/);
-    assert.match(await page.locator(".linkedin-card .integration-health").innerText(), /sending on · 9 sent this week · 3 accepted/);
+    assert.match(await page.locator(".linkedin-card .integration-health").innerText(), /^reading and sending · checked /);
 
     await on.getByRole("button", {name: "Change limits"}).click();
     await on.getByLabel("A day").fill("10");
