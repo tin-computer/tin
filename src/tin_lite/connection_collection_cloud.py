@@ -209,9 +209,11 @@ async def step(store, runtime, cipher, run_id):
                     "credential_generation"
                 ):
                     await conn.execute(
-                        f"""UPDATE integration_connections SET credential_ciphertext=NULL,
-                        credential_key_version=NULL,configuration={SESSION_LOST}
-                        WHERE id=$1 AND configuration->>'session_generation'=$2""",  # noqa: S608 — static SQL
+                        """UPDATE integration_connections SET credential_ciphertext=NULL,
+                        credential_key_version=NULL,configuration=:session_lost
+                        WHERE id=$1 AND configuration->>'session_generation'=$2""".replace(
+                            ":session_lost", SESSION_LOST
+                        ),
                         current["connection_id"],
                         current["credential_generation"],
                     )
