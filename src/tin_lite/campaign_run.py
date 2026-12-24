@@ -1438,7 +1438,7 @@ def sentence(notes: dict[str, Any]) -> str:
     if not notes.get("campaigns"):
         return "No campaign of this LinkedIn account is running, so nothing was sent."
     parts = [
-        f"{_n(notes.get('enrolled', 0), 'lead')} joined a campaign",
+        f"{_n(notes.get('enrolled', 0), 'person', 'people')} joined a campaign",
         f"{_n(notes.get('queued', 0), 'connection request')} lined up",
         f"{_n(notes.get('sent', 0), 'message')} sent",
         f"{_n(notes.get('replies', 0), 'new reply', 'new replies')} read",

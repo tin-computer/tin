@@ -323,6 +323,13 @@ async def test_an_adapted_message_goes_only_when_code_can_send_it():
         assert cr.personalized(bad, draft) is None
 
 
+def test_the_run_s_line_counts_people_not_leads():
+    # Anyone open can join a campaign; a lead is a good fit who shows interest.
+    said = cr.sentence({"campaigns": 1, "enrolled": 5, "queued": 1})
+    assert said.startswith("5 people joined a campaign, 1 connection request lined up")
+    assert cr.sentence({"campaigns": 1, "enrolled": 1}).startswith("1 person joined a campaign")
+
+
 async def test_an_answer_code_can_t_use_hands_the_lead_over():
     assert cr.verdict(None)["status"] == "handed_over"
     assert cr.verdict({"status": "closed", "close_reason": "bored", "note": "No."}) == {

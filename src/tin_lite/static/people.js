@@ -55,7 +55,8 @@ window.TinPeople = (() => {
     ["company", "Their company", 10, 20], ["recency", "How recent", 1, 9],
   ];
   // What a person was on the site when a visitor journeys run last read them.
-  const WEB_TIER = { lead: "Lead", new_user: "New user", user: "User" };
+  // "lead" here is any named visitor, not a lead (a good fit who shows interest), so it says Visitor.
+  const WEB_TIER = { lead: "Visitor", new_user: "New user", user: "User" };
   // How their last visit arrived; the value's reason names the source ("Google Ads, keyword …").
   const WEB_SOURCE = { ad: "Ad", organic: "Organic", ai: "AI", social: "Social", referral: "Referral", direct: "Direct" };
   const SOURCE_ORDER = ["ad", "organic", "ai", "social", "referral", "direct"];
