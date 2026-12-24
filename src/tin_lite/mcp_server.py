@@ -1720,6 +1720,8 @@ def create_mcp_app(
             "counts": counts,
             "results": results,
         }
+        if changed.get("covered"):
+            answer["also_customers"] = changed["covered"]
         room = ANSWER_BUDGET - 2_000
         if len(json.dumps(results)) > room:
             shown: dict[str, str] = {}
@@ -1901,7 +1903,9 @@ def create_mcp_app(
         add_to_campaign and remove_from_campaign do the same for one campaign.
         `customer`: true marks them a customer as Leads does (closed as a customer, out of
         their campaign, and no request to them still waiting goes out), false unmarks them
-        and opens them again.
+        and opens them again. A customer is a company: everyone else there, by email domain or
+        company name, is one too, now and when they turn up later (`also_customers` counts who
+        that added). false for one of them keeps just that person a lead.
         Returns `results`, what happened to each person, with `done`, `refused` and `counts`:
         a lead who is closed, handed over, a customer, has no LinkedIn profile or can't be
         reached by the campaign's sender isn't added to a campaign, and their line says
@@ -2273,7 +2277,7 @@ def create_mcp_app(
         Give at most one of: rating, a fit from 0 to 100 (0 not a fit, 70 and up good, 80 and up
         strong; the old 1 to 4 is refused); use_tin_score=true (drop the member's rating and use
         Tin's own). No run replaces a member's rating. customer marks them a customer (true,
-        which closes them as a lead) or not (false).
+        which closes them and everyone else at their company as leads) or not (false).
         """
         parsed, viewer, people = await people_service(project_id, "update_person")
         if rating is not None and use_tin_score:

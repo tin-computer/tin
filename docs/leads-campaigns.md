@@ -34,7 +34,8 @@ open.
 
 Marking someone a customer, in People, here or over MCP, closes them as `customer`; closing them
 as `customer` sets the mark. Their fit stays. Reopening them takes the mark away. Someone who
-asked not to be contacted stays closed for that.
+asked not to be contacted stays closed for that. Everyone else at the company counts as a
+customer too, now and later: see [Customers](people-records.md#customers).
 
 An open lead has a stage, worked out when read (`leads.STAGES`): `lead` with a fit of 70 or more
 and an [intent](people-records.md#intent) of 20 or more, else `prospect`.
