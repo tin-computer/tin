@@ -112,32 +112,37 @@ Every output of this run comes from this plan. Copy it into your notes under "##
 ## Write the post
 
 Write the post in the repository the way the newest posts are built, with their components and
-structure and your own wording. Aim for about 1,500 words. Go longer only when the subject
-needs a detailed explainer, and never past 5,000. Put breadth in a comparison the reader can
-scan and spend the words on what they can act on. Every heading states its section's point,
-and every section opens with its conclusion. Keep the site's heading style: don't add italics
-or other styling its headings don't already use.
+structure and your own wording. Let the subject set the length, never past 5,000 words. Put
+breadth in a comparison the reader can scan and spend the words on what they can act on. Every
+heading names the group or gives the section's main message, with the specific names and
+numbers readers search for, and every section opens with its conclusion. Keep the site's
+heading style: don't add italics or other styling its headings don't already use.
 
-The title and introduction make a reader curious. The title is one sentence that starts with
-the exact words people search for, as `blog.md` asks, followed by what is surprising. The
-introduction opens with the surprise and how recent it is, brings in the key names and terms
-one at a time, and says what the post covers. It may run to about 80 words; its details belong
-in the body. Round the numbers in both (6k+, 900+); exact figures stay in the body, the tables
-and the summary.
+The title and introduction make a reader curious. The title on the page tells the post's main
+story, so a curious outsider understands what happened without knowing the jargon. It says
+what a name is when the story hangs on it and keeps the names and words people search for, at
+any length. When `blog.md` lists titles and headings this client's editor picked, use them as
+examples and write new ones that work the same way. The introduction opens with the main
+message (the context, the news and what it means for the reader), not the topic. After that,
+each section and paragraph picks up from what the one before it left the reader wanting to
+know. The introduction may run to about 80 words; its details belong in the body. Round the
+numbers in both (6k+, 900+); exact figures stay in the body, the tables and the summary.
 
 Write the search result too, whatever `blog.md` or the earlier posts do. Google shows about 60
-characters of a page's title and about 155 of its description, then cuts the rest or writes
-its own. So the title, as the page renders it with any brand suffix the site's template adds,
-is 60 characters at most: the subject and the reason to click first, and cut clauses rather
-than squeeze them in. Where the post format has a separate field for the search title, the
-heading on the page may run longer, but the search title keeps to 60. Give the post its own
-description of 120 to 155 characters: one plain sentence on what the reader gets, not the
-introduction cut short.
+characters of a page's title and about 155 of its description, then cuts the rest or writes its
+own. So the post gets a search title apart from the heading on the page: as the page renders it
+with any brand suffix the site's template adds, it is 60 characters at most and balances the
+words people search for with what makes a person want to read it. Put it in the post format's
+field for the search title; where the format has none, the heading is the search title and
+keeps to 60. Give the post its own description of 120 to 155 characters: one plain sentence on
+what the reader gets, not the introduction cut short.
 
-Keep the body easy to scan. A paragraph is about 50 words at most, and a section about three
-paragraphs; when a section needs more, part of it is a list, a chart or a table. Points you
-would count off (first, second, third) are a list, never one paragraph. A table cell holds one
-piece of information, a number with its unit or a few words; when a row needs sentences or
+Keep the body easy to scan. Keep a claim, its example and its consequence in one paragraph.
+This replaces `$ste-writing`'s default of one to three sentences per paragraph. Explain a term
+a reader may not know (a model name, a legal notice, a tool) in a few words inside the sentence
+that first uses it. When a section runs long, part of it is a list, a chart or a table. Points
+you would count off (first, second, third) are a list, never one paragraph. A table cell holds
+one piece of information, a number with its unit or a few words; when a row needs sentences or
 several facts per cell, add columns or use another form. Write the words a reader clicks or
 types, such as a menu path, a setting or a command, as inline code. Write dates as "Jan 1st"
 unless `blog.md` says otherwise.
@@ -217,16 +222,20 @@ team decides.
 
 When the page is built and every other output is written, start one fresh subagent as the
 editor. Give it the post's text, your survey and LinkedIn draft (with the image headline),
-`blog.md`, the writing-style files and `$ste-writing`, and nothing from your research: reading
-the post the way a reader does is what lets it cut. Tell it to:
+`blog.md`, the writing-style files, `$ste-writing` and this prompt's rules for the title,
+introduction, headings and paragraphs, and nothing from your research: reading the post the
+way a reader does is what lets it cut. Tell it to:
 
 1. Write the outline from the text, to `/home/tin-work/scratch/outline.md`: the reader's
    question, the main answer, each heading with its opening sentence, and the reader's next
    question at each transition. Read the headings alone, then with their opening sentences,
    and fix gaps, repeats and headings that only name a topic.
-2. Rewrite the post's words in the page source in place. Keep every component, chart value,
-   link, code string, number and source; keep the searched-for words at the start of the
-   title. Add no claim, number or source. Merge points that repeat.
+2. Rewrite the post's words in the page source in place, by those rules. Every main finding
+   stays, with its evidence and what it means for the reader. Sections can be reordered or
+   merged; a detail with no bearing on a finding goes. Keep every component, chart value,
+   link, code string and source, and keep the title telling the main story with the words
+   people search for. Add no claim, number or source. Merge points that repeat. Remove
+   aphorisms.
 3. Read the other outputs as a careful editor and fix only what one would change: a hook line
    that doesn't answer the line before it; a title or introduction that doesn't make a reader
    curious; a survey question about what outsiders can see, or a data-post headline no one in

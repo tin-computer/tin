@@ -2886,7 +2886,7 @@ BUILTIN_WORKFLOWS = (
         "Search Console is open to the project. Needs company.md and a connected website "
         "repository; blog.md is optional.",
         executor=CODEX_PROCEDURE_EXECUTOR,
-        version_label="1.4.0",
+        version_label="1.5.0",
         schedule_modes=("on_demand", "daily"),
         # A missed day's post is gone; one more attempt costs less than the gap.
         retry_failed_scheduled_runs=True,
