@@ -333,7 +333,9 @@ TEMPLATES = {
     CODEX_TEMPLATE_ALIAS: (task_template, 2, 4096),
     BROWSER_TEMPLATE_ALIAS: (browser_template, 2, 8192),
     STUDIO_TEMPLATE_ALIAS: (studio_template, 4, 8192),
-    ISOLATED_TEMPLATE_ALIAS: (isolated_template, 2, 4096),
+    # Procedures build the founder's own site here. In 4 GB a large Next.js build fills the
+    # machine, which then stops answering instead of failing the build.
+    ISOLATED_TEMPLATE_ALIAS: (isolated_template, 2, 8192),
     BROWSER_API_TEMPLATE_ALIAS: (browser_api_template, 2, 8192),
     STUDIO_API_TEMPLATE_ALIAS: (studio_api_template, 4, 8192),
 }
