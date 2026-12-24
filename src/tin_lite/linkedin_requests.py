@@ -544,10 +544,10 @@ async def _campaign_people(
                  AND t.tag ~* '^tier *:? *[0-9]{1,4}$') tier ON true
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND r.lead_status = 'open'
-             -- Rated on the old scale and not yet on this one: they wait for their fit.
+             -- Rated 1 or 2 on the scale before and not yet on this one: they wait for a fit.
              AND NOT (fit.record_id IS NULL AND EXISTS (
                  SELECT 1 FROM record_values old WHERE old.record_id = r.id
-                   AND old.field = 'icp_fit' AND old.value_number IS NOT NULL))
+                   AND old.field = 'icp_fit' AND old.value_number <= 2))
              AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
                          WHERE t.project_id = $1 AND t.tag = $3
                            AND COALESCE(m.merged_into, m.id) = r.id)

@@ -469,7 +469,7 @@ async def test_a_tag_rates_its_people_whatever_they_did_and_looks_up_no_phones(c
     assert summary == "Everyone tagged 2nd-degree · Ege already has a current rating."
 
 
-async def test_moving_to_the_new_scale_rates_everyone_once_and_lists_whom_the_team_had_differently(
+async def test_moving_to_the_new_scale_rates_who_is_active_and_lists_whom_the_team_had_differently(
     collection_db,
 ):
     f = await fixture(collection_db)
@@ -492,11 +492,12 @@ async def test_moving_to_the_new_scale_rates_everyone_once_and_lists_whom_the_te
                 set_by_kind=kind,
                 set_by="someone",
             )
+        await conn.execute("UPDATE records SET last_engaged_at = now() - interval '3 days'")
     router = Router()
     work = PeopleRateActivities(database=f.db, storage=f.storage, router=router)
     run_id = await rate_run(f)
     await through(work, run_id)
-    # Rated before, so rated again, whatever they did.
+    # Rated before and active lately, so rated again.
     people = {p["id"]: p["fields"] for p in await records.people(f.db.pool, f.project.id)}
     assert [people[who]["fit_score"]["number"] for who in (ada, bob, cy)] == [92, 0, 0]
     # The old ratings stay where they were, and none of them is read as a fit out of 100.
@@ -574,7 +575,7 @@ async def test_a_new_job_or_an_old_rating_with_something_new_rates_someone_again
     assert await rated_again() == 1
 
 
-async def test_someone_weak_on_the_old_scale_waits_until_they_do_something(collection_db):
+async def test_an_old_rating_is_replaced_only_when_the_person_did_something_lately(collection_db):
     f = await fixture(collection_db)
     weak = await person(f, "Bo Yu", "Analyst")
     good = await person(f, "Ada Byron", "Founder at Acme")
@@ -605,6 +606,9 @@ async def test_someone_weak_on_the_old_scale_waits_until_they_do_something(colle
             "UPDATE records SET last_engaged_at = now() + interval '1 minute' WHERE id = $1", weak
         )
         assert await waiting() == {weak, good}
+        await conn.execute("UPDATE records SET last_engaged_at = now() - interval '91 days'")
+        assert await waiting() == set()
+        assert await waiting(only=good) == {good}
 
 
 def test_a_blank_tag_means_everyone_who_did_something():

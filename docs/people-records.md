@@ -182,7 +182,9 @@ to 32 KB) says what they mean for this one: who buys, which companies, who is ou
 - **A call that doesn't answer** leaves the fit they have in place.
 - **When someone is rated again:** the scorer's version or the ICP file's path changed, a member
   wrote a note, their job or employer changed, or the rating is over 90 days old and they did
-  something since. A new visit or reply alone only moves intent. Editing the ICP file rates
+  something since. A new visit or reply alone only moves intent. Someone with only a rating from
+  1 to 4, the old scale, is rated again if they did something in the last 90 days (a 1 or 2 only
+  if it was after that rating); the rest keep the old one and show no fit. Editing the ICP file rates
   nobody again; run `people.rate` with `again` for that.
 - **A fit a member set** is never replaced by a run.
 - Someone with no name or role to judge gets no fit, with the reason.

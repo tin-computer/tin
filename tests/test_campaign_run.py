@@ -1324,7 +1324,7 @@ async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns
     assert await f.db.pool.fetchval("SELECT count(*) FROM campaigns") == 2
 
 
-async def test_a_lead_waiting_for_a_fit_on_the_new_scale_is_not_placed(collection_db):
+async def test_a_lead_weak_on_the_old_scale_waits_for_a_fit_and_a_good_one_goes_on(collection_db):
     from test_linkedin_campaign import TAG, tagged
 
     from tin_lite import linkedin_requests
@@ -1352,7 +1352,9 @@ async def test_a_lead_waiting_for_a_fit_on_the_new_scale_is_not_placed(collectio
                 set_by=str(uuid4()),
             )  # fmt: skip
 
-        await rate("icp_fit", 1)
+        await rate("icp_fit", 3)
+        assert await waiting() == {old, new}
+        await rate("icp_fit", 2)
         assert await waiting() == {new}
         await rate("fit_score", 45)
         assert await waiting() == {old, new}

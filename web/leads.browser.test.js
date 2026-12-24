@@ -307,7 +307,7 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const names = () => page.locator(".campaign-people tbody .is-lead .lead-clip").allTextContents();
     assert.deepEqual(await page.locator(".campaign-people thead button").allTextContents(), ["#", "Lead", "Company, title", "Fit", "Status"]);
     // The same fit bar as Leads.
-    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["75%", "89%", "75%"]);
+    assert.deepEqual(await page.locator(".campaign-people td.is-fit .lead-fit-bar i").evaluateAll(nodes => nodes.map(node => node.style.width)), ["74%", "88%", "74%"]);
     assert.equal(await page.locator(".campaign-people th.is-lead .leads-head-icon").count(), 1);
     assert.equal(await page.locator(".campaign-people th.is-order .leads-head-icon").count(), 0);
     // Company and title in one cell, and the Lead column no longer covers it.

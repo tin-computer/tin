@@ -629,8 +629,9 @@ async def unscored(
     rating is anyone who did something Tin saw, and anyone rated before. A score is current
     under the scorer and the ICP file's path, newer than the person's notes, for the job they
     hold now, and under RATED_DAYS old or with nothing new from them since; one a member set is
-    never replaced. Someone rated 1 or 2 on the scale before waits until they do something new:
-    rating them all again costs most and finds next to nobody. `only` limits it to one person,
+    never replaced. Someone with only a rating on the scale before is rated again when it can
+    matter: a 3 or 4 who did something in the last RATED_DAYS, a 1 or 2 who did something new
+    since that rating. `only` limits it to one person,
     `among` to those people. `tag` takes the people with that People tag instead of those worth
     rating. `again` counts a score as old once the ICP file's words changed at all."""
 
@@ -663,9 +664,11 @@ async def unscored(
              AND NOT ($7::uuid IS NULL AND $9::text IS NULL AND NOT $10
                       AND fit.record_id IS NULL
                       AND EXISTS (SELECT 1 FROM record_values old WHERE old.record_id = r.id
-                                  AND old.field = '{OLD_FIT}' AND old.value_number <= {OLD_WEAK}
+                                  AND old.field = '{OLD_FIT}' AND old.value_number IS NOT NULL
                                   AND (r.last_engaged_at IS NULL
-                                       OR r.last_engaged_at <= old.set_at)))
+                                       OR r.last_engaged_at <= now() - make_interval(days => $6)
+                                       OR (old.value_number <= {OLD_WEAK}
+                                           AND r.last_engaged_at <= old.set_at))))
              AND NOT (r.id = ANY($4::uuid[]))
              AND ($7::uuid IS NULL OR r.id = $7)
              AND ($8::uuid[] IS NULL OR r.id = ANY($8::uuid[]))

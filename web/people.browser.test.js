@@ -63,7 +63,7 @@ test("the grid lists people best fit first, by segment, with the reason behind a
     const names = () => page.locator(".people-table tbody td.is-name").allTextContents();
     assert.deepEqual(await names(), ["Maya Lindqvist", "Daniel Okafor", "Sofia Marchetti", "Lea Fischer", "Hannah Kim"]);
     // Without visitors the tab opens on All people; Leads shows once anyone is one.
-    assert.deepEqual(await page.locator(".people-sections .workflow-section").allTextContents(), ["Leads 1", "All people 5", "Good fit 3", "Not connected yet 3"]);
+    assert.deepEqual(await page.locator(".people-sections .workflow-section").allTextContents(), ["Leads 2", "All people 5", "Good fit 3", "Not connected yet 3"]);
     assert.equal(await page.getByRole("tab", {name: "All people 5"}).getAttribute("aria-selected"), "true");
     // A score made under an older ICP file reads "old"; a person not scored shows a dash.
     assert.equal(await page.locator('td[data-fit="p-sofia"]').textContent(), "old72");
@@ -371,7 +371,7 @@ test("someone a visitor journeys run named reads by their email, their visit and
     // Anyone who visited makes Visitors the tab People opens on.
     assert.deepEqual(
       await page.locator(".people-sections .workflow-section").allTextContents(),
-      ["Visitors 1", "Leads 1", "All people 6", "Good fit 3", "Not connected yet 3"],
+      ["Visitors 1", "Leads 2", "All people 6", "Good fit 3", "Not connected yet 3"],
     );
     assert.equal(await page.getByRole("tab", {name: "Visitors 1"}).getAttribute("aria-selected"), "true");
     const row = page.getByRole("row", {name: "Ana Souza"});
@@ -417,7 +417,7 @@ test("Visitors opens first, with each person's company and intent, most interest
     const names = () => page.locator(".people-table tbody td.is-name .people-name > :first-child").allInnerTexts();
     assert.deepEqual(
       await page.locator(".people-sections .workflow-section").allTextContents(),
-      ["Visitors 2", "Leads 2", "All people 9", "Good fit 5", "Not connected yet 3", "From ads 1"],
+      ["Visitors 2", "Leads 4", "All people 9", "Good fit 5", "Not connected yet 3", "From ads 1"],
     );
     // RB2B's visitor and the person found for their company's visit; imported connections wait in All people.
     assert.equal(await page.getByRole("tab", {name: "Visitors 2"}).getAttribute("aria-selected"), "true");
@@ -434,8 +434,8 @@ test("Visitors opens first, with each person's company and intent, most interest
     assert.equal(await page.getByRole("row", {name: "Omar Haddad"}).locator("td.is-touch").innerText(), "oct 19");
     assert.equal(await rosa.locator("td.is-touch").innerText(), "oct 20");
 
-    await page.getByRole("tab", {name: "Leads 2"}).click();
-    assert.deepEqual(await names(), ["Rosa Alvarez", "Maya Lindqvist"]);
+    await page.getByRole("tab", {name: "Leads 4"}).click();
+    assert.deepEqual(await names(), ["Rosa Alvarez", "Maya Lindqvist", "Omar Haddad", "Sofia Marchetti"]);
     await page.getByRole("tab", {name: "All people 9"}).click();
     await page.getByRole("button", {name: "Intent"}).click();
     // The most interested first; nobody without any before them.
