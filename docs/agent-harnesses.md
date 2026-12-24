@@ -50,9 +50,11 @@ into Antigravity's, and Codex runs kept losing finished pages to `node_modules` 
   codes it knows on the attempt's receipt and shows their sentence (`codex_api.FAILURE_CAUSES`).
   No text from the run leaves with it.
 
-Two behaviours stay with one driver. Antigravity resumes after a lost model connection; Codex
-does not, because the relay never buys an unanswered OpenAI request again. Antigravity needs a stop
-for commands that never return; Codex's commands hand control back while they run.
+- **A lost model connection.** The agent continues in the same conversation after a pause
+  (`harness.RESUME_DELAYS`), as described in [when a provider fails](#when-a-provider-fails).
+
+One behaviour stays with one driver: Antigravity needs a stop for commands that never return.
+Codex's commands hand control back while they run.
 
 These files are part of the sandbox image, so a change to them takes effect when the isolated,
 browser API and Studio API images are rebuilt and their templates are switched, not at deploy.
@@ -163,6 +165,24 @@ conversation (`sandbox_guard.py agent --conversation <id>`):
   folder they sit in.
 
 The resumes are separate from the three turns that send the agent back to fix its deliverable.
+
+**Codex.** Codex sends each model request once (`request_max_retries = 0`), so one lost request
+ends its turn. The app-server and its thread stay up, and the controller starts a new turn on the
+thread after the same pauses. What the relay does with the lost request (`codex_api_relay`):
+
+- **No answer in 200 seconds, a 5xx or a broken stream** may have been billed. The receipt closes
+  as `abandoned` with an unknown cost. A Codex session's request holds all the session has left,
+  so its billing operation is `absorbed` at once instead of at settlement, and that amount funds
+  the next request. The session's maximum doesn't grow and the founder never pays for the loss.
+- **No connection at all** bought nothing: `not_sent`, at zero cost.
+- **After `MAX_ABANDONED` (3) lost requests** in a run (or in one turn of a project task), the
+  next is refused as `model_unanswered` and the run fails with that cause.
+- **A 4xx, a rate limit or Tin's own refusal** is not resumed: the next request would meet it
+  again.
+
+The same bytes are never sent twice. A resumed turn carries the resume note, so it is a new
+request. Project tasks don't resume by themselves; a lost request only stops blocking their next
+turn.
 
 **E2B's stream drops.** The procedure's stdout also goes to
 `/home/user/.tin-lite/procedure-stdout`, and its exit status to `procedure-exit`. When the

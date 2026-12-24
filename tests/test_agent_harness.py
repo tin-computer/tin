@@ -934,7 +934,7 @@ def conversation_with(monkeypatch, module, tmp_path, script):
     import procedure
 
     monkeypatch.setattr(module.boundary, "GUARD", [sys.executable, str(script)])
-    monkeypatch.setattr(module.AntigravityHarness, "RESUME_DELAYS", (0, 0))
+    monkeypatch.setattr(procedure, "RESUME_DELAYS", (0, 0))
     monkeypatch.setattr(module.AntigravityHarness, "configure", lambda self: None)
     monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
     monkeypatch.setattr(procedure.procedure_result, "problems", lambda *args: [])
