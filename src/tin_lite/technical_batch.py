@@ -190,6 +190,7 @@ STRICT_HTML = {
     "html_noindex",
     "html_self_canonical",
     "html_one_canonical",
+    "html_add_canonical",
     "html_lang",
     "html_h1",
 }
@@ -303,6 +304,7 @@ HTML_CHANGES = {
     "html_noindex": {"robots"},
     "html_self_canonical": {"canonical"},
     "html_one_canonical": {"canonical"},
+    "html_add_canonical": {"canonical"},
 }
 
 
@@ -327,7 +329,7 @@ def _same_behaviour(before: str, after: str, kinds: list[str]) -> None:
         old_robots = _directives(t for t in tags_before if t[0] == "robots")
         if _directives(t for t in tags_after if t[0] == "robots") - old_robots - NOINDEX:
             raise ValueError('Use <meta name="robots" content="noindex">.')
-    if "canonical" in allowed and "html_self_canonical" not in kinds:
+    if "canonical" in allowed and not {"html_self_canonical", "html_add_canonical"} & set(kinds):
         kept = {t for t in tags_after if t[0] == "canonical"}
         if not kept <= {t for t in tags_before if t[0] == "canonical"}:
             raise ValueError("Keep one of the page's existing canonical tags as it was.")
@@ -435,6 +437,10 @@ def page_fixed(predicate: str, html: str, url: str, entry: dict, hosts=None) -> 
         )
     if predicate == "one_canonical":
         return facts.get("canonical_count", 0) <= 1
+    if predicate == "has_canonical":
+        return facts.get("canonical_count", 0) >= 1 and not canonical_elsewhere(
+            facts.get("canonical"), url, set(hosts or ()) | {urlsplit(url).hostname}
+        )
     if predicate == "title":
         return bool(facts.get("title"))
     if predicate == "description":
@@ -509,6 +515,7 @@ PAGE_PREDICATES = frozenset(
         "indexable",
         "self_canonical",
         "one_canonical",
+        "has_canonical",
         "title",
         "description",
         "h1",

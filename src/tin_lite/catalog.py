@@ -794,10 +794,12 @@ BUILTIN_WORKFLOWS = (
         "to the project's protected pages, opens a pull request for you to merge. Deleting a "
         "page stays with you.",
         executor=CODEX_PROCEDURE_EXECUTOR,
+        # 1.14.0: adds a self-referencing canonical to indexable pages that have none (the
+        # audit's indexation.canonical_missing, organic-audit-v17).
         # 1.13.0: Tin Analytics (`source: analytics`), proposed at Set up and held to its
         # pieces by website_change_analytics. 1.12.0: entity data from the audit writes only
         # the profiles and company someone confirmed (official_profiles).
-        version_label="1.13.0",
+        version_label="1.14.0",
         system=ORGANIC_TRAFFIC_SYSTEM,
         schedule_modes=("on_demand",),
         # Agents start it for an approved change; the catalog has no picker for change rows.
@@ -3335,7 +3337,8 @@ BUILTIN_WORKFLOWS = (
         # Search Console searches, and no longer reads organic.prompt_panel.
         # 0.12.0: organic-audit-v16 adds the other address (www or bare), missing structured
         # data, complete link previews and links to a privacy policy and terms.
-        version_label="0.12.0",
+        # 0.13.0: organic-audit-v17 reports indexable pages that have no canonical tag.
+        version_label="0.13.0",
         model_route=ModelRoute(
             key="organic.audit.visibility.v1",
             provider=ProviderName.OPENAI,

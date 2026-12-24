@@ -165,6 +165,15 @@ REPAIRS: dict[str, Repair] = {
         how="Point internal links and the sitemap at the declared canonical URL, and keep the "
         "canonical tag as it is.",
     ),
+    "indexation.canonical_missing": Repair(
+        "html_add_canonical",
+        "indexing",
+        "adds a canonical tag that names each page's own address",
+        live="has_canonical",
+        how="Add one canonical link whose href is the page's own absolute URL, in the page's "
+        "own metadata (a link tag in <head>, or the framework's metadata API). Leave pages "
+        "that already name a canonical as they are.",
+    ),
     "indexation.multiple_canonicals": Repair(
         "html_one_canonical",
         "indexing",
