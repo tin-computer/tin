@@ -224,7 +224,6 @@ function createBackgroundHarness(options = {}) {
       lastError: null,
       onMessage: runtimeMessages,
       onStartup: { addListener() {} },
-      onInstalled: { addListener() {} },
       getURL: path => `chrome-extension://tin-extension-test/${path}`,
       getManifest() {
         return { version: "0.2.0-test" };
@@ -245,17 +244,9 @@ function createBackgroundHarness(options = {}) {
         },
         async setAccessLevel() {},
       },
-      session: {
-        async get() {
-          return {};
-        },
-        async set() {},
-        async remove() {},
-      },
     },
     tabs: {
       onRemoved: eventTarget(),
-      onActivated: eventTarget(),
       async query() {
         return cloneInto(context, options.linkedinTabs || []);
       },

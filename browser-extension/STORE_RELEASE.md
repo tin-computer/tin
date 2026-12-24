@@ -2,8 +2,7 @@
 
 Update the [existing Chrome Web Store item](https://chromewebstore.google.com/detail/tin-computer-for-linkedin/eanmnipacaadfahphbcijncgpfkdcbec).
 Do not create a second item or upload an unpacked diagnostic build. The source version is
-0.4.6. The installation screen requires setup protocol 4 (0.4.2 or later); connecting without a
-refresh or a LinkedIn tab opened by hand requires 0.4.6.
+0.4.2; the installation screen requires its setup protocol.
 
 1. Run the extension and collection tests, then `npm run package:store`. The packager emits
    a deterministic archive containing only the allowlisted runtime files and store manifest.
@@ -36,11 +35,6 @@ To confirm which LinkedIn account is signed in, the extension asks LinkedIn (`/v
 the same read Tin's server makes) from the member's own LinkedIn tab and keeps only the public
 profile ID, name and profile-photo address. Since 0.4.4 it never infers the account from the
 page layout, where current LinkedIn pages show other people's links and photos.
-
-Since 0.4.6, installing or updating adds the extension's page script to Tin tabs that are already
-open. When a Tin page asks and this Chrome has a LinkedIn sign-in cookie, the extension opens one
-inactive LinkedIn tab to read the account and closes it when setup ends. It checks only that the
-cookie exists.
 
 The update uses the existing cookies, storage, webRequest, scripting and alarms permissions
 and existing Tin/LinkedIn host access. There are no additional Chrome permissions. The Tin

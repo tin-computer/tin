@@ -18,8 +18,7 @@ function harness(runtime) {
       vm.runInContext('listener({source:window,origin:location.origin,data:request})', context);
     }
   }
-  const inject = () => vm.runInContext(source, context);
-  return {context, inject, listeners, replies, request};
+  return {context, listeners, replies, request};
 }
 for (const mode of ['missing', 'removed', 'invalidated']) test(`stale bridge retires without throwing or racing a replacement: ${mode}`, () => {
   const runtime = mode === 'missing' ? undefined : {id: 'extension', sendMessage() {throw Error('Extension context invalidated.');}};
@@ -54,33 +53,4 @@ test('bridge rejects malformed requests before touching the runtime', () => {
   const h=harness({id:'extension',sendMessage(){assert.fail('unexpected forwarding');}});
   h.request('UNKNOWN');h.request('PAIR',{grant:123});h.request('DISCOVER',{source:'untrusted'});
   assert.equal(h.replies.length,0);
-});
-test('a second injection into the same page adds no second answer', () => {
-  let forwarded = 0;
-  const h=harness({id:'extension',sendMessage(_message,cb){forwarded++;cb({ok:true,payload:{protocol:4}});}});
-  h.inject();h.inject();
-  h.request();
-  assert.equal(h.listeners.size,1);assert.equal(forwarded,1);assert.equal(h.replies.length,1);
-});
-test('a bridge injected after an extension reload takes over from the retired one', () => {
-  const h=harness({id:'extension',sendMessage(){throw Error('Extension context invalidated.');}});
-  h.request();
-  assert.equal(h.listeners.size,0);
-  h.context.chrome.runtime={id:'extension',sendMessage(_message,cb){cb({ok:true,payload:{protocol:4}});}};
-  h.inject();h.request();
-  assert.equal(h.listeners.size,1);assert.equal(h.replies.length,1);
-});
-test('open is forwarded only with DISCOVER and only when it is exactly true', () => {
-  const sent=[];
-  const h=harness({id:'extension',sendMessage(message){sent.push(JSON.parse(JSON.stringify(message)));}});
-  h.request('DISCOVER',{open:true});
-  for(const open of [undefined,false,1,'true',{}])h.request('DISCOVER',{open});
-  h.request('WAKE',{open:true});h.request('FOCUS',{open:true});
-  assert.deepEqual(sent.map(message=>[message.type,message.open]),[['DISCOVER',true],...Array(5).fill(['DISCOVER',undefined]),['WAKE',undefined],['FOCUS',undefined]]);
-  assert.equal(sent.slice(1).some(message=>Object.hasOwn(message,'open')),false);
-});
-test('FOCUS answers ok without a payload', () => {
-  const h=harness({id:'extension',sendMessage(_message,cb){cb({ok:true});}});
-  h.request('FOCUS');
-  assert.deepEqual(h.replies[0].value,{source:'tin.linkedin.collection.v3',id:'request-one',ok:true});
 });

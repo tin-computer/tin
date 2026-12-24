@@ -8192,7 +8192,6 @@ function linkedInSetupError(code) {
   return {
     extension_unavailable:"Install or update the Tin extension, then refresh this Tin tab.",
     open_linkedin_tab:"Open LinkedIn and sign in, then check again.",
-    linkedin_loading:"LinkedIn is still loading. Try again in a moment.",
     account_unavailable:"Sign in to LinkedIn in this Chrome profile, then check again.",
     account_changed:"The LinkedIn account changed. Check again before connecting.",
     session_expired:"LinkedIn needs you to sign in again. Open LinkedIn, then try connecting again.",
@@ -8246,7 +8245,7 @@ function linkedInStoreUrl(choice) {
   return choice.existing?.setup_url || LINKEDIN_STORE_URL;
 }
 
-// The published extension reaches a Tin tab only after a refresh, so a refresh reopens the setup.
+// A newly added extension reaches an open Tin tab only after a refresh, so a refresh reopens the setup.
 function rememberLinkedInSetup(projectId) {
   try {
     if (projectId) window.sessionStorage.setItem(LINKEDIN_RESUME_KEY, JSON.stringify({ project: projectId, at: Date.now() }));
@@ -8284,13 +8283,13 @@ function linkedInAccountStep(choice) {
 }
 
 function linkedInStepView(choice) {
-  const refresh = `<p class="linkedin-scope">Already added it? <button type="button" class="linkedin-change" data-linkedin-refresh>Refresh this page</button></p>`;
+  const store = `<p class="linkedin-scope"><button type="button" class="linkedin-change" data-linkedin-store>Open Chrome Web Store</button></p>`;
   return {
     checking: { title: "Connect your LinkedIn", copy: "Looking for Tin for Chrome and your LinkedIn.", action: "Checking…", busy: true },
     browser: { title: "Open Tin in Chrome", copy: "LinkedIn connects through Tin for Chrome, on a computer. Open this page there to continue.", action: "Done", only: true },
-    install: { title: "Add Tin for Chrome", copy: "Setup continues here once it's added.", action: "Open Chrome Web Store", body: choice.opened ? refresh : "" },
-    update: { title: "Update Tin for Chrome", copy: "This version is too old to connect. Update it, then refresh this page.", action: "Open Chrome Web Store", body: refresh.replace("added", "updated") },
-    signin: { title: "Sign in to LinkedIn", copy: "Setup continues here once you're signed in.", action: "Open LinkedIn" },
+    install: { title: "Add Tin for Chrome", copy: "Once it's added, refresh this page.", action: choice.opened ? "Refresh this page" : "Open Chrome Web Store", body: choice.opened ? store : "" },
+    update: { title: "Update Tin for Chrome", copy: "This version is too old to connect. Update it, then refresh this page.", action: choice.opened ? "Refresh this page" : "Open Chrome Web Store", body: choice.opened ? store : "" },
+    signin: { title: "Open LinkedIn", copy: "Sign in if it asks, and keep the tab open. Setup continues here.", action: "Open LinkedIn" },
     account: { title: "Connect your LinkedIn", copy: "", action: choice.failed ? "Try again" : choice.settings ? "Save" : "Connect", body: choice.account ? linkedInAccountStep(choice) : "" },
     working: { title: "Connecting your LinkedIn", copy: "This can take up to a minute. Keep Chrome open.", action: "Connecting…", busy: true },
     stopped: { title: "Refresh to continue", copy: "Tin for Chrome stopped answering this page. Refresh it and setup carries on.", action: "Refresh this page" },
@@ -8319,7 +8318,7 @@ function showLinkedInStep(choice, step = choice.step) {
   confirm.textContent = view.action;
   confirm.disabled = Boolean(view.busy);
   integrationProjectForm.querySelector("[data-cancel-integration-project]").hidden = Boolean(view.only);
-  integrationProjectOptions.querySelector("[data-linkedin-refresh]")?.addEventListener("click", () => refreshLinkedInSetup(choice));
+  integrationProjectOptions.querySelector("[data-linkedin-store]")?.addEventListener("click", () => openLinkedInStore(choice));
   integrationProjectOptions.querySelector("[data-linkedin-change]")?.addEventListener("click", () => {
     choice.changing = true;
     showLinkedInStep(choice);
@@ -8334,6 +8333,12 @@ function showLinkedInStep(choice, step = choice.step) {
   });
   if (moved) showIntegrationDialogError(null);
   if (moved && !view.busy) confirm.focus();
+}
+
+function openLinkedInStore(choice) {
+  window.open(linkedInStoreUrl(choice), "_blank", "noopener");
+  choice.opened = true;
+  rememberLinkedInSetup(choice.context.projectId);
 }
 
 function refreshLinkedInSetup(choice) {
@@ -8364,9 +8369,7 @@ async function chooseLinkedInConnection(context) {
   const absent = linkedInExtension === false;
   if (absent && linkedInBrowserSupported()) {
     // Known to be missing: this click goes straight to the store, with the dialog waiting here.
-    window.open(linkedInStoreUrl(choice), "_blank", "noopener");
-    choice.opened = true;
-    rememberLinkedInSetup(context.projectId);
+    openLinkedInStore(choice);
   }
   integrationProjectDialog.showModal();
   showLinkedInStep(choice, !absent ? "checking" : linkedInBrowserSupported() ? "install" : "browser");
@@ -8381,11 +8384,7 @@ async function checkLinkedInSetup(choice) {
   const step = await nextLinkedInStep(choice);
   choice.looking = false;
   if (state.linkedInChoice !== choice || !isCurrentProjectContext(choice.context)) return;
-  if (step !== choice.step) {
-    showLinkedInStep(choice, step);
-    // The person may still be on the store or on LinkedIn. Older extensions don't answer this.
-    if (document.hidden && choice.found) linkedInMessage("FOCUS").catch(() => {});
-  }
+  if (step !== choice.step) showLinkedInStep(choice, step);
   if (step === "signin" && choice.note) showIntegrationDialogError(choice.note);
   if (step === "account" && choice.reconnect && choice.account.key === choice.existing?.configuration?.actor?.key) {
     await confirmLinkedInConnection();
@@ -8397,9 +8396,7 @@ async function checkLinkedInSetup(choice) {
 async function nextLinkedInStep(choice) {
   let result;
   try {
-    // Once the extension is here, `open` lets it open LinkedIn itself for someone already
-    // signed in, which can take a while; before that only a quick answer means it is here.
-    result = await (choice.found ? linkedInMessage("DISCOVER", { open: true }, 35000) : linkedInMessage("DISCOVER", {}, 5000));
+    result = await linkedInMessage("DISCOVER", {}, choice.found ? 12000 : 5000);
   } catch (error) {
     if (state.linkedInChoice !== choice) return choice.step;
     if (error.message !== "extension_unavailable") {
@@ -8408,21 +8405,15 @@ async function nextLinkedInStep(choice) {
     }
     choice.misses += 1;
     // It answered before: one slow answer is not a missing extension.
-    if (choice.found) return choice.misses > 1 ? "stopped" : choice.step;
+    if (choice.found) return choice.misses > 2 ? "stopped" : choice.step;
     linkedInExtension = false;
     if (choice.step === "update") return "update";
     return linkedInBrowserSupported() ? "install" : "browser";
   }
-  const arrived = !choice.found;
   linkedInExtension = true;
   choice.found = true;
   choice.misses = 0;
   if (result?.protocol !== 4) return "update";
-  if (!result.account && arrived) {
-    showLinkedInStep(choice, "checking");
-    return nextLinkedInStep(choice);
-  }
-  if (result.reason === "linkedin_loading" && !result.account) return "checking";
   if (!result.account) {
     const reason = result.reason || "open_linkedin_tab";
     choice.waits = (choice.waits || 0) + 1;
@@ -8439,15 +8430,13 @@ async function nextLinkedInStep(choice) {
 // The dialog's main button, whichever step is on screen.
 async function confirmLinkedInStep() {
   const choice = state.linkedInChoice;
-  if (choice.step === "install" || choice.step === "update") {
-    window.open(linkedInStoreUrl(choice), "_blank", "noopener");
-    choice.opened = true;
-    rememberLinkedInSetup(choice.context.projectId);
+  if (choice.step === "stopped" || (choice.opened && ["install", "update"].includes(choice.step))) {
+    refreshLinkedInSetup(choice);
+  } else if (choice.step === "install" || choice.step === "update") {
+    openLinkedInStore(choice);
     showLinkedInStep(choice);
   } else if (choice.step === "signin") {
     window.open("https://www.linkedin.com/feed/", "_blank", "noopener");
-  } else if (choice.step === "stopped") {
-    refreshLinkedInSetup(choice);
   } else if (choice.step === "account") {
     if (choice.recheck) {
       choice.recheck = choice.failed = false;

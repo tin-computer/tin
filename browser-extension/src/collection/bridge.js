@@ -2,21 +2,16 @@
 (function () {
   "use strict";
   const NS = "tin.linkedin.collection.v3";
-  // Chrome loads this file with the page, and the worker injects it into tabs that were
-  // already open at install. Both can reach one tab: only the first one listens.
-  if (globalThis.TinCollectionBridge) return;
-  globalThis.TinCollectionBridge = true;
   function receive(event) {
     const request = event.data;
-    if (event.source !== window || event.origin !== location.origin || request?.source !== "tin.dashboard.collection.v3" || !["PAIR", "DISCOVER", "WAKE", "FOCUS"].includes(request.type) || typeof request.id !== "string" || request.id.length > 100 || (request.type === "PAIR" && (typeof request.grant !== "string" || request.grant.length > 128))) return;
+    if (event.source !== window || event.origin !== location.origin || request?.source !== "tin.dashboard.collection.v3" || !["PAIR", "DISCOVER", "WAKE"].includes(request.type) || typeof request.id !== "string" || request.id.length > 100 || (request.type === "PAIR" && (typeof request.grant !== "string" || request.grant.length > 128))) return;
     // Reloading/removing an extension leaves its old content script in open tabs.
     // Retire it silently: a newly injected bridge may be handling the same request.
-    // If there is no live bridge, the dashboard's own timeout reports it.
-    const retire = () => { window.removeEventListener("message", receive); delete globalThis.TinCollectionBridge; };
+    // If there is no live bridge, the dashboard timeout asks the user to refresh.
+    const retire = () => window.removeEventListener("message", receive);
     const runtime = globalThis.chrome?.runtime;
     if (!runtime?.id || typeof runtime.sendMessage !== "function") { retire(); return; }
-    try { runtime.sendMessage({ namespace: NS, type: request.type, base: location.origin, grant: request.grant,
-      ...(request.type === "DISCOVER" && request.open === true ? { open: true } : {}) }, result => {
+    try { runtime.sendMessage({ namespace: NS, type: request.type, base: location.origin, grant: request.grant }, result => {
       const error = runtime.lastError;
       if (!globalThis.chrome?.runtime?.id) { retire(); return; }
       const payload = result?.payload;
