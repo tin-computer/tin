@@ -93,7 +93,7 @@ async def queued(f, batch_id: UUID) -> list[dict]:
 
 async def test_a_campaign_queues_its_tag_best_fit_first_up_to_a_day_of_sending(collection_db):
     f = await fixture(collection_db)
-    await sending_on(f, daily_cap=4)
+    await sending_on(f, daily_cap=2)
     low = await tagged(f, 1, fit=2)
     best = await tagged(f, 2, fit=4)
     good = await tagged(f, 3, fit=3)
@@ -102,7 +102,7 @@ async def test_a_campaign_queues_its_tag_best_fit_first_up_to_a_day_of_sending(c
 
     batch = await top_up(f, campaign)
 
-    # The member's first week sends half the daily cap: two a day.
+    # A day queues the daily cap, in a member's first week too: two a day.
     assert batch["queued"] == 2
     rows = await queued(f, batch["batch_id"])
     assert [r["record_id"] for r in rows] == [best, good]
