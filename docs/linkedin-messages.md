@@ -49,8 +49,8 @@ and the relationship. Nothing is sent and the person is recorded when:
   card, 09:00–17:00 by default), in the run's `timezone`;
 - at least 4 minutes after the account's last message from any project, plus a wait of up to
   8 more minutes that each message draws once (`next_slot` with `gap`, `spread`);
-- at most 20 a day and 100 a week per account, across projects, with no halved first week
-  (`ramp=False`). Messages count against these caps, not against the connection request caps.
+- at most 20 a day and 100 a week per account, across projects.
+  Messages count against these caps, not against the connection request caps.
 - LinkedIn's weekly limit on connection requests holds requests for seven days, not messages:
   a message to a connection still goes. A limit on messages holds messages for 12 hours.
 

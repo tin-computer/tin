@@ -9,7 +9,7 @@ queued while a run still sends theirs joins it, behind what it already holds. A
 - every day of the week, inside the member's window in the project's time zone;
 - at least 15 minutes after the member's last request, from any project, plus a wait of up to
   25 minutes that each request draws once;
-- under a daily and a weekly cap, halved in the member's first week of sending;
+- under a daily and a weekly cap;
 - only after a fresh read shows the person neither connected nor already invited. That check
   isn't a request: it counts toward neither cap nor the 15-minute gap, only a 2-minute wait.
 
@@ -289,13 +289,12 @@ def _at(day: date, minute: int, zone: ZoneInfo) -> datetime:
     return moment.astimezone(UTC)
 
 
-def _caps(
-    settings: dict, first: datetime | None, moment: datetime, *, ramp: bool = True
-) -> tuple[int, int]:
-    daily, weekly = settings["daily_cap"], settings["weekly_cap"]
-    if ramp and (first is None or moment - first < timedelta(days=7)):
-        return math.ceil(daily / 2), math.ceil(weekly / 2)
-    return daily, weekly
+def _caps(settings: dict) -> tuple[int, int]:
+    """The member's caps as set. A first week of sending used to run at half of them; requests
+    go with no note, and the weekly target (campaign_run) already slows a sender LinkedIn
+    warned or limited, so a new sender starts at the full cap."""
+
+    return settings["daily_cap"], settings["weekly_cap"]
 
 
 def next_slot(
@@ -307,15 +306,14 @@ def next_slot(
     first: datetime | None = None,
     gap: timedelta = GAP,
     spread: int = JITTER_SECONDS,
-    ramp: bool = True,
     checked: datetime | None = None,
     weekends: bool = True,
 ) -> datetime | None:
     """The earliest moment this request may be sent: after the gap since the member's last
     request, inside the day's window, under the caps. None past a few weeks of searching.
     Messages pace themselves the same way with their own gap, spread and caps, on weekdays
-    only (`weekends`) and with no halved first week (`ramp`). `checked` is the member's last
-    check of any kind, sent or not."""
+    only (`weekends`). `first` is no longer read: it halved the caps in a first week.
+    `checked` is the member's last check of any kind, sent or not."""
 
     zone = ZoneInfo(settings["timezone"])
     moment = now
@@ -340,7 +338,7 @@ def next_slot(
         if moment < start:
             moment = start
             continue
-        daily, weekly = _caps(settings, first, moment, ramp=ramp)
+        daily, weekly = _caps(settings)
         local_days = [a.astimezone(zone).date() for a in attempts]
         week = day.isocalendar()[:2]
         if sum(1 for d in local_days if d.isocalendar()[:2] == week) >= weekly:
@@ -605,7 +603,7 @@ async def campaign_batch(
             return repeated
         settings = await sending(conn, project_id, member)
         _attempts, first = await member_attempts(conn, member, now)
-        daily, _weekly = _caps(settings, first, now)
+        daily, _weekly = _caps(settings)
         waiting_now = await conn.fetchval(
             "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
             "AND status IN ('queued', 'sending')",
@@ -633,12 +631,12 @@ async def campaign_batch(
 
 
 async def room(conn, project_id: UUID, member: str, now: datetime) -> int:
-    """How many more requests fit in the member's line today: their daily cap (halved in
-    their first week) less what already waits."""
+    """How many more requests fit in the member's line today: their daily cap less
+    what already waits."""
 
     settings = await sending(conn, project_id, member)
     _attempts, first = await member_attempts(conn, member, now)
-    daily, _weekly = _caps(settings, first, now)
+    daily, _weekly = _caps(settings)
     waiting_now = await conn.fetchval(
         "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
         "AND status IN ('queued', 'sending')",

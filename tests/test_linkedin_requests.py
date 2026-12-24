@@ -450,14 +450,15 @@ def test_a_check_that_sent_nothing_waits_only_a_couple_of_minutes():
     assert slot == sent + requests.GAP + requests.jitter(request)
 
 
-def test_the_caps_hold_and_the_first_week_is_half():
+def test_the_caps_hold_and_a_first_week_sends_the_full_cap():
     request = uuid4()
     long_ago = MONDAY_10 - timedelta(days=30)
     today = [la(0, 9) + timedelta(minutes=16 * i) for i in range(8)]
-    # In the first week, 8 a day (half of 15): the ninth waits for tomorrow.
-    assert requests.next_slot(la(0, 12), LA, today, request, first=today[0]) == la(1, 9)
-    # After it, 15 a day.
+    # A sender's first week is not halved: the ninth of 15 goes today, as it does later on.
+    assert requests.next_slot(la(0, 12), LA, today, request, first=today[0]) == la(0, 12)
     assert requests.next_slot(la(0, 12), LA, today, request, first=long_ago) == la(0, 12)
+    full = [la(0, 9) + timedelta(minutes=16 * i) for i in range(15)]
+    assert requests.next_slot(la(0, 14), LA, full, request, first=full[0]) == la(1, 9)
     week = [la(day, 9) + timedelta(minutes=16 * i) for day in range(4) for i in range(15)]
     assert requests.next_slot(la(4, 10), LA, week, request, first=long_ago) == la(7, 9)
     held = {**LA, "paused_until": la(2, 11)}
@@ -494,7 +495,7 @@ def test_a_batch_is_spread_one_at_a_time_inside_the_window():
     for moment in plan:
         local = moment.astimezone(requests.ZoneInfo("America/Los_Angeles"))
         assert 9 <= local.hour < 17
-    # A first week: 8 a day.
+    # Starting at 16:00, a window that ends at 17:00 can't hold all twelve.
     days = {m.astimezone(requests.ZoneInfo("America/Los_Angeles")).date() for m in plan}
     assert len(days) >= 2
 
