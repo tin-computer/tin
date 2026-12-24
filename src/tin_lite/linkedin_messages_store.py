@@ -268,7 +268,6 @@ def next_slot(now: datetime, settings: dict, sent: list[datetime], row_id) -> da
         row_id,
         gap=GAP,
         spread=SPREAD_SECONDS,
-        ramp=False,
         weekends=False,
     )
 

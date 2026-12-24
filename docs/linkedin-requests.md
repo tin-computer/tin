@@ -99,12 +99,12 @@ waits and outcomes. A request may go when, for the member across all their proje
   system reads it;
 - at least 15 minutes have passed since their last request, plus a wait of up to 25 minutes
   that each request draws once from its ID;
-- they're under the daily and weekly caps (15 and 60 by default, half in their first week of
-  sending; the member can change them within 1–25 and 1–140, which is 20 every day);
+- they're under the daily and weekly caps (15 and 60 by default; the member can change them
+  within 1–25 and 1–140, which is 20 every day);
 - at least 2 minutes have passed since their last check of any kind;
 - sending isn't paused.
 
-Only requests Tin tried to send count toward the caps, the 15-minute gap and the first week
+Only requests Tin tried to send count toward the caps and the 15-minute gap
 (`ATTEMPTED`). A check that finds the person already connected or invited, or not on LinkedIn,
 sends nothing, so it takes no place under the caps; the profile was still opened, so the next
 one waits 2 minutes (`CHECK_GAP`).
