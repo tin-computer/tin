@@ -28,6 +28,12 @@ KEEPALIVE_LOOP_SECONDS = 900
 KEEPALIVE_BATCH_LIMIT = 20
 KEEPALIVE_DELAY_SECONDS = 2.0
 KEEPALIVE_RECONNECT_ERRORS = frozenset({"session_expired", "account_changed", "challenge"})
+# SQL for the configuration of a connection that lost its saved session. session_lost_at is when
+# a working one was lost; marking the connection again keeps the first time, so an ops alert
+# (ops_watch.linkedin_dropped) is posted once per saved session.
+SESSION_LOST = """configuration || '{"session_state":"reconnect"}'::jsonb
+            || CASE WHEN configuration->>'session_state'='available'
+                    THEN jsonb_build_object('session_lost_at',now()) ELSE '{}'::jsonb END"""
 
 
 def _li_at_expiry(raw_cookies, now: datetime) -> tuple[datetime, bool]:
@@ -431,9 +437,9 @@ class CollectionConnection:
 async def purge_sessions(database):
     """Erase expired or unauthorized credentials even when no collection is running."""
     await database.pool.execute(
-        """UPDATE integration_connections c SET credential_ciphertext=NULL,
+        f"""UPDATE integration_connections c SET credential_ciphertext=NULL,
         credential_key_version=NULL,
-        configuration=jsonb_set(configuration,'{session_state}','"reconnect"'::jsonb)
+        configuration={SESSION_LOST}
         WHERE c.provider_key='network.linkedin' AND c.credential_ciphertext IS NOT NULL
         AND c.configuration->'collection_permission'->>'version'='1'
         AND ((c.configuration->>'session_expires_at')::timestamptz<=now()
@@ -441,7 +447,7 @@ async def purge_sessions(database):
           OR NOT EXISTS (SELECT 1 FROM project_memberships m WHERE m.project_id=c.project_id
                          AND m.clerk_user_id=c.connected_by_clerk_user_id)
           OR NOT EXISTS (SELECT 1 FROM connection_extension_devices d WHERE d.connection_id=c.id
-                         AND d.revoked_at IS NULL))"""
+                         AND d.revoked_at IS NULL))"""  # noqa: S608 — static SQL, no caller text
     )
 
 
@@ -690,18 +696,14 @@ async def keepalive_sessions(
                     )
         elif outcome in KEEPALIVE_RECONNECT_ERRORS:
             result = await database.pool.execute(
-                """UPDATE integration_connections
+                f"""UPDATE integration_connections
                 SET credential_ciphertext=NULL,
                     credential_key_version=NULL,
-                    configuration=jsonb_set(
-                        configuration - 'session_keepalive_attempted_at',
-                        '{session_state}',
-                        '"reconnect"'::jsonb
-                    ),
+                    configuration=({SESSION_LOST}) - 'session_keepalive_attempted_at',
                     updated_at=now()
                 WHERE id=$1
                   AND status='connected'
-                  AND configuration->>'session_generation'=$2""",
+                  AND configuration->>'session_generation'=$2""",  # noqa: S608 — static SQL
                 connection_id,
                 expected_generation,
             )
