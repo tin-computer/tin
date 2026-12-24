@@ -14,7 +14,7 @@ from tin_lite.connection_collection import (
     failure_transition,
     view_url,
 )
-from tin_lite.connection_collection_connection import permission
+from tin_lite.connection_collection_connection import SESSION_LOST, permission
 from tin_lite.connection_collection_store import document, record, token_hash
 
 logger = logging.getLogger(__name__)
@@ -209,9 +209,11 @@ async def step(store, runtime, cipher, run_id):
                     "credential_generation"
                 ):
                     await conn.execute(
-                        "UPDATE integration_connections SET "
-                        "credential_ciphertext=NULL,credential_key_version=NULL,configuration=jsonb_set(configuration,'{session_state}','\"reconnect\"'::jsonb)"
-                        " WHERE id=$1 AND configuration->>'session_generation'=$2",
+                        """UPDATE integration_connections SET credential_ciphertext=NULL,
+                        credential_key_version=NULL,configuration=:session_lost
+                        WHERE id=$1 AND configuration->>'session_generation'=$2""".replace(
+                            ":session_lost", SESSION_LOST
+                        ),
                         current["connection_id"],
                         current["credential_generation"],
                     )

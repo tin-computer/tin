@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from disposable_db import migrated_database
 from intel_fixtures import project, run
+from test_connection_collection import ACTOR, TOKEN, USER
+from test_connection_collection_lifecycle import choice, config, new_run, prepared
 
-from tin_lite import ops_watch, x_web
+from tin_lite import connection_collection_cloud, ops_watch, x_web
+from tin_lite.connection_collection import CollectionError
+from tin_lite.connection_collection_connection import keepalive_sessions, purge_sessions
+from tin_lite.connection_collection_store import document, token_hash
+from tin_lite.settings import Settings
 
 CHANNEL = "C0OPS0001"
 NOW = datetime(2026, 12, 11, 14, 0, tzinfo=UTC)
@@ -216,3 +223,282 @@ async def test_nothing_is_posted_without_a_channel(db, monkeypatch):
     assert await ops_watch.sweep(db, slack, off, checks=no_checks(), now=NOW) == {}
     assert slack.posts == []
     await ops_watch.ops_watch_loop(SimpleNamespace(), off)  # returns at once when off
+
+
+DROPS = "C0DROPS01"
+
+
+async def configure(f, **values):
+    await f.db.pool.execute(
+        "UPDATE integration_connections SET configuration=configuration||$2::jsonb "
+        "WHERE project_id=$1",
+        f.project.id,
+        json.dumps(values),
+    )
+
+
+async def member_with_linkedin(db):
+    """A member on Example Co whose saved LinkedIn session works in the cloud."""
+    f = await prepared(db)
+    await db.pool.execute("UPDATE projects SET name='Example Co' WHERE id=$1", f.project.id)
+    await configure(f, actor={**ACTOR, "name": "Avery Example"})
+    return f
+
+
+async def lost(f, *, minutes=30):
+    """The saved session expires and the cleanup erases it, `minutes` ago."""
+    await configure(f, session_expires_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat())
+    await purge_sessions(f.db)
+    assert document((await config(f))["configuration"])["session_state"] == "reconnect"
+    at = datetime.now(UTC) - timedelta(minutes=minutes)
+    await configure(f, session_lost_at=at.isoformat())
+    return at
+
+
+async def reconnected(f):
+    """The member pairs Chrome again and it saves a new session."""
+    grant = await f.store.grant(f.project.id, USER, choice())
+    await f.store.pair(grant["grant"], token_hash(TOKEN + "2"), ACTOR)
+    await f.connection.save_session(f.project.id, TOKEN + "2", f.upload)
+
+
+async def queue(f, count, *, status="queued"):
+    batch = uuid4()
+    await f.db.pool.execute(
+        "INSERT INTO linkedin_request_batches (id, project_id, member, status) "
+        "VALUES ($1, $2, $3, 'approved')",
+        batch,
+        f.project.id,
+        USER,
+    )
+    for _ in range(count):
+        record = uuid4()
+        await f.db.pool.execute(
+            "INSERT INTO records (id, project_id, type, source) VALUES ($1, $2, 'person', 'test')",
+            record,
+            f.project.id,
+        )
+        await f.db.pool.execute(
+            """INSERT INTO linkedin_requests (id, project_id, batch_id, record_id, member, target,
+                   status, queued_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now())""",
+            uuid4(),
+            f.project.id,
+            batch,
+            record,
+            USER,
+            f"ACoAAExample{uuid4().hex}",
+            status,
+        )
+
+
+async def test_a_dropped_linkedin_says_who_since_when_and_what_waits(db):
+    f = await member_with_linkedin(db)
+    assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
+    await queue(f, 2)
+    await queue(f, 1, status="sent")
+    at = await lost(f)
+    [problem] = await ops_watch.linkedin_dropped(db, settings(f.project.id))
+    assert problem.title == "LinkedIn dropped: Avery Example, Example Co"
+    assert problem.detail == (
+        f"Signed out of LinkedIn since {at:%b} {at.day}, {at:%H:%M} UTC. Reading and sending are "
+        "paused. 2 connection requests are waiting."
+    )
+    assert problem.fix == "ask them to press Reconnect on the LinkedIn card in Integrations."
+    posted = json.dumps(ops_watch.message(problem))
+    assert "linkedin.com" not in posted and "@" not in posted and "li_at" not in posted
+
+    # A send that met the lost session holds sending until the member resumes it.
+    await db.pool.execute(
+        "INSERT INTO linkedin_sending (project_id, member, enabled, paused_reason, paused_at) "
+        "VALUES ($1, $2, true, 'session_expired', now())",
+        f.project.id,
+        USER,
+    )
+    [problem] = await ops_watch.linkedin_dropped(db, settings(f.project.id))
+    assert "then Resume" in problem.fix
+
+
+async def test_a_drop_is_posted_once_and_again_only_after_a_reconnect(db, monkeypatch):
+    f = await member_with_linkedin(db)
+    monkeypatch.setattr(x_web, "reader", lambda s: Reader())
+    slack = Slack()
+    conf = settings(f.project.id)
+
+    async def sweep(now=NOW):
+        outcomes = await ops_watch.sweep(
+            db, slack, conf, checks=(ops_watch.linkedin_dropped,), now=now
+        )
+        return list(outcomes.values())
+
+    await lost(f)
+    assert await sweep() == ["sent"]
+    # The row changes for other reasons, and the next day comes: still the same drop.
+    await db.pool.execute("UPDATE integration_connections SET updated_at=now()")
+    assert await sweep(NOW + timedelta(days=1)) == ["already"]
+    await reconnected(f)
+    assert await sweep() == []
+    await lost(f, minutes=20)
+    assert await sweep() == ["sent"]
+    assert await sweep() == ["already"]
+    assert len(slack.posts) == 2
+
+
+@pytest.mark.parametrize("where", ["purge", "keepalive", "cloud"])
+async def test_every_way_to_lose_a_session_keeps_the_first_time(db, where):
+    f = await member_with_linkedin(db)
+    job = await new_run(f)
+
+    async def refused(*_, **__):
+        raise CollectionError("session_expired")
+
+    async def cloud():
+        await connection_collection_cloud.step(
+            f.store, SimpleNamespace(page=refused), f.cipher, job["run_id"]
+        )
+
+    if where == "purge":
+        await configure(f, session_expires_at="2026-01-01T00:00:00+00:00")
+        await purge_sessions(db)
+    elif where == "cloud":
+        await cloud()
+    else:
+        await db.pool.execute(
+            "UPDATE connection_collection_jobs SET state='completed' WHERE run_id=$1",
+            job["run_id"],
+        )
+        await configure(f, session_verified_at="2026-01-01T00:00:00+00:00")
+        await keepalive_sessions(db, f.store.settings, f.cipher, verify=refused, delay=0)
+    row = await config(f)
+    saved = document(row["configuration"])
+    assert row["credential_ciphertext"] is None and saved["session_state"] == "reconnect"
+    assert "session_keepalive_attempted_at" not in saved
+    at = datetime.fromisoformat(saved["session_lost_at"])
+    assert timedelta(0) <= datetime.now(UTC) - at < timedelta(minutes=1)
+
+    if where == "purge":
+        # A run still holding the lost session marks it again: the drop keeps its time.
+        await cloud()
+        again = document((await config(f))["configuration"])
+        assert again["session_lost_at"] == saved["session_lost_at"]
+        # One lost before Tin kept the time gets none, so it isn't posted as new.
+        await db.pool.execute(
+            "UPDATE integration_connections SET configuration=configuration-'session_lost_at'"
+        )
+        await db.pool.execute(
+            "UPDATE connection_collection_jobs SET state='cloud_ready' WHERE run_id=$1",
+            job["run_id"],
+        )
+        await cloud()
+        assert "session_lost_at" not in document((await config(f))["configuration"])
+
+
+@pytest.mark.parametrize(
+    "case", ["before", "old", "just_now", "local_only", "left", "disconnected", "revoked"]
+)
+async def test_what_is_not_a_drop_to_tell_the_team_about(db, case):
+    f = await member_with_linkedin(db)
+    await lost(f, minutes={"old": 25 * 60, "just_now": 2}.get(case, 30))
+    if case == "before":  # lost before Tin kept the time: a deploy posts none of them
+        await db.pool.execute(
+            "UPDATE integration_connections SET configuration=configuration-'session_lost_at'"
+        )
+    elif case == "local_only":
+        await f.connection.preferences(f.project.id, USER, choice("local_only"))
+    elif case == "left":
+        await db.pool.execute("DELETE FROM project_memberships WHERE project_id=$1", f.project.id)
+    elif case == "disconnected":
+        await db.pool.execute("UPDATE connection_collection_jobs SET lease_device_id=NULL")
+        await db.pool.execute("DELETE FROM integration_connections")
+    elif case == "revoked":
+        await db.pool.execute("UPDATE connection_extension_devices SET revoked_at=now()")
+    assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
+
+
+async def test_a_session_erased_because_the_member_left_is_not_a_drop(db):
+    f = await member_with_linkedin(db)
+    await db.pool.execute("DELETE FROM project_memberships WHERE project_id=$1", f.project.id)
+    await purge_sessions(db)
+    # An hour later, past the wait for Chrome to save it again.
+    await configure(f, session_lost_at=(datetime.now(UTC) - timedelta(hours=1)).isoformat())
+    assert document((await config(f))["configuration"])["session_state"] == "reconnect"
+    assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
+
+
+async def paired_without_a_session(db, *, minutes=30):
+    """The member pairs again and Chrome never saves the new session, `minutes` ago."""
+    f = await member_with_linkedin(db)
+    grant = await f.store.grant(f.project.id, USER, choice())
+    await f.store.pair(grant["grant"], token_hash(TOKEN + "2"), {**ACTOR, "name": "Avery Example"})
+    return f, await confirmed(f, minutes=minutes)
+
+
+async def confirmed(f, *, minutes):
+    at = datetime.now(UTC) - timedelta(minutes=minutes)
+    permission = document((await config(f))["configuration"])["collection_permission"]
+    await configure(f, collection_permission={**permission, "confirmed_at": at.isoformat()})
+    return at
+
+
+async def test_a_setup_that_never_got_a_session_is_told_once_a_day(db, monkeypatch):
+    f, at = await paired_without_a_session(db)
+    assert "session_state" not in document((await config(f))["configuration"])
+    [problem] = await ops_watch.linkedin_dropped(db, settings(f.project.id))
+    assert problem.title == "LinkedIn setup didn't finish: Avery Example, Example Co"
+    assert problem.detail.startswith(f"Connected {at:%b} {at.day}, {at:%H:%M} UTC, but Tin has no")
+    assert "Finish setup" in problem.fix
+
+    monkeypatch.setattr(x_web, "reader", lambda s: Reader())
+    slack, conf = Slack(), settings(f.project.id)
+
+    async def sweep():
+        outcomes = await ops_watch.sweep(
+            db, slack, conf, checks=(ops_watch.linkedin_dropped,), now=NOW
+        )
+        return list(outcomes.values())
+
+    assert await sweep() == ["sent"]
+    # They try again and it still doesn't work: the team already knows.
+    grant = await f.store.grant(f.project.id, USER, choice())
+    await f.store.pair(grant["grant"], token_hash(TOKEN + "3"), {**ACTOR, "name": "Avery Example"})
+    # Kept on the first try's day, so the test holds just after midnight too.
+    permission = document((await config(f))["configuration"])["collection_permission"]
+    await configure(f, collection_permission={**permission, "confirmed_at": at.isoformat()})
+    assert await sweep() == ["already"]
+    await f.connection.save_session(f.project.id, TOKEN + "3", f.upload)
+    assert await sweep() == []
+
+
+@pytest.mark.parametrize("case", ["just_now", "old", "local_only", "left", "revoked"])
+async def test_what_is_not_an_unfinished_setup_to_tell_the_team_about(db, case):
+    f, _ = await paired_without_a_session(db, minutes={"just_now": 2, "old": 25 * 60}.get(case, 30))
+    if case == "local_only":
+        await f.connection.preferences(
+            f.project.id,
+            USER,
+            {**choice("local_only"), "actor": {**ACTOR, "name": "Avery Example"}},
+        )
+        await confirmed(f, minutes=30)
+    elif case == "left":
+        await db.pool.execute("DELETE FROM project_memberships WHERE project_id=$1", f.project.id)
+    elif case == "revoked":
+        await db.pool.execute("UPDATE connection_extension_devices SET revoked_at=now()")
+    assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
+
+
+async def test_drops_can_have_their_own_channel(db):
+    alias = Settings.model_fields["linkedin_drops_slack_channel"].alias
+    assert alias == "TIN_LITE_LINKEDIN_DROPS_SLACK_CHANNEL"
+    host = await project(db)
+    drop = ops_watch.Problem("linkedin_dropped", "a", "t", "d", day="2026-12-11")
+    other = ops_watch.Problem("run_internal", "b", "t", "d")
+
+    async def channels(**extra):
+        slack = Slack()
+        conf = SimpleNamespace(**{**vars(settings(host)), **extra})
+        await ops_watch.report(db, slack, conf, [drop, other], day="2026-12-11")
+        return [post[1] for post in slack.posts]
+
+    assert await channels(linkedin_drops_slack_channel=DROPS) == [DROPS, CHANNEL]
+    assert await channels(linkedin_drops_slack_channel=None) == [CHANNEL]  # b went out above
+    # The ops channel turns alerts on; this one only moves a post.
+    assert await channels(linkedin_drops_slack_channel=DROPS, ops_slack_channel=None) == []
