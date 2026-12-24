@@ -61,10 +61,10 @@ def test_project_task_turn_temporal_payload_contains_only_strings() -> None:
     assert hints["payload"] == dict[str, str]
 
 
-def test_task_bridge_enables_environment_protocol_only_for_isolated_api_tasks() -> None:
-    source = (ROOT / "sandbox" / "task_app_server.py").read_text()
+def test_codex_always_runs_commands_in_the_workers_environment() -> None:
+    source = (ROOT / "sandbox" / "harness_codex.py").read_text()
 
-    assert '"experimentalApi": ISOLATED' in source
+    assert '"experimentalApi": True' in source
     assert '"environment/add"' in source
     assert "features.hooks=false" in source
     assert "features.remote_plugin=false" in source
@@ -184,7 +184,7 @@ async def test_task_runtime_turns_file_changes_into_review(monkeypatch) -> None:
 
     class Commands:
         async def run(self, *args, **kwargs):
-            if args[0].endswith("isolated-procedure check"):
+            if args[0].endswith("$guard check"):
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if args[0].endswith("run-task --check-api"):
                 return SimpleNamespace(stdout="TIN_TASK_API_READY_V1")
@@ -551,5 +551,5 @@ def test_task_ui_is_separate_from_luna_chat_and_hides_the_definition_from_regist
     assert "self._approved or self._resume or self._stop" in workflow_source
     database_source = (ROOT / "src" / "tin_lite" / "db.py").read_text()
     assert "WHEN task_phase = 'review' THEN NULL" in database_source
-    bridge_source = (ROOT / "sandbox" / "task_app_server.py").read_text()
+    bridge_source = (ROOT / "sandbox" / "task.py").read_text()
     assert "reconcile the latest canonical" in bridge_source

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Root-owned boundary for the opt-in isolated Codex procedure image.
+"""Root-owned boundary between a run's trusted controller and the agent's worker user.
 
-Codex and its native OAuth cache remain the controller. Its built-in tools execute
-through exec-server as tin-work. No worker-controlled command runs as the controller,
-including verification. This helper never implements model authentication.
+The controller holds the run's grants; whatever an agent harness executes runs as tin-work. No
+worker-controlled command runs as the controller, including verification. This helper never
+implements model authentication.
 """
 
 from __future__ import annotations
@@ -33,11 +33,29 @@ PROXY_CONFIG = Path("/home/user/.tin-lite/proxy-worker.json")
 PROXY_KEYS = frozenset(
     {"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"}
 )
+# The controller's programs: root's, so nothing a run starts can change what the next step runs.
+TRUSTED_FILES = (
+    "sandbox_guard.py",
+    "boundary.py",
+    "procedure.py",
+    "procedure_brief.py",
+    "procedure_result.py",
+    "pull_request.py",
+    "harness.py",
+    "harness_codex.py",
+    "harness_antigravity.py",
+    "task.py",
+    "codex_usage.py",
+    "codex_api_config.py",
+    "common.sh",
+)
 # Another agent harness (Tin's agent_harness): Google's Antigravity CLI, pinned in the image.
 AGENT_CONFIG = Path("/home/user/.tin-lite/agent-worker.json")
 AGENT_BINARY = Path("/usr/local/bin/agy")
 AGENT_VERSION = "1.5.16"
 AGENT_HOME = Path("/home/tin-work")
+# The worker's own folder, whichever harness runs: notes, downloads and screenshots.
+AGENT_SCRATCH = AGENT_HOME / "scratch"
 AGENT_SKILLS = Path("/home/user/.agents/skills")
 AGENT_REQUIRED = frozenset(
     {"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "TIN_AGENT_MODEL", "TIN_AGENT_SCHEMA"}
@@ -64,6 +82,28 @@ AGENT_FENCED_HOSTS = (
     "generativelanguage.googleapis.com",
     "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
 )
+
+
+class Refused(RuntimeError):
+    """A refusal the controller tells apart by exit status (boundary.GUARD_REFUSALS)."""
+
+    status = 1
+
+
+class WorkspaceBusy(Refused):
+    status = 81
+
+
+class WorkspaceTooLarge(Refused):
+    status = 82
+
+
+class WorkspaceUnsafe(Refused):
+    status = 83
+
+
+class VerificationFailed(Refused):
+    status = 84
 
 
 def trusted_config(path: Path, label: str) -> dict | None:
@@ -537,14 +577,71 @@ def entries(root: Path):
         info = path.lstat()
         count += 1
         if count > MAX_ENTRIES:
-            raise RuntimeError("isolated workspace has too many entries")
+            raise WorkspaceTooLarge("isolated workspace has too many entries")
         if not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
-            raise RuntimeError("isolated workspace contains a non-regular path")
+            raise WorkspaceUnsafe("isolated workspace contains a non-regular path")
         if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
-            raise RuntimeError("isolated workspace contains a hard-linked file")
+            raise WorkspaceUnsafe("isolated workspace contains a hard-linked file")
         yield path, info
         if stat.S_ISDIR(info.st_mode):
             pending.extend(path.iterdir())
+
+
+def drop_links(root: Path, worker_uid: int) -> int:
+    """Remove the links, sockets and other special files the worker left, so none is followed.
+
+    Only for a tree no worker process can change any more. Dependencies installed in a checkout
+    bring links by the thousand, and a finished run is not lost over them: a link is never part
+    of a deliverable, and removing one touches only its name, not what it points at. A file the
+    worker hard-linked keeps its content as a file of its own.
+    """
+    changed = count = 0
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        count += 1
+        if count > MAX_ENTRIES:
+            raise WorkspaceTooLarge("isolated workspace has too many entries")
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+        elif not stat.S_ISREG(info.st_mode):
+            path.unlink()
+            changed += 1
+        elif info.st_nlink != 1:
+            if info.st_uid == worker_uid:
+                copy = path.with_name(f".tin-{uuid.uuid4().hex}")
+                shutil.copyfile(path, copy, follow_symlinks=False)
+                os.chmod(copy, stat.S_IMODE(info.st_mode) & 0o777)
+                os.replace(copy, path)
+            else:
+                path.unlink()
+            changed += 1
+    return changed
+
+
+def output_size(path: Path) -> int:
+    """The size of a file in a workspace, 0 when there is none. Never through a link: the
+    worker may still be running, and the controller only needs to know what it would find."""
+    root = next((root for root in ROOTS if path != root and path.is_relative_to(root)), None)
+    if root is None or ".." in path.parts:
+        raise RuntimeError("invalid output path")
+    *folders, name = path.relative_to(root).parts
+    try:
+        top = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0
+    folder = top
+    try:
+        folder = _open_below(top, tuple(folders))
+        info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        return info.st_size if stat.S_ISREG(info.st_mode) else 0
+    except OSError:
+        return 0
+    finally:
+        if folder != top:
+            os.close(folder)
+        os.close(top)
 
 
 def prepare() -> None:
@@ -563,6 +660,10 @@ def prepare() -> None:
     control_dir.mkdir(exist_ok=True)
     os.chown(control_dir, controller.pw_uid, controller.pw_gid)
     os.chmod(control_dir, 0o700)
+    if AGENT_SCRATCH.is_symlink():
+        raise RuntimeError("the worker's scratch folder is not a directory")
+    AGENT_SCRATCH.mkdir(parents=True, exist_ok=True)
+    os.chown(AGENT_SCRATCH, author.pw_uid, author.pw_gid)
     git_config = Path("/home/user/.gitconfig")
     if git_config.exists():
         os.chmod(git_config, 0o600)
@@ -600,7 +701,7 @@ def worker_pids() -> list[int]:
     return result
 
 
-SCREENSHOTS_FROM = AGENT_HOME / "scratch" / "screenshots"
+SCREENSHOTS_FROM = AGENT_SCRATCH / "screenshots"
 SCREENSHOTS_TO = Path("/home/user/.tin-lite/screenshots")
 # Runaway guards, far above the handful of screenshots a finished page needs.
 SCREENSHOTS_MAX_FILES = 12
@@ -827,7 +928,11 @@ def freeze() -> None:
                 pass
         time.sleep(0.01)
     if worker_pids():
-        raise RuntimeError("isolated workspace still has author processes")
+        raise WorkspaceBusy("isolated workspace still has author processes")
+    worker_uid = pwd.getpwnam(WORKER).pw_uid
+    dropped = sum(drop_links(root, worker_uid) for root in ROOTS if root.exists())
+    if dropped:
+        print(f"sandbox guard: removed {dropped} links from the workspace", file=sys.stderr)
     # Validate all workspaces before changing any ownership. The author may have
     # created private (0700/0600) directories/files under the runner's umask. Once
     # every author process is gone, hand the validated tree back to the controller
@@ -850,7 +955,7 @@ def main() -> None:
         protect_runtime()
         if pwd.getpwnam(WORKER).pw_uid in {0, pwd.getpwnam(CONTROLLER).pw_uid}:
             raise RuntimeError("isolated execution user is invalid")
-        for value in ("isolated-procedure", "codex_usage.py"):
+        for value in TRUSTED_FILES:
             info = Path("/opt/tin-lite", value).lstat()
             if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
                 raise RuntimeError("isolated runtime resources are not protected")
@@ -879,7 +984,7 @@ def main() -> None:
         intel_load()
     elif action == "agent" and (not args or (len(args) == 2 and args[0] == "--conversation")):
         # The whole harness runs as the worker; its stdin/stdout are the controller's pipes.
-        # With a conversation it resumes the one the harness left (agent_procedure.py).
+        # With a conversation it resumes the one the harness left (harness_antigravity.py).
         conversation = str(uuid.UUID(args[1])) if args else None
         value = agent_values()
         prepare_agent(value, resume=conversation is not None)
@@ -902,6 +1007,8 @@ def main() -> None:
         )
     elif action == "freeze" and not args:
         freeze()
+    elif action == "output-size" and len(args) == 1:
+        print(output_size(Path(args[0])))
     elif action == "collect-screenshots" and not args:
         collect_screenshots()
     elif action == "collect-transcripts" and not args:
@@ -935,19 +1042,24 @@ def main() -> None:
         raise SystemExit(result.returncode)
     elif action == "verify" and len(args) == 1:
         # Verification may run repository code. Its output is not a control channel.
-        result = subprocess.run(  # noqa: S603 — intentional untrusted execution, after setpriv
-            worker_command("/bin/bash", "--noprofile", "--norc", "-c", args[0]),
-            cwd=ROOTS[0],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-            check=False,
-        )
-        if result.returncode:
-            raise RuntimeError("isolated procedure verification failed")
+        try:
+            subprocess.run(  # noqa: S603 — intentional untrusted execution, after setpriv
+                worker_command("/bin/bash", "--noprofile", "--norc", "-c", args[0]),
+                cwd=ROOTS[0],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=300,
+                check=True,
+            )
+        except subprocess.SubprocessError:
+            raise VerificationFailed("the declared check did not pass") from None
     else:
         raise RuntimeError("unsupported isolated helper action")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Refused as exc:
+        print(f"sandbox guard refused: {exc}", file=sys.stderr)
+        raise SystemExit(exc.status) from None

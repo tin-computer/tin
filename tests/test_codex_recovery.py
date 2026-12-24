@@ -560,7 +560,7 @@ async def test_runtime_revokes_freezes_captures_then_kills_even_on_capture_error
 
     class Commands:
         async def run(self, command, **kwargs):
-            if command.endswith("isolated-procedure check"):
+            if command.endswith("$guard check"):
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if command.endswith("codex_api_config.py --check-v5"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V5")
@@ -571,7 +571,7 @@ async def test_runtime_revokes_freezes_captures_then_kills_even_on_capture_error
                     stderr="original failure", stdout="", exit_code=1, error="original failure"
                 )
                 return SimpleNamespace(pid=7, wait=AsyncMock(side_effect=failed))
-            if command.endswith("isolated-procedure freeze"):
+            if command.endswith("$guard freeze"):
                 order.append("freeze")
                 return SimpleNamespace(stdout="")
             assert command.startswith("python3 -c")

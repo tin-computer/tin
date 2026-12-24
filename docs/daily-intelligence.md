@@ -99,7 +99,7 @@ The judge reads the day with the `intel` command (`sandbox/intel/intel.py`, inst
 Before any spend, the runtime asks the image's root helper for `check-intel`. It needs the
 pinned CLI owned by root (version 2 since `story put --json`), SQLite with FTS5, and no `sqlite3`
 shell, and an older image fails closed. A CLI change bumps the version on both sides
-(`sandbox/intel/intel.py`, `sandbox/isolated_procedure.py`, `e2b_runtime.INTEL_CLI_VERSION`), so
+(`sandbox/intel/intel.py`, `sandbox/sandbox_guard.py`, `e2b_runtime.INTEL_CLI_VERSION`), so
 the switchboard and the isolated image are switched together. The switchboard uploads the snapshot. The helper has the CLI load it as the worker,
 with no network settings, and installs the result as `/opt/tin-intel/day.db`, `root:root
 0444`. The worker can read the day and can't change it.

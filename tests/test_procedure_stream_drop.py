@@ -114,7 +114,7 @@ class Sandbox:
         return [] if self.vanish and self.polls >= 2 else [SimpleNamespace(pid=7)]
 
     async def run(self, cmd, **kwargs):
-        if cmd.endswith("isolated-procedure check"):
+        if cmd.endswith("$guard check"):
             if self.flaky:
                 self.flaky -= 1
                 if self.flaky % 2:
