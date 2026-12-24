@@ -189,10 +189,12 @@ window.TinLeads = (() => {
   }
 
   // What happened to the leads a change named, as one toast line.
-  function outcomeText(results, done) {
+  function outcomeText({ results, covered }, done) {
+    // Marking a customer covers everyone else at their company.
+    const also = covered ? ` ${covered} more at the same ${covered === 1 ? "company is a customer" : "companies are customers"} too.` : "";
     const values = Object.values(results || {});
-    const refused = values.filter((value) => !["enrolled", "already", "no campaign", "unchanged", "open", "handed over", "closed"].includes(value));
-    if (!refused.length) return done;
+    const refused = values.filter((value) => !["enrolled", "already", "no campaign", "unchanged", "open", "handed over", "closed", "a customer now"].includes(value));
+    if (!refused.length) return `${done}${also}`;
     const why = [...new Set(refused)].join(", ");
     return values.length === 1 ? `Not added: ${why}.` : `${values.length - refused.length} changed. ${refused.length} left as they were: ${why}.`;
   }
@@ -688,7 +690,7 @@ window.TinLeads = (() => {
     current.saving = true;
     try {
       const answer = await current.api(`${base(current.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people, ...body }) });
-      current.toast?.(outcomeText(answer.results, done));
+      current.toast?.(outcomeText(answer, done));
       current.picked.clear();
     } catch (error) {
       current.toast?.(error.message);
@@ -890,7 +892,7 @@ window.TinLeads = (() => {
     window.TinPeople.refreshPanel();
     try {
       const answer = await opened.host.api(`${base(opened.host.projectId)}/leads`, { method: "PATCH", body: JSON.stringify({ people: [opened.id], ...body }) });
-      opened.host.toast?.(outcomeText(answer.results, done));
+      opened.host.toast?.(outcomeText(answer, done));
     } catch (error) {
       opened.host.toast?.(error.message);
     }

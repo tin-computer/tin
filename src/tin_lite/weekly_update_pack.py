@@ -907,7 +907,8 @@ class PackReader:
         )
         customers = await self.db.pool.fetchval(
             """SELECT count(*) FROM record_values WHERE project_id = $1 AND field = 'customer'
-               AND value_text = 'yes' AND set_at >= $2 AND set_at < $3""",
+               AND value_text = 'yes' AND set_by_kind = 'member'
+               AND set_at >= $2 AND set_at < $3""",
             self.project.id,
             week_since,
             week_until,

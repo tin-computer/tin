@@ -299,7 +299,7 @@ test("a customer is marked in the panel and named in the grid", {timeout: 120000
     const panel = page.locator("#person-panel");
     await panel.getByRole("button", {name: "No"}).click();
     await panel.getByRole("listbox", {name: "Customer"}).getByRole("option", {name: "Yes"}).click();
-    await panel.getByText("Tin leaves customers out of invitations and reach lists.").waitFor();
+    await panel.getByText("Tin leaves customers, and everyone else at their company, out of invitations and reach lists.").waitFor();
     assert.match(await panel.locator(".person-field").last().innerText(), /Customer\s*Yes\s*you · /);
     assert.equal(await page.locator('tr[data-person="p-maya"] td.is-name').innerText(), "Maya Lindqvist\ncustomer");
     assert.deepEqual(errors, []);

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp, record_degrees, warm_paths
+from tin_lite import customers, people_icp, record_degrees, warm_paths
 from tin_lite import linkedin_requests as requests
 from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
@@ -311,7 +311,8 @@ class People:
         customer: bool | None = None,
     ) -> dict[str, Any]:
         """Correct a person. `fit` is {"rating": 0 to 100}, or None to use Tin's score
-        again; `customer` marks them a customer (closing them as a lead) or not."""
+        again; `customer` marks them a customer (closing them as a lead, with everyone else at
+        their company) or not."""
 
         project = await self._project(project_id, viewer)
         icp = await self._icp(project)
@@ -323,16 +324,12 @@ class People:
             values.append(records.Value(people_icp.FIT, rating))
         elif fit is not None and fit is not UNCHANGED:
             raise PeopleError(422, f"{people_icp.SCALE} Give none to use Tin's score.")
-        if customer is not None:
-            values.append(records.Value("customer", "yes" if customer else "no"))
         try:
             async with self.db.pool.acquire() as conn:
                 if values:
                     await records.set_by_member(conn, project.id, person_id, values, member=viewer)
-                if customer:
-                    # A customer isn't asked to connect, even if a request already waits.
-                    await requests.drop_customer(conn, project.id, person_id)
-                    await campaigns.leave(conn, project.id, [person_id], "removed_by_member")
+                if customer is not None:
+                    await customers.mark(conn, project.id, [person_id], customer, member=viewer)
                 if fit is None:
                     await records.restore_run_values(conn, project.id, person_id, FIT_FIELDS)
         except records.RecordError as error:

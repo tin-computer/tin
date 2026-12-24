@@ -41,6 +41,42 @@ When one read names two records (a slug on one, a member ID on the other), they 
 - the survivor keeps its own values, and a field only the newer record had moves over;
 - events stay where they were written, and reads count them under the survivor.
 
+Two records can also be one person though no read names both: someone in Leads by LinkedIn signs
+up with a work email. After each visitor journeys run, `people_match.match` merges an email-only
+person into the LinkedIn one when exactly one fits:
+- the full name agrees: the name the product gave, or the one the address spells out
+  (`deniz.caliskan@`). A first name alone never does, since a company can have four people
+  called Can;
+- the address's domain names their company (`getfielding.com` is Fielding). Personal addresses
+  never match;
+- Tin doesn't know another address for them at that domain.
+
+The LinkedIn record survives. Anyone less certain stays as they are and shows by their email. To
+join two records by hand, `add_people` with both the LinkedIn link and the email.
+
+In any merge a member's value beats a run's, and an open survivor takes a status the other record
+was given (asked not to be contacted, handed over).
+
+## Customers
+
+A customer is a company (`customers.py`). When a member marks a person a customer, the mark
+keeps their company in its `detail`: its name, and their work email's domain. Everyone else at
+that company gets `customer: yes` too, written by code (`people.customers`) with the reason
+"Quanta is a customer", so campaigns, requests and counts leave them out like any customer.
+
+- **Later too.** Each time someone gets a company or an email, `customers.follow` checks them, so
+  a colleague who signs up next month is a customer from their first visit.
+- **Matching.** By email domain, or by name as intent matches colleagues
+  (`people_intent.company_key`): "Quanta", "Quanta Ltd" and `ana@quanta.vc` are one
+  company. Two different domains are two companies unless a name joins them. Personal addresses
+  and "Self-employed" say nothing.
+- **Jobs change.** The company is the one kept with the mark, so a customer's new employer
+  doesn't become one. A covered person who moves is a lead again.
+- **One person's no stands.** Marking a covered person "not a customer" keeps only them a lead.
+  Taking the mark off the person who was marked lets go of everyone it covered.
+- **Status.** A covered lead who was open closes as `customer`; one a member handed over or
+  closed keeps that status. The weekly update counts only the marks members made.
+
 ## Values
 
 Each value records:
@@ -67,7 +103,8 @@ The built-in fields are:
   code, with its parts as the reason. See [Intent](#intent);
 - `company_trigger`: news at their company that could start a purchase (a job opening, a funding
   round), each with its day and page, found while someone there is rated;
-- `customer` (`yes` or `no`), which only members set;
+- `customer` (`yes` or `no`): a member's mark, and through it everyone else at that company.
+  See [Customers](#customers);
 - `web_tier` (`lead`, `new_user` or `user`: what they were on the site when visitor journeys last
   read them, with where they stopped as the reason) and `web_summary` (that run's one-line
   summary). A visitor journeys run sets `name` only when no other source has.

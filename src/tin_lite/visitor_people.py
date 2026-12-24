@@ -6,7 +6,9 @@ a People record recognized by that email, with what they were on the site (`web_
 latest summary (`web_summary`) and, once per window end date, a `visited` event holding the
 summary, where they stopped, the suggested action and a replay link. A new person's work found
 on the public web (1.4.0) fills `headline`; a run never adds their LinkedIn profile as an
-identifier, so a namesake found by search can't merge two records. Anonymous visitors never get
+identifier, so a namesake found by search can't merge two records. Someone who is already in
+Leads by LinkedIn joins that record when their full name and company agree (people_match).
+Anonymous visitors never get
 a record, and a person the founder asked Tin to forget is skipped.
 
 Every write is idempotent (one record per email, a `visited` key per person and day), so a
@@ -21,8 +23,9 @@ import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
+from tin_lite import people_match, visitor_journal
 from tin_lite import people_records as records
-from tin_lite import visitor_journal
+from tin_lite.payment_recovery import throwaway
 
 KEY = "product.visitor_journeys"
 
@@ -42,6 +45,14 @@ def _when(value: str) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def made_up(email: str) -> bool:
+    """An address typed to get past a form: a throwaway inbox, or one key held down
+    ("aaa@gmail.com"). The report keeps the visit; nobody is behind it to add to People."""
+
+    local = email.split("@", 1)[0]
+    return throwaway(email) or (len(local) > 2 and len(set(local)) == 1)
+
+
 async def write(conn, project_id: UUID, run_id: UUID, outcome: visitor_journal.Outcome) -> int:
     """Write the report's named people; returns how many records it touched."""
     if not outcome.people:
@@ -50,6 +61,8 @@ async def write(conn, project_id: UUID, run_id: UUID, outcome: visitor_journal.O
     day = outcome.window_end[:10]
     touched = 0
     for person in outcome.people:
+        if made_up(person.email):
+            continue
         record_id = await records.upsert_person(
             conn, project_id, {"email": person.email}, source=KEY, run_id=run_id
         )
@@ -98,11 +111,12 @@ async def record(*, database, run, content: bytes) -> None:
         outcome = visitor_journal.read(content, work=visitor_journal.work_allowed(run.input))
         async with database.pool.acquire() as conn:
             touched = await write(conn, run.project_id, run.id, outcome)
+            matched = await people_match.match(conn, run.project_id)
         if touched:
             await database.add_activity(
                 run_id=run.id,
                 event_type="visitor_people_recorded",
-                details={"people": touched},
+                details={"people": touched, "matched": matched},
                 dedupe_key=f"{run.id}:visitor_people",
             )
     except Exception as exc:  # noqa: BLE001 — the report is already published
