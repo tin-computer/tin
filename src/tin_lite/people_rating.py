@@ -19,7 +19,7 @@ import weakref
 from collections.abc import Callable
 from uuid import UUID
 
-from tin_lite import grounding_links, model_logs, people_icp, people_signals
+from tin_lite import grounding_links, model_logs, people_icp, people_signals, people_triggers
 from tin_lite import people_records as records
 from tin_lite.model_providers import (
     MessageRole,
@@ -253,16 +253,24 @@ async def rate(db, router, run, person, *, text, profiles, definition, operation
         ):
             return  # the fit they have stands until a call answers
         try:
-            await records.set_values(
-                conn,
-                run.project_id,
-                person["id"],
-                values or people_icp.unscored_values(about),
-                set_by_kind="run",
-                set_by=str(run.id),
-                definition=definition if current else "",
-                refresh=current,
-            )
+            async with conn.transaction():
+                # The monthly company-news job's lines stay next to the rater's.
+                written = await people_triggers.keep_job_lines(
+                    conn,
+                    person["id"],
+                    values or people_icp.unscored_values(about),
+                    today=people_triggers.today_utc(),
+                )
+                await records.set_values(
+                    conn,
+                    run.project_id,
+                    person["id"],
+                    written,
+                    set_by_kind="run",
+                    set_by=str(run.id),
+                    definition=definition if current else "",
+                    refresh=current,
+                )
         except records.RecordError as error:
             # The founder forgot this person while the model rated them.
             if error.code != "record_gone":

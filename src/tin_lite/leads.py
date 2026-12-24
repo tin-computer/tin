@@ -144,6 +144,8 @@ _FROM = """
     LEFT JOIN record_values intent ON intent.record_id = r.id AND intent.field = 'intent_score'
     LEFT JOIN record_values staff ON staff.record_id = r.id AND staff.field = 'company_staff'
     LEFT JOIN record_values ind ON ind.record_id = r.id AND ind.field = 'industry'
+    LEFT JOIN record_values news ON news.record_id = r.id AND news.field = 'company_trigger'
+    LEFT JOIN record_values own ON own.record_id = r.id AND own.field = 'own_posts'
     LEFT JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL
     LEFT JOIN campaigns k ON k.id = e.campaign_id
     WHERE r.project_id = $1 AND r.type = 'person' AND r.merged_into IS NULL"""
@@ -325,6 +327,7 @@ async def page(
                 {_LEAD} AS is_lead,
                 staff.value_text AS staff_text, staff.value_number AS staff_number,
                 ind.value_text AS industry,
+                news.value_text AS company_news, own.value_text AS own_posts,
                 e.campaign_id, k.name AS campaign, k.sender, k.tag AS campaign_tag,
                 count(*) OVER () AS total
             {_FROM}{where}
@@ -565,6 +568,10 @@ class Leads:
                     # (people_intent); the reason says what counted.
                     "intent": int(lead["intent"] or 0),
                     "intent_reason": lead["intent_reason"] or "",
+                    # What happened at their company and what they posted, newest runs' words
+                    # with days (people.triggers); the pages are in the lead's own detail.
+                    "company_news": lead["company_news"] or "",
+                    "own_posts": lead["own_posts"] or "",
                     "stage": (
                         None
                         if lead["lead_status"] != "open"

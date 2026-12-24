@@ -51,7 +51,7 @@ ROUTE = ModelRoute(
     key="test-explicit-route",
     provider=ProviderName.OPENROUTER,
     model="vendor/test-model",
-    capabilities=frozenset(ModelCapability) - {ModelCapability.WEB_SEARCH},
+    capabilities=frozenset(ModelCapability) - {ModelCapability.WEB_SEARCH, ModelCapability.FLEX},
 )
 
 

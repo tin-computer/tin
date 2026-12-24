@@ -7205,10 +7205,13 @@ class Database:
             "'social.linkedin_feed', 'social.linkedin_inbox', "
             "'social.linkedin_requests', 'outreach.linkedin_campaign', "
             "'people.rb2b_visitor', "
-            "'people.rate', 'meetings.tasks', "
+            "'people.rate', 'people.triggers', 'meetings.tasks', "
             "'linkedin_engagement_v1', 'linkedin_request_v1') AND "
             "split_part(execution_key, ':', 1) IN (SELECT id::text FROM workflow_runs "
             "WHERE project_id = $1)",
+            "DELETE FROM people_trigger_companies WHERE project_id = $1",
+            "DELETE FROM effect_receipts WHERE operation = 'people.triggers' "
+            "AND execution_key LIKE 'triggers:' || $1::uuid::text || ':%'",
             # LinkedIn collection holds other people's names, headlines and page text. Jobs (and
             # their pages) go before the connections: a job interrupted mid-lease still points at
             # its extension device, which would block the devices' cascade.
@@ -7631,6 +7634,10 @@ class Database:
             ),
             "people.rb2b_visitor": ("rb2b_visitor_ready", "Tin read a visitor RB2B identified."),
             "people.rate": ("people_rate_ready", "Tin rated your people against your ICP."),
+            "people.triggers": (
+                "people_triggers_ready",
+                "Tin read what happened at your leads' companies.",
+            ),
             "meetings.tasks": ("meeting_tasks_ready", "Tin filed the tasks from a call."),
             "growth.channel_report": (
                 "growth_report_ready",

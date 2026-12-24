@@ -38,6 +38,8 @@ class ModelCapability(StrEnum):
     REASONING_EFFORT = "reasoning_effort"
     # The provider runs web searches inside the one call and answers from what it read.
     WEB_SEARCH = "web_search"
+    # The provider has a cheaper tier that answers when it has room.
+    FLEX = "flex"
 
 
 class MessageRole(StrEnum):
@@ -98,6 +100,18 @@ class ModelRequest:
         if self.reasoning_effort is not None:
             required.add(ModelCapability.REASONING_EFFORT)
         return frozenset(required)
+
+
+@dataclass(frozen=True)
+class FlexRequest(ModelRequest):
+    """A request that can wait for Google's Flex tier: half the Standard price, answered when
+    there is room (minutes, or a refusal when there is none). Its own type, so every other
+    request (and its fingerprint) stays exactly what it was. Only Gemini takes one; another
+    provider refuses it rather than bill its own standard price. The service rate card has no
+    Flex price, so only a workflow Tin pays for may send one."""
+
+    def required_capabilities(self) -> frozenset[ModelCapability]:
+        return super().required_capabilities() | {ModelCapability.FLEX}
 
 
 @dataclass(frozen=True)
@@ -653,11 +667,16 @@ class GeminiModelProvider:
         self, *, model: str, request: ModelRequest, timeout_seconds: float | None = None
     ) -> ModelResult:
         _validate_request(request)
-        # Standard tier, asked for explicitly: the response does not report its tier, and the
-        # rate card prices this tier only (flex and priority are other prices).
+        # The tier is asked for explicitly: the response does not report it, and the rate card
+        # prices Standard only (flex and priority are other prices).
+        tier = (
+            google_types.ServiceTier.FLEX
+            if isinstance(request, FlexRequest)
+            else google_types.ServiceTier.STANDARD
+        )
         config: dict[str, Any] = {
             "max_output_tokens": request.max_output_tokens,
-            "service_tier": google_types.ServiceTier.STANDARD,
+            "service_tier": tier,
         }
         if timeout_seconds is not None:
             config["http_options"] = google_types.HttpOptions(timeout=int(timeout_seconds * 1000))
@@ -716,7 +735,7 @@ class GeminiModelProvider:
             model=str(getattr(response, "model_version", None) or model),
             text=text,
             request_id=_optional_string(getattr(response, "response_id", None)),
-            service_tier="standard",
+            service_tier=tier.value,
             request=request,
             stop_reason=_stop_label(finish),
             capped=finish == "MAX_TOKENS",

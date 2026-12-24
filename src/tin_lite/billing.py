@@ -87,6 +87,8 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "people.rb2b_visitor": "tin-funded-rb2b-visitors-v1",
     # Tin pays the same ICP rating when it rates a project's earlier people in one go.
     "people.rate": "tin-funded-people-rate-v1",
+    # Tin pays the lookups and the model call per company of the monthly company news.
+    "people.triggers": "tin-funded-people-triggers-v1",
     # Tin pays the one model call that turns a team call into Work items on its own board.
     "meetings.tasks": "tin-funded-meeting-tasks-v1",
     # Tin pays a Growth Channel Report for a homepage lead: Tin's own marketing, run on the

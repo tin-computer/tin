@@ -678,6 +678,7 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "people.rb2b_visitor",
         # Started on request to rate a project's earlier people.
         "people.rate",
+        "people.triggers",
         # Tin starts it for each client call it files from Circleback.
         "meetings.tasks",
         # Tin starts it for each Growth Channel Report request tin.computer sends.

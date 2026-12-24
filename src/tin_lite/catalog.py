@@ -45,6 +45,7 @@ from tin_lite import (
     payment_recovery,
     people_icp,
     people_rate,
+    people_triggers,
     rb2b,
     style_capture,
     technical_fix,
@@ -2071,6 +2072,50 @@ BUILTIN_WORKFLOWS = (
         agent_only=True,
         input_schema=people_rate.INPUT_SCHEMA,
         model_route=people_icp.ROUTE,
+    ),
+    BuiltinWorkflow(
+        id=people_triggers.WORKFLOW_ID,
+        key=people_triggers.KEY,
+        title="Find what happened at your leads' companies",
+        description=(
+            "Once a month, read what is new at the company of each open lead with a fit of 65 or "
+            "more: open jobs, news, its LinkedIn posts, what your lead posted and, in the UK, its "
+            "Companies House filings. What could start a purchase, by strategy/ICP.md, lands in "
+            "the lead's panel as company news, each line with its day and link, and counts in "
+            "their intent. Each run reads only what is new since the last one. Put the roles that "
+            "matter to you in strategy/trigger-roles.json so large employers are searched for "
+            "them. Start with `dry_run` to see what it finds without changing any lead. Lists "
+            "everything in people/triggers.md."
+        ),
+        executor=people_triggers.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("leads", "store", "Leads", "open, with a good enough fit"),
+                DiagramNode("profiles", "step", "Read their profiles", "company, role and posts"),
+                DiagramNode(
+                    "companies", "step", "Read each company once", "jobs, news, posts and filings"
+                ),
+                DiagramNode("icp", "store", "strategy/ICP.md", "what counts as a reason to buy"),
+                DiagramNode("pick", "step", "Pick what matters", "only from what is new"),
+                DiagramNode("news", "store", "Company news", "on each lead, with days and links"),
+                DiagramNode("files", "receipt", "What Tin found, in Files", "people/triggers.md"),
+            ),
+            edges=(
+                DiagramEdge("leads", "profiles"),
+                DiagramEdge("profiles", "companies"),
+                DiagramEdge("companies", "pick"),
+                DiagramEdge("icp", "pick"),
+                DiagramEdge("pick", "news"),
+                DiagramEdge("news", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "monthly"),
+        system=PRODUCT_QA_SYSTEM,
+        agent_only=True,
+        input_schema=people_triggers.INPUT_SCHEMA,
+        model_route=people_triggers.ROUTE,
     ),
     BuiltinWorkflow(
         id=meeting_tasks.WORKFLOW_ID,

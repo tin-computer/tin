@@ -1092,6 +1092,7 @@ def test_definition_pins_the_contract_and_the_assets_stay_consistent():
             "social.linkedin_messages",
             "people.rb2b_visitor",
             "people.rate",
+            "people.triggers",
             "meetings.tasks",
             "growth.channel_report",
             "organic.ai_visibility",
