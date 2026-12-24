@@ -14,7 +14,7 @@ async function setup({named = true, connected = false, session = "available", us
   let configuration={};
   const fixture={connected};
   const calls=[], errors=[];
-  const account=named ? {key:"https://www.linkedin.com/in/fixture-owner",profile_url:"https://www.linkedin.com/in/fixture-owner",name:"Test Owner"} : {key:"avatar:/dms/image/v2/FIXTURE",profile_url:null,name:""};
+  const account=named ? {key:"https://www.linkedin.com/in/fixture-owner",profile_url:"https://www.linkedin.com/in/fixture-owner",name:"Avery Example"} : {key:"avatar:/dms/image/v2/FIXTURE",profile_url:null,name:""};
   const later=()=>new Date(Date.now()+86400000).toISOString();
   if(connected)configuration={actor:account,collection_permission:{version:1,mode:"cloud_preferred"},session_state:session,session_expires_at:later()};
   const integration=()=>({key:"network.linkedin",name:"LinkedIn",badge:"in",description:"Collect visible connections.",unlocks:["Collect connections"],configured:true,connection_id:fixture.connected?"connection-one":null,status:fixture.connected?"connected":"available",configuration,external_account_label:fixture.connected?"":null});
@@ -23,12 +23,12 @@ async function setup({named = true, connected = false, session = "available", us
     const send=value=>{res.setHeader("Content-Type","application/json");res.end(JSON.stringify(value));};
     if(url.pathname==="/integrations"){res.setHeader("Content-Type","text/html");return res.end((await fs.readFile(path.join(assets,"index.html"),"utf8")).replaceAll("{{ASSET_VERSION}}","test").replaceAll("{{CLERK_PUBLISHABLE_KEY}}","").replaceAll("{{BILLING_ENABLED}}","false"));}
     if(url.pathname.startsWith("/assets/")){
-      try{const file=path.join(assets,url.pathname.slice(8));res.setHeader("Content-Type",file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":"application/octet-stream");return res.end(await fs.readFile(file));}catch{res.writeHead(404).end();return;}
+      try{const file=path.join(assets,url.pathname.slice(8));res.setHeader("Content-Type",file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":file.endsWith(".svg")?"image/svg+xml":"application/octet-stream");return res.end(await fs.readFile(file));}catch{res.writeHead(404).end();return;}
     }
     if(["POST","PUT"].includes(req.method)){
       let raw="";for await(const c of req)raw+=c;const body=JSON.parse(raw);calls.push({path:url.pathname,body});
       assert.equal(body.consent_version,1);assert.deepEqual(body.actor,account);
-      configuration={actor:{...account,name:""},collection_permission:{version:1,mode:body.mode},...(body.mode!=="local_only"?{session_state:fixture.session||"available",session_expires_at:later()}: {})};fixture.connected=true;
+      configuration={actor:account,collection_permission:{version:1,mode:body.mode},...(body.mode!=="local_only"?{session_state:fixture.session||"available",session_expires_at:later()}: {})};fixture.connected=true;
       return send(url.pathname.endsWith("/pairing")?{grant:"synthetic-one-use-grant",project_id:project.id}:{permission:configuration.collection_permission});
     }
     if(url.pathname==="/api/projects")return send([project]);
@@ -93,7 +93,7 @@ test("each missing step shows alone and the setup moves on by itself",{timeout:6
 
     await set({signedIn:true});
     await dialog.getByRole("heading",{name:"Connect your LinkedIn"}).waitFor({timeout:12000});
-    await dialog.getByText("Test Owner").waitFor();
+    await dialog.getByText("Avery Example").waitFor();
     assert.equal(await dialog.getByRole("radio").count(),0,"where Tin works stays behind Change");
     assert.equal(calls.length,0,"nothing is saved before Connect");
     for(const width of [1280,390]){
