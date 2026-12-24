@@ -1032,9 +1032,9 @@ async def reserve(conn, request_id: UUID, now: datetime) -> dict:
 
 async def still_askable(conn, request_id: UUID) -> str | None:
     """Checked again once a profile ID lookup may have merged the person with someone Tin
-    already knew: None to send, "skip" (they're gone, a customer, or someone on the project
-    already asked them; the request reads as declined), or "connected" / "invited" (the
-    member's own relationship with them says so)."""
+    already knew: None to send, "skip" (they're gone, a customer, asked not to be
+    contacted, or someone on the project already asked them; the request reads as declined), or
+    "connected" / "invited" (the member's own relationship with them says so)."""
 
     request = await conn.fetchrow("SELECT * FROM linkedin_requests WHERE id = $1", request_id)
     person = await records.current(conn, request["project_id"], request["record_id"])
@@ -1052,6 +1052,8 @@ async def still_askable(conn, request_id: UUID) -> str | None:
         if await conn.fetchval(
             f"""SELECT EXISTS (SELECT 1 FROM record_values WHERE record_id = $1
                               AND field = 'customer' AND value_text = 'yes')
+                   OR EXISTS (SELECT 1 FROM records WHERE id = $1
+                              AND close_reason = 'dont_contact')
                    OR EXISTS (SELECT 1 FROM linkedin_requests q JOIN records m
                               ON m.id = q.record_id
                               WHERE q.project_id = $2 AND q.id <> $3
@@ -1128,9 +1130,9 @@ async def queued(conn, project_id: UUID, member: str, person_id: UUID, now: date
     return found
 
 
-async def drop_customer(conn, project_id: UUID, person_id: UUID) -> int:
-    """Someone just marked a customer isn't asked: every member's request to them that is
-    still waiting reads as declined."""
+async def drop_waiting(conn, project_id: UUID, person_id: UUID) -> int:
+    """Someone just marked a customer, or merged with a lead who is closed, isn't asked: every
+    member's request to them that is still waiting reads as declined."""
 
     result = await conn.execute(
         """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()

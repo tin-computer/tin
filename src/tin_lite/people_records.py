@@ -291,7 +291,33 @@ async def upsert_person(
             values,
             record_id,
         )
+        if "email" in kinds:
+            await _follow_company(conn, project_id, record_id)
         return record_id
+
+
+async def merge(conn, project_id: UUID, survivor: UUID, other: UUID) -> bool:
+    """Make two records one, when Tin knows they are the same person though no single read named
+    both (people_match). False when either is gone or they already are one."""
+
+    async with conn.transaction():
+        await _lock(conn, project_id)
+        kept = await current(conn, project_id, survivor)
+        joined = await current(conn, project_id, other)
+        if kept is None or joined is None or kept == joined:
+            return False
+        await _merge(conn, kept, [joined])
+        await conn.execute("UPDATE records SET updated_at = now() WHERE id = $1", kept)
+        await _follow_company(conn, project_id, kept)
+    return True
+
+
+async def _follow_company(conn, project_id: UUID, record_id: UUID) -> None:
+    """Someone at a customer's company is a customer too (customers)."""
+
+    from tin_lite import customers
+
+    await customers.follow(conn, project_id, record_id)
 
 
 async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
@@ -306,8 +332,15 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         others,
         survivor,
     )
-    # The survivor keeps its own values. A field only the others had moves over: a member's
-    # value first, then the newest.
+    # The survivor keeps its own values, except a run's where a member set the other's. A field
+    # only the others had moves over: a member's value first, then the newest.
+    await conn.execute(
+        """DELETE FROM record_values s WHERE s.record_id = $2 AND s.set_by_kind = 'run'
+             AND EXISTS (SELECT 1 FROM record_values o WHERE o.record_id = ANY($1::uuid[])
+                         AND o.field = s.field AND o.set_by_kind = 'member')""",
+        others,
+        survivor,
+    )
     await conn.execute(
         """WITH moving AS (
                SELECT DISTINCT ON (field) record_id, field FROM record_values
@@ -386,6 +419,28 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         others,
         survivor,
     )
+    # An open survivor takes the status the other record was given, and someone who asked not to
+    # be contacted stays that way whichever record says so. Nothing more goes out to either.
+    taken = await conn.fetchrow(
+        """UPDATE records s SET lead_status = o.lead_status, close_reason = o.close_reason,
+               status_note = o.status_note, status_set_by_kind = o.status_set_by_kind,
+               status_set_by = o.status_set_by, status_set_at = o.status_set_at
+           FROM (SELECT * FROM records WHERE id = ANY($1::uuid[]) AND lead_status <> 'open'
+                   AND close_reason IS DISTINCT FROM 'customer'
+                 ORDER BY close_reason IS NOT DISTINCT FROM 'dont_contact' DESC,
+                          status_set_at DESC NULLS LAST LIMIT 1) o
+           WHERE s.id = $2
+             AND (s.lead_status = 'open' OR (o.close_reason = 'dont_contact'
+                                             AND s.close_reason IS DISTINCT FROM 'dont_contact'))
+           RETURNING s.project_id, s.lead_status""",
+        others,
+        survivor,
+    )
+    if taken is not None:
+        from tin_lite import campaigns, linkedin_requests
+
+        await campaigns.leave(conn, taken["project_id"], [survivor], taken["lead_status"])
+        await linkedin_requests.drop_waiting(conn, taken["project_id"], survivor)
     # A customer's mark that came with the other record closes the survivor as one.
     marked = await conn.fetchrow(
         """SELECT project_id, set_by_kind, set_by FROM record_values
@@ -616,6 +671,7 @@ async def set_values(
             await _customer_status(conn, project_id, target, text == "yes", set_by_kind, set_by)
     if company_changed:
         await intent_due(conn, target)
+        await _follow_company(conn, project_id, target)
     if (
         changed
         and set_by_kind == "run"
@@ -678,10 +734,13 @@ async def _customer_status(
     conn, project_id: UUID, target: UUID, customer: bool, set_by_kind: str, set_by: str
 ) -> None:
     """A customer isn't a lead: their fit stays and their status says so. Someone who asked
-    not to be contacted stays closed for that."""
+    not to be contacted stays closed for that, and someone who is a customer only through their
+    company (customers) keeps a status they were given."""
 
     row = await conn.fetchrow("SELECT lead_status, close_reason FROM records WHERE id = $1", target)
     closed_for = row["close_reason"]
+    if customer and set_by_kind == "run" and row["lead_status"] != "open":
+        return
     if customer and closed_for not in ("customer", "dont_contact"):
         status, reason = "closed", "customer"
     elif not customer and closed_for == "customer":
@@ -697,6 +756,18 @@ async def _customer_status(
         set_by=set_by,
         close_reason=reason,
     )
+
+
+async def clear_customer(conn, project_id: UUID, record_id: UUID, *, set_by: str) -> None:
+    """Take back a customer mark code made (customers), and open the lead it closed."""
+
+    if await conn.fetchval(
+        """DELETE FROM record_values WHERE record_id = $1 AND field = 'customer'
+             AND set_by_kind = 'run' AND set_by = $2 RETURNING true""",
+        record_id,
+        set_by,
+    ):
+        await _customer_status(conn, project_id, record_id, False, "run", set_by)
 
 
 def _run_id(set_by: str) -> UUID | None:
@@ -1122,6 +1193,7 @@ WRITERS = {
     "connections.collect": "connection collection",
     "product.visitor_journeys": "visitors",
     "people.intent": "Tin",
+    "people.customers": "Tin",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
 VIEW_FIELDS = (

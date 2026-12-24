@@ -199,7 +199,7 @@ window.TinPeople = (() => {
 
   // The name opens their LinkedIn profile in a new tab; the rest of the row opens them here.
   function nameCell(person, relationship) {
-    const name = escape(person.name || "Unnamed");
+    const name = escape(person.name || person.email || "Unnamed");
     const url = profileUrl(person);
     const shown = url
       ? `<a class="people-name-link" href="${escape(url)}" target="_blank" rel="noopener noreferrer" aria-label="${name} on LinkedIn (opens in a new tab)" data-people-profile><span>${name}</span>${OUT}</a>`
@@ -540,7 +540,7 @@ window.TinPeople = (() => {
     const box = pick
       ? `<td class="is-pick">${person.requestable ? `<input type="checkbox" data-people-pick="${escape(person.id)}" aria-label="Ask ${escape(person.name || "this person")} to connect" ${picked ? "checked" : ""} />` : ""}</td>`
       : "";
-    return `<tr tabindex="0" data-person="${escape(person.id)}" class="${person.id === view.openId ? "is-selected" : ""} ${picked ? "is-picked" : ""}" aria-label="${escape(person.name || "Unnamed")}">
+    return `<tr tabindex="0" data-person="${escape(person.id)}" class="${person.id === view.openId ? "is-selected" : ""} ${picked ? "is-picked" : ""}" aria-label="${escape(person.name || person.email || "Unnamed")}">
       ${box}<td class="is-name">${nameCell(person, relationship)}</td>
       ${universe ? `<td class="is-universe" title="${escape(universeOf(person))}"><span>${escape(universeOf(person))}</span></td>` : ""}
       <td class="is-company ${person.company ? "" : "is-muted"}" title="${escape(person.company || "")}"><span>${escape(person.company || "—")}</span></td>
@@ -840,7 +840,7 @@ window.TinPeople = (() => {
           { value: "yes", label: "Yes", selected: isCustomer },
           { value: "no", label: "No", selected: Boolean(customer) && !isCustomer },
         ]),
-        isCustomer ? '<div class="person-field-notes"><p>Tin leaves customers out of invitations and reach lists.</p></div>' : "",
+        isCustomer ? `<div class="person-field-notes"><p>${customer.reason ? `${escape(customer.reason)}. ` : ""}Tin leaves customers, and everyone else at their company, out of invitations and reach lists.</p></div>` : "",
       ].join(""),
       "customer",
     ));
@@ -1087,7 +1087,8 @@ window.TinPeople = (() => {
   // One row of pills under the header: their campaign, "Customer" when they are one, then the
   // team's tags, wrapping when there are many.
   function leadChipsHtml(person) {
-    const customer = field(person, "customer")?.value === "yes" ? '<span class="lead-chip is-customer">Customer</span>' : "";
+    const mark = field(person, "customer");
+    const customer = mark?.value === "yes" ? `<span class="lead-chip is-customer" title="${escape(mark.reason || "")}">Customer</span>` : "";
     const tags = (person.tags || []).map((tag) => `<span class="lead-chip is-tag">${escape(tag)}</span>`).join("");
     const chips = `${view.campaignPill?.(person) || ""}${customer}${tags}`;
     return chips.trim() ? `<div class="lead-head-chips">${chips}</div>` : "";
@@ -1248,7 +1249,7 @@ window.TinPeople = (() => {
       panel.innerHTML = `<header><div class="person-panel-title"><h2 id="person-panel-name">${view.personError ? "Not found" : "Loading…"}</h2><button class="diagram-panel-close" type="button" data-close-person aria-label="Close this person">${CLOSE}</button></div>
         ${view.personError ? `<p>${escape(view.personError)}</p>` : ""}</header>`;
     } else {
-      const name = `<h2 id="person-panel-name">${escape(person.name || "Unnamed")}${companyMark(person)}${view.titleExtra?.(person) || ""}</h2>`;
+      const name = `<h2 id="person-panel-name">${escape(person.name || person.email || "Unnamed")}${companyMark(person)}${view.titleExtra?.(person) || ""}</h2>`;
       if (view.leadLayout) {
         // Paper frame 5: the status circle, the name with LinkedIn and the degree beside it,
         // title at company, the headline, fit with its ICP, and Add to campaign; then Notes and

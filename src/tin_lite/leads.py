@@ -17,6 +17,7 @@ from uuid import UUID
 
 from tin_lite import (
     campaigns,
+    customers,
     people_icp,
     people_intent,
     posthog_visits,
@@ -179,8 +180,11 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     if query:
         like = arg(_like(query))
         clauses.append(
-            f"(name.value_text ILIKE {like} OR comp.value_text ILIKE {like} "
-            f"OR pos.value_text ILIKE {like} OR head.value_text ILIKE {like})"
+            f"(name.value_text ILIKE {like} OR comp.value_text ILIKE {like} "  # noqa: S608
+            f"OR pos.value_text ILIKE {like} OR head.value_text ILIKE {like} "
+            "OR EXISTS (SELECT 1 FROM record_identifiers i "
+            "WHERE i.record_id = r.id "
+            f"AND i.kind = 'email' AND i.value ILIKE {like}))"
         )
     company = " ".join(str(filters.get("company") or "").split())[:200]
     if company:
@@ -447,9 +451,7 @@ async def _no_customer(conn, project_id: UUID, person_id: UUID, member: str) -> 
         await records.current(conn, project_id, person_id),
     )
     if closed_as_one:
-        await records.set_by_member(
-            conn, project_id, person_id, [records.Value("customer", "no")], member=member
-        )
+        await customers.mark(conn, project_id, [person_id], False, member=member)
     return bool(closed_as_one)
 
 
@@ -543,7 +545,8 @@ class Leads:
             rows.append(
                 {
                     "id": lead["id"],
-                    "name": lead["name"] or "",
+                    # Someone the product knows only by email reads as that email.
+                    "name": lead["name"] or lead["email"] or "",
                     "title": lead["position"] or lead["headline"] or "",
                     "company": lead["company"] or "",
                     "location": lead["location"] or "",
@@ -802,7 +805,8 @@ class Leads:
         their campaign (`"none"` takes them out, and Tin won't enroll them again on its own),
         or whether they are a customer (People's own mark: it closes them as a customer, and
         unmarking opens them again; closing one as "customer" and reopening one set it too. A
-        customer leaves their campaign and no request of theirs still waiting goes out).
+        customer leaves their campaign and no request of theirs still waiting goes out, and
+        everyone else at their company is one too: `covered` counts who that added).
         Returns what happened to each in `results`, and in `refused` only those a change was
         refused for, with why. When a call changes several things, a lead's line is the last
         one: customer, then status, then campaign."""
@@ -818,6 +822,7 @@ class Leads:
             customer = True
         results: dict[str, str] = {}
         refused: dict[str, str] = {}
+        covered = 0
 
         def said(outcome: dict[str, str], done: tuple[str, ...] | None = None) -> None:
             """Keep each lead's line; one that isn't `done` (any but GONE by default) is
@@ -830,31 +835,13 @@ class Leads:
 
         async with self.db.pool.acquire() as conn:
             if customer is not None:
-                # The mark People's own panel sets: a member's value, which no run replaces.
-                marked = []
-                for person_id in person_ids:
-                    try:
-                        await records.set_by_member(
-                            conn,
-                            project.id,
-                            person_id,
-                            [records.Value("customer", "yes" if customer else "no")],
-                            member=viewer,
-                        )
-                    except records.RecordError:
-                        said({str(person_id): GONE})
-                        continue
-                    marked.append(person_id)
-                    if customer:
-                        await requests.drop_customer(
-                            conn,
-                            project.id,
-                            await records.current(conn, project.id, person_id) or person_id,
-                        )
-                    said({str(person_id): "a customer now" if customer else "not a customer now"})
-                if customer and marked:
-                    # A customer gets no campaign: `enroll` refuses one, so one leaves too.
-                    await campaigns.leave(conn, project.id, marked, "removed_by_member")
+                # The mark People's own panel sets: a member's value, which no run replaces, and
+                # everyone else at their company with them.
+                done = await customers.mark(conn, project.id, person_ids, customer, member=viewer)
+                covered = done["covered"]
+                said({str(person_id): GONE for person_id in done["gone"]})
+                words = "a customer now" if customer else "not a customer now"
+                said({str(person_id): words for person_id in done["marked"]})
             if status is not None:
                 if status not in records.LEAD_STATUSES:
                     raise PeopleError(422, "A lead's status is open, handed_over or closed.")
@@ -912,7 +899,7 @@ class Leads:
                             404 if error.code == "not_found" else 409, error.message
                         ) from None
                     raise PeopleError(422, "That isn't a campaign.") from None
-        return {"results": results, "refused": refused}
+        return {"results": results, "refused": refused, "covered": covered}
 
     # Campaigns.
 
