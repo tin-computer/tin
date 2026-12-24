@@ -1300,6 +1300,10 @@ def create_mcp_app(
 
         register_work_tools(server, runtime=runtime, settings=settings, auth=auth, caller=caller)
 
+        from tin_lite.ops_mcp import register_ops_tools
+
+        register_ops_tools(server, runtime=runtime, settings=settings, caller=caller)
+
     @server.tool()
     async def get_brand_guide(project_id: str) -> dict[str, Any]:
         """Get ready to capture the project's brand and design, without starting a run or a

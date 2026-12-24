@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import asdict, fields
 from typing import Any
 from uuid import UUID, uuid4
@@ -64,6 +65,25 @@ def response_document(result: ModelResult) -> dict[str, Any]:
     }
 
 
+def error_kind(error: BaseException) -> str:
+    """The kind of error, with the provider's status when it refused the call: `ModelProviderError
+    429 RESOURCE_EXHAUSTED` says a cap was hit where the class alone says nothing. Never the
+    provider's own sentence, which can quote the prompt."""
+
+    words = [type(error).__name__]
+    cause = error.__cause__
+    code = getattr(cause, "status_code", None) or getattr(cause, "code", None)
+    if isinstance(code, int):
+        words.append(str(code))
+    for name in (getattr(cause, "status", None), getattr(cause, "code", None)):
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z_]{3,60}", name):
+            words.append(name)
+            break
+    if len(words) == 1 and cause is not None:
+        words.append(type(cause).__name__)
+    return " ".join(words)
+
+
 async def record(
     db,
     *,
@@ -95,7 +115,7 @@ async def record(
                     if response is not None
                     else None
                 ),
-                _cut(type(error).__name__ if error is not None else None, ERROR_CHARS) or None,
+                _cut(error_kind(error) if error is not None else None, ERROR_CHARS) or None,
             )
             await conn.execute(
                 """DELETE FROM model_call_logs WHERE id IN (

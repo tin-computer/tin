@@ -390,4 +390,4 @@ async def test_accepts_with_no_channel_and_refused_posts_reach_the_ops_channel(c
     slack = Slack(f.db, fail=IntegrationDeliveryRefusedError("is_archived", status=200))
     await linkedin_accepts.post_accepted(runtime(f, slack), settings(), profiles=None)
     [refused] = await ops_watch.notifications_refused(f.db, settings())
-    assert CHANNEL in refused.title
+    assert CHANNEL in refused.detail and refused.opens

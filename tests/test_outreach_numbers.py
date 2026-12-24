@@ -507,6 +507,7 @@ OWN_COUNTS = {
     "linkedin_inbox_activities": "how much of the inbox was stored",
     "procedure_control": "how many messages a stop held back",
     "ops_watch": "alerts for operators",
+    "ops_checks": "whether a line of requests stood still, for operators",
     "campaigns": "each person's own messages and state, not a total",
     "people_service": "requests waiting or never sent, by tag",
 }

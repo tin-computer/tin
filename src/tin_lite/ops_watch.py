@@ -1,16 +1,18 @@
-"""Tell Tin's team in Slack when something only an operator can fix has broken on this
-deployment (docs/ops-alerts.md).
+"""Tell Tin's team in Slack when a client didn't get something, or something only an operator
+can fix has broken on this deployment (docs/ops-alerts.md).
 
 Founders see their own failures in the product. Some failures are Tin's alone and, until now,
 showed only in the journal: the X reader's session ended on 2026-12-09 and every client's daily
 brief read no X for two days before anyone noticed. A background loop in the main process looks
-every few minutes and posts each problem once a day to TIN_LITE_OPS_SLACK_CHANNEL, through the
-host project's Slack (Tin's own app), with what to do about it:
+every few minutes. Each check says what is wrong now; `ops_issues` keeps one issue and one Slack
+message per problem, in TIN_LITE_OPS_SLACK_CHANNEL, through the host project's Slack (Tin's own
+app), until the check passes; `ops_digest` sums up each morning.
 
-- the X reader: a fresh probe of the configured session every ten minutes, posted when it
-  breaks (again each day it stays broken) and once more when it is back;
-- runs that failed for a reason of Tin's own (`error_kind` internal), by workflow;
-- Tin's own Slack posts (client briefs, the world summary) that Slack refused;
+`ops_checks` looks for the results clients should have, and for failed runs, schedules, workers
+and sources behind a missing one. The checks here look at the parts underneath:
+
+- the X reader: a fresh probe of the configured session every ten minutes;
+- Tin's own Slack posts (client briefs, the world summary, notifications) that Slack refused;
 - X List seedings that stopped or ended unknown;
 - old connection requests LinkedIn won't let Tin withdraw (linkedin_withdrawals.py);
 - a member's LinkedIn sending that LinkedIn limited or warned about, and campaigns whose week
@@ -19,14 +21,13 @@ host project's Slack (Tin's own app), with what to do about it:
   until they reconnect. Once per saved session, to TIN_LITE_LINKEDIN_DROPS_SLACK_CHANNEL when
   that is set. A member who connected but whose session never arrived is told of the same way;
 - LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
-  quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
-  managed client's project with no notifications channel to post them to, and the
-  notifications posts Slack refused;
-- outreach numbers that don't add up on a project (outreach_numbers.disagreements), looked at
-  every six hours: a count the client reads would be wrong.
+  quick read of who accepted hasn't worked for a day, a daily read that failed, and accepts on a
+  managed client's project with no notifications channel to post them to;
+- outreach numbers that don't add up (outreach_numbers.py);
+- the watcher itself: a check that crashed twice running, a background loop that ended or
+  hangs. What it can't tell in Slack, /healthz/ops tells an outside uptime check.
 
-Posts go through intel_slack.send, which records each key before Slack is called, so a post is
-never sent twice and a restart never repeats a day's alert. Nothing here raises into a run.
+Nothing here touches a run, and an alert that can't be posted is logged and tried again.
 """
 
 from __future__ import annotations
@@ -34,52 +35,32 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
 
-from tin_lite import intel_slack, linkedin_requests, outreach_numbers, x_web
+from tin_lite import linkedin_requests, ops_checks, ops_digest, ops_issues, outreach_numbers, x_web
 from tin_lite.linkedin_messages_store import LIMIT_HOLD as MESSAGES_HOLD
+from tin_lite.ops_issues import Problem, target
 
 logger = logging.getLogger(__name__)
 
 LOOP_SECONDS = 300
 X_PROBE_SECONDS = 600
 NUMBERS_SECONDS = 6 * 3600
-DETAIL_LIMIT = 300
+# A runaway guard: a check that hangs counts as crashed, and the others still run.
+CHECK_SECONDS = 300
 # Reader failures an operator fixes (new cookies, new query IDs); the rest pass on their own.
 X_OPERATOR_KINDS = frozenset({"session", "changed"})
 
 
-@dataclass(frozen=True)
-class Problem:
-    check: str  # a short stable name: x_reader, run_internal, slack_refused, x_seed
-    subject: str  # what it is about, stable within a day: a workflow key, a channel, a row id
-    title: str
-    detail: str
-    fix: str = ""
-    # The day it happened, for something that happens once: posted once, not again the next day.
-    day: str | None = None
-
-    def key(self, day: str) -> str:
-        return f"ops:{self.check}:{self.subject}:{self.day or day}"[:100]
-
-
-def message(problem: Problem) -> dict:
-    text = intel_slack.cut(f"{problem.title}: {problem.detail}", intel_slack.TEXT_LIMIT)
-    blocks = [
-        intel_slack.section(
-            f"*{intel_slack.escape(problem.title)}*\n"
-            + intel_slack.escape(intel_slack.cut(problem.detail, DETAIL_LIMIT))
-        ),
-    ]
-    if problem.fix:
-        blocks.append(intel_slack.context("To fix: " + intel_slack.escape(problem.fix)))
-    return {"text": intel_slack.plain(text), "blocks": blocks}
-
-
 # The checks. Each returns the problems it sees now; an empty list means all is well.
+
+
+def _news(at: datetime | None, hours: int = 24) -> bool:
+    """Whether something happened lately enough to open an issue about."""
+
+    return at is not None and at > datetime.now(UTC) - timedelta(hours=hours)
 
 
 class XProbe:
@@ -111,7 +92,7 @@ async def x_reader(db, settings) -> list[Problem]:
         return [
             Problem(
                 "x_reader",
-                "unset",
+                "account",
                 "X reader is not set up",
                 f"{pinned} client X Lists are pinned, but this deployment has no X reader "
                 "cookies, so no brief reads X and blog runs can't search X.",
@@ -125,7 +106,8 @@ async def x_reader(db, settings) -> list[Problem]:
         await web.account(fresh=True)
     except x_web.XWebError as exc:
         if exc.kind not in X_OPERATOR_KINDS:
-            return []
+            # A timeout or a rate limit says nothing about the session, either way.
+            return [Problem("x_reader", "account", "", "", opens=False)]
         effect = (
             "Until it is fixed, no client brief reads its X List, blog runs can't search X and "
             "X List seeding can't run."
@@ -134,7 +116,7 @@ async def x_reader(db, settings) -> list[Problem]:
             return [
                 Problem(
                     "x_reader",
-                    "verify",
+                    "account",
                     "X wants Tin's X account verified",
                     f"{str(exc)[:200]}. {effect}",
                     "open X (the app or x.com) signed in as Tin's X account, @tincomputer in "
@@ -155,7 +137,7 @@ async def x_reader(db, settings) -> list[Problem]:
         return [
             Problem(
                 "x_reader",
-                exc.kind,
+                "account",
                 "X reader is down",
                 f"{str(exc)[:200]}. {effect}",
                 fix,
@@ -164,54 +146,34 @@ async def x_reader(db, settings) -> list[Problem]:
     return []
 
 
-async def runs_failed_internally(db, settings, *, hours: int = 24) -> list[Problem]:
-    rows = await db.pool.fetch(
-        """SELECT w.key, count(*) AS failed, max(r.finished_at) AS last,
-                  (array_agg(r.id ORDER BY r.finished_at DESC))[1:3] AS runs,
-                  (array_agg(coalesce(r.error_detail, r.error_message)
-                             ORDER BY r.finished_at DESC))[1] AS detail
-           FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
-           WHERE r.status = 'failed' AND r.error_kind = 'internal'
-             AND r.finished_at > now() - make_interval(hours => $1)
-           GROUP BY w.key ORDER BY w.key""",
-        hours,
-    )
-    problems = []
-    for row in rows:
-        runs = ", ".join(str(run)[:8] for run in row["runs"])
-        count = row["failed"]
-        noun = "run" if count == 1 else "runs"
-        problems.append(
-            Problem(
-                "run_internal",
-                row["key"],
-                f"{row['key']}: {count} {noun} failed on Tin's side",
-                f"Latest ({runs}): {(row['detail'] or 'no detail kept')[:200]}",
-                "read the run's error_detail and the journal, fix the cause, then rerun.",
-            )
-        )
-    return problems
+async def slack_refused(db, settings) -> list[Problem]:
+    """Channels whose latest post from Tin (a brief, the world summary, a weekly update) Slack
+    refused. The next one it takes ends it."""
 
-
-async def slack_refused(db, settings, *, hours: int = 24) -> list[Problem]:
     rows = await db.pool.fetch(
-        """SELECT channel_id, count(*) AS failed,
-                  (array_agg(coalesce(error_message, error_code) ORDER BY settled_at DESC))[1]
-                      AS reason
-           FROM intel_slack_posts
-           WHERE status = 'failed' AND post_key NOT LIKE 'ops:%'
-             AND settled_at > now() - make_interval(hours => $1)
-           GROUP BY channel_id ORDER BY channel_id""",
-        hours,
+        """WITH posts AS (
+               SELECT s.*, c.name AS client FROM intel_slack_posts s
+               LEFT JOIN work_clients c ON c.project_id = s.project_id
+               WHERE s.post_key NOT LIKE 'ops:%' AND s.settled_at > now() - interval '14 days')
+           SELECT l.channel_id, l.client, l.settled_at, count(p.id) AS failed,
+                  coalesce(l.error_message, l.error_code) AS reason
+           FROM (SELECT DISTINCT ON (channel_id) * FROM posts
+                 ORDER BY channel_id, settled_at DESC) l
+           JOIN posts p ON p.channel_id = l.channel_id AND p.status = 'failed'
+           WHERE l.status = 'failed'
+           GROUP BY 1, 2, 3, 5 ORDER BY 1"""
     )
     return [
         Problem(
             "slack_refused",
             row["channel_id"],
-            f"Slack refused {row['failed']} of Tin's posts to channel {row['channel_id']}",
-            str(row["reason"] or "no reason kept")[:200],
+            f"Slack refuses Tin's posts to {row['client'] or 'the world channel'}",
+            f"Channel {row['channel_id']}: {str(row['reason'] or 'no reason kept')[:200]}",
             "add Tin's app to the channel or set the right one (`tin-lite intel-channel`); a "
             "post Slack refused is tried again for a few hours.",
+            clients=(row["client"],) if row["client"] else (),
+            urgent=True,
+            opens=_news(row["settled_at"]),
         )
         for row in rows
     ]
@@ -243,6 +205,7 @@ async def x_seeds_stopped(db, settings, *, hours: int = 48) -> list[Problem]:
                 f"{row['added']} of {row['wanted']} accounts added. "
                 f"{(row['reason'] or 'no reason kept')[:150]}",
                 fix,
+                event=True,
             )
         )
     return problems
@@ -284,7 +247,7 @@ async def _names(settings, members: set[str]) -> dict[str, str]:
 
 async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[Problem]:
     """Members with requests waiting whose quick read of who accepted hasn't worked for a day
-    (or never has), and daily reads that failed in the last day."""
+    (or never has), and daily reads whose latest failed, by reason."""
 
     rows = await db.pool.fetch(
         """WITH waiting AS (
@@ -310,6 +273,7 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
     )
     names = await _names(settings, {row["member"] for row in rows})
     problems = []
+    daily: dict[str, list[tuple[str, Any]]] = defaultdict(list)
     for row in rows:
         whose = names.get(row["member"]) or _member(row["member"])
         who = f"{whose}'s connection requests on {row['name']}"
@@ -326,25 +290,31 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
                     f"Last reason: {reason}. Accepts aren't posted to the client's channel "
                     "until a read works.",
                     READ_FIX.get(reason, READ_FIX_DEFAULT),
+                    clients=(row["name"],),
                 )
             )
         failed = row["daily_failed_at"]
         if (
             failed is not None
-            and failed > datetime.now(UTC) - timedelta(hours=24)
             and (row["daily_ok_at"] is None or row["daily_ok_at"] < failed)
             and row["daily_reason"] not in ("session", "session_expired", "unread")
         ):
-            problems.append(
-                Problem(
-                    "accept_daily",
-                    subject,
-                    f"The daily read of who accepted failed for {who}",
-                    f"Reason: {row['daily_reason']}. Declines and withdrawals aren't seen "
-                    "until it works; accepts still come from the quick read.",
-                    READ_FIX.get(row["daily_reason"], READ_FIX_DEFAULT),
-                )
+            daily[row["daily_reason"] or "no reason kept"].append((whose, row))
+    for reason, items in daily.items():
+        # One cause fails everyone's daily read at once: one issue, not one a member.
+        whom = ", ".join(f"{whose} ({row['name']})" for whose, row in items)
+        problems.append(
+            Problem(
+                "accept_daily",
+                reason,
+                "The daily read of who accepted LinkedIn requests fails",
+                f"For {whom}. Reason: {reason}. Declines and withdrawals aren't seen until it "
+                "works; accepts still come from the quick read.",
+                READ_FIX.get(reason, READ_FIX_DEFAULT),
+                clients=tuple(dict.fromkeys(row["name"] for _, row in items)),
+                opens=any(_news(row["daily_failed_at"]) for _, row in items),
             )
+        )
     return problems
 
 
@@ -375,6 +345,8 @@ async def withdrawals_stuck(db, settings, *, hours: int = 24) -> list[Problem]:
             "up and slow the member's campaigns.",
             "read the receipts of operation linkedin_request_v1 whose key holds `:withdraw:`; a "
             "changed LinkedIn call needs a runner fix (linkedin_invitations).",
+            clients=(row["name"],),
+            event=True,
         )
         for row in rows
     ]
@@ -466,7 +438,7 @@ async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
                 title,
                 detail,
                 fix,
-                day=row["at"].astimezone(UTC).date().isoformat(),
+                event=True,
             )
         )
     for row in messages:
@@ -476,7 +448,7 @@ async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
                 f"messages:{row['member']}",
                 f"LinkedIn's limit stopped messages from {account(row)}",
                 f"They wait {int(MESSAGES_HOLD.total_seconds() // 3600)} hours, then go on.",
-                day=row["at"].astimezone(UTC).date().isoformat(),
+                event=True,
             )
         )
     return problems
@@ -488,9 +460,9 @@ async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
 DROP_SETTLE_MINUTES = 10
 
 
-async def linkedin_dropped(db, settings, *, hours: int = 24) -> list[Problem]:
-    """Members whose saved LinkedIn session, read in the cloud, was lost in the last day and
-    hasn't come back, or who connected in the last day without Tin ever getting one: the runs
+async def linkedin_dropped(db, settings) -> list[Problem]:
+    """Members whose saved LinkedIn session, read in the cloud, was lost and hasn't come back,
+    or who connected without Tin ever getting one: news for a day, open until fixed. The runs
     fail the same way, and pairing alone looks like success. One who left the project,
     disconnected or reads only in their own Chrome isn't one. Sessions lost before Tin kept the
     time (session_lost_at) are left out."""
@@ -521,12 +493,10 @@ async def linkedin_dropped(db, settings, *, hours: int = 24) -> list[Problem]:
                  IN ('reconnect', 'missing')
              AND c.configuration->'collection_permission'->>'mode'
                  IN ('cloud_preferred', 'cloud_only')
-             AND l.since > now() - make_interval(hours => $1)
-             AND l.since <= now() - make_interval(mins => $2)
+             AND l.since <= now() - make_interval(mins => $1)
              AND EXISTS (SELECT 1 FROM connection_extension_devices d
                          WHERE d.connection_id = c.id AND d.revoked_at IS NULL)
            ORDER BY l.since, p.name""",
-        hours,
         DROP_SETTLE_MINUTES,
     )
     names = await _names(settings, {row["member"] for row in rows if not row["name"]})
@@ -540,7 +510,7 @@ async def linkedin_dropped(db, settings, *, hours: int = 24) -> list[Problem]:
             detail = f"Signed out of LinkedIn since {when}. Reading and sending are paused."
             fix = "ask them to press Reconnect on the LinkedIn card in Integrations"
         else:
-            # Trying again keeps the connection, so this is once a day, not once per try.
+            # Trying again keeps the connection, so this is one issue, not one per try.
             subject, title = f"setup:{row['id']}", "LinkedIn setup didn't finish"
             detail = (
                 f"Connected {when}, but Tin has no working LinkedIn session yet, so it can't "
@@ -563,7 +533,9 @@ async def linkedin_dropped(db, settings, *, hours: int = 24) -> list[Problem]:
                 f"{title}: {who}, {row['project']}",
                 detail,
                 f"{fix}.",
-                day=since.date().isoformat(),
+                clients=(row["project"],),
+                urgent=bool(row["waiting"]),
+                opens=_news(row["since"]),
             )
         )
     return problems
@@ -596,69 +568,38 @@ async def accepts_unposted(db, settings, *, hours: int = 24) -> list[Problem]:
             "The project has no notifications channel.",
             f"`tin-lite notifications-channel {row['project_id']} <channel id> --name "
             "tin-<client>-notifications`; accepts from the last day are posted then.",
+            clients=(row["name"],),
+            event=True,
         )
         for row in rows
     ]
 
 
-async def notifications_refused(db, settings, *, hours: int = 24) -> list[Problem]:
-    """Posts to client notifications channels (accepts, RB2B visitors) Slack refused."""
+async def notifications_refused(db, settings) -> list[Problem]:
+    """Client notifications channels (accepts, RB2B visitors) whose latest post Slack refused."""
 
     rows = await db.pool.fetch(
-        """SELECT s.project_id, p.name, s.channel_id, count(*) AS failed,
-                  (array_agg(coalesce(s.error_message, s.error_code)
-                             ORDER BY s.settled_at DESC))[1] AS reason
-           FROM rb2b_slack_posts s JOIN projects p ON p.id = s.project_id
-           WHERE s.status = 'failed' AND s.settled_at > now() - make_interval(hours => $1)
-           GROUP BY s.project_id, p.name, s.channel_id ORDER BY p.name""",
-        hours,
+        """SELECT * FROM (
+               SELECT DISTINCT ON (s.channel_id) s.project_id, p.name, s.channel_id, s.status,
+                      s.settled_at, coalesce(s.error_message, s.error_code) AS reason
+               FROM rb2b_slack_posts s JOIN projects p ON p.id = s.project_id
+               WHERE s.settled_at > now() - interval '14 days'
+               ORDER BY s.channel_id, s.settled_at DESC) latest
+           WHERE status = 'failed' ORDER BY name"""
     )
     return [
         Problem(
             "notify_refused",
             f"{str(row['project_id'])[:8]}:{row['channel_id']}",
-            f"Slack refused {row['failed']} of {row['name']}'s notifications posts to "
-            f"{row['channel_id']}",
-            str(row["reason"] or "no reason kept")[:200],
+            f"Slack refuses {row['name']}'s notifications",
+            f"Channel {row['channel_id']}: {str(row['reason'] or 'no reason kept')[:200]}",
             "check the channel exists in Tin's Slack and Tin's app can post there, or set "
             "another (`tin-lite notifications-channel`).",
+            clients=(row["name"],),
+            opens=_news(row["settled_at"]),
         )
         for row in rows
     ]
-
-
-async def weekly_updates_held(db, settings, *, hours: int = 24) -> list[Problem]:
-    """Weekly updates set to post on their own that didn't: nobody is watching Decisions for
-    them. A failure on Tin's side is runs_failed_internally's."""
-    rows = await db.pool.fetch(
-        """SELECT r.id, p.name, r.status, r.error_message, d.explanation
-           FROM workflow_runs r JOIN projects p ON p.id = r.project_id
-           LEFT JOIN run_decisions d ON d.run_id = r.id AND d.status = 'pending'
-           WHERE r.executor = 'client.weekly_update' AND r.input->>'posting' = 'automatic'
-             AND ((r.status = 'needs_input'
-                   AND r.review_requested_at > now() - make_interval(hours => $1))
-               OR (r.status = 'failed' AND r.error_kind IS DISTINCT FROM 'internal'
-                   AND r.finished_at > now() - make_interval(hours => $1)))
-           ORDER BY p.name, r.created_at""",
-        hours,
-    )
-    problems = []
-    for row in rows:
-        waits = row["status"] == "needs_input"
-        reason = (row["explanation"] if waits else row["error_message"]) or "no reason kept"
-        problems.append(
-            Problem(
-                "weekly_held",
-                str(row["id"]),
-                f"{row['name']}'s weekly update "
-                f"{'waits in Decisions' if waits else 'failed'} instead of posting",
-                reason[:200],
-                "open the client's Decisions, fix update.md if it needs it, and approve."
-                if waits
-                else "fix the cause, then start the client's weekly update again.",
-            )
-        )
-    return problems
 
 
 class NumbersCheck:
@@ -707,13 +648,15 @@ async def numbers_agree(db, settings) -> list[Problem]:
                     "; ".join(found),
                     "find the row outreach_numbers.py leaves out or counts twice before the "
                     "next daily post or weekly update goes out.",
+                    clients=(row["name"],),
+                    urgent=True,
                 )
             )
     return problems
 
 
 CHECKS = (
-    runs_failed_internally,
+    *ops_checks.CHECKS,
     slack_refused,
     x_seeds_stopped,
     accept_reads,
@@ -722,128 +665,136 @@ CHECKS = (
     linkedin_dropped,
     accepts_unposted,
     notifications_refused,
-    weekly_updates_held,
     NumbersCheck(),
 )
 
 
-# Posting.
+# The watcher itself.
+
+# Loops rest between passes. One found busy at every look for this long hangs, or is so slow
+# that what it should do isn't done.
+LOOP_BUSY = timedelta(hours=1)
 
 
-def target(settings, check: str | None = None) -> tuple[UUID, str] | None:
-    """Tin's Slack and the channel a check posts to; None when alerts are off, which the ops
-    channel alone decides."""
-    poster = getattr(settings, "intel_host_project_id", None)
-    channel = getattr(settings, "ops_slack_channel", None)
-    if poster is None or not channel:
-        return None
-    if check == "linkedin_dropped":
-        channel = getattr(settings, "linkedin_drops_slack_channel", None) or channel
-    return poster, channel
+def _resting(task: asyncio.Task) -> bool:
+    """Whether a background loop sits in the sleep between its passes, the only wait its own
+    frame makes; a read or a retry waits further down."""
+
+    waits = getattr(task.get_coro(), "cr_await", None)
+    return getattr(getattr(waits, "cr_code", None), "co_name", None) == "sleep"
 
 
-async def report(db, slack, settings, problems: list[Problem], *, day: str) -> dict[str, str]:
-    """Post each problem once for the day. Returns each key's outcome."""
-    outcomes: dict[str, str] = {}
-    if target(settings) is None:
-        return outcomes
-    for problem in problems:
-        poster, channel = target(settings, problem.check)
-        key = problem.key(day)
-        try:
-            outcomes[key] = await intel_slack.send(
-                db,
-                slack,
-                poster_project_id=poster,
-                project_id=None,
-                key=key,
-                channel_id=channel,
-                body=message(problem),
+class Watcher:
+    """One process's watch: the checks with what they remember between passes, how often each
+    crashed in a row, and since when each background loop has been busy."""
+
+    def __init__(self, *, probe=None, checks=CHECKS, loops=None) -> None:
+        self.checks = {
+            "x_reader": probe or XProbe(),
+            **{getattr(check, "__name__", str(check)): check for check in checks},
+        }
+        self.loops = loops or (lambda: [])
+        self.crashes: dict[str, tuple[int, str]] = {}
+        self.busy: dict[str, datetime] = {}
+
+    def live_posts(self) -> set:
+        blog = self.checks.get(ops_checks.BlogPosts.__name__)
+        return set(getattr(blog, "live", ()))
+
+    def itself(self, now: datetime) -> list[Problem]:
+        problems = [
+            Problem(
+                "check_broken",
+                name,
+                f"The alert check {name} doesn't run",
+                f"It crashed {count} times in a row: {error}. What it looks for goes unseen.",
+                "read the journal for its traceback and fix the check (ops_watch, ops_checks).",
             )
-        except Exception:  # noqa: BLE001 - an alert never stops the next one
-            logger.exception("Ops alert %s could not be posted.", problem.check)
-            outcomes[key] = "failed"
-        if outcomes[key] != "already":
-            logger.warning("ops alert %s (%s): %s", key, outcomes[key], problem.title)
-    return outcomes
+            for name, (count, error) in sorted(self.crashes.items())
+            if count >= 2
+        ]
+        for task in self.loops():
+            name = task.get_name()
+            if task is asyncio.current_task():
+                continue
+            if task.done():
+                error = None if task.cancelled() else task.exception()
+                detail = f"It ended: {type(error).__name__ if error else 'no error'}."
+            elif _resting(task):
+                self.busy.pop(name, None)
+                continue
+            else:
+                since = self.busy.setdefault(name, now)
+                if now - since < LOOP_BUSY:
+                    continue
+                detail = f"It hasn't finished a pass since {since:%H:%M} UTC."
+            problems.append(
+                Problem(
+                    "loop_stopped",
+                    name,
+                    f"The background loop {name} stopped",
+                    f"{detail} Nothing it does happens until Tin restarts.",
+                    "read the journal, then run deploy by hand to restart; fix what ended it.",
+                    urgent=True,
+                )
+            )
+        return problems
 
+    async def look(self, db, settings, now: datetime) -> dict[str, list[Problem]]:
+        """What each check that ran sees, by its name."""
 
-X_DOWN = "ops:x_reader:"
-X_BACK = "ops:x_reader_ok:"
+        seen: dict[str, list[Problem]] = {}
+        for name, check in self.checks.items():
+            try:
+                async with asyncio.timeout(CHECK_SECONDS):
+                    seen[name] = await check(db, settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one broken check never hides the others
+                logger.exception("Ops check %s could not run.", name)
+                self.crashes[name] = (self.crashes.get(name, (0, ""))[0] + 1, type(exc).__name__)
+            else:
+                self.crashes.pop(name, None)
+        seen["watcher"] = self.itself(now)
+        return seen
 
+    async def sweep(self, db, slack, settings, *, now: datetime | None = None) -> dict:
+        """One pass: look, keep the issues, tell Slack, send the digest when it is due."""
 
-async def report_x(db, slack, settings, problems: list[Problem], *, day: str) -> dict[str, str]:
-    """The X reader's alerts. A break is posted when it starts and again each UTC day it lasts;
-    once the probe passes, a post says the reader is back. A break after that, the same day, is
-    a new alert (`<day>.2`, `<day>.3`): X can hold the account again an hour after it was
-    verified. Every key is the same in every app slot, so nothing posts twice."""
-    where = target(settings)
-    if where is None:
-        return {}
-    rows = await db.pool.fetch(
-        """SELECT d.post_key,
-                  EXISTS (SELECT 1 FROM intel_slack_posts b
-                          WHERE b.channel_id = d.channel_id
-                            AND b.post_key = $3 || substr(d.post_key, $4)) AS back
-           FROM intel_slack_posts d
-           WHERE d.channel_id = $1 AND left(d.post_key, $4 - 1) = $2 AND d.status <> 'failed'
-             AND d.created_at > now() - interval '3 days'
-           ORDER BY d.created_at DESC""",
-        where[1],
-        X_DOWN,
-        X_BACK,
-        len(X_DOWN) + 1,
-    )
-    latest = rows[0] if rows else None
-    if not problems:
-        if latest is None or latest["back"]:
+        if target(settings) is None:
             return {}
-        subject, mark = latest["post_key"][len(X_DOWN) :].split(":", 1)
-        back = Problem(
-            "x_reader_ok",
-            subject,
-            "X reader is back",
-            "Briefs and blog runs read X again. Runs while it was down went without X.",
+        now = now or datetime.now(UTC)
+        await ops_issues.reconcile(
+            db, await self.look(db, settings, now), now=now, known=self.checks
         )
-        return await report(db, slack, settings, [back], day=mark)
-    marks = [row["post_key"].rsplit(":", 1)[-1] for row in rows]
-    today = {mark for mark in marks if mark.split(".", 1)[0] == day}
-    if latest is not None and not latest["back"] and marks[0] in today:
-        mark = marks[0]  # the break already posted today, still going
-    else:
-        mark = day if not today else f"{day}.{len(today) + 1}"
-    return await report(db, slack, settings, problems, day=mark)
-
-
-async def sweep(db, slack, settings, *, probe=x_reader, checks=CHECKS, now=None) -> dict:
-    day = (now or datetime.now(UTC)).date().isoformat()
-    outcomes: dict[str, str] = {}
-    try:
-        outcomes |= await report_x(db, slack, settings, await probe(db, settings), day=day)
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 - a broken probe never hides the other checks
-        logger.exception("Ops check x_reader could not run.")
-    problems: list[Problem] = []
-    for check in checks:
+        outcomes: dict = await ops_issues.publish(
+            db,
+            slack,
+            target=lambda check: target(settings, check),
+            tz=ops_issues.zone(settings),
+            now=now,
+        )
         try:
-            problems.extend(await check(db, settings))
+            digest = await ops_digest.post_due(db, slack, settings, now=now, live=self.live_posts())
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - one broken check never hides the others
-            logger.exception("Ops check %s could not run.", getattr(check, "__name__", check))
-    outcomes |= await report(db, slack, settings, problems, day=day)
-    return outcomes
+        except Exception:  # noqa: BLE001 - /healthz/ops tells of a missing digest
+            logger.exception("The ops digest could not be posted.")
+            digest = "failed"
+        if digest is not None:
+            outcomes["digest"] = digest
+        await ops_issues.beat(db, now=now, posted=outcomes.values())
+        return outcomes
 
 
-async def ops_watch_loop(runtime: Any, settings: Any) -> None:
+async def ops_watch_loop(runtime: Any, settings: Any, loops=None) -> None:
     if target(settings) is None:
         logger.info("Ops alerts are off: TIN_LITE_OPS_SLACK_CHANNEL or the host project is unset.")
         return
-    probe = XProbe()
+    watcher = Watcher(loops=loops)
     while True:
         try:
-            await sweep(runtime.database, runtime.integrations.slack, settings, probe=probe)
+            await watcher.sweep(runtime.database, runtime.integrations.slack, settings)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - one bad pass never stops the next
