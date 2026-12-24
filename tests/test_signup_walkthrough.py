@@ -303,6 +303,16 @@ async def test_runtime_recovery_refuses_a_sandbox_built_from_another_template(
         await runtime.create(
             execution_key="run:create", run_id="r", profile=SandboxProfile("browser", 60, "open")
         )
+    # A follower keeps the run's own sandbox after a deploy moved the template alias.
+    assert (
+        await runtime.create(
+            execution_key="run:create",
+            run_id="r",
+            profile=SandboxProfile("browser", 60, "open"),
+            following=True,
+        )
+        == "old"
+    )
 
 
 @pytest.mark.asyncio
