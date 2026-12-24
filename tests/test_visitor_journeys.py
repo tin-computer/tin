@@ -686,7 +686,9 @@ def test_a_complete_report_passes_both_checks_and_names_its_people(j, c, m, peop
     )
     plain = visitor_journal.read(report(j, c, m, people, brief=None))
     assert plain.brief is None
-    assert visitor_journal.summary(plain) == "1 new user, 1 lead, 1 user among 8 visitors."
+    assert visitor_journal.summary(plain) == (
+        "1 new user, 1 showed buying interest, 1 user among 8 visitors."
+    )
     assert j.previous(text)["map"] == m
     assert j.previous(text)["site"]["landing"] == [{"path": "/", "sessions": 4, "bounced": 4}]
 
