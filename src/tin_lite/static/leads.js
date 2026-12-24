@@ -296,7 +296,7 @@ window.TinLeads = (() => {
     const main = view.main;
     if (!main.querySelector("#leads-search")) {
       main.innerHTML = `<section class="product-view workspace-view leads-view">
-        <header class="workspace-header system-header"><h1>Leads</h1></header>
+        <header class="workspace-header system-header"><h1>Leads</h1><span class="header-spacer"></span><button class="leads-strong" type="button" aria-pressed="false">Show strong leads</button></header>
         <div class="leads-bar">
           <div class="leads-chips"></div>
           <span class="header-spacer"></span>
@@ -313,6 +313,12 @@ window.TinLeads = (() => {
         view.limit = PAGE;
         window.clearTimeout(timer);
         timer = window.setTimeout(load, 220);
+      });
+      main.querySelector(".leads-strong").addEventListener("click", () => {
+        const on = strongLeads();
+        Object.assign(view.filters, on ? { stage: null, fit_min: null } : { status: "open", stage: "lead", fit_min: STRONG_FIT });
+        view.menu = null;
+        refilter();
       });
       document.addEventListener("pointerdown", outside, true);
     }
@@ -352,8 +358,17 @@ window.TinLeads = (() => {
     </div>`;
   }
 
+  // Leads with a strong fit: what the header's green button shows, and takes off again.
+  function strongLeads() {
+    const { status, stage, fit_min: fit } = view.filters;
+    return status === "open" && stage === "lead" && fit === STRONG_FIT;
+  }
+
   function renderBar() {
     const filters = view.filters;
+    const strong = view.main.querySelector(".leads-strong");
+    strong.textContent = strongLeads() ? "Show everyone" : "Show strong leads";
+    strong.setAttribute("aria-pressed", String(strongLeads()));
     const chips = [];
     if (filters.status !== "all") chips.push(chip(`Status: ${STATUS[filters.status].toLowerCase()}`, "status"));
     if (filters.stage) chips.push(chip(filters.stage === "lead" ? "Leads" : "Prospects", "stage"));

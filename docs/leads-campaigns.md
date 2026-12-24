@@ -56,6 +56,9 @@ still loads everyone; Leads does not.
   (by the name the list shows, so every kind of website visitor is one group), `group=icp` each ICP's
   (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated), and `group=added` each day
   leads were added, newest day first ("Added Oct 15").
+- "Show strong leads", the green button at the page's top right, sets three filters at once: open,
+  leads, and a fit of 80 or more. They show as chips like any others, and pressing it again
+  ("Show everyone") takes the last two off.
 - The toolbar is one row: "+ Filter" first, then the filters it set, Group by, Columns, and
   search at the far right. It stays one row when a lead's panel opens; the search box gets
   narrower first.

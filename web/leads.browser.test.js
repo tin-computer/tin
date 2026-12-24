@@ -430,6 +430,25 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     const strong = page.waitForRequest(request => request.url().includes("fit_min=80"));
     await page.locator('[data-filter="fit_min"]', {hasText: "Strong fit (80 and up)"}).click();
     await strong;
+    // The green button at the top right shows open leads with a strong fit, and takes that off again.
+    const button = page.locator(".workspace-header .leads-strong");
+    assert.equal(await button.textContent(), "Show strong leads");
+    const [title, green, search] = await Promise.all(["h1", ".leads-strong", ".leads-search"].map(name => page.locator(`.leads-view ${name}`).boundingBox()));
+    assert.ok(green.y < search.y && green.x > title.x + title.width, "above the toolbar, right of the title");
+    assert.ok(Math.abs(green.x + green.width - (search.x + search.width)) <= 1, "at the right edge");
+    const strongLeads = page.waitForRequest(request => request.url().includes("stage=lead") && request.url().includes("fit_min=80"));
+    await button.click();
+    assert.match((await strongLeads).url(), /status=open/);
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await page.locator(".leads-chip").allTextContents(), ["Status: open✕", "Leads✕", "Strong fit (80 and up)✕"]);
+    // On a phone its three filters wrap inside the page.
+    await page.setViewportSize({width: 390, height: 700});
+    await page.waitForFunction(() => [...document.querySelectorAll(".leads-chip")].every(chip => chip.getBoundingClientRect().right <= window.innerWidth));
+    await page.setViewportSize({width: 1280, height: 900});
+    const everyone = page.waitForRequest(request => request.url().includes("/leads?") && !/stage=|fit_min=/.test(request.url()));
+    await page.locator(".leads-strong", {hasText: "Show everyone"}).click();
+    await everyone;
+    assert.equal(await button.getAttribute("aria-pressed"), "false");
     // Turn every column on: each one, Degree included, is wide enough to read.
     await page.locator('[data-menu="columns"]').click();
     for (const box of await page.locator("[data-column]").all()) if (!(await box.isChecked())) await box.check();

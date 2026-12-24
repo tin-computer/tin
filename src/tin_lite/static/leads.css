@@ -36,7 +36,7 @@
 
 @container view (max-width: 520px) {
   .leads-view:not(.campaigns-view) .leads-bar,
-  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex-wrap: wrap; }
+  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex-shrink: 1; flex-wrap: wrap; }
 }
 
 .leads-search svg {
@@ -150,6 +150,23 @@
 
 .leads-add-filter:hover,
 .leads-add-filter[aria-expanded="true"] { background: rgb(var(--ink-rgb) / 82%); }
+
+/* "Show strong leads" sits at the page's top right, green so it stands out from the toolbar. */
+.leads-strong {
+  height: 34px;
+  padding: 0 16px;
+  background: var(--accent-deep);
+  border: 0;
+  border-radius: 999px;
+  color: var(--on-accent);
+  font: 700 14px/18px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leads-strong:hover { background: var(--accent-hover); }
+
+.leads-strong:active { background: var(--accent-pressed); }
 
 .leads-text-button { text-decoration: underline; text-underline-offset: 2px; }
 
