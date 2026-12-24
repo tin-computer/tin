@@ -100,6 +100,11 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     # What happened at their company that could start a purchase, with days and pages: found
     # when someone there is rated, and counted in intent.
     "company_trigger": ("text", "Company news", None),
+    # What they wrote themselves on the project's subject, with days and pages, and where their
+    # company is on the web and on LinkedIn: found by people.triggers.
+    "own_posts": ("text", "Their posts", None),
+    "company_domain": ("text", "Company website", None),
+    "company_linkedin": ("text", "Company on LinkedIn", None),
     "customer": ("choice", "Customer", ("yes", "no")),
     "web_tier": ("choice", "On the site", WEB_TIERS),
     "web_summary": ("text", "Last visit", None),
@@ -1123,11 +1128,13 @@ WRITERS = {
     "connections.collect": "connection collection",
     "product.visitor_journeys": "visitors",
     "people.intent": "Tin",
+    "people.triggers": "Tin",
 }
 # LinkedIn shows each member their own relationship, from `record_relationships`.
 VIEW_FIELDS = (
-    "icp", "fit_score", "intent_score", "company_trigger", "customer", "web_tier", "web_summary",
-    "web_source", "company_staff", "company_revenue", "industry", "company_owner",
+    "icp", "fit_score", "intent_score", "company_trigger", "own_posts", "customer", "web_tier",
+    "web_summary", "web_source", "company_staff", "company_revenue", "industry", "company_owner",
+    "company_domain", "company_linkedin",
 )  # fmt: skip
 # The view's fields read as numbers.
 NUMBER_FIELDS = ("fit_score", "intent_score", "company_staff", "company_revenue")

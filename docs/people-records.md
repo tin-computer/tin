@@ -66,7 +66,9 @@ The built-in fields are:
 - `intent_score` (0 to 99): how much interest they and their company show now, worked out in
   code, with its parts as the reason. See [Intent](#intent);
 - `company_trigger`: news at their company that could start a purchase (a job opening, a funding
-  round), each with its day and page, found while someone there is rated;
+  round), each with its day and page, found while someone there is rated or by the monthly
+  [company news](#company-news-every-month) run, which also sets `own_posts` (what they posted on
+  the project's subject), `company_domain` and `company_linkedin`;
 - `customer` (`yes` or `no`), which only members set;
 - `web_tier` (`lead`, `new_user` or `user`: what they were on the site when visitor journeys last
   read them, with where they stopped as the reason) and `web_summary` (that run's one-line
@@ -188,6 +190,51 @@ to 32 KB) says what they mean for this one: who buys, which companies, who is ou
 - Someone with no name or role to judge gets no fit, with the reason.
 
 A company with nobody named (`rb2b_company`) gets only the company part, a level from 0 to 4.
+
+## Company news every month
+
+`people.triggers` (`people_triggers.py`, `people_triggers_sources.py`) reads what is new at the
+company of each open lead with a fit of `fit_min` (65) or more, on demand or monthly.
+
+- **What it reads.** Through Delegate: the lead's LinkedIn profile and newest posts, their
+  company's LinkedIn page and posts, its open jobs with the full text of up to two that match the
+  project's role families, and news by domain. For free: a job board (Greenhouse, Lever, Ashby,
+  Workable) linked from the company's own site, which replaces the paid job calls, and for a UK
+  company its Companies House filings.
+- **Which company.** The page the lead's profile links. When the profile and the company on the
+  person differ, a role that started after that company was set means they moved: a company a run
+  wrote is replaced, its news cleared, and `people.rate` rates them again; one a member typed
+  stays and is listed. Otherwise it is a second role and the company stays. A page found by name
+  counts only when exactly one has the name and its country is one a lead there lives in.
+- **Only what is new.** `people_trigger_companies` keeps digests of the rows read, the lines that
+  came of them and the company's page and number. A row goes to the model once, a company with
+  nothing new gets no model call, and page and number are read again after 180 days. A lookup's
+  receipt is per calendar month, so a second run in a month buys nothing again.
+- **What it writes.** One model call per company picks up to 8 lines, checked in code: a line keeps
+  a link from what was read and a day in the last 90 days. They go in `company_trigger` next to
+  the rater's lines (this job's carry `source` and `kind`), and what a lead posted on the subject
+  goes in `own_posts`. A line stays until it is 90 days old, its job closes, or a later one links
+  the same page. The rater keeps the job's lines when it writes, and the job keeps the rater's.
+- **Role families.** `strategy/trigger-roles.json` names the roles that matter to the project:
+
+  ```json
+  {
+    "country": "United Kingdom",
+    "families": [
+      {"name": "data", "keyword": "data", "titles": ["data", "analytic", "bi", "reporting"]}
+    ]
+  }
+  ```
+
+  `keyword` is what LinkedIn is searched for at a company with more than 25 open jobs. `titles`
+  are words, not patterns: each matches where a word of the job title starts, and one of three
+  letters or fewer matches a whole word. `country` is used when the company's page names none.
+  Without the file the job reads each company's newest 25 jobs.
+- **Guards.** $0.02 a lookup, $0.09 a company and $20 a project per day at Delegate; over the
+  day's guard the run waits and goes on. The model call uses Gemini's Flex tier at half the
+  price, twice, then Standard. Tin pays for all of it.
+- **A trial.** `dry_run` writes `people/triggers.md` and changes no lead; `limit` reads only the
+  best few.
 
 ## Adding people and tags
 

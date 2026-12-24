@@ -50,6 +50,7 @@ from tin_lite.domain import (
     PAYMENT_RECOVERY_DECISION_DAYS,
     PAYMENT_RECOVERY_WORKFLOW_NAME,
     PEOPLE_RATE_WORKFLOW_NAME,
+    PEOPLE_TRIGGERS_WORKFLOW_NAME,
     PREREQUISITE_WAIT_MEMO,
     PREREQUISITE_WAIT_MINUTES,
     PROJECT_MEMORY_WORKFLOW_NAME,
@@ -2518,6 +2519,53 @@ class PeopleRateWorkflow:
             raise
 
 
+@workflow.defn(name=PEOPLE_TRIGGERS_WORKFLOW_NAME)
+class PeopleTriggersWorkflow:
+    """Read what happened at the project's best leads' companies, then list it. History holds
+    the run ID and counts; people, companies and what was found stay in Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(initial_interval=timedelta(seconds=30), maximum_attempts=3)
+
+        async def rounds(name: str) -> dict:
+            # Round after round until nothing is left. The project's daily guard on paid
+            # lookups pauses the run for some hours, for at most ten days.
+            pauses = 0
+            while True:
+                counts = await workflow.execute_activity(
+                    name,
+                    run_id,
+                    start_to_close_timeout=timedelta(minutes=60),
+                    heartbeat_timeout=timedelta(minutes=2),
+                    retry_policy=policy,
+                )
+                if not counts["left"] or counts["held"] == "running" or pauses >= 40:
+                    return counts
+                if counts["held"]:
+                    pauses += 1
+                    await workflow.sleep(timedelta(hours=6))
+
+        try:
+            counts = await rounds("people_triggers_profiles")
+            if counts["leads"]:
+                await rounds("people_triggers_companies")
+            await workflow.execute_activity(
+                "people_triggers_publish",
+                {"run_id": run_id, **counts},
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "people_triggers_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=MEETING_TASKS_WORKFLOW_NAME)
 class MeetingTasksWorkflow:
     """File Work items from one call Tin filed (meeting_tasks.py): one model call, then the
@@ -3254,6 +3302,7 @@ def registered_workflows() -> list[type]:
         WeeklyUpdateWorkflow,
         IntelXListSeedWorkflow,
         PeopleRateWorkflow,
+        PeopleTriggersWorkflow,
         MeetingTasksWorkflow,
         GrowthReportWorkflow,
         AIVisibilityWorkflow,
@@ -3312,6 +3361,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         "intel.daily": IntelDailyWorkflow,
         "client.weekly_update": WeeklyUpdateWorkflow,
         PEOPLE_RATE_WORKFLOW_NAME: PeopleRateWorkflow,
+        PEOPLE_TRIGGERS_WORKFLOW_NAME: PeopleTriggersWorkflow,
         MEETING_TASKS_WORKFLOW_NAME: MeetingTasksWorkflow,
         GROWTH_REPORT_WORKFLOW_NAME: GrowthReportWorkflow,
         AI_VISIBILITY_WORKFLOW_NAME: AIVisibilityWorkflow,

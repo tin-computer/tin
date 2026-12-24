@@ -502,11 +502,18 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     from tin_lite.intel_world_activities import activities_of as intel_activities_of
     from tin_lite.meeting_tasks_activities import MeetingTasksActivities
     from tin_lite.people_rate_activities import PeopleRateActivities
+    from tin_lite.people_triggers_activities import PeopleTriggersActivities
     from tin_lite.rb2b_company_activities import RB2BCompanyActivities
 
     delegate_key = getattr(settings, "delegate_api_key", None)
     delegate_key = delegate_key.get_secret_value() if delegate_key else ""
     people_rate_activities = PeopleRateActivities(
+        database=database,
+        storage=storage,
+        router=model_router,
+        delegate=Delegate(delegate_key) if delegate_key else None,
+    )
+    people_triggers_activities = PeopleTriggersActivities(
         database=database,
         storage=storage,
         router=model_router,
@@ -694,6 +701,10 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         people_rate_activities.phones,
         people_rate_activities.publish,
         people_rate_activities.failure,
+        people_triggers_activities.profiles,
+        people_triggers_activities.companies,
+        people_triggers_activities.publish,
+        people_triggers_activities.failure,
         meeting_tasks_activities.propose,
         meeting_tasks_activities.file,
         meeting_tasks_activities.failure,

@@ -733,7 +733,15 @@ window.TinPeople = (() => {
 
   // What happened at their company that could start a purchase, each with the page that says so.
   function newsHtml(person) {
-    const news = field(person, "company_trigger")?.detail?.triggers || [];
+    return linesHtml(field(person, "company_trigger")?.detail?.triggers);
+  }
+
+  // What they posted themselves on the project's subject (people.triggers).
+  function ownPostsHtml(person) {
+    return linesHtml(field(person, "own_posts")?.detail?.posts);
+  }
+
+  function linesHtml(news = []) {
     const items = news.map((item) => {
       const on = item.on ? ` <small>${escape(day(`${item.on}T12:00:00`))}</small>` : "";
       const said = /^https?:\/\//.test(item.url || "") ? `<a href="${escape(item.url)}" target="_blank" rel="noopener noreferrer">${escape(item.what)}${OUT}</a>` : escape(item.what);
@@ -785,6 +793,8 @@ window.TinPeople = (() => {
       }
       const news = newsHtml(person);
       if (news) rows.push(fieldRow("At their company", "", "", `<div class="person-field-notes">${news}</div>`));
+      const posts = ownPostsHtml(person);
+      if (posts) rows.push(fieldRow("Their posts", "", "", `<div class="person-field-notes">${posts}</div>`));
     }
     // A request of the viewer's waiting to go out says when, and can be cancelled (REQ-C2).
     const queued = person.request === "queued";
@@ -1080,7 +1090,8 @@ window.TinPeople = (() => {
     // A fit of 0, or one with no parts, still says why.
     const ruled = fit && !memberValue(fit) && !fit.value && fit.reason ? `<div class="lead-score"><h3>${fit.value === 0 ? "Fit 0" : "No fit yet"}</h3><p>${escape(fit.reason)}</p></div>` : "";
     const news = newsHtml(person);
-    const inside = [ruled || (fit && !memberValue(fit) ? block("Fit", fit, FIT_PARTS) : ""), block("Intent", intent, INTENT_PARTS), news ? `<div class="lead-score"><h3>At their company</h3>${news}</div>` : ""].join("");
+    const posts = ownPostsHtml(person);
+    const inside = [ruled || (fit && !memberValue(fit) ? block("Fit", fit, FIT_PARTS) : ""), block("Intent", intent, INTENT_PARTS), news ? `<div class="lead-score"><h3>At their company</h3>${news}</div>` : "", posts ? `<div class="lead-score"><h3>Their posts</h3>${posts}</div>` : ""].join("");
     return inside ? `<details class="lead-scores" data-scores ${view.scoresOpen ? "open" : ""}><summary>Why these scores</summary>${inside}</details>` : "";
   }
 

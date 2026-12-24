@@ -480,7 +480,7 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     const response = await route.fetch();
     const body = await response.json();
     const by = {by: "member", at: "2026-12-18T09:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null};
-    body.fields = {...body.fields, fit_score: {value: 87, ...by, by: "engagers", reason: "Runs the function that buys.", detail: fitDetail(87)}, intent_score: intentScore(39, "Replied with interest on Dec 14", by.at), company_trigger: {value: "Hiring a controller", ...by, detail: {triggers: [{what: "Hiring a controller", on: "2026-12-01", url: "https://fieldnotes.dev/jobs"}]}}, customer: {value: "yes", ...by}};
+    body.fields = {...body.fields, fit_score: {value: 87, ...by, by: "engagers", reason: "Runs the function that buys.", detail: fitDetail(87)}, intent_score: intentScore(39, "Replied with interest on Dec 14", by.at), company_trigger: {value: "Hiring a controller", ...by, detail: {triggers: [{what: "Hiring a controller", on: "2026-12-01", url: "https://fieldnotes.dev/jobs"}]}}, own_posts: {value: "Asked how others close the month", ...by, detail: {posts: [{what: "Asked how others close the month", on: "2026-12-03", url: "https://www.linkedin.com/feed/update/urn:li:activity:7500000000000000001"}]}}, customer: {value: "yes", ...by}};
     body.tags = ["Podcast guests", "SF dinner"];
     return route.fulfill({response, json: body});
   });
@@ -499,9 +499,10 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     const why = page.locator("#person-panel .lead-scores");
     assert.equal(await why.locator(".lead-score").first().isVisible(), false);
     await why.locator("summary").click();
-    assert.deepEqual(await why.locator("h3").allTextContents(), ["Fit 87", "Intent 39", "At their company"]);
+    assert.deepEqual(await why.locator("h3").allTextContents(), ["Fit 87", "Intent 39", "At their company", "Their posts"]);
     assert.match(await why.innerText(), /Runs the function that buys\.[\s\S]*Role\s*50\/50[\s\S]*Company\s*30\/40[\s\S]*Answers\s*30\/30/);
     assert.equal(await why.getByRole("link", {name: "Hiring a controller"}).getAttribute("href"), "https://fieldnotes.dev/jobs");
+    assert.equal(await why.getByRole("link", {name: "Asked how others close the month"}).count(), 1);
     // The four fits a member picks from open under the bar, Tin's own marked.
     await page.locator("#person-panel [data-pick=fit]").click();
     assert.deepEqual(await page.locator("#person-panel [data-choose]").allInnerTexts(), ["85 · Strong fit\nTin", "75 · Good fit", "45 · Weak fit", "0 · Not a fit"]);

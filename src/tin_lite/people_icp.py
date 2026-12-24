@@ -586,7 +586,9 @@ def trigger_value(triggers: list[dict[str, str]]) -> Value:
 
     if not triggers:
         return Value(TRIGGER, None)
-    said = "; ".join(item["what"] + (f" ({item['on']})" if item["on"] else "") for item in triggers)
+    said = "; ".join(
+        item["what"] + (f" ({item['on']})" if item["on"] else "") for item in triggers[:TRIGGERS]
+    )
     return Value(TRIGGER, said, "", {"triggers": triggers})
 
 
