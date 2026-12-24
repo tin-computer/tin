@@ -322,7 +322,7 @@ async def test_procedure_run_exports_browser_flag_timeout_and_redacts_the_secret
 
     class Commands:
         async def run(self, *args, **kwargs):
-            if args[0].endswith("isolated-procedure check"):
+            if args[0].endswith("$guard check"):
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if args[0].endswith("codex_api_config.py --check"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")
@@ -426,7 +426,7 @@ def test_browser_template_pins_camoufox_warp_and_the_browser_mcp(
 
 def test_sandbox_scripts_wire_the_camoufox_mcp_and_guard_the_identity_secret() -> None:
     runner = (ROOT / "sandbox" / "run_procedure.sh").read_text()
-    bridge = (ROOT / "sandbox" / "procedure_app_server.py").read_text()
+    bridge = (ROOT / "sandbox" / "procedure_brief.py").read_text()
     assert 'TIN_PROCEDURE_BROWSER:-}" == "1"' in runner
     assert "/opt/tin-lite/warp-up /home/user/.tin-lite/browser" in runner
     assert "codex mcp add camoufox" in runner
@@ -436,12 +436,12 @@ def test_sandbox_scripts_wire_the_camoufox_mcp_and_guard_the_identity_secret() -
     # Codex's default 10-second MCP handshake limit dropped the server in the first live run.
     assert "startup_timeout_sec = 60" in runner and "tool_timeout_sec = 180" in runner
     assert "chrome" not in runner
-    assert "outside the procedure output contract:" in runner
+    assert "outside the procedure output contract" in runner
     # A new output directory must be listed file by file, or `reports/qa/` masks the artifact.
     assert "status --porcelain --untracked-files=all | cut -c4-" in runner
     assert "procedure output contains the test identity secret" in runner
     assert "TIN_PROCEDURE_BROWSER" in bridge
-    assert "mounted the `camoufox` MCP server" in bridge
+    assert "`camoufox` MCP server drives" in bridge
     assert "only browser: use `navigate`" in bridge
     assert "Do not write helper scripts" in bridge
     # The shared harness permits the capture package's images; the signup procedure
@@ -470,8 +470,8 @@ def test_sandbox_scripts_wire_the_camoufox_mcp_and_guard_the_identity_secret() -
     assert "`tin-run.search_sms`" in bridge and "receives SMS only" in bridge
     assert "never write this one" in bridge
     assert "`tin-run.search_sms`" in skill and "never write the number into the report" in skill
-    assert "TIN_PROCEDURE_STATE_DIR" in bridge and "TIN_PROCEDURE_STATE_DIR" in runner
-    assert 'TIN_PROCEDURE_RESULT_KIND="${result_kind}"' in runner
+    shared = (ROOT / "sandbox" / "boundary.py").read_text()
+    assert "TIN_PROCEDURE_STATE_DIR" in shared and "TIN_PROCEDURE_STATE_DIR" in runner
 
 
 def test_warp_up_script_registers_then_connects() -> None:

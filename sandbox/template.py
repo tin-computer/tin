@@ -161,32 +161,6 @@ def _tin_runtime(template):
             user="root",
         )
         .copy("sandbox/codex_config.toml", "/home/user/.codex/config.toml", user="user", mode=0o644)
-        .copy("sandbox/run_design.sh", "/opt/tin-lite/run-design", user="user", mode=0o755)
-        .copy("sandbox/run_task.sh", "/opt/tin-lite/run-task", user="user", mode=0o755)
-        .copy(
-            "sandbox/run_procedure.sh",
-            "/opt/tin-lite/run-procedure",
-            user="user",
-            mode=0o755,
-        )
-        .copy(
-            "sandbox/task_app_server.py",
-            "/opt/tin-lite/task-app-server",
-            user="user",
-            mode=0o755,
-        )
-        .copy(
-            "src/tin_lite/payment_card_guard.py",
-            "/opt/tin-lite/payment_card_guard.py",
-            user="root",
-            mode=0o644,
-        )
-        .copy(
-            "sandbox/procedure_app_server.py",
-            "/opt/tin-lite/procedure-app-server",
-            user="user",
-            mode=0o755,
-        )
     )
 
 
@@ -250,9 +224,36 @@ _INTEL_CHECK = (
 )
 
 
+# What runs a procedure or a task inside the sandbox: (source, name in /opt/tin-lite, mode).
+# The two run-* scripts are what the server starts; it calls the guard as root.
+CONTROLLER_FILES = (
+    ("sandbox/run_procedure.sh", "run-procedure", 0o755),
+    ("sandbox/run_task.sh", "run-task", 0o755),
+    ("sandbox/sandbox_guard.py", "sandbox_guard.py", 0o755),
+    *(
+        (f"sandbox/{name}", name, 0o644)
+        for name in (
+            "common.sh",
+            "boundary.py",
+            "procedure.py",
+            "procedure_brief.py",
+            "procedure_result.py",
+            "pull_request.py",
+            "harness.py",
+            "harness_codex.py",
+            "harness_antigravity.py",
+            "task.py",
+            "codex_usage.py",
+            "codex_api_config.py",
+        )
+    ),
+    ("src/tin_lite/payment_card_guard.py", "payment_card_guard.py", 0o644),
+)
+
+
 def isolated_template():
     # Separate alias: never silently change the existing default/browser/Studio images.
-    return (
+    template = (
         task_template()
         .run_cmd(
             "useradd -m -s /bin/bash tin-work && "
@@ -260,31 +261,20 @@ def isolated_template():
             "git config --system --add safe.directory /home/user/state",
             user="root",
         )
-        .copy(
-            "sandbox/isolated_procedure.py",
-            "/opt/tin-lite/isolated-procedure",
-            user="root",
-            mode=0o755,
-        )
-        .copy("sandbox/codex_usage.py", "/opt/tin-lite/codex_usage.py", user="root", mode=0o644)
-        .copy(
-            "sandbox/codex_api_config.py",
-            "/opt/tin-lite/codex_api_config.py",
-            user="root",
-            mode=0o644,
-        )
         .run_cmd(_ANTIGRAVITY_INSTALL, user="root")
-        .copy(
-            "sandbox/agent_procedure.py",
-            "/opt/tin-lite/agent-procedure",
-            user="root",
-            mode=0o755,
-        )
         # Daily intelligence's judges: the intel CLI over a read-only SQLite day file. Python's
         # sqlite3 must have FTS5, and the sqlite3 shell must be absent so the day file is read
         # only through the CLI. The root helper's check-intel repeats this before any spend.
         .copy("sandbox/intel/intel.py", "/usr/local/bin/intel", user="root", mode=0o755)
         .run_cmd(_INTEL_CHECK, user="root")
+    )
+    # Last: they change far more often than the layers above. All of them are root's, so nothing
+    # a run starts can replace what the controller runs next.
+    for source, target, mode in CONTROLLER_FILES:
+        template = template.copy(source, f"/opt/tin-lite/{target}", user="root", mode=mode)
+    # The guard's old name, for a server released before the rename.
+    return template.make_symlink(
+        "/opt/tin-lite/sandbox_guard.py", "/opt/tin-lite/isolated-procedure", user="root"
     )
 
 

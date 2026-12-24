@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import subprocess
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -164,113 +163,6 @@ async def test_unmarked_procedure_create_receipt_keeps_oauth(publication_db):
     create.assert_not_awaited()
 
 
-def test_every_verification_command_runs_isolated_before_freeze(monkeypatch):
-    # The root-owned technical verifiers left with organic.technical_fix: even their old
-    # command now runs only through the UID-dropping helper, never as a trusted process.
-    bridge = load_sandbox_module("procedure_app_server")
-    command = "/opt/tin-lite/metadata-venv/bin/python -I /opt/tin-lite/verify-technical-metadata.py"
-    context = {"workflow_key": "organic.technical_fix", "verification": {"commands": [command]}}
-    assert not hasattr(bridge, "trusted_verifier")
-    calls = []
-    monkeypatch.setattr(bridge, "ISOLATED", True)
-    monkeypatch.setattr(bridge, "execute", lambda: 0)
-    monkeypatch.setattr(bridge, "_decode_context", lambda: context)
-    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        bridge.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda **kw: None)
-    )
-    monkeypatch.setattr(
-        bridge.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs))
-    )
-    monkeypatch.setenv("TIN_CODEX_API_GRANT", "private-grant")
-    monkeypatch.setenv("TIN_PROCEDURE_CONTEXT_PATH", "/home/user/.tin-lite/context.json")
-    assert bridge.main() == 0
-    assert calls[-2][0] == [*bridge.ISOLATION_HELPER, "verify", command]
-    assert calls[-1][0][-1] == "freeze"
-    assert all(args[: len(bridge.ISOLATION_HELPER)] == bridge.ISOLATION_HELPER for args, _ in calls)
-
-
-def _bridge_calls(monkeypatch, *, kind, execute, clean_error=None):
-    bridge = load_sandbox_module("procedure_app_server")
-    calls = []
-
-    def run(args, **_kwargs):
-        calls.append(args[-1])
-        if clean_error and args[-1] == bridge.CLEAN_IGNORED:
-            raise clean_error
-
-    monkeypatch.setattr(bridge, "ISOLATED", True)
-    monkeypatch.setattr(bridge, "execute", execute)
-    monkeypatch.setattr(
-        bridge,
-        "_decode_context",
-        lambda: {"output": {"kind": kind}, "verification": {"commands": ["git diff --check"]}},
-    )
-    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        bridge.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda **kw: None)
-    )
-    monkeypatch.setattr(bridge.subprocess, "run", run)
-    return bridge, calls
-
-
-def test_a_pull_request_run_drops_ignored_files_after_its_checks_and_before_the_freeze(
-    monkeypatch,
-):
-    # website.change ran `npm ci` to build the site; node_modules/.bin's links then stopped the
-    # freeze and lost a finished page. A clean-up that fails still leaves the freeze to decide.
-    for error in (None, TimeoutError()):
-        bridge, calls = _bridge_calls(
-            monkeypatch, kind="github.pull_request", execute=lambda: 0, clean_error=error
-        )
-        assert bridge.main() == 0
-        assert calls == ["prepare", "git diff --check", bridge.CLEAN_IGNORED, "freeze"]
-
-
-def test_a_failed_pull_request_run_is_cleaned_and_an_artifact_run_is_not(monkeypatch):
-    def stopped():
-        raise RuntimeError("the turn failed")
-
-    bridge, calls = _bridge_calls(monkeypatch, kind="github.pull_request", execute=stopped)
-    with pytest.raises(RuntimeError, match="the turn failed"):
-        bridge.main()
-    assert calls == ["prepare", bridge.CLEAN_IGNORED, "freeze"]
-    bridge, calls = _bridge_calls(monkeypatch, kind="project.artifact", execute=lambda: 0)
-    assert bridge.main() == 0
-    assert calls == ["prepare", "git diff --check", "freeze"]
-
-
-def test_the_clean_up_leaves_a_built_checkout_the_freeze_accepts(tmp_path):
-    bridge = load_sandbox_module("procedure_app_server")
-    helper = load_sandbox_module("isolated_procedure")
-
-    def git(*args):
-        return subprocess.run(  # noqa: S603 — fixed test commands
-            ["git", "-C", str(tmp_path), *args],  # noqa: S607
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-
-    git("init", "--quiet")
-    (tmp_path / ".gitignore").write_text("/node_modules\n/.next/\n")
-    git("add", "--all")
-    git("-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "--quiet", "-m", "base")
-    (tmp_path / "page.tsx").write_text("the approved page")
-    (tmp_path / "node_modules/.bin").mkdir(parents=True)
-    (tmp_path / "node_modules/next.js").write_text("cli")
-    (tmp_path / "node_modules/.bin/next").symlink_to("../next.js")
-    (tmp_path / ".next").mkdir()
-    (tmp_path / ".next/out.html").write_text("built")
-    with pytest.raises(RuntimeError, match="non-regular path"):
-        list(helper.entries(tmp_path))
-    subprocess.run(  # noqa: S603 — the controller's own constant
-        ["/bin/bash", "-c", bridge.CLEAN_IGNORED], cwd=tmp_path, check=True
-    )
-    assert list(helper.entries(tmp_path))
-    assert git("status", "--short") == "?? page.tsx\n"
-
-
 @pytest.mark.parametrize("contract", [CONTRACT, PROCEDURE_CONTRACT_V2, PROCEDURE_CONTRACT])
 @pytest.mark.parametrize("additional", [False, True])
 def test_namespaced_local_tools_preserve_pinned_limits(contract, additional):
@@ -352,7 +244,7 @@ def test_search_followups_are_observed_without_charging_extra_searches():
 
 
 def test_draft_sources_reach_model_without_exposing_controller_context():
-    bridge = load_sandbox_module("procedure_app_server")
+    bridge = load_sandbox_module("procedure_brief")
     draft = {
         "frontmatter": {"program_id": "program", "brief_sha256": "a" * 64},
         "verification": ["Verify the documented channels"],
@@ -980,7 +872,7 @@ def test_a_reservation_refused_for_room_others_hold_does_not_stop_the_run():
 def test_the_controller_enables_subagents_only_under_a_parallel_contract():
     from tin_lite.codex_api import PARALLEL_PROCEDURE_CONTRACT
 
-    module = load_sandbox_module("procedure_app_server")
+    module = load_sandbox_module("harness_codex")
     api = {"TIN_CODEX_API_URL": "https://tin.test/internal/codex-api/r/v1"}
     assert module._subagent_policy(
         {**api, "TIN_CODEX_API_CONTRACT": json.dumps(PARALLEL_PROCEDURE_CONTRACT)}
@@ -1003,9 +895,9 @@ def test_the_controller_enables_subagents_only_under_a_parallel_contract():
         == off
     )
     # Only the lead thread's messages and turn end count; subagents run on their own threads.
-    assert module._own_thread({"threadId": "lead"}, "lead")
-    assert not module._own_thread({"threadId": "sub"}, "lead")
-    assert module._own_thread({}, "lead")
+    assert module.own_thread({"threadId": "lead"}, "lead")
+    assert not module.own_thread({"threadId": "sub"}, "lead")
+    assert module.own_thread({}, "lead")
 
 
 async def test_requests_in_flight_cannot_carry_a_run_past_its_token_stop(

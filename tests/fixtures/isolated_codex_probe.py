@@ -361,7 +361,7 @@ if SCENARIO in {"api_context", "session_context", "bounded_context"}:
         ),
     )
 result = subprocess.run(
-    ["/usr/sbin/runuser", "-u", "user", "--", "/opt/tin-lite/procedure-app-server"],
+    ["/usr/sbin/runuser", "-u", "user", "--", "/usr/bin/python3", "/opt/tin-lite/procedure.py"],
     env=env,
     capture_output=True,
     text=True,
@@ -383,7 +383,7 @@ tools = {
 sys.path.insert(0, "/opt/tin-lite")
 
 helper = importlib.machinery.SourceFileLoader(
-    "isolation", "/opt/tin-lite/isolated-procedure"
+    "isolation", "/opt/tin-lite/sandbox_guard.py"
 ).load_module()
 facts = {
     "source_survived_tool": any(

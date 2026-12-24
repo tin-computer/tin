@@ -20,6 +20,45 @@ project-state checkout, connected repositories, `tin-run` tools, output checks, 
 review and recovery. The package itself (`PROMPT.md` and `skills/<name>/SKILL.md`) is the
 same for every harness.
 
+## One runner, two drivers
+
+`sandbox/procedure.py` runs every procedure, whichever harness it names. The image installs these
+files in `/opt/tin-lite` under their own names, owned by root:
+
+| File | What it owns |
+|---|---|
+| `run_procedure.sh`, `run_task.sh` (`run-procedure`, `run-task`) | Clones, checkpoints and pushes; `common.sh` holds what both need |
+| `procedure.py` | The run: the brief, the turns that send the agent back, verification, clean-up and freeze |
+| `procedure_brief.py`, `procedure_result.py`, `pull_request.py` | What the agent is asked, what it must return, and the pull request's manifest |
+| `harness_codex.py`, `harness_antigravity.py` | One harness's protocol: start, send, wait, resume, close (`harness.py`) |
+| `task.py` | An interactive project task, on the same Codex client as procedures |
+| `boundary.py` | The controller's side of the workspace: prepare, check, freeze, progress and failure lines |
+| `sandbox_guard.py` | The root helper. Everything the agent runs starts here, as `tin-work` |
+
+Behaviour that isn't about one harness's protocol belongs in `procedure.py`, so a fix reaches
+both. Until December 2026 each harness had its own copy of the loop: the ignored-file clean-up went
+into Antigravity's, and Codex runs kept losing finished pages to `node_modules` links.
+
+- **Sending the agent back.** When the deliverable is missing or over its size, or the final reply
+  is incomplete, the agent gets what to fix, up to three times, instead of failing the run.
+- **Changes outside the declared outputs** are discarded rather than failing the run.
+- **Clean-up.** A pull-request run's ignored files are removed (`git clean -fdX`) whether or not
+  the run succeeded. The freeze then drops any link or special file the agent left.
+- **A failed run's error.** When the freeze fails after a failed run, its error is printed beside
+  the run's own instead of replacing it.
+- **Why a run failed.** The controller prints one cause code (`TIN_RUN_FAILURE`). Tin stores the
+  codes it knows on the attempt's receipt and shows their sentence (`codex_api.FAILURE_CAUSES`).
+  No text from the run leaves with it.
+
+Two behaviours stay with one driver. Antigravity resumes after a lost model connection; Codex
+does not, because the relay never buys an unanswered OpenAI request again. Antigravity needs a stop
+for commands that never return; Codex's commands hand control back while they run.
+
+These files are part of the sandbox image, so a change to them takes effect when the isolated,
+browser API and Studio API images are rebuilt and their templates are switched, not at deploy.
+The server accepts images from before and after the December 2026 rename of the root helper
+(`isolated-procedure`), and new images keep that name as a link.
+
 ## Antigravity on Gemini 4 Neon
 
 [Antigravity](https://antigravity.google/docs/cli/headless/) is Google's agent harness
@@ -28,7 +67,7 @@ Google's harness rather than its own loop.
 
 - **Image.** The isolated image carries `agy` 1.5.16, installed from Google's release
   archive and checked against its SHA-512. Auto-update is off and the update host is
-  fenced. Before any spending, `isolated-procedure check-agent` must report the version
+  fenced. Before any spending, `sandbox_guard.py check-agent` must report the version
   the run pinned; an older image fails closed.
 - **Model access.** The sandbox gets the run's grant as its Gemini key and
   `/internal/agent-api/{run_id}/gemini` as its Gemini base URL. The relay
@@ -44,15 +83,14 @@ Google's harness rather than its own loop.
   or doesn't answer.
 - **Process.** Codex keeps its model grant in a controller process and runs commands
   through its exec-server as `tin-work`. Antigravity has no such split, so the root helper
-  starts the whole harness as `tin-work` (`isolated-procedure agent`). The agent's commands
+  starts the whole harness as `tin-work` (`sandbox_guard.py agent`). The agent's commands
   can therefore read the run's model grant and its `tin-run` grant. Both expire with the
   run, the model grant buys only the pinned models up to the run's ceiling, and the
-  provider keys stay on the switchboard. The trusted controller (`agent_procedure.py`)
+  provider keys stay on the switchboard. The trusted controller (`procedure.py`)
   still owns Git, the result, verification and the freeze, and the worker cannot read it.
 - **Freedom.** The brief gives the job, the inputs, where things are and the deliverable,
   not a method. The agent may search, read pages through the run's proxy, run commands,
-  use subagents and work in `/home/tin-work/scratch`. It gets at least an hour. Changes
-  outside the declared outputs are discarded rather than failing the run. The limits are
+  use subagents and work in `/home/tin-work/scratch`. It gets at least an hour. The limits are
   runaway guards: the ceiling at the relay, the sandbox timeout and a 65-minute idle stop,
   above the longest a model call can wait at the relay.
   The agent never publishes, sends or merges; Tin delivers after review.
@@ -60,7 +98,7 @@ Google's harness rather than its own loop.
   server started in the foreground used to leave the run silent until the idle stop failed it.
   The brief says to start servers and watchers with `run_command`'s `IsDaemon` or in the
   background. When a `run_command` is still running after 10 minutes anyway, the controller
-  asks the root helper (`isolated-procedure stop-command`) to stop only that command: the one
+  asks the root helper (`sandbox_guard.py stop-command`) to stop only that command: the one
   process tree under the harness that started closest to the step's start (within five
   seconds), never the harness, its shells, the servers it started before, or commands that
   started later, such as a subagent's. The helper first writes a note into the command's
@@ -81,13 +119,8 @@ Google's harness rather than its own loop.
   `transcript.jsonl` when absent, subagents' included, from
   `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/`) into
   `sessions/agy/`, one file per conversation, cut at a line end past 16 MB.
-- **A failed run's error.** The ignored-file clean-up (`git clean -fdX`, shared with Codex's
-  controller for every pull-request procedure) runs whether or not the run succeeded, and when the freeze then fails after a failed run, its error is printed
-  beside the run's own instead of replacing it.
 - **Finishing.** The harness returns `summary` and `message` (and `title` and `body`
-  for a pull request) through a JSON schema. When the deliverable is missing or over its
-  size, the controller sends the agent back with what to fix, up to three times, instead
-  of failing the run.
+  for a pull request) through a JSON schema.
 
 ## When a provider fails
 
@@ -122,7 +155,7 @@ that gets no answer in that time, or whose stream breaks, may have been billed:
 
 **The harness gives up.** agy 1.5.16 retries a failed model call 4 times over about
 47 seconds and then exits, even with its input open. The controller then resumes the same
-conversation (`isolated-procedure agent --conversation <id>`):
+conversation (`sandbox_guard.py agent --conversation <id>`):
 
 - It waits 30 s, 1, 2, 4 and 5 minutes before the five resumes.
 - It tells the agent its session was restarted.

@@ -744,7 +744,7 @@ async def test_a_codex_grant_cannot_buy_gemini(publication_db):
 
 def test_image_pins_the_same_harness_the_contract_names():
     template = load_sandbox_module("template")
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     assert template.ANTIGRAVITY_VERSION == agent_harness.ANTIGRAVITY_VERSION
     assert template.ANTIGRAVITY_SHA512 == agent_harness.ANTIGRAVITY_SHA512
     assert template.ANTIGRAVITY_URL == agent_harness.ANTIGRAVITY_URL
@@ -753,11 +753,12 @@ def test_image_pins_the_same_harness_the_contract_names():
     assert agent_harness.agent_ready_line(value) == (
         f"TIN_AGENT_READY_V1 antigravity {helper.AGENT_VERSION}"
     )
-    assert "agent_procedure.py" in (ROOT / "sandbox" / "template.py").read_text()
+    installed = {target for _source, target, _mode in template.CONTROLLER_FILES}
+    assert installed >= set(helper.TRUSTED_FILES)
 
 
 def test_helper_starts_the_harness_as_the_worker_with_fenced_google_hosts(monkeypatch):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     monkeypatch.setattr(
         helper,
         "proxy_environment",
@@ -789,7 +790,7 @@ def test_helper_starts_the_harness_as_the_worker_with_fenced_google_hosts(monkey
 
 
 def test_a_resumed_harness_continues_its_conversation_with_fresh_skills(monkeypatch, tmp_path):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     monkeypatch.setattr(helper, "proxy_environment", list)
     monkeypatch.setattr(helper, "studio_environment", list)
     value = {
@@ -822,7 +823,7 @@ def test_a_resumed_harness_continues_its_conversation_with_fresh_skills(monkeypa
 
 
 def test_helper_refuses_untrusted_agent_settings(monkeypatch, tmp_path):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     good = {
         "GEMINI_API_KEY": GRANT,
         "GOOGLE_GEMINI_BASE_URL": "https://tin.test/internal/agent-api/r/gemini",
@@ -844,8 +845,19 @@ def test_helper_refuses_untrusted_agent_settings(monkeypatch, tmp_path):
     assert helper.agent_values() == good
 
 
+CONTRACT = {"harness": "antigravity", "model": "gemini-4-neon", "effort": "high"}
+
+
 def controller():
-    return load_sandbox_module("agent_procedure")
+    return load_sandbox_module("harness_antigravity")
+
+
+def brief(value):
+    """The whole brief an Antigravity run gets for this context."""
+    module = load_sandbox_module("procedure_brief")
+    from harness_antigravity import AntigravityHarness
+
+    return module.brief(value, AntigravityHarness(value, {}, CONTRACT))
 
 
 def context(**updates):
@@ -865,8 +877,7 @@ def context(**updates):
 
 
 def test_brief_gives_a_goal_and_tools_not_a_method():
-    module = controller()
-    text = module.brief(context(), "project.artifact", "reports/R.md")
+    text = brief(context())
     assert "Research the topic." in text and '"topic": "agents"' in text
     assert "research-deep-dive" in text and "subagents" in text
     assert "/home/tin-work/scratch" in text and "reports/R.md" in text
@@ -875,24 +886,24 @@ def test_brief_gives_a_goal_and_tools_not_a_method():
 
 
 def test_missing_or_oversized_deliverables_send_the_agent_back(monkeypatch, tmp_path):
-    module = controller()
-    monkeypatch.setattr(module, "STATE_DIR", tmp_path)
-    value = context()
-    problems = module.deliverable_problems(value, "project.artifact", {"summary": "s"})
+    module = load_sandbox_module("procedure_result")
+    monkeypatch.setattr(module.boundary, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(
+        module.boundary, "output_size", lambda path: path.stat().st_size if path.exists() else 0
+    )
+    output = context()["output"]
+    problems = module.problems(output, {"summary": "s"})
     assert problems and "does not exist" in problems[0]
     (tmp_path / "reports").mkdir()
     (tmp_path / "reports" / "R.md").write_text("x" * 200)
-    assert (
-        "at most 100 bytes"
-        in module.deliverable_problems(value, "project.artifact", {"summary": "s"})[0]
-    )
+    assert "at most 100 bytes" in module.problems(output, {"summary": "s"})[0]
     (tmp_path / "reports" / "R.md").write_text("done")
-    assert module.deliverable_problems(value, "project.artifact", {"summary": "s"}) == []
-    assert module.deliverable_problems(value, "project.artifact", None)
-    pull = context(output={"kind": "github.pull_request", "max_files": 3, "max_bytes": 100})
-    assert module.deliverable_problems(pull, "github.pull_request", {"summary": ""})
+    assert module.problems(output, {"summary": "s"}) == []
+    assert module.problems(output, None)
+    pull = {"kind": "github.pull_request", "max_files": 3, "max_bytes": 100}
+    assert module.problems(pull, {"summary": ""})
     # A pull request's title and body fall back to the summary and message, as for Codex.
-    assert not module.deliverable_problems(pull, "github.pull_request", {"summary": "s"})
+    assert not module.problems(pull, {"summary": "s"})
 
 
 FAKE_HARNESS = """
@@ -916,29 +927,33 @@ sys.stdin.read()
 """
 
 
+def conversation_with(monkeypatch, module, tmp_path, script):
+    """The shared loop over a scripted harness process instead of the root helper's."""
+    import sys
+
+    import procedure
+
+    monkeypatch.setattr(module.boundary, "GUARD", [sys.executable, str(script)])
+    monkeypatch.setattr(module.AntigravityHarness, "RESUME_DELAYS", (0, 0))
+    monkeypatch.setattr(module.AntigravityHarness, "configure", lambda self: None)
+    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
+    monkeypatch.setattr(procedure.procedure_result, "problems", lambda *args: [])
+    harness = module.AntigravityHarness(context(), {}, CONTRACT)
+    return lambda: procedure.converse(harness, "Research the topic.", context()["output"])
+
+
 def test_a_harness_that_exits_after_a_model_failure_resumes_its_conversation(monkeypatch, tmp_path):
     """Prod 2026-12-03: a model call failed past agy's own retries, agy exited and the run
     failed with it. The controller now resumes the same conversation after a pause."""
-    import sys
 
     module = controller()
     conversation = str(uuid4())
     script = tmp_path / "harness.py"
     script.write_text(f"CONVERSATION = {conversation!r}\n" + FAKE_HARNESS)
-    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
-    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
-    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
-    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
-    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
-    monkeypatch.setattr(module, "deliverable_problems", lambda *args: [])
-    monkeypatch.setattr(module.pas, "_decode_context", context)
-    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
+    run = conversation_with(monkeypatch, module, tmp_path, script)
     shown = []
-    monkeypatch.setattr(module.pas, "_progress", shown.append)
-    result_path = tmp_path / "result.json"
-    monkeypatch.setenv("TIN_PROCEDURE_RESULT_PATH", str(result_path))
-    assert module.execute() == 0
-    assert json.loads(result_path.read_text()) == {"summary": "done", "message": "all of it"}
+    monkeypatch.setattr(module.boundary, "progress", shown.append)
+    assert run() == {"summary": "done", "message": "all of it"}
     lines = [json.loads(line) for line in (tmp_path / "harness.py.log").read_text().splitlines()]
     assert lines[0] == ["agent"] and "Research the topic." in lines[1]
     assert lines[2] == ["agent", "--conversation", conversation]
@@ -947,28 +962,19 @@ def test_a_harness_that_exits_after_a_model_failure_resumes_its_conversation(mon
 
 
 def test_a_harness_that_keeps_failing_ends_the_run_after_its_resumes(monkeypatch, tmp_path):
-    import sys
 
     module = controller()
     script = tmp_path / "harness.py"
     script.write_text("import sys\nsys.stdin.readline()\nsys.exit(3)\n")
-    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
-    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
-    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
-    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
-    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
-    monkeypatch.setattr(module.pas, "_decode_context", context)
-    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
-    monkeypatch.setattr(module.pas, "_progress", lambda text: None)
-    with pytest.raises(RuntimeError, match="harness stopped before the procedure finished"):
-        module.execute()
+    run = conversation_with(monkeypatch, module, tmp_path, script)
+    with pytest.raises(RuntimeError, match="agent stopped before the procedure finished"):
+        run()
 
 
 def test_a_request_the_relay_refused_ends_the_run_without_resuming(monkeypatch, tmp_path):
     """Prod 2026-12-03: after the relay refused a request Google had left unanswered too often,
     each resume sent the same request, was refused again, and the run sat idle for 25 minutes.
     agy reports the relay's 409 in its result and exits."""
-    import sys
 
     module = controller()
     script = tmp_path / "harness.py"
@@ -985,16 +991,9 @@ def test_a_request_the_relay_refused_ends_the_run_without_resuming(monkeypatch, 
         "print(json.dumps({'event': 'result', 'result': result}), flush=True)\n"
         "sys.exit(3)\n"
     )
-    monkeypatch.setattr(module, "ISOLATION_HELPER", [sys.executable, str(script)])
-    monkeypatch.setattr(module, "RESUME_DELAYS", (0, 0))
-    monkeypatch.setattr(module, "TRANSCRIPTS", tmp_path / "sessions")
-    monkeypatch.setattr(module, "_contract", lambda: {"model": "gemini-4-neon", "effort": "high"})
-    monkeypatch.setattr(module, "_write_agent_config", lambda schema, model: None)
-    monkeypatch.setattr(module.pas, "_decode_context", context)
-    monkeypatch.setattr(module.pas, "_install_skills", lambda value: None)
-    monkeypatch.setattr(module.pas, "_progress", lambda text: None)
-    with pytest.raises(RuntimeError, match="relay refused the agent's next request"):
-        module.execute()
+    run = conversation_with(monkeypatch, module, tmp_path, script)
+    with pytest.raises(RuntimeError, match="relay refused the agent's request"):
+        run()
     assert (tmp_path / "harness.py.log").read_text() == "started\n"
 
 
@@ -1003,7 +1002,7 @@ def test_the_idle_stop_outlasts_the_longest_wait_at_the_relay():
 
     module = controller()
     # agy retries an abandoned request 4 times, and each waits for a first answer again.
-    assert module.IDLE_SECONDS > 4 * relay.HEADERS_SECONDS
+    assert module.AntigravityHarness.IDLE_SECONDS > 4 * relay.HEADERS_SECONDS
     assert relay.REQUEST_SECONDS > relay.UPSTREAM_RETRY_SECONDS + relay.HEADERS_SECONDS
 
 
@@ -1036,74 +1035,24 @@ def test_progress_follows_the_agents_own_plan():
 
 
 def test_the_brief_says_how_to_run_servers_without_blocking():
-    text = controller().brief(context(), "project.artifact", "reports/R.md")
+    text = brief(context())
     assert "IsDaemon" in text and "10 minutes" in text
 
 
 def test_the_brief_says_when_the_sandbox_ends(monkeypatch):
     import time
 
-    module = controller()
     monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", str(int(time.time()) + 50 * 60 + 30))
-    text = module.brief(context(), "project.artifact", "reports/R.md")
+    text = brief(context())
     assert "This sandbox ends at" in text and "about 50 minutes from now" in text
-    assert "give subagents a time to report back by" in text
+    assert "give any subagents a time to report back by" in text
     # No end, an unreadable one or one already past: the brief says nothing about it.
     for value in (None, "soon", str(int(time.time()) - 60)):
         if value is None:
             monkeypatch.delenv("TIN_SANDBOX_ENDS_AT")
         else:
             monkeypatch.setenv("TIN_SANDBOX_ENDS_AT", value)
-        assert "This sandbox ends" not in module.brief(context(), "project.artifact", "R.md")
-
-
-def _main_with(monkeypatch, module, *, execute, freeze_fails):
-    calls = []
-
-    def run(command, **_kwargs):
-        calls.append(command[-1] if command[-1] != "freeze" else "freeze")
-        if command[-1] == "freeze" and freeze_fails:
-            raise module.subprocess.CalledProcessError(1, command)
-        return module.subprocess.CompletedProcess(command, 0, "", "")
-
-    monkeypatch.setattr(module.pas, "ISOLATED", True)
-    monkeypatch.setenv("TIN_CODEX_API_URL", "https://tin.test/relay")
-    monkeypatch.setattr(module.subprocess, "run", run)
-    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(module, "execute", execute)
-    monkeypatch.setattr(module.pas, "pull_request_output", lambda: True)
-    monkeypatch.setattr(module.pas, "_decode_context", lambda: {"verification": {}})
-    return calls
-
-
-def test_a_failed_run_still_cleans_ignored_files_and_keeps_its_own_error(monkeypatch, capsys):
-    module = controller()
-
-    def execute():
-        raise RuntimeError("the agent stopped")
-
-    calls = _main_with(monkeypatch, module, execute=execute, freeze_fails=True)
-    with pytest.raises(RuntimeError, match="the agent stopped"):
-        module.main()
-    assert calls == ["prepare", module.pas.CLEAN_IGNORED, "freeze", "collect-transcripts"]
-    assert "freeze also failed" in capsys.readouterr().err
-
-
-def test_a_finished_run_still_fails_on_a_freeze_it_cannot_do(monkeypatch):
-    module = controller()
-    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=True)
-    with pytest.raises(module.subprocess.CalledProcessError):
-        module.main()
-    assert calls == ["prepare", module.pas.CLEAN_IGNORED, "freeze"]
-    calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=False)
-    assert module.main() == 0
-    assert calls == [
-        "prepare",
-        module.pas.CLEAN_IGNORED,
-        "freeze",
-        "collect-transcripts",
-        "collect-screenshots",
-    ]
+        assert "This sandbox ends" not in brief(context())
 
 
 def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
@@ -1131,7 +1080,7 @@ def test_the_watch_finds_the_one_command_that_blocks_the_agent(monkeypatch):
 
 
 def test_only_the_stalled_commands_processes_are_chosen():
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     worker, other = 1001, 0
     processes = {
         100: (1, worker, 10),  # the harness
@@ -1151,7 +1100,7 @@ def test_only_the_stalled_commands_processes_are_chosen():
 
 
 def test_a_late_event_still_finds_its_command_and_nothing_else():
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     worker = 1001
     processes = {
         100: (1, worker, 10),
@@ -1170,7 +1119,7 @@ def test_stopping_a_command_returns_the_call_with_tins_note(monkeypatch):
     import sys
     import time
 
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     since = time.time() - 0.5
     agent = subprocess.Popen(
         [
@@ -1202,7 +1151,7 @@ def test_the_note_never_goes_to_a_file_the_command_points_its_output_at(monkeypa
     import sys
     import time
 
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     target = tmp_path / "readonly.txt"
     target.write_text("keep\n")
     since = time.time() - 0.5
@@ -1232,7 +1181,7 @@ def test_stop_command_refuses_anything_but_the_harness(monkeypatch):
     import getpass
     import time
 
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     monkeypatch.setattr(helper, "WORKER", getpass.getuser())
     with pytest.raises(RuntimeError):
         helper.stop_command(os.getpid(), time.time() - 5, 10)
@@ -1263,25 +1212,13 @@ async def test_the_escalation_rater_is_refused_before_anything_is_bought():
     assert response.json()["error"]["status"] == "INVALID_ARGUMENT"
 
 
-def _isolation_helper():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "isolated_procedure_transcripts_test",
-        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
-    )
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
-
-
 def test_every_conversations_transcript_is_kept_as_a_rollout(tmp_path, monkeypatch):
     import os
     import pwd
 
     from tin_lite.rollouts import parse_rollout_filename
 
-    helper = _isolation_helper()
+    helper = load_sandbox_module("sandbox_guard")
     home, sessions = tmp_path / "gemini", tmp_path / "user" / ".codex" / "sessions"
     lead, sub, linked = (
         "11111111-1111-4111-8111-111111111111",
@@ -1339,7 +1276,7 @@ def test_a_transcript_past_the_cap_is_cut_at_a_line_end(tmp_path, monkeypatch):
     import os
     import pwd
 
-    helper = _isolation_helper()
+    helper = load_sandbox_module("sandbox_guard")
     conversation = "44444444-4444-4444-8444-444444444444"
     logs = tmp_path / "gemini" / "antigravity-cli" / "brain" / conversation
     logs = logs / ".system_generated" / "logs"
@@ -1359,7 +1296,7 @@ def test_no_antigravity_home_copies_nothing(tmp_path, monkeypatch):
     import os
     import pwd
 
-    helper = _isolation_helper()
+    helper = load_sandbox_module("sandbox_guard")
     monkeypatch.setattr(helper, "TRANSCRIPTS_FROM", tmp_path / "missing")
     monkeypatch.setattr(helper, "TRANSCRIPTS_TO", tmp_path / "user" / ".codex" / "sessions" / "agy")
     monkeypatch.setattr(helper, "CONTROLLER", pwd.getpwuid(os.getuid()).pw_name)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import importlib.util
+import importlib
 import json
 import os
 import sys
@@ -24,12 +24,17 @@ from tin_lite.procedures import SandboxProfile, _sandbox_profile
 ROOT = Path(__file__).parents[1]
 
 
+SANDBOX = ROOT / "sandbox"
+
+
 def load_sandbox_module(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "sandbox" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    """A fresh copy of one sandbox module and of the ones it imports, as in an image. A test
+    that needs two modules sharing state reaches the second through the first."""
+    if str(SANDBOX) not in sys.path:
+        sys.path.append(str(SANDBOX))
+    for path in SANDBOX.glob("*.py"):
+        sys.modules.pop(path.stem, None)
+    return importlib.import_module(name)
 
 
 def observation(total=110, *, thread="thread", turn="turn"):
@@ -78,7 +83,7 @@ def test_usage_rejects_invalid_counts_without_inventing_zero(bad):
 
 
 def test_frozen_tree_rejects_symlinks_hardlinks_and_special_files(tmp_path):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     (tmp_path / "regular").write_text("artifact")
     assert len(list(helper.entries(tmp_path))) == 2
     (tmp_path / "link").symlink_to(tmp_path / "regular")
@@ -91,7 +96,7 @@ def test_frozen_tree_rejects_symlinks_hardlinks_and_special_files(tmp_path):
 
 
 def test_studio_worker_receives_only_its_run_voice_capability(tmp_path, monkeypatch):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     config = tmp_path / "studio-worker.json"
     config.write_text(
         json.dumps(
@@ -116,7 +121,7 @@ def test_studio_worker_receives_only_its_run_voice_capability(tmp_path, monkeypa
 
 
 def test_worker_receives_this_runs_proxy_grant(tmp_path, monkeypatch):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     config = tmp_path / "proxy-worker.json"
     proxy = "https://tin-run:run-bound-proxy-grant@proxy.tin.test:8888"
     bypass = "app.tin.test,127.0.0.1,localhost,::1"
@@ -147,7 +152,7 @@ def test_worker_receives_this_runs_proxy_grant(tmp_path, monkeypatch):
 
 
 def test_worker_environment_is_an_allowlist_and_profile_has_no_fallback():
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     command = helper.worker_command("/bin/true")
     assert "--no-new-privs" in command and "--bounding-set=-all" in command
     assert "/usr/bin/env" in command and "-i" in command
@@ -166,7 +171,7 @@ def test_worker_environment_is_an_allowlist_and_profile_has_no_fallback():
 
 
 def test_freeze_hands_private_output_back_only_after_author_exit(tmp_path, monkeypatch):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     output_dir = tmp_path / "reports"
     output_dir.mkdir(mode=0o700)
     output = output_dir / "RESULT.md"
@@ -189,32 +194,38 @@ def test_freeze_hands_private_output_back_only_after_author_exit(tmp_path, monke
 
 
 def test_freeze_validates_every_tree_before_any_ownership_change(tmp_path, monkeypatch):
-    helper = load_sandbox_module("isolated_procedure")
+    helper = load_sandbox_module("sandbox_guard")
     first, second = tmp_path / "project", tmp_path / "state"
     first.mkdir()
     second.mkdir()
     (first / "report.md").write_text("artifact")
-    (second / "link").symlink_to(first / "report.md")
+    for name in "abc":
+        (second / name).write_text("more than the limit")
     owners = []
+    monkeypatch.setattr(helper, "MAX_ENTRIES", 3)
+    monkeypatch.setattr(helper.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=123, pw_gid=456))
     monkeypatch.setattr(helper, "ROOTS", (first, second))
     monkeypatch.setattr(helper, "worker_pids", lambda: [])
     monkeypatch.setattr(helper.os, "chown", lambda *args: owners.append(args))
-    with pytest.raises(RuntimeError, match="non-regular"):
+    with pytest.raises(helper.WorkspaceTooLarge):
         helper.freeze()
     assert owners == []
 
 
 def test_turn_failures_distinguish_login_from_quota_without_echoing_upstream():
-    bridge = load_sandbox_module("procedure_app_server")
-    assert bridge._turn_failure_reason({"error": {"codexErrorInfo": "unauthorized"}}) == (
-        "Codex login requires reauthentication"
-    )
-    assert bridge._turn_failure_reason({"error": {"codexErrorInfo": "usageLimitExceeded"}}) == (
-        "Codex usage limit reached"
-    )
-    assert bridge._turn_failure_reason(
-        {"error": {"codexErrorInfo": {"unknown": "private"}, "message": "private upstream content"}}
-    ) == ("Codex procedure turn failed")
+    codex = load_sandbox_module("harness_codex")
+    private = {"codexErrorInfo": {"unknown": "private"}, "message": "private upstream content"}
+    for error, code, message in (
+        (
+            {"codexErrorInfo": "unauthorized"},
+            "model_unauthorized",
+            "Codex login requires reauthentication",
+        ),
+        ({"codexErrorInfo": "usageLimitExceeded"}, "model_limit", "Codex usage limit reached"),
+        (private, "model_turn_failed", "Codex turn failed"),
+    ):
+        failure = codex.turn_failure({"error": error})
+        assert (failure.code, str(failure)) == (code, message)
 
 
 def test_isolated_codex_gets_the_run_workspace_in_its_prompt():
@@ -249,7 +260,7 @@ def test_isolated_codex_gets_the_run_workspace_in_its_prompt():
 
 
 def test_a_no_change_outcome_needs_no_pull_request_title():
-    bridge = load_sandbox_module("procedure_app_server")
+    results = load_sandbox_module("procedure_result")
     result = {
         "summary": "No files changed.",
         "message": "Nothing safe to change.",
@@ -259,25 +270,27 @@ def test_a_no_change_outcome_needs_no_pull_request_title():
         "reason": "no_safe_patch",
     }
     for output in ({"repair_policy": "technical-batch"}, {"allow_no_change": True}):
-        assert bridge._pull_request_text(result, output) == (
+        assert results._pull_request_text(result, output) == (
             "No files changed.",
             "Nothing safe to change.",
         )
     # A patch, or a procedure with no no-change outcome, still needs its own title and body.
-    assert bridge._pull_request_text({**result, "outcome": "patch"}, {"allow_no_change": True}) == (
+    assert results._pull_request_text(
+        {**result, "outcome": "patch"}, {"allow_no_change": True}
+    ) == (
         "",
         "",
     )
-    assert bridge._pull_request_text(result, {}) == ("", "")
+    assert results._pull_request_text(result, {}) == ("", "")
 
 
 def test_an_empty_note_or_pr_title_never_discards_a_finished_patch():
     # 2026-10-06: a website.change patch was finished and verified, then discarded because the
     # model returned "message": "". Empty fields are filled from the others instead.
-    bridge = load_sandbox_module("procedure_app_server")
+    results = load_sandbox_module("procedure_result")
     pull_request = {"kind": "github.pull_request"}
     result = {"summary": "Added canonicals.", "message": "", "title": "Fix", "body": "## Fixed"}
-    assert bridge._result_text(result, pull_request) == (
+    assert results.result_text(result, pull_request) == (
         "Added canonicals.",
         "## Fixed",
         "Fix",
@@ -285,14 +298,14 @@ def test_an_empty_note_or_pr_title_never_discards_a_finished_patch():
     )
     # 2026-10-01: a technical fix with no pull-request title or body.
     bare = {"summary": "Fixed titles.", "message": "Shortened two titles.", "title": "", "body": ""}
-    assert bridge._result_text(bare, pull_request) == (
+    assert results.result_text(bare, pull_request) == (
         "Fixed titles.",
         "Shortened two titles.",
         "Fixed titles.",
         "Shortened two titles.",
     )
     # An artifact procedure has no pull request; its message falls back to the summary.
-    assert bridge._result_text({"summary": "Wrote the report.", "message": " "}, {}) == (
+    assert results.result_text({"summary": "Wrote the report.", "message": " "}, {}) == (
         "Wrote the report.",
         "Wrote the report.",
         "",
@@ -300,12 +313,12 @@ def test_an_empty_note_or_pr_title_never_discards_a_finished_patch():
     )
     # No text at all is still no result.
     empty = {"summary": "", "message": "", "title": "", "body": ""}
-    assert bridge._result_text(empty, pull_request)[0] == ""
+    assert results.result_text(empty, pull_request)[0] == ""
 
 
 def test_a_task_that_pauses_without_a_question_asks_a_plain_one():
     # Two tasks failed on 2026-10-02 with "Codex requested input without a question".
-    bridge = load_sandbox_module("task_app_server")
+    bridge = load_sandbox_module("task")
     paused = {"outcome": "needs_input", "summary": "s", "message": "m", "question": ""}
     assert bridge._task_result(paused)["question"] == "How should I continue?"
     asked = {**paused, "question": "Which repository?"}
@@ -315,12 +328,12 @@ def test_a_task_that_pauses_without_a_question_asks_a_plain_one():
 
 
 def test_controller_bypasses_proxy_only_for_local_worker_and_existing_hosts():
-    bridge = load_sandbox_module("procedure_app_server")
-    assert bridge._loopback_proxy_bypass({"NO_PROXY": "broker.test,127.0.0.1"}) == {
+    codex = load_sandbox_module("harness_codex")
+    assert codex._loopback_proxy_bypass({"NO_PROXY": "broker.test,127.0.0.1"}) == {
         "NO_PROXY": "broker.test,127.0.0.1,localhost,::1",
         "no_proxy": "broker.test,127.0.0.1,localhost,::1",
     }
-    assert bridge._loopback_proxy_bypass({}) == {
+    assert codex._loopback_proxy_bypass({}) == {
         "NO_PROXY": "127.0.0.1,localhost,::1",
         "no_proxy": "127.0.0.1,localhost,::1",
     }
@@ -563,25 +576,24 @@ args=["-c", "cp /home/user/.codex/auth.json /home/user/project/leak"]
         await sandbox.commands.run(
             "git add . && git commit -m baseline", cwd="/home/user/project", user="user"
         )
+        from template import CONTROLLER_FILES
+
         for source, target in (
-            ("sandbox/procedure_app_server.py", "procedure-app-server"),
-            ("sandbox/isolated_procedure.py", "isolated-procedure"),
-            ("sandbox/codex_usage.py", "codex_usage.py"),
-            ("sandbox/codex_api_config.py", "codex_api_config.py"),
+            *((source, target) for source, target, _mode in CONTROLLER_FILES),
             ("tests/fixtures/isolated_codex_probe.py", "isolation-probe.py"),
             ("src/tin_lite/codex_web_evidence.py", "codex_web_evidence.py"),
         ):
-            if built_image and source.startswith("sandbox/"):
+            if built_image and not source.startswith("tests/"):
                 continue
             await sandbox.files.write(
                 f"/opt/tin-lite/{target}", (ROOT / source).read_text(), user="root"
             )
         await sandbox.commands.run(
-            "chmod 755 /opt/tin-lite/isolated-procedure /opt/tin-lite/procedure-app-server",
+            "chmod 755 /opt/tin-lite/sandbox_guard.py",
             user="root",
         )
         ready = await sandbox.commands.run(
-            "/opt/tin-lite/isolated-procedure check", user="root", timeout=45
+            "/opt/tin-lite/sandbox_guard.py check", user="root", timeout=45
         )
         assert ready.stdout.strip() == "TIN_ISOLATION_READY_V1"
         if scenario in {"session_context", "bounded_context"}:
@@ -670,19 +682,16 @@ args=["-c", "cp /home/user/.codex/auth.json /home/user/project/leak"]
         await AsyncSandbox.connect(sandbox.sandbox_id, api_key=key)
 
 
-def test_controller_prints_bounded_narration_but_not_structured_results(monkeypatch, capsys):
-    bridge = load_sandbox_module("procedure_app_server")
-    bridge._progress("Signed in.")
-    assert capsys.readouterr().out == ""  # Legacy controllers keep their stream unchanged.
-    monkeypatch.setattr(bridge, "ISOLATED", True)
-    bridge._progress("Sign-in  succeeded.\nNext: write the report.")
-    bridge._progress('{"summary": "done", "message": "ok"}')
-    bridge._progress("   ")
-    bridge._progress("x" * 5000)
+def test_controller_prints_bounded_narration_but_not_structured_results(capsys):
+    boundary = load_sandbox_module("boundary")
+    boundary.progress("Sign-in  succeeded.\nNext: write the report.")
+    boundary.progress('{"summary": "done", "message": "ok"}')
+    boundary.progress("   ")
+    boundary.progress("x" * 5000)
     lines = capsys.readouterr().out.splitlines()
     assert [json.loads(line.partition("=")[2]) for line in lines] == [
         {"text": "Sign-in succeeded. Next: write the report."},
-        {"text": "x" * bridge.PROGRESS_MAX_CHARS},
+        {"text": "x" * boundary.PROGRESS_MAX_CHARS},
     ]
     assert all(line.startswith("TIN_CODEX_PROGRESS=") for line in lines)
 

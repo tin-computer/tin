@@ -38,7 +38,9 @@ The provider key stays on the switchboard. Pooled ChatGPT authentication is reti
 - Git metadata remains controller-owned. A sticky workspace root prevents its replacement.
   Verification runs as the author UID, with its output excluded from the control stream.
   All author processes, including detached children, are stopped and killed before Tin
-  reads/stages the result. The frozen tree rejects symlinks, hard links, and special files.
+  reads/stages the result. The freeze then removes symlinks and special files and gives a
+  hard-linked file of the worker's its own copy, so an installed dependency tree never costs a
+  finished run. The tree is validated again afterwards and still rejects any that remain.
   After every workspace validates, ownership returns to the controller with owner read/write
   (and directory traversal) restored. This supports nested 0700 directories and 0600 files
   created under the runner's private umask without making credentials readable by the worker.
