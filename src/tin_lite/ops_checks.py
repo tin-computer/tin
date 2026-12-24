@@ -67,12 +67,15 @@ def _names(items: list) -> tuple[str, ...]:
 RETRY_STARTS = timedelta(minutes=2)
 # A run nobody scheduled has no next one to show it works again.
 FORGET_RUN = timedelta(days=3)
+# Its reports are watched one by one (reports_unsent).
+REPORT = "growth.channel_report"
 
 
 async def runs_failed(db, settings, *, now: datetime | None = None) -> list[Problem]:
     """Failed runs nothing has made up for: no retry, later run of the same schedule, or later
     run with the same input went through. All of a managed client's, and the ones that failed on
-    Tin's side elsewhere. A child run is its parent's to report."""
+    Tin's side elsewhere. A child run is its parent's to report, and one stopped by a lost
+    LinkedIn session belongs to linkedin_dropped, which names the member once."""
 
     now = _now(now)
     rows = await db.pool.fetch(
@@ -88,7 +91,17 @@ async def runs_failed(db, settings, *, now: datetime | None = None) -> list[Prob
                WHERE r.status = 'failed' AND r.finished_at > $1::timestamptz - interval '35 days'
                  AND r.finished_at <= $1::timestamptz - $2::interval
                  AND r.input->>'parent_run_id' IS NULL
-                 AND (c.project_id IS NOT NULL OR r.error_kind = 'internal')
+                 AND (c.project_id IS NOT NULL OR r.error_kind = 'internal') AND w.key <> $3
+                 AND NOT (coalesce(r.error_detail, r.error_message, '')
+                              ILIKE '%LinkedIn session has expired%'
+                          AND EXISTS (
+                              SELECT 1 FROM integration_connections i
+                              WHERE i.project_id = r.project_id AND i.status = 'connected'
+                                AND i.provider_key = 'network.linkedin'
+                                AND i.configuration->>'session_state' = 'reconnect'
+                                AND i.configuration->>'session_lost_at' IS NOT NULL
+                                AND i.configuration->'collection_permission'->>'mode'
+                                    IN ('cloud_preferred', 'cloud_only')))
                ORDER BY r.project_id, r.workflow_id,
                         coalesce(r.project_workflow_id::text, md5(r.input::text)),
                         r.created_at DESC)
@@ -117,6 +130,7 @@ async def runs_failed(db, settings, *, now: datetime | None = None) -> list[Prob
            WHERE NOT later.ok ORDER BY f.finished_at DESC""",
         now,
         RETRY_STARTS,
+        REPORT,
     )
     groups: dict[tuple[str, bool], list[Any]] = defaultdict(list)
     for row in rows:
@@ -657,8 +671,8 @@ async def requests_unsent(db, settings, *, now: datetime | None = None) -> list[
                 )
             )
         today, before = days
-        if today["changed"]:
-            # Someone changed or paused sending that day, so it proves nothing either way.
+        if today["changed"] and not today["sent"]:
+            # Someone changed or paused sending that day, so none sent proves nothing.
             problems.append(Problem("requests_unsent", subject, "", "", opens=False))
             continue
         fits = (sender["end_minute"] - sender["start_minute"]) * 60 // SLOWEST.total_seconds()
@@ -733,7 +747,9 @@ async def reports_unsent(db, settings, *, now: datetime | None = None) -> list[P
                 f"{str(row['reason'] or 'no reason kept')[:200]}",
                 "open the site: if it loads, start the report again. The form promises it "
                 "within 12 hours.",
-                urgent=age <= timedelta(hours=12),
+                # Skipped: Tin couldn't read the site, which is often the address's fault.
+                level="digest" if row["status"] == "skipped" else "post",
+                urgent=row["status"] != "skipped" and age <= timedelta(hours=12),
                 opens=age <= NEWS,
                 stale=age > REPORT_FORGET,
             )
@@ -826,29 +842,33 @@ async def workers(db, settings, *, now: datetime | None = None) -> list[Problem]
 # Model providers.
 
 REFUSALS = 10
+# At a spending cap a call still gets through now and then.
+WORKS_AGAIN = 3
 
 
 async def providers_refusing(db, settings, *, now: datetime | None = None) -> list[Problem]:
     """A kind of model call that failed ten times in an hour, by the provider's answer. It ends
-    once a later call goes through and an hour has fewer failures: silence alone proves nothing."""
+    once three calls went through since the last failure, or after a day without one."""
 
     now = _now(now)
     calls = await db.pool.fetch(
-        """SELECT l.route, l.error, count(*) AS calls, max(l.created_at) AS last,
-                  count(*) FILTER (WHERE l.created_at > $1::timestamptz - interval '1 hour')
-                      AS lately, array_agg(DISTINCT p.name) AS projects
-           FROM model_call_logs l JOIN projects p ON p.id = l.project_id
-           WHERE l.created_at BETWEEN $1::timestamptz - interval '24 hours' AND $1
-           GROUP BY l.route, l.error ORDER BY 3 DESC""",
+        """SELECT f.*, (SELECT count(*) FROM model_call_logs k
+                        WHERE k.route = f.route AND k.error IS NULL
+                          AND k.created_at > f.last AND k.created_at <= $1) AS worked
+           FROM (SELECT l.route, l.error, count(*) AS calls, max(l.created_at) AS last,
+                        count(*) FILTER (WHERE l.created_at > $1::timestamptz - interval '1 hour')
+                            AS lately, array_agg(DISTINCT p.name) AS projects
+                 FROM model_call_logs l JOIN projects p ON p.id = l.project_id
+                 WHERE l.created_at BETWEEN $1::timestamptz - interval '24 hours' AND $1
+                   AND l.error IS NOT NULL
+                 GROUP BY l.route, l.error HAVING count(*) >= $2) f
+           ORDER BY f.calls DESC""",
         now,
+        REFUSALS,
     )
-    worked = {row["route"]: row["last"] for row in calls if row["error"] is None}
     problems = []
     for row in calls:
-        if row["error"] is None or row["calls"] < REFUSALS:
-            continue
-        recovered = row["route"] in worked and worked[row["route"]] > row["last"]
-        if row["lately"] < REFUSALS and recovered:
+        if row["lately"] < REFUSALS and row["worked"] >= WORKS_AGAIN:
             continue
         problems.append(
             Problem(
@@ -943,8 +963,9 @@ async def sources_quiet(db, settings, *, now: datetime | None = None) -> list[Pr
                 "read the fetcher's errors on the run (intel_fetches.source_status), then fix the "
                 "source or its fetcher (intel_fetch/).",
                 clients=tuple(client for client, _, _ in items),
-                # X's own alert (x_reader) says it first and says what to do.
-                level="digest" if method == "x_list" else "post",
+                # X's own alert (x_reader) says it first and says what to do. One client's
+                # usually is one site refusing for a day.
+                level="digest" if method == "x_list" or len(items) == 1 else "post",
             )
         )
     return problems

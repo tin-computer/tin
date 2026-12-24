@@ -129,6 +129,29 @@ async def test_elsewhere_only_tins_own_failures_count_and_only_in_the_digest(db)
     assert found.level == "digest" and not found.urgent
 
 
+async def test_a_lost_linkedin_session_is_told_once_by_its_own_check(db):
+    cruvo = await client(db, "Cruvo")
+    why = "IntegrationAuthorizationError: Your saved LinkedIn session has expired. Open Chrome."
+    key = "social.linkedin_profile_viewers"
+    await ran(db, cruvo, key, NOW - HOUR, status="failed", kind="needs_you", why=why)
+    assert len(await ops_checks.runs_failed(db, SETTINGS, now=NOW)) == 1
+    await db.pool.execute(
+        """INSERT INTO integration_connections
+               (id, project_id, provider_key, status, connected_by_clerk_user_id, configuration)
+           VALUES ($1, $2, 'network.linkedin', 'connected', 'user_x', $3::jsonb)""",
+        uuid4(),
+        cruvo,
+        json.dumps(
+            {
+                "session_state": "reconnect",
+                "session_lost_at": NOW.isoformat(),
+                "collection_permission": {"mode": "cloud_preferred"},
+            }
+        ),
+    )
+    assert await ops_checks.runs_failed(db, SETTINGS, now=NOW) == []
+
+
 # Schedules.
 
 
@@ -397,6 +420,9 @@ async def test_a_line_of_requests_that_stood_still_all_day(db):
     )
     [unsure] = await ops_checks.requests_unsent(db, SETTINGS, now=NOW)
     assert not unsure.title and not unsure.opens and not unsure.stale
+    # Something went out all the same.
+    await requests(db, cruvo, batch, 1, queued=NOW - timedelta(days=1), attempted=NOW - 4 * HOUR)
+    assert await ops_checks.requests_unsent(db, SETTINGS, now=NOW) == []
 
 
 async def test_two_slow_days_running(db):
@@ -431,7 +457,7 @@ async def test_a_report_someone_asked_for(db):
             at,
         )
 
-    await asked("skipped", NOW - 2 * HOUR)
+    await asked("failed", NOW - 2 * HOUR)
     assert await ops_checks.reports_unsent(db, SETTINGS, now=NOW - 1.5 * HOUR) == []
     [found] = await ops_checks.reports_unsent(db, SETTINGS, now=NOW)
     assert found.urgent and found.opens and "didn't load" in found.detail
@@ -440,6 +466,13 @@ async def test_a_report_someone_asked_for(db):
     assert found.stale
     await asked("sent", NOW - HOUR)
     assert await ops_checks.reports_unsent(db, SETTINGS, now=NOW) == []
+    # A site Tin couldn't read is for the morning.
+    await asked("skipped", NOW - 2 * HOUR, "other.example")
+    await db.pool.execute(
+        "UPDATE growth_reports SET email = 'b@other.example' WHERE status = $1", "skipped"
+    )
+    [found] = await ops_checks.reports_unsent(db, SETTINGS, now=NOW)
+    assert found.level == "digest" and not found.urgent
 
 
 async def test_the_indexing_worker_and_what_waits_for_it(db):
@@ -501,10 +534,13 @@ async def test_a_provider_that_refuses_everything(db):
     await calls(3, NOW - HOUR / 3, refused)
     [found] = await ops_checks.providers_refusing(db, SETTINGS, now=NOW)
     assert found.urgent and found.opens and refused in found.detail
-    # Three quiet hours prove nothing; a call that works does.
+    # Three quiet hours prove nothing, and neither does the one call a spent cap lets through.
     [found] = await ops_checks.providers_refusing(db, SETTINGS, now=NOW + 3 * HOUR)
     assert not found.opens
     await calls(1, NOW + HOUR)
+    [found] = await ops_checks.providers_refusing(db, SETTINGS, now=NOW + 3 * HOUR)
+    assert not found.opens
+    await calls(2, NOW + 2 * HOUR)
     assert await ops_checks.providers_refusing(db, SETTINGS, now=NOW + 3 * HOUR) == []
 
 
@@ -558,4 +594,5 @@ async def test_a_source_that_goes_quiet_for_everyone_is_one_issue(db):
             await fetched(project_id, first + timedelta(days=n), 0, "FetchError: HTTP 500")
     [found] = await ops_checks.sources_quiet(db, SETTINGS, now=NOW)
     assert found.key == "source_quiet:reddit" and set(found.clients) == {"Cruvo", "Harla"}
+    assert found.level == "post"
     assert "last items Dec 5. FetchError: HTTP 500" in found.detail

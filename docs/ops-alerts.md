@@ -42,21 +42,21 @@ What clients should have got (`ops_checks.py`):
 | `brief_unposted` | A daily brief isn't in the client's channel 2 hours after its slot, though the run didn't fail. |
 | `weekly_unposted` | A [weekly update](weekly-client-update.md) isn't in the client's channel after 3 hours: it waits in Decisions, or finished without posting. One set to post on its own is told of as soon as it waits. |
 | `requests_unsent` | A member's connection requests waited through a whole sending day and none went out, or under half of what the day allows on two days running. |
-| `report_unsent` | A [Growth Channel Report](growth-channel-report.md) wasn't sent within the hour, whatever the reason. |
+| `report_unsent` | A [Growth Channel Report](growth-channel-report.md) wasn't sent within the hour. One Tin skipped because the site didn't load is only in the digest. |
 
 What explains a missing one:
 
 | Check | Opens when |
 |---|---|
-| `run_failed` | A managed client's run failed, for any reason, and no retry or later run made up for it. One issue per workflow. `run_failed_self_serve` (digest): elsewhere, only failures on Tin's side. |
+| `run_failed` | A managed client's run failed, for any reason, and no retry or later run made up for it. One issue per workflow. A lost LinkedIn session is `linkedin_dropped`'s and a growth report `report_unsent`'s. `run_failed_self_serve` (digest): elsewhere, only failures on Tin's side. |
 | `slot_missed` | An active schedule didn't start within 30 minutes of its time. |
 | `schedule_held` | No new run starts because one waits for review, and at least one was skipped. |
 | `schedule_paused` | A managed client's schedule paused itself (credits, a limit, a connection). |
 | `failed_twice` | A schedule of a project Tin doesn't manage failed twice in a row (digest). |
 | `worker_down` | The machine that asks Google to index pages, or reads Bing and ChatGPT, is signed out for an hour or silent for 15 minutes. Says how many pages wait and when the first is given up. |
 | `indexing_waits` | A page has waited over a day to be indexed though the worker works. |
-| `provider_refusing` | A kind of model call failed ten times in an hour. The provider's status is kept with each call's log (`model_logs.error_kind`). |
-| `source_quiet` | A kind of source (Reddit, Hacker News, Google News, X, feeds) gave a client's latest brief nothing though it usually gives ten items or more. |
+| `provider_refusing` | A kind of model call failed ten times in an hour. It ends after three calls that work: at a spending cap one still gets through now and then. The provider's status is kept with each call's log (`model_logs.error_kind`). |
+| `source_quiet` | A kind of source (Reddit, Hacker News, Google News, X, feeds) gave a client's latest brief nothing though it usually gives ten items or more. For one client only: in the digest. |
 
 The parts underneath (`ops_watch.py`):
 
