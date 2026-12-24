@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -187,6 +188,87 @@ def test_every_verification_command_runs_isolated_before_freeze(monkeypatch):
     assert calls[-2][0] == [*bridge.ISOLATION_HELPER, "verify", command]
     assert calls[-1][0][-1] == "freeze"
     assert all(args[: len(bridge.ISOLATION_HELPER)] == bridge.ISOLATION_HELPER for args, _ in calls)
+
+
+def _bridge_calls(monkeypatch, *, kind, execute, clean_error=None):
+    bridge = load_sandbox_module("procedure_app_server")
+    calls = []
+
+    def run(args, **_kwargs):
+        calls.append(args[-1])
+        if clean_error and args[-1] == bridge.CLEAN_IGNORED:
+            raise clean_error
+
+    monkeypatch.setattr(bridge, "ISOLATED", True)
+    monkeypatch.setattr(bridge, "execute", execute)
+    monkeypatch.setattr(
+        bridge,
+        "_decode_context",
+        lambda: {"output": {"kind": kind}, "verification": {"commands": ["git diff --check"]}},
+    )
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        bridge.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda **kw: None)
+    )
+    monkeypatch.setattr(bridge.subprocess, "run", run)
+    return bridge, calls
+
+
+def test_a_pull_request_run_drops_ignored_files_after_its_checks_and_before_the_freeze(
+    monkeypatch,
+):
+    # website.change ran `npm ci` to build the site; node_modules/.bin's links then stopped the
+    # freeze and lost a finished page. A clean-up that fails still leaves the freeze to decide.
+    for error in (None, TimeoutError()):
+        bridge, calls = _bridge_calls(
+            monkeypatch, kind="github.pull_request", execute=lambda: 0, clean_error=error
+        )
+        assert bridge.main() == 0
+        assert calls == ["prepare", "git diff --check", bridge.CLEAN_IGNORED, "freeze"]
+
+
+def test_a_failed_pull_request_run_is_cleaned_and_an_artifact_run_is_not(monkeypatch):
+    def stopped():
+        raise RuntimeError("the turn failed")
+
+    bridge, calls = _bridge_calls(monkeypatch, kind="github.pull_request", execute=stopped)
+    with pytest.raises(RuntimeError, match="the turn failed"):
+        bridge.main()
+    assert calls == ["prepare", bridge.CLEAN_IGNORED, "freeze"]
+    bridge, calls = _bridge_calls(monkeypatch, kind="project.artifact", execute=lambda: 0)
+    assert bridge.main() == 0
+    assert calls == ["prepare", "git diff --check", "freeze"]
+
+
+def test_the_clean_up_leaves_a_built_checkout_the_freeze_accepts(tmp_path):
+    bridge = load_sandbox_module("procedure_app_server")
+    helper = load_sandbox_module("isolated_procedure")
+
+    def git(*args):
+        return subprocess.run(  # noqa: S603 — fixed test commands
+            ["git", "-C", str(tmp_path), *args],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    git("init", "--quiet")
+    (tmp_path / ".gitignore").write_text("/node_modules\n/.next/\n")
+    git("add", "--all")
+    git("-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "--quiet", "-m", "base")
+    (tmp_path / "page.tsx").write_text("the approved page")
+    (tmp_path / "node_modules/.bin").mkdir(parents=True)
+    (tmp_path / "node_modules/next.js").write_text("cli")
+    (tmp_path / "node_modules/.bin/next").symlink_to("../next.js")
+    (tmp_path / ".next").mkdir()
+    (tmp_path / ".next/out.html").write_text("built")
+    with pytest.raises(RuntimeError, match="non-regular path"):
+        list(helper.entries(tmp_path))
+    subprocess.run(  # noqa: S603 — the controller's own constant
+        ["/bin/bash", "-c", bridge.CLEAN_IGNORED], cwd=tmp_path, check=True
+    )
+    assert list(helper.entries(tmp_path))
+    assert git("status", "--short") == "?? page.tsx\n"
 
 
 @pytest.mark.parametrize("contract", [CONTRACT, PROCEDURE_CONTRACT_V2, PROCEDURE_CONTRACT])

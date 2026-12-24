@@ -1071,7 +1071,7 @@ def _main_with(monkeypatch, module, *, execute, freeze_fails):
     monkeypatch.setattr(module.subprocess, "run", run)
     monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(module, "execute", execute)
-    monkeypatch.setattr(module, "_pull_request_output", lambda: True)
+    monkeypatch.setattr(module.pas, "pull_request_output", lambda: True)
     monkeypatch.setattr(module.pas, "_decode_context", lambda: {"verification": {}})
     return calls
 
@@ -1085,7 +1085,7 @@ def test_a_failed_run_still_cleans_ignored_files_and_keeps_its_own_error(monkeyp
     calls = _main_with(monkeypatch, module, execute=execute, freeze_fails=True)
     with pytest.raises(RuntimeError, match="the agent stopped"):
         module.main()
-    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze", "collect-transcripts"]
+    assert calls == ["prepare", module.pas.CLEAN_IGNORED, "freeze", "collect-transcripts"]
     assert "freeze also failed" in capsys.readouterr().err
 
 
@@ -1094,12 +1094,12 @@ def test_a_finished_run_still_fails_on_a_freeze_it_cannot_do(monkeypatch):
     calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=True)
     with pytest.raises(module.subprocess.CalledProcessError):
         module.main()
-    assert calls == ["prepare", module.CLEAN_IGNORED, "freeze"]
+    assert calls == ["prepare", module.pas.CLEAN_IGNORED, "freeze"]
     calls = _main_with(monkeypatch, module, execute=lambda: 0, freeze_fails=False)
     assert module.main() == 0
     assert calls == [
         "prepare",
-        module.CLEAN_IGNORED,
+        module.pas.CLEAN_IGNORED,
         "freeze",
         "collect-transcripts",
         "collect-screenshots",

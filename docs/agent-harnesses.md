@@ -81,8 +81,8 @@ Google's harness rather than its own loop.
   `transcript.jsonl` when absent, subagents' included, from
   `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/`) into
   `sessions/agy/`, one file per conversation, cut at a line end past 16 MB.
-- **A failed run's error.** The ignored-file clean-up (`git clean -fdX`) runs whether or not
-  the run succeeded, and when the freeze then fails after a failed run, its error is printed
+- **A failed run's error.** The ignored-file clean-up (`git clean -fdX`, shared with Codex's
+  controller for every pull-request procedure) runs whether or not the run succeeded, and when the freeze then fails after a failed run, its error is printed
   beside the run's own instead of replacing it.
 - **Finishing.** The harness returns `summary` and `message` (and `title` and `body`
   for a pull request) through a JSON schema. When the deliverable is missing or over its

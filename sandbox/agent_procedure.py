@@ -73,8 +73,6 @@ POLL_SECONDS = 30
 # captures rollouts, so a run the sandbox's end cuts off still leaves most of them.
 TRANSCRIPT_COPY_SECONDS = 4 * 60
 MAX_FIX_TURNS = 3
-# Removes what the repository's own .gitignore ignores, and nothing else.
-CLEAN_IGNORED = "git clean -fdXq"
 EXIT_SECONDS = 30
 # agy 1.5.16 exits after a turn whose model call failed past its own retries (4, over about
 # 47 s), even with its input open. The controller then resumes the same conversation after a
@@ -657,13 +655,6 @@ def execute() -> int:
     return 0
 
 
-def _pull_request_output() -> bool:
-    try:
-        return pas._decode_context().get("output", {}).get("kind") == "github.pull_request"
-    except Exception:  # noqa: BLE001 — an unreadable context is execute()'s error to report
-        return False
-
-
 def main() -> int:
     if not pas.ISOLATED or not os.environ.get("TIN_CODEX_API_URL"):
         raise RuntimeError("agent procedures require the isolated API controller")
@@ -678,15 +669,7 @@ def main() -> int:
             )
         finished = True
     finally:
-        if _pull_request_output():
-            # The agent may have installed the site's dependencies or built it to look at its
-            # work. Files the repository ignores (node_modules, build output) are never part of
-            # the pull request, and their links and sheer number would stop the freeze, so
-            # they go now, as the worker, whether or not the run got this far. A failure here
-            # is not the run's: the freeze decides.
-            subprocess.run(  # noqa: S603 — helper runs it after dropping to the worker UID
-                [*ISOLATION_HELPER, "verify", CLEAN_IGNORED], check=False, timeout=310
-            )
+        pas.clean_ignored()
         # No privileged Git command or output read until every worker process is gone.
         time.sleep(0.2)
         try:
