@@ -204,11 +204,8 @@ async def test_an_earlier_score_never_reaches_the_rater(collection_db):
         f.project.id,
     )
     await values(f, ann, Value("intent_score", 39, "Visited twice"), Value("icp", "Old", "Why"))
-    # A rating a member set on the old scale: their words are kept, never their number.
     await values(f, ann, Value("icp_fit", 2, "Only consults there"), by="member")
-    found = (await read(f, ann))["fields"]
-    assert set(found) == {"name", "what_the_team_said_of_their_fit"}
-    assert found["what_the_team_said_of_their_fit"] == "Only consults there"
+    assert set((await read(f, ann))["fields"]) == {"name"}
 
 
 async def test_someone_tin_knows_is_left_to_the_rater_that_reads_everything(

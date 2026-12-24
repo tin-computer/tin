@@ -83,33 +83,14 @@ def again_of(inputs: dict | None) -> bool:
     return (inputs or {}).get("again") is True
 
 
-# A rating a member set by hand on the 1 to 4 scale counted as a good fit from here.
-OLD_GOOD = 3
-
-
-def crossed(people: list[dict]) -> list[dict]:
-    """Of people a member had rated by hand from 1 to 4, those whose new fit is on the other
-    side of a good one."""
-
-    return [
-        person
-        for person in people
-        if person.get("fit") is not None
-        and person.get("by_hand") is not None
-        and (person["by_hand"] >= OLD_GOOD) != (person["fit"] >= people_icp.GOOD)
-    ]
-
-
 def report(
     people: list[dict],
     *,
     rated: int,
     left: int,
     tag: str | None = None,
-    by_hand: list[dict] | None = None,
 ) -> str:
-    """The run's ratings, best fit first, with each reason, after the people a member had
-    rated by hand whose new fit says otherwise (`by_hand`, from `crossed`)."""
+    """The run's ratings, best fit first, with each reason."""
 
     lines = ["# People rated against your ICP", ""]
     if not people:
@@ -122,23 +103,6 @@ def report(
             "one, and 0 is someone your ICP rules out. Intent goes from 0 to 99 and comes from "
             f"what they and their company did: a good fit with an intent of {people_intent.LEAD} "
             "or more is a lead.",
-        ]
-    if by_hand:
-        lines += [
-            "",
-            "## Rated by hand before, and now on the other side of a good fit",
-            "",
-            "Someone on your team had rated these people from 1 to 4. Set the fit yourself on "
-            "their page where Tin has it wrong; Tin never replaces it.",
-            "",
-            "| Name | Headline | Rated by hand | Fit now | Why |",
-            "| --- | --- | --- | --- | --- |",
-        ]
-        lines += [
-            f"| {_cell(person.get('name'))} | {_cell(person.get('headline'))} | "
-            f"{person['by_hand']} of 4 | {people_icp.fit_text(person['fit'])} | "
-            f"{_cell(person.get('reason'))} |"
-            for person in by_hand[:LISTED]
         ]
     if people:
         lines += [
@@ -171,7 +135,6 @@ def summary(
     held: str = "",
     phones: int = 0,
     tag: str | None = None,
-    crossed: int = 0,
 ) -> str:
     if held == "running":
         return "Another rating run for this project is still going, so this one rated nobody."
@@ -190,6 +153,4 @@ def summary(
         return "Everyone who did something already has a current rating." + found
     said = f"Rated {rated} {'person' if rated == 1 else 'people'}"
     said += f", {good} a good or strong fit" if good else ", none a good or strong fit"
-    if crossed:
-        said += f"; {crossed} your team had rated otherwise by hand"
     return said + (f"; {left} still to rate." if left else ".") + found

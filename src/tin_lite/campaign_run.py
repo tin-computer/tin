@@ -421,9 +421,7 @@ _LEAD = """SELECT r.id, r.source, r.last_engaged_at, r.last_engaged_kind,
                    AND v.field = 'company') AS company,
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'location') AS location,
-               fit.value_number AS fit,
-               COALESCE(fit.reason, (SELECT reason FROM record_values v
-                   WHERE v.record_id = r.id AND v.field = 'icp_fit')) AS fit_reason,
+               fit.value_number AS fit, fit.reason AS fit_reason,
                intent.value_number AS intent, intent.reason AS intent_reason,
                ARRAY(SELECT t.tag FROM record_tags t WHERE t.record_id = r.id
                      ORDER BY t.tag LIMIT 12) AS tags,
@@ -605,10 +603,6 @@ async def candidates(
         + """
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND r.lead_status = 'open'
-             -- Rated 1 or 2 on the scale before and not yet on this one: they wait for a fit.
-             AND NOT (fit.record_id IS NULL AND EXISTS (
-                 SELECT 1 FROM record_values old WHERE old.record_id = r.id
-                   AND old.field = 'icp_fit' AND old.value_number <= 2))
              AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
                          AND i.kind IN ('linkedin_member', 'linkedin_slug'))
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
@@ -954,8 +948,7 @@ async def lead_facts(conn, project_id: UUID, record_id: UUID, sender: str) -> di
                (SELECT value_text FROM record_values v WHERE v.record_id = r.id
                    AND v.field = 'location') AS location,
                (SELECT reason FROM record_values v WHERE v.record_id = r.id
-                   AND v.field IN ('fit_score', 'icp_fit')
-                   ORDER BY v.field LIMIT 1) AS fit_reason
+                   AND v.field = 'fit_score') AS fit_reason
            FROM records r WHERE r.id = $1 AND r.project_id = $2""",
         record_id,
         project_id,
