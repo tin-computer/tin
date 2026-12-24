@@ -6,7 +6,13 @@ importScripts("collection/core.js");
   const KEY = "tin.linkedin.collection.v3", ALARM = "tin.linkedin.collection.v3";
   const NS = "tin.linkedin.collection.v3";
   const origins = new Set(["https://tin.computer", "https://www.tin.computer", "https://app.tin.computer", "https://staging.tin.computer", "https://app.staging.tin.computer", "http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:18080", "http://127.0.0.1:18080", "http://localhost:3000"]);
-  let running = false, timer, operations = Promise.resolve();
+  // The LinkedIn tab setup opened itself. Tab IDs last only as long as the browser session, and
+  // so does storage.session: a restarted worker finds the tab, a restarted Chrome never mistakes
+  // one of the person's tabs for it.
+  const SETUP = "tin.linkedin.collection.setup_tab", SETUP_KEPT = `${SETUP}.kept`;
+  const FEED = "https://www.linkedin.com/feed/";
+  const SETUP_READ = 12000, SETUP_OPEN = 300000, SETUP_CONFIRMED = 120000, SETUP_GRACE = 10000, SETUP_QUIET = 120000;
+  let running = false, timer, setupTimer, operations = Promise.resolve();
   const serialize = fn => { const result = operations.then(fn); operations = result.catch(() => {}); return result; };
   const ready = chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
   const load = async () => (await chrome.storage.local.get(KEY))[KEY] || {};
@@ -35,7 +41,8 @@ importScripts("collection/core.js");
   const route = state => `/api/projects/${state.project_id}/connection-extension`;
   const command = (state, op, payload) => api(state, `${route(state)}/${state.job.run_id}/${op}`, payload);
   const fence = state => ({ generation: state.job.generation, lease: state.lease });
-  function schedule() { clearTimeout(timer); timer = setTimeout(() => void serialize(tick), 3000); }
+  const cycle = async () => { await tick(); await settleSetup(true); };
+  function schedule() { clearTimeout(timer); timer = setTimeout(() => void serialize(cycle), 3000); }
   async function navigate(state, url, phase) {
     // Persist navigation intent before changing the tab. A worker restart can replay
     // this URL without interpreting the previous page as a changed collection view.
@@ -95,6 +102,110 @@ importScripts("collection/core.js");
     if (!tab) throw Error("open_linkedin_tab");
     return tab;
   }
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const onLinkedIn = url => String(url || "").startsWith("https://www.linkedin.com/");
+  const loadSetup = async () => (await chrome.storage.session.get(SETUP))[SETUP] || null;
+  const saveSetup = setup => chrome.storage.session.set({ [SETUP]: setup });
+  const findTab = id => id ? chrome.tabs.get(id).catch(() => null) : null;
+  // The person's own LinkedIn tab, or the one setup opened. Setup opens at most one: while a page
+  // keeps asking, a tab the person closed or that timed out isn't replaced. Two quiet minutes
+  // mean a new setup, which may open one again.
+  async function setupTab() {
+    const own = await linkedInTab().catch(() => null);
+    let setup = await loadSetup();
+    const opened = await findTab(setup?.tab_id);
+    const usable = opened && (onLinkedIn(opened.url) || onLinkedIn(opened.pendingUrl) || opened.status === "loading");
+    if (setup && !usable && Date.now() - setup.asked_at > SETUP_QUIET) setup = null;
+    if (setup) { setup.asked_at = Date.now(); await saveSetup(setup); }
+    if (own && own.id !== setup?.tab_id) return { tab: own, opened: false };
+    if (usable && setup) return { tab: opened, opened: true };
+    if (setup) throw Error("open_linkedin_tab");
+    // Only whether a sign-in exists matters here; its value goes nowhere.
+    const signedInHere = Boolean((await chrome.cookies.get({ url: FEED, name: "li_at" }))?.value);
+    if (!signedInHere) throw Error("open_linkedin_tab");
+    // Record the intent first: a worker stopped while opening never opens another.
+    setup = { asked_at: Date.now(), close_at: Date.now() + SETUP_OPEN };
+    await chrome.storage.session.remove(SETUP_KEPT);
+    await saveSetup(setup);
+    let tab;
+    try { tab = await chrome.tabs.create({ url: "about:blank", active: false }); }
+    catch { await chrome.storage.session.remove(SETUP); throw Error("browser_unavailable"); }
+    setup.tab_id = tab.id;
+    await saveSetup(setup);
+    await chrome.alarms.create(SETUP, { when: setup.close_at });
+    await chrome.tabs.update(tab.id, { url: FEED }).catch(() => {});
+    return { tab, opened: true };
+  }
+  // Reads the account as soon as LinkedIn's document is ready, and once more when the page has
+  // finished loading if that was too early. Never more than two reads for one request.
+  async function readOpenedTab(tabId) {
+    const deadline = Date.now() + SETUP_READ;
+    let early = false;
+    do {
+      const tab = await findTab(tabId);
+      if (!tab) throw Error("open_linkedin_tab");
+      const complete = tab.status === "complete" && !onLinkedIn(tab.pendingUrl);
+      if (complete && !onLinkedIn(tab.url)) throw Error("open_linkedin_tab");
+      if (onLinkedIn(tab.url) && (complete || !early)) {
+        const late = pause(Math.max(0, deadline - Date.now())).then(() => { throw Error("linkedin_loading"); });
+        try { return await Promise.race([pageCall(tabId, "account"), late]); }
+        catch (error) {
+          if (!await findTab(tabId)) throw Error("open_linkedin_tab");
+          if (complete || error.message === "linkedin_loading") throw error;
+          early = true;
+        }
+      }
+      await pause(300);
+    } while (Date.now() < deadline);
+    throw Error("linkedin_loading");
+  }
+  // The person confirmed the account: keep the tab long enough for the session capture that
+  // follows. Only a saved choice counts as confirmed; a refused pairing can be tried again.
+  async function extendSetup(confirmed) {
+    const setup = await loadSetup();
+    if (!setup?.tab_id) return;
+    setup.confirmed = confirmed;
+    setup.finished = false;
+    setup.close_at = Math.max(setup.close_at, Date.now() + SETUP_CONFIRMED);
+    await saveSetup(setup);
+    await chrome.alarms.create(SETUP, { when: setup.close_at });
+  }
+  // Setup is finished only once a tick has acted on the confirmed choice (`ticked`).
+  async function settleSetup(ticked = false) {
+    const setup = await loadSetup();
+    if (!setup?.tab_id) return;
+    const state = await load(), connection = state.connection;
+    if (ticked && setup.confirmed && !setup.finished && connection?.permission?.version &&
+        (connection.permission.mode === "local_only" || !connection.cloud_available || connection.session_available)) {
+      // The page still reads the account once more to see that setup worked, so wait a moment.
+      setup.finished = true;
+      setup.close_at = Date.now() + SETUP_GRACE;
+      await saveSetup(setup);
+      // The timer is prompt; the alarm covers a worker that stops before it.
+      await chrome.alarms.create(SETUP, { when: Date.now() + 30000 });
+    }
+    const left = setup.close_at - Date.now();
+    clearTimeout(setupTimer);
+    if (left > 0) {
+      if (setup.finished) setupTimer = setTimeout(() => void serialize(() => settleSetup()), left);
+      return;
+    }
+    const tab = await findTab(setup.tab_id);
+    const kept = (await chrome.storage.session.get(SETUP_KEPT))[SETUP_KEPT] === setup.tab_id;
+    if (tab && !tab.active && !kept && onLinkedIn(tab.pendingUrl || tab.url)) await chrome.tabs.remove(tab.id).catch(() => {});
+    await chrome.alarms.clear(SETUP);
+    if (setup.finished) await chrome.storage.session.remove(SETUP);
+    else await saveSetup({ asked_at: setup.asked_at });
+  }
+  // Tabs that were open before the extension was installed or updated have no live bridge.
+  async function connectOpenTabs() {
+    const file = "src/collection/bridge.js";
+    const matches = (chrome.runtime.getManifest().content_scripts || []).filter(entry => entry.js.includes(file)).flatMap(entry => entry.matches);
+    const tabs = matches.length ? await chrome.tabs.query({ url: matches }) : [];
+    // A sleeping tab loads the bridge itself when it wakes. One Chrome refuses is left alone.
+    await Promise.all(tabs.filter(tab => !tab.discarded).map(tab =>
+      chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [file], injectImmediately: true }).catch(() => {})));
+  }
   async function pair(base, grant) {
     if (!origins.has(base)) throw Error("untrusted_origin");
     const old = await load();
@@ -117,9 +228,12 @@ importScripts("collection/core.js");
     schedule();
     return publicState(state);
   }
-  async function discover() {
+  async function discover(open) {
     let account = null, reason = "";
-    try { const tab = await linkedInTab(); account = actor(await pageCall(tab.id, "account")); }
+    try {
+      const found = open ? await setupTab() : { tab: await linkedInTab(), opened: false };
+      account = actor(await (found.opened ? readOpenedTab(found.tab.id) : pageCall(found.tab.id, "account")));
+    }
     catch (error) { reason = error.message; }
     const state = await load();
     let projectId = null;
@@ -416,12 +530,20 @@ importScripts("collection/core.js");
   }
   async function handle(message, sender) {
     await ready;
-    if (["PAIR", "DISCOVER", "WAKE"].includes(message.type)) {
+    if (["PAIR", "DISCOVER", "WAKE", "FOCUS"].includes(message.type)) {
       const origin = sender.url ? new URL(sender.url).origin : "";
       if (!sender.tab || !origins.has(origin) || message.base !== origin) throw Error("untrusted_origin");
-      if (message.type === "DISCOVER") return discover();
+      if (message.type === "FOCUS") {
+        const tab = await chrome.tabs.update(sender.tab.id, { active: true });
+        await chrome.windows.update(tab.windowId, { focused: true });
+        return;
+      }
+      if (message.type === "DISCOVER") return discover(message.open === true);
+      await extendSetup(message.type === "WAKE");
       if (message.type === "WAKE") { const state = await load();delete state.refresh_after;delete state.refresh_blocked;delete state.search_setup_at;state.reason="";state.refresh_requested=true;await save(state);schedule();return publicState(state); }
-      return pair(origin, message.grant);
+      const paired = await pair(origin, message.grant);
+      await extendSetup(true);
+      return paired;
     }
     if (sender.url !== chrome.runtime.getURL("popup/collection.html")) throw Error("untrusted_sender");
     if (message.type === "STATUS") return publicState(await load());
@@ -436,7 +558,8 @@ importScripts("collection/core.js");
   }
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.namespace !== NS) return false;
-    (message.type === "STATUS" ? handle(message,sender) : serialize(() => handle(message, sender))).then(payload => respond({ ok: true, payload }), error => respond({ ok: false, error: /^[a-z_]{1,60}$/.test(error.message) ? error.message : "extension_unavailable" }));
+    // Neither touches collection state, so neither waits behind a page that is still loading.
+    (["STATUS", "FOCUS"].includes(message.type) ? handle(message,sender) : serialize(() => handle(message, sender))).then(payload => respond({ ok: true, payload }), error => respond({ ok: false, error: /^[a-z_]{1,60}$/.test(error.message) ? error.message : "extension_unavailable" }));
     return true;
   });
   chrome.webRequest.onBeforeSendHeaders.addListener(details => {
@@ -458,8 +581,15 @@ importScripts("collection/core.js");
       ...(context ? {"tin.linkedin.collection.search": {id:query,at:Date.now(),tab_id:details.tabId,client_version:context.li_track.clientVersion}} : {}) });
   }, { urls:["https://www.linkedin.com/voyager/api/*"] }, ["requestHeaders","extraHeaders"]);
   chrome.tabs.onRemoved.addListener(tabId => void chrome.storage.local.remove([`tin.linkedin.collection.context.${tabId}`,`tin.linkedin.collection.query.${tabId}`]));
-  chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) void serialize(tick); });
-  chrome.runtime.onStartup.addListener(() => void serialize(tick));
+  // A tab the person has looked at is theirs from then on, even after they switch away.
+  chrome.tabs.onActivated.addListener(({ tabId }) => void loadSetup().then(setup => setup?.tab_id === tabId ? chrome.storage.session.set({ [SETUP_KEPT]: tabId }) : undefined));
+  chrome.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === ALARM) void serialize(cycle);
+    if (alarm.name === SETUP) void serialize(() => settleSetup());
+  });
+  chrome.runtime.onStartup.addListener(() => void serialize(cycle));
+  chrome.runtime.onInstalled.addListener(({ reason }) => { if (["install", "update"].includes(reason)) void connectOpenTabs().catch(() => {}); });
   // Chrome may clear alarms on extension updates. Re-establish wakeups from durable state.
   void ready.then(async () => { const state = await load(); if (state.bearer) { await chrome.alarms.create(ALARM,{periodInMinutes:0.5}); schedule(); } });
+  void serialize(() => settleSetup());
 })();

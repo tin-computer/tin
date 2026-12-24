@@ -51,10 +51,10 @@ async function setup({named = true, connected = false, session = "available", us
       window.extension={installed:false,signedIn:false,project:null,ready:false,protocol:4,reason:"",dead:false,wakes:true,...extension,...JSON.parse(sessionStorage.getItem("fixture-extension")||"{}")};
       window.addEventListener("message",event=>{
         const req=event.data,ext=window.extension;if(req?.source!=="tin.dashboard.collection.v3"||!ext.installed)return;
-        window.extensionMessages.push(req.type);
+        window.extensionMessages.push(req.type);if(req.open)window.askedToOpen=true;
         const reply=value=>window.postMessage({source:"tin.linkedin.collection.v3",id:req.id,...value},location.origin);
         if(ext.dead)return reply({ok:false,error:"extension_unavailable"});
-        if(req.type==="DISCOVER")return reply({ok:true,payload:{version:"0.4.5",protocol:ext.protocol,project_id:ext.project,account:ext.signedIn?account:null,reason:ext.reason||(ext.signedIn?"":"open_linkedin_tab"),cloud_available:true,session_available:ext.ready}});
+        if(req.type==="DISCOVER")return reply({ok:true,payload:{version:"0.4.6",protocol:ext.protocol,project_id:ext.project,account:ext.signedIn?account:null,reason:ext.reason||(ext.signedIn?"":"open_linkedin_tab"),cloud_available:true,session_available:ext.ready}});
         if(req.type==="PAIR"){ext.project="project-one";return reply({ok:true,payload:{connected:true,project_id:"project-one"}});}
         if(req.type==="WAKE"){if(ext.diesOnWake)ext.dead=true;else if(ext.wakes)setTimeout(()=>{ext.ready=true;},300);return reply({ok:true,payload:{}});}
       });
@@ -79,18 +79,17 @@ test("each missing step shows alone and the setup moves on by itself",{timeout:6
     // The click itself opens the store; the dialog waits behind it.
     assert.match((await opened())[0],STORE);
     await dialog.getByRole("heading",{name:"Add Tin for Chrome"}).waitFor();
-    await dialog.getByText("Once it's added, refresh this page.").waitFor();
+    assert.equal(await dialog.getByRole("button",{name:"Open Chrome Web Store"}).isEnabled(),true);
     assert.equal(await dialog.getByRole("button",{name:"Connect",exact:true}).count(),0);
     await shot(dialog,"TIN_LINKEDIN_INSTALL_SCREENSHOT");
-    await dialog.getByRole("button",{name:"Open Chrome Web Store"}).click();
-    assert.match((await opened())[1],STORE);
 
-    // An added extension reaches this tab only after a refresh, which reopens the setup.
-    await page.evaluate(()=>sessionStorage.setItem("fixture-extension",JSON.stringify({installed:true})));
-    await dialog.getByRole("button",{name:"Refresh this page"}).click();
-    await dialog.getByRole("heading",{name:"Open LinkedIn"}).waitFor({timeout:12000});
+    await set({installed:true,reason:"linkedin_loading"});
+    await dialog.getByRole("heading",{name:"Connect your LinkedIn"}).waitFor({timeout:12000});
+    assert.equal(await page.evaluate(()=>window.askedToOpen),true);
+    await set({reason:""});
+    await dialog.getByRole("heading",{name:"Sign in to LinkedIn"}).waitFor({timeout:12000});
     await dialog.getByRole("button",{name:"Open LinkedIn"}).click();
-    assert.deepEqual(await opened(),["https://www.linkedin.com/feed/"]);
+    assert.equal((await opened())[1],"https://www.linkedin.com/feed/");
 
     await set({signedIn:true});
     await dialog.getByRole("heading",{name:"Connect your LinkedIn"}).waitFor({timeout:12000});
@@ -115,12 +114,13 @@ test("each missing step shows alone and the setup moves on by itself",{timeout:6
 });
 
 test("with the extension there and LinkedIn signed in, Connect asks once and an unnamed account still connects",{timeout:60000},async()=>{
-  await setup({named:false,extension:{installed:true,signedIn:true}},async({card,dialog,opened})=>{
+  await setup({named:false,extension:{installed:true,signedIn:true}},async({page,card,dialog,opened})=>{
     await connect(card).click();
     await dialog.getByText("Your signed-in LinkedIn account").waitFor();
     assert.deepEqual(await opened(),[]);
     await dialog.getByRole("button",{name:"Connect",exact:true}).click();
     await dialog.getByRole("button",{name:"Done"}).click();
+    assert.equal(await page.evaluate(()=>window.askedToOpen),undefined,"no LinkedIn tab is asked for when one answers");
     assert.equal(await card.locator(".integration-primary").textContent(),"LinkedIn account connected");
     await card.getByRole("button",{name:"Configure"}).click();
     assert.match(await card.locator(".linkedin-part").innerText(),/Reading\s*Your posts and who engaged · cloud with browser backup\s*Tin for Chrome · your own session · /);
@@ -132,6 +132,7 @@ test("a refresh in the middle reopens the setup, once",{timeout:60000},async()=>
     await absent(page);
     await connect(card).click();
     await dialog.getByRole("heading",{name:"Add Tin for Chrome"}).waitFor();
+    // The published extension reaches this tab only after a refresh.
     await page.evaluate(()=>sessionStorage.setItem("fixture-extension",JSON.stringify({installed:true,signedIn:true})));
     await dialog.getByRole("button",{name:"Refresh this page"}).click();
     await dialog.getByRole("button",{name:"Connect",exact:true}).waitFor();
@@ -165,7 +166,7 @@ test("a dropped LinkedIn is first under Needs you, and the same person reconnect
     assert.equal(await page.locator("[data-integration-filter]").nth(2).innerText(),"Needs you 1");
     assert.equal(await card.locator(".integration-tag").count(),0);
     await card.getByRole("button",{name:"Reconnect"}).click();
-    await dialog.getByRole("heading",{name:"Open LinkedIn"}).waitFor();
+    await dialog.getByRole("heading",{name:"Sign in to LinkedIn"}).waitFor();
     await set({signedIn:true});
     await dialog.getByRole("heading",{name:"LinkedIn is connected"}).waitFor({timeout:12000});
     assert.equal(calls.length,1);
