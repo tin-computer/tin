@@ -1005,9 +1005,8 @@ async def forget(conn, project_id: UUID, record_id: UUID) -> bool:
 # Values that make someone more than a name in a member's network: a score, a customer mark or
 # a visit. People with one, a note or an event besides `connected` come first, so a long list
 # of imported connections never pushes them past a limit.
-# `icp_fit` is the 1 to 4 rating before fit_score, for people Tin hasn't rated again yet.
 ENGAGED_FIELDS = (
-    "icp", "fit_score", "intent_score", "icp_fit", "customer", "web_tier", "web_source",
+    "icp", "fit_score", "intent_score", "customer", "web_tier", "web_source",
 )  # fmt: skip
 
 

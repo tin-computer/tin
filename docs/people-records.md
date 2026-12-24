@@ -176,17 +176,17 @@ to 32 KB) says what they mean for this one: who buys, which companies, who is ou
   the lead's status and the notes. It searches the web for the rest.
 - **What it never reads.** An email address (only its domain) or a phone number, in notes and
   messages too. A LinkedIn thread, unless the member reached out for this project: for any other
-  it's told how many messages there are and the day of the last one. An earlier fit; where a
-  member had set one on the old scale it gets the reason they wrote, not the number.
+  it's told how many messages there are and the day of the last one. An earlier fit.
 - **What a person did never moves their fit.** That is intent.
 - **A call that doesn't answer** leaves the fit they have in place.
 - **When someone is rated again:** the scorer's version or the ICP file's path changed, a member
   wrote a note, their job or employer changed, or the rating is over 90 days old and they did
-  something since. A new visit or reply alone only moves intent. Someone with only a rating from
-  1 to 4, the old scale, is rated again if they did something in the last 90 days (a 1 or 2 only
-  if it was after that rating); the rest keep the old one and show no fit. Editing the ICP file rates
+  something since. A new visit or reply alone only moves intent. Editing the ICP file rates
   nobody again; run `people.rate` with `again` for that.
 - **A fit a member set** is never replaced by a run.
+- **Ratings from before the 0 to 100 scale** were converted by their word, with the numbers a
+  member's own pick gives: strong (4) is 85, good (3) 75, weak (2) 45, not a fit (1) 0. They keep
+  their reason and date and have no parts; the next rating they are due gives them.
 - Someone with no name or role to judge gets no fit, with the reason.
 
 A company with nobody named (`rb2b_company`) gets only the company part, a level from 0 to 4.
