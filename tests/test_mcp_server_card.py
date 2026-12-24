@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from tin_lite.auth import AuthContext
 from tin_lite.mcp_server import create_mcp_app
 from tin_lite.mcp_server_card import CARD_PATHS, install_server_card
+from tin_lite.ops_mcp import OPS_TOOLS
 from tin_lite.work_mcp import WORK_TOOLS
 
 
@@ -63,8 +64,8 @@ async def test_card_lists_the_signed_in_tools_while_mcp_still_asks_for_sign_in()
     assert card["instructions"] == server.instructions
 
     listed = {tool.name for tool in await server.list_tools()}
-    # The card shows what anyone signed in can use: the Tin team's Work tools stay off it.
-    assert {tool["name"] for tool in card["tools"]} == listed - WORK_TOOLS
+    # The card shows what anyone signed in can use: the Tin team's own tools stay off it.
+    assert {tool["name"] for tool in card["tools"]} == listed - WORK_TOOLS - OPS_TOOLS
     assert "list_work" in listed
     by_name = {tool["name"]: tool for tool in card["tools"]}
     # Wire names, the same JSON a signed-in tools/list returns.

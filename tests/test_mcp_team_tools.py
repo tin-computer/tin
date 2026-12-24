@@ -9,9 +9,11 @@ import pytest
 
 from tin_lite.auth import AuthContext
 from tin_lite.mcp_server import MCP_SCOPE, create_mcp_app
+from tin_lite.ops_mcp import OPS_TOOLS
 from tin_lite.work_mcp import WORK_TOOLS
 
 TEAM_PROJECT = uuid4()
+TEAM_TOOLS = WORK_TOOLS | OPS_TOOLS
 USERS = {"team-token": "user_team", "outside-token": "user_outside", "broken-token": "user_db"}
 
 
@@ -70,13 +72,13 @@ async def test_only_the_tin_team_sees_the_work_tools() -> None:
     team = await listed("team-token")
     outside = await listed("outside-token")
 
-    assert WORK_TOOLS <= team
-    assert not WORK_TOOLS & outside
-    assert team - outside == WORK_TOOLS
+    assert TEAM_TOOLS <= team
+    assert not TEAM_TOOLS & outside
+    assert team - outside == TEAM_TOOLS
     assert "list_projects" in outside
 
 
 @pytest.mark.asyncio
 async def test_work_tools_stay_hidden_when_membership_cannot_be_read_or_work_is_off() -> None:
-    assert not WORK_TOOLS & await listed("broken-token")
-    assert not WORK_TOOLS & await listed("team-token", team_project=None)
+    assert not TEAM_TOOLS & await listed("broken-token")
+    assert not TEAM_TOOLS & await listed("team-token", team_project=None)
