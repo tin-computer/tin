@@ -57,8 +57,11 @@ still loads everyone; Leads does not.
   (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated), and `group=added` each day
   leads were added, newest day first ("Added Oct 15").
 - The toolbar is one row: "+ Filter" first, then the filters it set, Group by, Columns, and
-  search at the far right. It stays one row when a lead's panel opens; the search box gets
-  narrower first.
+  search and the green "Show strong leads" at the far right. It stays one row when a lead's
+  panel opens: search gets narrower, the labels shorten, the chips scroll in the room left, and last
+  search is an icon until it's used. The button always shows whole.
+- "Show strong leads" lists open leads with a fit of 80 or more. On, the button itself shows it,
+  with a ✕ that takes it off, so no chip repeats it.
 - Rows are 32px with 13px text, and each column's name has a small icon beside it. The row
   whose panel is open is grey.
 - ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's

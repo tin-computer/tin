@@ -302,6 +302,7 @@ window.TinLeads = (() => {
           <span class="header-spacer"></span>
           <div class="leads-tools"></div>
           <label class="leads-search">${SEARCH}<input id="leads-search" type="search" aria-label="Search leads" placeholder="Search leads" /></label>
+          <button class="leads-strong" type="button"></button>
         </div>
         <div class="leads-body"></div>
       </section>`;
@@ -313,6 +314,12 @@ window.TinLeads = (() => {
         view.limit = PAGE;
         window.clearTimeout(timer);
         timer = window.setTimeout(load, 220);
+      });
+      main.querySelector(".leads-strong").addEventListener("click", () => {
+        const on = strongLeads();
+        Object.assign(view.filters, on ? { stage: null, fit_min: null } : { status: "open", stage: "lead", fit_min: STRONG_FIT });
+        view.menu = null;
+        refilter();
       });
       document.addEventListener("pointerdown", outside, true);
     }
@@ -352,12 +359,25 @@ window.TinLeads = (() => {
     </div>`;
   }
 
+  // Leads with a strong fit: what the toolbar's green button shows, and takes off again.
+  function strongLeads() {
+    const { status, stage, fit_min: fit } = view.filters;
+    return status === "open" && stage === "lead" && fit === STRONG_FIT;
+  }
+
   function renderBar() {
     const filters = view.filters;
+    // On, the button is the filter: it says so and its ✕ takes it off, so no chip repeats it.
+    const on = strongLeads();
+    const strong = view.main.querySelector(".leads-strong");
+    strong.innerHTML = on ? '<span>Strong leads</span><i aria-hidden="true">✕</i>' : '<span><span class="leads-long">Show </span>strong leads</span>';
+    strong.setAttribute("aria-label", "Show strong leads");
+    strong.title = `Leads with a fit of ${STRONG_FIT} or more`;
+    strong.setAttribute("aria-pressed", String(on));
     const chips = [];
     if (filters.status !== "all") chips.push(chip(`Status: ${STATUS[filters.status].toLowerCase()}`, "status"));
-    if (filters.stage) chips.push(chip(filters.stage === "lead" ? "Leads" : "Prospects", "stage"));
-    if (filters.fit_min) chips.push(chip(FIT_LINES[filters.fit_min] || `Fit ${filters.fit_min} and up`, "fit_min"));
+    if (filters.stage && !on) chips.push(chip(filters.stage === "lead" ? "Leads" : "Prospects", "stage"));
+    if (filters.fit_min && !on) chips.push(chip(FIT_LINES[filters.fit_min] || `Fit ${filters.fit_min} and up`, "fit_min"));
     if (filters.campaign) {
       const named = view.campaigns.find((item) => item.id === filters.campaign)?.name;
       chips.push(chip(filters.campaign === "none" ? "No campaign" : filters.campaign === "any" ? "In a campaign" : `Campaign: ${named || "…"}`, "campaign"));
@@ -368,9 +388,10 @@ window.TinLeads = (() => {
     if (filters.visited) chips.push(chip("Visited the site", "visited"));
     // Filter comes first and stands out; the filters it set follow it as chips.
     view.main.querySelector(".leads-chips").innerHTML = `<span class="leads-menu-anchor"><button class="leads-add-filter" type="button" data-menu="filters" aria-haspopup="menu" aria-expanded="${view.menu === "filters"}">+ Filter</button>${view.menu === "filters" ? filterMenu() : ""}</span>
-      ${chips.join("")}`;
+      ${chips.length ? `<span class="leads-chip-list">${chips.join("")}</span>` : ""}`;
+    const grouped = { company: "company", source: "source", icp: "ICP", added: "added date" }[view.group];
     view.main.querySelector(".leads-tools").innerHTML = `
-      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}">Group by: ${{company: "company", source: "source", icp: "ICP", added: "added date"}[view.group] || "none"}${CHEVRON}</button>
+      <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="group" aria-haspopup="menu" aria-expanded="${view.menu === "group"}"><span class="leads-long">Group by: ${grouped || "none"}</span><span class="leads-short">${grouped ? `By ${grouped}` : "Group"}</span>${CHEVRON}</button>
         ${view.menu === "group" ? `<div class="leads-menu is-right" role="menu" aria-label="Group by">${menuItem("None", 'data-group="none"', view.group === "none")}${menuItem("Company", 'data-group="company"', view.group === "company")}${menuItem("Source", 'data-group="source"', view.group === "source")}${menuItem("ICP", 'data-group="icp"', view.group === "icp")}${menuItem("Added date", 'data-group="added"', view.group === "added")}</div>` : ""}</span>
       <span class="leads-menu-anchor"><button class="leads-pill" type="button" data-menu="columns" aria-haspopup="menu" aria-expanded="${view.menu === "columns"}">Columns${CHEVRON}</button>
         ${view.menu === "columns" ? `<div class="leads-menu is-right is-columns" role="menu" aria-label="Columns">${COLUMNS.map((column) => `<label class="leads-check"><input type="checkbox" data-column="${column.key}" ${view.columns.has(column.key) ? "checked" : ""} /><span>${column.label}</span></label>`).join("")}</div>` : ""}</span>`;
