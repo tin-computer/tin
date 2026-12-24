@@ -502,7 +502,9 @@ async def linkedin_dropped(db, settings) -> list[Problem]:
     names = await _names(settings, {row["member"] for row in rows if not row["name"]})
     problems = []
     for row in rows:
-        who = row["name"] or names.get(row["member"]) or _member(row["member"])
+        # LinkedIn's card gives the whole headline: "Ada Lovelace • 1st • Mathematician".
+        name = (row["name"] or "").split("•")[0].strip()
+        who = name or names.get(row["member"]) or _member(row["member"])
         since = row["since"].astimezone(UTC)
         when = f"{since:%b} {since.day}, {since:%H:%M} UTC"
         if row["lost"]:
