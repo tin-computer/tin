@@ -20,6 +20,7 @@ from temporalio.exceptions import ApplicationError
 from tin_lite import (
     lead_phones,
     people_icp,
+    people_intent,
     people_rating,
     posthog_visits,
     rb2b,
@@ -252,11 +253,11 @@ class RB2BActivities:
                 if error.code != "record_gone":
                     raise
                 return
-        await self._engagement(run, record_id, the_visit.get("session_id"))
+        await self._other_visits(run, record_id, the_visit.get("session_id"))
 
-    async def _engagement(self, run, record_id, session_id: str | None) -> None:
+    async def _other_visits(self, run, record_id, session_id: str | None) -> None:
         """Every other visit of the person from PostHog, each one event, then their
-        `engagement` from all of it. Nothing here fails the visit already kept."""
+        intent from all of it. Nothing here fails the visit already kept."""
 
         try:
             query, base, _ = await self._posthog(run.project_id, run.id)
@@ -280,9 +281,9 @@ class RB2BActivities:
             project = await self.db.get_project(run.project_id)
             buying = await posthog_visits.buying_pages(self.storage, project)
             async with self.db.pool.acquire() as conn:
-                await posthog_visits.score(conn, run.project_id, record_id, buying=buying)
+                await people_intent.refresh(conn, run.project_id, [record_id], buying=buying)
         except Exception as error:  # noqa: BLE001 - the visit is kept; the number comes later
-            logger.warning("Engagement wasn't worked out for run %s: %s", run.id, type(error))
+            logger.warning("Intent wasn't worked out for run %s: %s", run.id, type(error))
 
     async def _posthog(self, project_id: UUID, run_id: UUID | None, label: str = "rb2b visitor"):
         """The project's PostHog as (query, replay_base, why): `query(name, hogql, key=)`
@@ -374,7 +375,7 @@ class RB2BActivities:
 
     @activity.defn(name="rb2b_rate")
     async def rate(self, run_id: str) -> None:
-        """Fit and intent against the ICP file, for this person only."""
+        """Fit against the ICP file, for this person only."""
 
         run = await self._active(run_id)
         record_id = await self._record_id(run)
@@ -429,7 +430,7 @@ class RB2BActivities:
             company = _text(person, "company")
             known = await warm_paths.known(conn, run.project_id, record_id, company)
         second = None
-        if not known.connected and rb2b_slack._fit(person) in rb2b_slack.POSTED:
+        if not known.connected and rb2b_slack.posted(rb2b_slack._fit(person)):
             await self._progress(run, "warm", 4, "Looking for a warm path in your network")
             second = await self._second_degree(run, person, company)
             if second:
@@ -591,7 +592,7 @@ class RB2BActivities:
             return
         person = found[0]
         fit = rb2b_slack._fit(person)
-        if fit not in rb2b_slack.POSTED:
+        if not rb2b_slack.posted(fit):
             return
         alerts = await rb2b_alerts.settings_of(self.db, run.project_id)
         visit = (json.loads(visit) if isinstance(visit, str) else visit) or {}
@@ -599,7 +600,7 @@ class RB2BActivities:
         pages = list(visit.get("pages") or [])
         if not pages:
             pages = [visit.get("stopped_at") or rb2b.page(rb2b.lead(payload))[1]]
-        if fit != rb2b_slack.STRONG and not rb2b_alerts.counts(pages, alerts.pages):
+        if fit < people_icp.STRONG and not rb2b_alerts.counts(pages, alerts.pages):
             return
         page = rb2b_alerts.shown_page(pages, alerts.pages)
         words = rb2b_alerts.page_words(page, visit.get("titles"))
@@ -749,8 +750,8 @@ class RB2BActivities:
 
     @activity.defn(name="people_engagement_refresh")
     async def refresh_engagement(self, control: dict) -> dict:
-        """Read the project's open leads' visits in PostHog again and write each one's
-        engagement (posthog_visits.refresh_project). `control` is {project_id, run_id?};
+        """Read the project's open leads' visits in PostHog again and work out their
+        intent (posthog_visits.refresh_project). `control` is {project_id, run_id?};
         returns counts only. Not called by a workflow yet."""
 
         project_id = UUID(str(control["project_id"]))

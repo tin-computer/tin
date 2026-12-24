@@ -18,7 +18,7 @@ A lead is `open` until someone hands them over or closes them:
 |---|---|
 | `open` | Nobody on the team has taken the conversation; campaigns may write to them |
 | `handed_over` | A person took the conversation; nothing more goes out |
-| `closed` | With a `close_reason`: `not_a_fit`, `dont_contact`, `lost` or `excluded_company` |
+| `closed` | With a `close_reason`: `not_a_fit`, `dont_contact`, `lost`, `excluded_company` or `customer` |
 
 The status is kept on `records` (`lead_status`, `close_reason`, `status_note` and who set it),
 not as a People field: a field a member set is never replaced by a run, and a status must be
@@ -32,6 +32,13 @@ Handing over or closing a lead ends their campaign enrollment and takes any requ
 that hasn't gone out yet off the sender's line. A tag campaign never asks a lead who isn't
 open.
 
+Marking someone a customer, in People, here or over MCP, closes them as `customer`; closing them
+as `customer` sets the mark. Their fit stays. Reopening them takes the mark away. Someone who
+asked not to be contacted stays closed for that.
+
+An open lead has a stage, worked out when read (`leads.STAGES`): `lead` with a fit of 70 or more
+and an [intent](people-records.md#intent) of 20 or more, else `prospect`.
+
 ## The Leads list
 
 `GET /api/projects/{id}/leads` filters, sorts and pages in SQL (`leads.page`), so a project
@@ -40,9 +47,12 @@ still loads everyone; Leads does not.
 
 - Filters: `status` (open by default, or `all`), `query` over name, title and company,
   `campaign` (an id, `none` or `any`), `fit_min`, `source`, `tag`, `engaged`, `visited`,
-  `degree` (1, 2 or 3), `engagement_min` (0 to 100), `company` (part of its name) and
+  `degree` (1, 2 or 3), `intent_min` (0 to 99), `stage` (`lead` or `prospect`), `company` (part of its name) and
   `visited_since` (a date: a visit by them or their company on or after it).
-- Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
+- Someone rated 1 or 2 on the old 1 to 4 scale and not yet on this one waits: no campaign places
+  or asks them until they have a new fit. An old 3 or 4 goes on as before, with the old reason.
+- Order: best ICP fit first, then whoever engaged last (with `stage=lead`, highest intent
+  first); or `sort` with one of the list's
   columns. `group=company` keeps a company's people together, `group=source` each source's
   (by the name the list shows, so every kind of website visitor is one group), `group=icp` each ICP's
   (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated), and `group=added` each day
@@ -54,7 +64,9 @@ still loads everyone; Leads does not.
   whose panel is open is grey.
 - ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's
   `icp` field, "None" when the rating found them outside every one.
-- Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
+- Intent is a column of its own, on by default, with its parts on hover. Fit is a bar and the
+  number out of 99, darker from 70 and darkest from 80.
+- Optional columns: Location, Degree, Company size, Industry and Last visit.
   Company size and Industry read People's `company_staff` and `industry` fields; a project
   that keeps neither shows empty cells.
 - Pages by `limit` and `offset`; every order ends on the record's id, so pages don't overlap.
@@ -69,8 +81,9 @@ Each lead carries its `degree` and `via` ("2nd · via Mark Metzgar and 11 others
 [`record_degrees`](people-records.md): the campaign sender's when the lead is in a campaign and
 Tin read it, else the closest anyone on the team is. The card lists every teammate's.
 
-`engagement` is People's stored 0 to 100 score with its parts as the reason
-([People records](people-records.md#engagement)); the card adds the numbers behind it (active
+`fit` and `intent` are People's stored scores with their reasons
+([People records](people-records.md#fit)); the card adds each one's parts, and under
+`engagement` the numbers of their visits (active
 time, page open, buying pages, pages read to the end), worked out from the kept visits when
 the pane opens. A sender's daily campaigns run reads the project's open leads' visits in
 PostHog again before it places anyone (`people_engagement_refresh`, one try, never holding
@@ -90,8 +103,8 @@ A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
 status as the Leads table's circle left of the name (a click opens the statuses), their
 LinkedIn and degree right of it, title at company, the headline in two grey lines, the
 location, then one small line with each teammate's "via" and where they came from. Then, in
-order: Fit, the campaign with its steps, Messages, Notes, Timeline, Engagement score ("33 /
-100"; hovering it lists each part's points out of its most), Visits (each visit with its
+order: Fit, the campaign with its steps, Messages, Notes, Timeline, "Why these scores"
+(each part of fit and intent with its points and why), Visits (each visit with its
 day, how it arrived, its pages with the time on each, where and on what, time open and
 active, and its recording), and People's fields. A step that
 hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from
@@ -191,7 +204,7 @@ member took out of a campaign, customers, and anyone the sender can't ask.
   and the campaign takes nobody more until its waiting people are asked.
 
 With one connection request and no note as its sequence, this is the campaign that asks the
-people who looked: "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day",
+people who looked: "Takes profile viewers and site visitors with a fit of 70 or more, 5 a day",
 as its page says. It is set with `rule` on `create_campaign` and `update_campaign` (`{}` takes it
 away; the people in it stay), and there is no editor for it in the dashboard yet. A campaign
 that takes a tag can't take a rule. Like a tag campaign it never finishes on its own, since
@@ -206,7 +219,7 @@ what an agent changes carries a member's lineage and no run undoes it.
 | Tool | Does |
 |---|---|
 | `list_leads` | The Leads list with its filters, `sort`, and `columns` to pick what each row carries (id and name always; an unknown column is refused) |
-| `get_lead` | The lead's pane: People's own person (fields with reasons, notes, timeline with visits) and under `lead` the status, engagement parts, degrees and the campaign with its steps and messages, newest first |
+| `get_lead` | The lead's pane: People's own person (fields with reasons, notes, timeline with visits) and under `lead` the status, stage, fit, intent, visit numbers, degrees and the campaign with its steps and messages, newest first |
 | `update_leads` | Status with `close_reason` and `reason_text` (kept as the status's note), `campaign` (an id or `none`), `customer` |
 | `add_to_campaign`, `remove_from_campaign` | Enroll leads in one campaign with a `reason`, or end their enrollments in that campaign only (`removed_by_member`) |
 | `import_leads` | `add_people`'s matching for a list or a CSV in the project's Files, with `tags`, and optionally a `campaign` to enroll them in |
@@ -219,7 +232,8 @@ what an agent changes carries a member's lineage and no run undoes it.
   1,000 leads and answer `results` (each lead's line), `done`, `refused` and `counts`. Past
   the answer budget (about 250 leads) `results` lists only the leads a change was refused
   for; `counts` is always whole.
-- **Customer.** `customer` writes People's own mark (`customer`, a member's value) and drops
+- **Customer.** `customer` writes People's own mark (`customer`, a member's value), closes the
+  lead as `customer` and drops
   their waiting requests as People does. From here it also takes them out of their campaign
   (`removed_by_member`), since `enroll` refuses a customer.
 - **Sender.** A campaign's sender changes only while it is paused and none of its requests or
@@ -251,7 +265,7 @@ Each run, in order:
 1. **Places leads.** A campaign that takes a People tag gets its tag's next people from code,
    an even share of the day's room each. The other open leads in no campaign, best fit
    first, are read by a model (`outreach.linkedin_campaign` route) with each campaign's name
-   and words and each lead's fit, engagement, degree with the sender and a mutual connection
+   and words and each lead's fit, intent, degree with the sender and a mutual connection
    where Tin knows one; it puts each in one campaign or none, with a one-line reason. A
    campaign whose words use `{mutual_name}` takes only leads with a mutual to name. A lead
    the run placed who has had nothing yet is read again after the sender's campaigns change,

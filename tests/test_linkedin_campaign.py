@@ -47,7 +47,7 @@ async def tagged(f, index: int, *, fit: float | None = None, tag=TAG, slug_only=
                 conn,
                 f.project.id,
                 record_id,
-                [records.Value("icp_fit", fit)],
+                [records.Value("fit_score", fit)],
                 set_by_kind="run",
                 set_by="test",
             )
@@ -94,10 +94,10 @@ async def queued(f, batch_id: UUID) -> list[dict]:
 async def test_a_campaign_queues_its_tag_best_fit_first_up_to_a_day_of_sending(collection_db):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=2)
-    low = await tagged(f, 1, fit=2)
-    best = await tagged(f, 2, fit=4)
-    good = await tagged(f, 3, fit=3)
-    await tagged(f, 4, fit=4, tag="universe: Agency")
+    low = await tagged(f, 1, fit=45)
+    best = await tagged(f, 2, fit=87)
+    good = await tagged(f, 3, fit=74)
+    await tagged(f, 4, fit=87, tag="universe: Agency")
     campaign = uuid4()
 
     batch = await top_up(f, campaign)
@@ -134,11 +134,11 @@ async def test_a_campaign_queues_its_tag_best_fit_first_up_to_a_day_of_sending(c
 async def test_a_campaign_leaves_out_who_it_cannot_ask_and_keeps_profile_links(collection_db):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=25)
-    customer = await tagged(f, 1, fit=4)
-    asked = await tagged(f, 2, fit=4)
-    cancelled = await tagged(f, 3, fit=4)
-    link_only = await tagged(f, 4, fit=3, slug_only=True)
-    fine = await tagged(f, 5, fit=3)
+    customer = await tagged(f, 1, fit=87)
+    asked = await tagged(f, 2, fit=87)
+    cancelled = await tagged(f, 3, fit=87)
+    link_only = await tagged(f, 4, fit=74, slug_only=True)
+    fine = await tagged(f, 5, fit=74)
     async with f.db.pool.acquire() as conn:
         await records.set_values(
             conn,
@@ -183,7 +183,7 @@ async def test_a_campaign_leaves_out_who_it_cannot_ask_and_keeps_profile_links(c
 async def test_the_same_top_up_repeats_the_same_batch(collection_db):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     campaign, request_id = uuid4(), uuid4()
     first = await top_up(f, campaign, request_id=request_id)
     again = await top_up(f, campaign, request_id=request_id)
@@ -194,7 +194,7 @@ async def test_the_same_top_up_repeats_the_same_batch(collection_db):
 async def test_nobody_tagged_queues_nothing(collection_db):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4, tag="universe: Agency")
+    await tagged(f, 1, fit=87, tag="universe: Agency")
     assert await top_up(f, uuid4()) is None
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
 
@@ -226,7 +226,7 @@ async def run_campaign(f, campaign_id: UUID, request_id: UUID | None = None) -> 
 async def test_a_top_up_hands_its_batch_to_the_member_s_sending_run(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     answer = await run_campaign(f, uuid4())
     assert answer == {"queued": 1}
     batch = await f.db.pool.fetchrow("SELECT id, send_run_id FROM linkedin_request_batches")
@@ -239,7 +239,7 @@ async def test_nothing_is_queued_while_the_member_turned_sending_off(collection_
     f = await fixture(collection_db)
     async with f.db.pool.acquire() as conn:
         await requests.set_sending(conn, f.project.id, USER, enabled=False)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     assert await run_campaign(f, uuid4()) == {"queued": 0}
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_request_batches") == 0
     assert STARTED == []
@@ -248,7 +248,7 @@ async def test_nothing_is_queued_while_the_member_turned_sending_off(collection_
 async def test_a_sending_run_that_cannot_start_leaves_nobody_queued(collection_db, monkeypatch):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
 
     async def broken(*_args):
         raise RuntimeError("temporal down")
@@ -266,8 +266,8 @@ async def test_a_sending_run_that_cannot_start_leaves_nobody_queued(collection_d
 async def test_the_report_counts_the_campaign_by_day_and_lists_its_people(collection_db):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=25)
-    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 5)]
-    await tagged(f, 5, fit=1)
+    people = [await tagged(f, i, fit=87 - i) for i in range(1, 5)]
+    await tagged(f, 5, fit=0)
     async with f.db.pool.acquire() as conn:
         await records.set_values(
             conn,
@@ -447,10 +447,10 @@ async def test_people_the_campaign_can_t_ask_aren_t_left_to_ask(collection_db):
 
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     assert (await top_up(f, uuid4()))["queued"] == 1
-    connected = await tagged(f, 2, fit=3)
-    await tagged(f, 3, fit=2)
+    connected = await tagged(f, 2, fit=74)
+    await tagged(f, 3, fit=45)
     async with f.db.pool.acquire() as conn:
         await records.set_relationship(
             conn, f.project.id, connected, USER, "connected", set_by="test"
@@ -532,7 +532,7 @@ async def test_a_teammate_runs_the_campaign_on_the_account_owner_s_linkedin(
     f = await fixture(collection_db)
     await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=TEAMMATE)
     await sending_on(f)
-    best = await tagged(f, 1, fit=4)
+    best = await tagged(f, 1, fit=87)
     run_id = await campaign_run(f, by=TEAMMATE, tag=TAG, note=NOTE, account=USER)
     acts = LinkedInCampaignActivities(
         database=f.db,
@@ -577,7 +577,7 @@ async def test_runs_started_by_hand_on_one_tag_are_one_campaign(collection_db, n
 
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     acts = LinkedInCampaignActivities(
         database=f.db,
         storage=f.storage,
@@ -613,7 +613,7 @@ async def test_runs_started_by_hand_on_one_tag_are_one_campaign(collection_db, n
 async def test_a_saved_campaign_posts_its_summary_to_its_slack_channels(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
     # Where the summary goes is pinned on the run from its saved workflow.
     await f.db.pool.execute(
@@ -668,7 +668,7 @@ async def test_the_account_owner_s_switch_still_decides(collection_db, no_tempor
     await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=TEAMMATE)
     async with f.db.pool.acquire() as conn:
         await requests.set_sending(conn, f.project.id, USER, enabled=False)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     run_id = await campaign_run(f, by=TEAMMATE, tag=TAG, account=USER)
     acts = LinkedInCampaignActivities(
         database=f.db,
@@ -769,7 +769,7 @@ async def test_untiered_people_of_one_fit_go_after_tier_01_then_tier_02(collecti
     none = await tagged(f, 1)
     second = await tagged(f, 2)
     first = await tagged(f, 3)
-    best = await tagged(f, 4, fit=4)
+    best = await tagged(f, 4, fit=87)
     async with f.db.pool.acquire() as conn:
         await records.add_tags(conn, f.project.id, [second], ["tier 02"], member=USER)
         await records.add_tags(conn, f.project.id, [first, best], ["Tier 01"], member=USER)
@@ -845,7 +845,7 @@ def said(mid: str, when: datetime, direction="inbound") -> dict:
 async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=25)
-    people = [await tagged(f, i, fit=4 - i / 10) for i in range(1, 7)]
+    people = [await tagged(f, i, fit=87 - i) for i in range(1, 7)]
     first = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
     acts = LinkedInCampaignActivities(
         database=f.db,
@@ -946,7 +946,7 @@ async def test_who_replied_is_read_from_the_campaign_people_s_threads(collection
 async def test_a_campaign_reads_no_inbox_before_a_request_went_out(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f)
-    await tagged(f, 1, fit=4)
+    await tagged(f, 1, fit=87)
     run_id = await campaign_run(f, by=USER, tag=TAG)
     cloud = InboxCloud(f.db)
     acts = LinkedInCampaignActivities(
@@ -968,7 +968,7 @@ async def test_a_campaign_reads_no_inbox_before_a_request_went_out(collection_db
 async def test_an_inbox_linkedin_refuses_leaves_replies_as_they_were(collection_db, no_temporal):
     f = await fixture(collection_db)
     await sending_on(f)
-    person = await tagged(f, 1, fit=4)
+    person = await tagged(f, 1, fit=87)
     run_id = await campaign_run(f, by=USER, tag=TAG)
     acts = LinkedInCampaignActivities(
         database=f.db,

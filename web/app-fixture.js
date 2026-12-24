@@ -40,6 +40,31 @@ const documentHtml = [
 
 export const profiles = ["ICP 1: founders who need growth done", "ICP 2: technical founders running their own marketing"];
 
+// What the person API adds to a score: the levels it adds up from, and why. Fit's tens are
+// split over role and company, and its last digit over the three that order people inside a ten.
+export function fitDetail(fit) {
+  const tens = Math.floor(fit / 10), role = Math.min(5, tens - 1), ones = fit % 10;
+  const size = Math.min(3, ones), likeness = Math.min(3, ones - size);
+  return {
+    parts: {role, company: tens - role, size, likeness, signals: ones - size - likeness},
+    why: {role: "Decides what the team buys.", company: "A small software company, as the ICP asks.", likeness: ["industry", "ownership", "region"].slice(0, likeness).join(", "), signals: ""},
+    sources: [],
+  };
+}
+
+// Intent as code works it out: three tens for a positive reply, and the last digit for how recent.
+export function intentScore(value, reason, at) {
+  const tens = Math.floor(value / 10);
+  return {
+    value, reason, by: "Tin", at, stale: false, stale_reason: null, definition: "intent:v1", previous: null,
+    detail: {
+      parts: {response: Math.min(3, tens), website: Math.max(0, tens - 3), linkedin: 0, company: 0, recency: value % 10},
+      why: {response: tens ? reason : "", website: "", linkedin: "", company: ""},
+      last_at: at,
+    },
+  };
+}
+
 // People as the People API returns them: a fit, an old score, someone not scored, and a note.
 export function syntheticPeople() {
   const at = "2026-10-15T09:00:00Z";
@@ -47,9 +72,9 @@ export function syntheticPeople() {
     id, name, headline, company, profile_url: `https://www.linkedin.com/in/${id}`,
     fields: {
       icp: {value: icp, reason, by: "engagers", at, stale, stale_reason: stale ? "definition" : null, definition: "strategy/ICP.md", previous: null},
-      icp_fit: {value: fit, reason, by: "engagers", at, stale, stale_reason: stale ? "definition" : null, definition: "strategy/ICP.md", previous: null},
+      fit_score: {value: fit, reason, by: "engagers", at, stale, stale_reason: stale ? "definition" : null, definition: "strategy/ICP.md", previous: null, ...(fit > 0 ? {detail: fitDetail(fit)} : {})},
       linkedin_relationship: {value: relationship, reason: "", by: "engagers", at, stale: false, stale_reason: null, definition: "", previous: null},
-      ...(intent ? {intent: {value: intent, reason: "Reacted twice this week.", by: "engagers", at, stale, stale_reason: null, definition: "strategy/ICP.md", previous: null}} : {}),
+      ...(intent ? {intent_score: intentScore(intent, "Replied with interest on Oct 13", at)} : {}),
     },
     // Who was behind it, for the viewer: "you" or a teammate's first name.
     last_touch: touch,
@@ -60,13 +85,13 @@ export function syntheticPeople() {
     request: null,
   });
   return [
-    person("p-maya", "Maya Lindqvist", "Founder, payroll for remote teams", "ICP 1: founders who need growth done", 4, "connected", {company: "Paywise", intent: "hot"}),
-    person("p-daniel", "Daniel Okafor", "Co-founder, Fieldline", "ICP 2: technical founders running their own marketing", 3, "none", {company: "Fieldline", intent: "cold", notes: [
+    person("p-maya", "Maya Lindqvist", "Founder, payroll for remote teams", "ICP 1: founders who need growth done", 87, "connected", {company: "Paywise", intent: 39}),
+    person("p-daniel", "Daniel Okafor", "Co-founder, Fieldline", "ICP 2: technical founders running their own marketing", 74, "none", {company: "Fieldline", intent: 12, notes: [
       {id: "n-daniel-2", body: "Interned with us in 2024 before founding Fieldline.\nA friend of the team.", by: "you", mine: true, at: "2026-10-15T10:00:00Z", edited: false},
       {id: "n-daniel-1", body: "Met at a founder dinner in Berlin.", by: "a teammate", who: "Mira", mine: false, at: "2026-10-14T10:00:00Z", edited: false},
     ], touch: {kind: "invited", at: "2026-10-16T08:00:00Z", who: "Mira"}}),
-    person("p-sofia", "Sofia Marchetti", "Founder & CEO, Patchbay", "ICP 1: founders who need growth done", 3, "connected", {stale: true, company: "Patchbay", intent: "warm"}),
-    person("p-lea", "Lea Fischer", "Head of Marketing, Quanta Labs", "none", 1, "none", {company: "Quanta Labs"}),
+    person("p-sofia", "Sofia Marchetti", "Founder & CEO, Patchbay", "ICP 1: founders who need growth done", 72, "connected", {stale: true, company: "Patchbay", intent: 27}),
+    person("p-lea", "Lea Fischer", "Head of Marketing, Quanta Labs", "none", 0, "none", {company: "Quanta Labs"}),
     person("p-hannah", "Hannah Kim", "Building something new", null, null, "none", {reason: "Tin couldn't score this person this time; the next run tries again.", touch: {kind: "viewed", at: "2026-10-17T08:00:00Z", who: "Mira"}}),
   ];
 }
@@ -99,7 +124,7 @@ export function visitorPerson() {
   };
 }
 
-// People RB2B named on the site, with the team's ways in: a hot visitor from an ad whose company a
+// People RB2B named on the site, with the team's ways in: a lead from an ad whose company a
 // teammate knows someone at, one found for a visit only their company made, and two of the team's
 // connections (one a teammate Tin can name, one it can't). The detail adds `way_in`, position and
 // location, as the person API does.
@@ -117,8 +142,8 @@ export function visitorPeople() {
       position: "Head of Treasury", location: "Austin, Texas", visited: true,
       way_in: "🤝 Emre knows Mira Chen (Treasury) at Valley Bank",
       fields: {
-        icp_fit: by(4, "Runs treasury at a regional bank.", {definition: "strategy/ICP.md"}),
-        intent: by("hot", "Read pricing twice after an ad click.", {definition: "strategy/ICP.md"}),
+        fit_score: by(92, "Runs treasury at a regional bank.", {definition: "strategy/ICP.md"}),
+        intent_score: by(38, "Visited 2 times, last on Oct 20, read /pricing", {definition: "intent:v1"}),
         web_tier: by("lead", "/pricing"),
         web_source: by("ad", "Google Ads, keyword “treasury reporting”"),
       },
@@ -129,8 +154,8 @@ export function visitorPeople() {
       id: "p-omar", name: "Omar Haddad", headline: "CFO at Northwind Freight", company: "Northwind Freight",
       position: "CFO", location: "Chicago, Illinois", visited: true, company_visit: true,
       fields: {
-        icp_fit: by(3, "Finance lead at a mid-size logistics company.", {definition: "strategy/ICP.md"}),
-        intent: by("warm", "His company read the pricing page.", {definition: "strategy/ICP.md"}),
+        fit_score: by(76, "Finance lead at a mid-size logistics company.", {definition: "strategy/ICP.md"}),
+        intent_score: by(28, "Someone there visited on Oct 19, read /pricing", {definition: "intent:v1"}),
       },
       touch: {kind: "visited", at: "2026-10-19T15:00:00Z", company_visit: true},
       events: [{kind: "visited", at: "2026-10-19T15:00:00Z", tier: "", summary: "Someone at Northwind Freight visited /pricing; the visit was matched to the company, not to this person", stopped_at: "", action: "", pages: [{path: "/pricing", url: "https://clawmessenger.com/pricing", seconds: 37}, {path: "/customers", url: "https://clawmessenger.com/customers", seconds: 64}], replay_url: "https://us.posthog.com/project/1/replay/01a1449a-9164-7200-8316-c2fb0d9d1d7b", post_url: "", yours: null}],
@@ -170,7 +195,7 @@ function detail(person) {
 
 // A note after Tin's score makes the score old until the next run reads it.
 function noted(person) {
-  for (const key of ["icp", "icp_fit"]) {
+  for (const key of ["icp", "fit_score"]) {
     const value = person.fields[key];
     if (value?.by === "engagers" && value.value !== null && !value.stale) Object.assign(value, {stale: true, stale_reason: "note"});
   }
@@ -289,16 +314,16 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
       const stamp = now().toISOString();
       if ("fit" in change) {
         if (change.fit === null) {
-          for (const key of ["icp", "icp_fit"]) {
+          for (const key of ["icp", "fit_score"]) {
             const previous = fields[key]?.previous;
             if (previous) fields[key] = {...fields[key], value: previous.value, reason: previous.reason, by: "engagers", stale: false, stale_reason: null, previous: null};
           }
         } else {
           const rating = change.fit.rating;
-          if (![1, 2, 3, 4].includes(rating)) return refuse(422, "Pick a fit from 1 to 4.");
-          const before = fields.icp_fit;
+          if (!Number.isInteger(rating) || rating < 0 || rating > 100 || [1, 2, 3, 4].includes(rating)) return refuse(422, "Fit goes from 0 to 100: 70 and up is a good fit, 80 and up a strong one, 0 not a fit.");
+          const before = fields.fit_score;
           const previous = before?.by === "engagers" ? {value: before.value, reason: before.reason} : before?.previous || null;
-          fields.icp_fit = {value: rating, reason: "", by: "you", at: stamp, stale: false, stale_reason: null, definition: "", previous};
+          fields.fit_score = {value: rating, reason: "", by: "you", at: stamp, stale: false, stale_reason: null, definition: "", previous};
         }
       }
       if ("customer" in change) fields.customer = {value: change.customer ? "yes" : "no", reason: "", by: "you", at: stamp, stale: false, stale_reason: null, definition: "", previous: null};
@@ -394,7 +419,7 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
     }
     if (request.method !== "GET") {response.statusCode = 204; return response.end();}
     if (/^\/api\/projects\/[^/]+\/integrations$/.test(url.pathname)) return send(integrations);
-    if (/^\/api\/projects\/[^/]+\/people$/.test(url.pathname)) return send({people: people.map(listed), truncated: false, fit_shown: 3, ratings: {"1": "Not a fit", "2": "Weak fit", "3": "Good fit", "4": "Strong fit"}, profiles, icp_path: "strategy/ICP.md"});
+    if (/^\/api\/projects\/[^/]+\/people$/.test(url.pathname)) return send({people: people.map(listed), truncated: false, fit_shown: 70, ratings: {"85": "Strong fit", "75": "Good fit", "45": "Weak fit", "0": "Not a fit"}, profiles, icp_path: "strategy/ICP.md"});
     if (personPath) {
       const found = people.find(item => item.id === personPath[1]);
       if (!found) {response.statusCode = 404; return send({detail: "This person is no longer in this project."});}

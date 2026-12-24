@@ -9,7 +9,7 @@ window.TinPeople = (() => {
   const PAGE = 50;
   const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   // Why a lead was closed, as the timeline words it.
-  const CLOSED_FOR = { not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
+  const CLOSED_FOR = { customer: "customer", not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
   const RELATIONSHIP = { connected: "Connected", pending: "Pending", none: "Not connected" };
   // LinkedIn's names for its reactions.
   const REACTIONS = {
@@ -20,8 +20,8 @@ window.TinPeople = (() => {
     // Everyone RB2B or a visitor journeys run named, and people found for their company's visit.
     // The tab opens here when anyone has visited, so imported connections don't bury them.
     { key: "visitors", label: "Visitors" },
-    // People the ICP rating judged hot from what they did.
-    { key: "hot", label: "Hot" },
+    // A good fit who shows interest now, nobody's customer and not closed.
+    { key: "leads", label: "Leads" },
     // Whoever reacted, commented, viewed a member's profile, connected with a member since Tin
     // first read their connections, or starred the project's repository.
     { key: "social", label: "Social" },
@@ -29,7 +29,7 @@ window.TinPeople = (() => {
     // A member's LinkedIn connections, brought in by the export workflow or a CSV, who haven't
     // done anything Tin saw. They stay out of every other segment until they do.
     { key: "connections", label: "Connections" },
-    { key: "fit", label: "ICP fit" },
+    { key: "fit", label: "Good fit" },
     { key: "new", label: "Not connected yet" },
     // Shown once someone has been sent a connection request (#450).
     { key: "invited", label: "Invited" },
@@ -40,10 +40,20 @@ window.TinPeople = (() => {
     { key: "universe", label: "Universe" },
   ];
   // Segments that show only while someone is in them (or they're open).
-  const WHEN_ANY = ["visitors", "hot", "social", "connections", "invited", "ads", "universe"];
-  // How much interest a person shows now, as the ICP rating judged it; sorted hot first.
-  const INTENT = { hot: ["🔥", "hot"], warm: ["🌤", "warm"], cold: ["🧊", "cold"] };
-  const INTENT_RANK = { hot: 3, warm: 2, cold: 1 };
+  const WHEN_ANY = ["visitors", "leads", "social", "connections", "invited", "ads", "universe"];
+  // Fit goes from 0 to 100 and intent to 99. Fit's bands (people_icp.py), and the intent an open
+  // person with a good fit needs to be a lead (people_intent.py).
+  const BANDS = [[80, "Strong fit"], [70, "Good fit"], [1, "Weak fit"], [0, "Not a fit"]];
+  const LEAD_INTENT = 20;
+  // What each score adds up from: its name, what a level is worth and the most it can give.
+  const FIT_PARTS = [
+    ["role", "Role", 10, 50], ["company", "Company", 10, 40], ["size", "Size", 1, 3],
+    ["likeness", "Like your customers", 1, 3], ["signals", "Signs of a stronger fit", 1, 4],
+  ];
+  const INTENT_PARTS = [
+    ["response", "Answers", 10, 30], ["website", "Website", 10, 30], ["linkedin", "LinkedIn", 10, 10],
+    ["company", "Their company", 10, 20], ["recency", "How recent", 1, 9],
+  ];
   // What a person was on the site when a visitor journeys run last read them.
   const WEB_TIER = { lead: "Lead", new_user: "New user", user: "User" };
   // How their last visit arrived; the value's reason names the source ("Google Ads, keyword …").
@@ -65,12 +75,16 @@ window.TinPeople = (() => {
   // Sorts that start A to Z; the rest start highest first.
   const ASCENDING = ["name", "company", "universe"];
   const NOT_A_FIT = "none";
-  const RATING_VALUES = [4, 3, 2, 1];
-  // "4 · Contact this week", with the label the server sends for each rating.
-  const ratingText = (rating) => {
-    const label = view?.ratings?.[String(rating)];
-    return label ? `${rating} · ${label}` : String(rating);
-  };
+  const bandOf = (fit) => (BANDS.find(([least]) => fit >= least) || BANDS[BANDS.length - 1])[1];
+  // "87 · Strong fit"
+  const ratingText = (fit) => `${fit} · ${bandOf(fit)}`;
+  // The fits a member picks from, one a band (people_icp.BY_HAND). The one in the band they are
+  // in now is the selected one, or Tin's.
+  const BY_HAND = [85, 75, 45, 0];
+  const fitOptions = (rating, byMember) => BY_HAND.map((value) => {
+    const here = rating !== null && bandOf(rating) === bandOf(value);
+    return { value: String(value), label: ratingText(value), tag: !byMember && here ? "Tin" : "", selected: byMember && here };
+  });
   const ARROW = '<svg aria-hidden="true" viewBox="0 0 8 10"><path d="M4 1v8M1.2 6.2 4 9l2.8-2.8" /></svg>';
   const OUT = '<svg aria-hidden="true" viewBox="0 0 10 10"><path d="M3 2h5v5M8 2 2.5 7.5" /></svg>';
   const CLOSE = '<svg aria-hidden="true" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" /></svg>';
@@ -82,18 +96,14 @@ window.TinPeople = (() => {
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const field = (person, key) => person.fields?.[key] || null;
   const fitOf = (person) => {
-    const value = field(person, "icp_fit")?.value;
+    const value = field(person, "fit_score")?.value;
     return typeof value === "number" ? value : -1;
   };
   const touchOf = (person) => (person.last_touch ? Date.parse(person.last_touch.at) : 0);
-  const intentOf = (person) => INTENT_RANK[field(person, "intent")?.value] || 0;
+  const intentOf = (person) => Number(field(person, "intent_score")?.value) || 0;
+  const isLead = (person) => (person.lead?.status || "open") === "open" && fitOf(person) >= view.fitShown && intentOf(person) >= LEAD_INTENT;
   // Named for a visit: RB2B, a visitor journeys run, or their company's visit.
   const isVisitor = (person) => Boolean(person.visited || field(person, "web_tier"));
-  // "🔥 hot", the emoji left out for screen readers.
-  const intentHtml = (value) => {
-    const [mark, word] = INTENT[value] || ["", value];
-    return `${mark ? `<span aria-hidden="true">${mark}</span> ` : ""}${escape(word)}`;
-  };
   // Only a LinkedIn profile address opens from the name; anything else stays plain text.
   const profileUrl = (person) => (/^https:\/\/www\.linkedin\.com\/in\/[^/?#\s]+\/?$/.test(person?.profile_url || "") ? person.profile_url : "");
   const sourceRank = (person) => {
@@ -230,7 +240,7 @@ window.TinPeople = (() => {
       close();
       view = {
         // No segment until the first list: Visitors when anyone has visited, else All people.
-        ...options, people: null, error: null, fitShown: 3, ratings: {}, profiles: [], segment: null, query: "",
+        ...options, people: null, error: null, fitShown: 70, profiles: [], segment: null, query: "",
         sort: { key: "fit", descending: true }, page: 0, picked: new Set(), queueing: false,
         openId: new URLSearchParams(window.location.search).get("person"),
         person: null, personError: null, confirming: false, forgetting: false, forgetError: null,
@@ -262,7 +272,6 @@ window.TinPeople = (() => {
       const open = new Set(listed.people.filter((person) => person.requestable).map((person) => person.id));
       current.picked = new Set([...current.picked].filter((id) => open.has(id)));
       current.fitShown = listed.fit_shown;
-      current.ratings = listed.ratings || {};
       current.profiles = listed.profiles || [];
       current.segment ??= listed.people.some(isVisitor) ? "visitors" : "all";
       current.error = null;
@@ -287,7 +296,7 @@ window.TinPeople = (() => {
     if (key === "connections") return everyone.filter((person) => person.imported);
     const people = everyone.filter((person) => !person.imported);
     if (key === "visitors") return people.filter(isVisitor);
-    if (key === "hot") return people.filter((person) => field(person, "intent")?.value === "hot");
+    if (key === "leads") return people.filter(isLead);
     if (key === "social") return people.filter((person) => person.social);
     if (key === "fit") return people.filter((person) => fitOf(person) >= view.fitShown);
     if (key === "new") return people.filter((person) => field(person, "linkedin_relationship")?.value === "none");
@@ -518,11 +527,11 @@ window.TinPeople = (() => {
   function row(person, pick = false, sources = false, universe = false) {
     const source = field(person, "web_source");
     const icp = field(person, "icp");
-    const fit = field(person, "icp_fit");
+    const fit = field(person, "fit_score");
     const relationship = field(person, "linkedin_relationship")?.value;
     const icpLabel = icpText(icp?.value);
     const fitValue = typeof fit?.value === "number" ? fit.value : null;
-    const intent = field(person, "intent")?.value;
+    const intent = intentOf(person);
     const memberSet = fit && memberValue(fit);
     const fitClass = fitValue === null || fit.stale ? "is-muted" : fitValue >= view.fitShown ? "" : "is-secondary";
     const mark = fit?.stale && fitValue !== null ? "old" : memberSet ? setMark(fit) : "";
@@ -538,7 +547,7 @@ window.TinPeople = (() => {
       <td class="is-headline"><span>${escape(person.headline || field(person, "web_summary")?.value || "")}</span></td>
       <td class="is-icp ${icpLabel.muted ? "is-muted" : ""}" title="${escape(icpLabel.muted ? "" : icpLabel.text)}"><span class="is-short">${escape(icpLabel.short)}</span><span class="is-full">${escape(icpLabel.text)}</span></td>
       <td class="is-fit ${fitClass}" ${fit ? `data-fit="${escape(person.id)}"` : ""}>${mark ? `<small>${mark}</small>` : ""}<span>${fitValue === null ? "—" : escape(fitValue)}</span></td>
-      <td class="is-intent ${intent ? `is-${escape(intent)}` : "is-muted"}"><span>${intent ? intentHtml(intent) : "—"}</span></td>
+      <td class="is-intent ${!intent ? "is-muted" : intent >= LEAD_INTENT ? "" : "is-secondary"}" title="${escape(field(person, "intent_score")?.reason || "")}"><span>${intent ? escape(intent) : "—"}</span></td>
       ${sources ? `<td class="is-source ${source ? "" : "is-muted"}" title="${escape(sourceText(source))}"><span>${source ? `<strong>${escape(WEB_SOURCE[source.value] || source.value)}</strong>${sourcePlace(source) ? ` · ${escape(sourcePlace(source))}` : ""}` : "—"}</span></td>` : ""}
       <td class="is-touch" title="${touch ? escape(touchLine(touch)) : ""}"><span>${touch ? escape(touchLine(touch)) : "—"}</span></td>
     </tr>`;
@@ -609,7 +618,7 @@ window.TinPeople = (() => {
   // The reason behind a score, its lineage, and whether it's out of date (PEOPLE-A1 hover).
   function fitHover(id) {
     const person = view.people?.find((item) => item.id === id);
-    const fit = person && field(person, "icp_fit");
+    const fit = person && field(person, "fit_score");
     if (!fit) return "";
     const icp = field(person, "icp");
     const line = [typeof fit.value === "number" ? ratingText(fit.value) : "", icpShort(icp?.value), day(fit.at)].filter(Boolean).join(" · ");
@@ -704,10 +713,33 @@ window.TinPeople = (() => {
 
   function menu(key, options, note = "") {
     if (view.menu !== key) return "";
-    return `<div class="tin-select-menu person-menu" role="listbox" aria-label="${{icp: "ICP", fit: "ICP fit"}[key] || "Customer"}">
+    return `<div class="tin-select-menu person-menu" role="listbox" aria-label="${{icp: "ICP", fit: "Fit"}[key] || "Customer"}">
       ${options.map((option) => `<button class="tin-select-option ${option.selected ? "is-selected" : ""}" type="button" role="option" aria-selected="${Boolean(option.selected)}" data-choose="${escape(option.value)}"><span>${escape(option.label)}</span>${option.tag ? `<code>${escape(option.tag)}</code>` : '<span class="tin-select-marker" aria-hidden="true"></span>'}</button>`).join("")}
       ${note ? `<p>${escape(note)}</p>` : ""}
     </div>`;
+  }
+
+  // What a score adds up from, one line a part: its points and why. The points add up to the
+  // score. A part of intent that gave nothing is left out; a fit says where it fell short.
+  function partsHtml(value, parts) {
+    const levels = value?.detail?.parts;
+    if (!levels || !value.value) return "";
+    const lines = parts.filter(([key]) => levels[key] || parts === FIT_PARTS).map(([key, label, worth, most]) => {
+      const why = value.detail.why?.[key] || "";
+      return `<li class="${levels[key] ? "" : "is-none"}"><span>${label}</span><code>${(levels[key] || 0) * worth}<small>/${most}</small></code>${why ? `<p>${escape(why)}</p>` : ""}</li>`;
+    });
+    return `<ul class="person-score-parts">${lines.join("")}</ul>`;
+  }
+
+  // What happened at their company that could start a purchase, each with the page that says so.
+  function newsHtml(person) {
+    const news = field(person, "company_trigger")?.detail?.triggers || [];
+    const items = news.map((item) => {
+      const on = item.on ? ` <small>${escape(day(`${item.on}T12:00:00`))}</small>` : "";
+      const said = /^https?:\/\//.test(item.url || "") ? `<a href="${escape(item.url)}" target="_blank" rel="noopener noreferrer">${escape(item.what)}${OUT}</a>` : escape(item.what);
+      return `<li>${said}${on}</li>`;
+    });
+    return items.length ? `<ul class="person-news">${items.join("")}</ul>` : "";
   }
 
   // People's fields, as ["", Fields]: People keeps the ICP and its fit in Fields. A lead's
@@ -716,7 +748,7 @@ window.TinPeople = (() => {
     const rows = [];
     const top = rows;
     const icp = field(person, "icp");
-    const fit = field(person, "icp_fit");
+    const fit = field(person, "fit_score");
     const relationship = field(person, "linkedin_relationship");
     const customer = field(person, "customer");
     const memberFit = fit && memberValue(fit);
@@ -728,12 +760,7 @@ window.TinPeople = (() => {
       const rating = fit && typeof fit.value === "number" ? fit.value : null;
       const label = rating === null ? "—" : ratingText(rating);
       // Tin's own rating is tagged; a member's rating is the selected one.
-      const options = RATING_VALUES.map((value) => ({
-        value: String(value),
-        label: ratingText(value),
-        tag: !memberFit && rating === value ? "Tin" : "",
-        selected: memberFit && rating === value,
-      }));
+      const options = fitOptions(rating, memberFit);
       const muted = !fit || fit.stale || rating === null;
       const value = pick("fit", `${fit?.stale && rating !== null ? "old · " : ""}${label}`, muted);
       const lines = [];
@@ -743,20 +770,21 @@ window.TinPeople = (() => {
       } else if (fit) {
         if (fit.reason) lines.push(`<p>${escape(fit.reason)}</p>`);
         if (fit.stale) lines.push(`<p class="is-quiet">${escape(staleNote(fit, person))}</p>`);
+        lines.push(partsHtml(fit, FIT_PARTS));
       }
       top.push(fieldRow(
-        "ICP fit",
+        "Fit",
         value,
         fit ? lineage(fit) : "",
         [menu("fit", options, "Your rating replaces Tin’s, and later runs keep it."), lines.length ? `<div class="person-field-notes">${lines.join("")}</div>` : ""].join(""),
         "fit",
       ));
-      const intent = field(person, "intent");
-      // Intent cools with quiet days; the panel says what Tin rated and since when it's quiet.
-      const cooled = intent?.rated && intent.rated !== intent.value
-        ? `<div class="person-field-notes"><p>Rated ${escape(intent.rated)}; nothing new since ${escape(day(intent.active_at))}, so it reads ${escape(intent.value)} now.</p></div>`
-        : "";
-      if (intent?.value) rows.push(fieldRow("Intent", `<strong>${intentHtml(intent.value)}</strong>${cooled}`, lineage(intent)));
+      const intent = field(person, "intent_score");
+      if (intent?.value) {
+        rows.push(fieldRow("Intent", `<strong>${escape(intent.value)}</strong>`, lineage(intent), `<div class="person-field-notes">${partsHtml(intent, INTENT_PARTS) || `<p>${escape(intent.reason)}</p>`}</div>`));
+      }
+      const news = newsHtml(person);
+      if (news) rows.push(fieldRow("At their company", "", "", `<div class="person-field-notes">${news}</div>`));
     }
     // A request of the viewer's waiting to go out says when, and can be cancelled (REQ-C2).
     const queued = person.request === "queued";
@@ -903,7 +931,7 @@ window.TinPeople = (() => {
     // A connection made after Tin first read the member's list.
     if (event.kind === "new_connection") return who && who !== "you" ? `Became ${possessive(who)} new connection on LinkedIn` : "Became your new connection on LinkedIn";
     if (event.kind === "starred") return event.repository ? `Starred ${event.repository} on GitHub` : "Starred on GitHub";
-    // A visit's active time is its number from PostHog, the same one Engagement adds up.
+    // A visit's active time is its number from PostHog, the same one intent reads.
     if (event.kind === "visited") {
       const active = typeof event.active_seconds === "number" ? ` · active ${stay(event.active_seconds)}` : "";
       return `${event.summary ? `Visited: ${event.summary}` : "Visited the site"}${active}`;
@@ -1020,19 +1048,14 @@ window.TinPeople = (() => {
   // as Fit's row did, and a member's own rating can go back to Tin's from there.
   function leadFitHtml(person) {
     const icp = field(person, "icp");
-    const fit = field(person, "icp_fit");
+    const fit = field(person, "fit_score");
     const rating = fit && typeof fit.value === "number" ? fit.value : null;
     const memberFit = fit && memberValue(fit);
     const open = view.menu === "fit";
-    const options = RATING_VALUES.map((value) => ({
-      value: String(value),
-      label: ratingText(value),
-      tag: !memberFit && rating === value ? "Tin" : "",
-      selected: memberFit && rating === value,
-    }));
+    const options = fitOptions(rating, memberFit);
     const label = icp ? icpText(icp.value) : null;
-    // How warm they are rides after the ICP, only when it is worth a look: hot or warm.
-    const intent = ["hot", "warm"].includes(field(person, "intent")?.value) ? field(person, "intent").value : "";
+    // Their intent rides after the ICP, when they have any.
+    const intent = intentOf(person);
     const why = [memberFit ? setNote(fit) : fit?.reason, fit?.stale ? staleNote(fit, person) : ""].filter(Boolean).join("\n");
     const bar = rating === null ? '<span class="lead-fit-none">No fit yet</span>' : window.TinLeads?.fitBar?.(rating) || escape(rating);
     const notes = open && memberFit
@@ -1040,9 +1063,25 @@ window.TinPeople = (() => {
       : "";
     const error = view.fieldError ? `<p class="person-error" role="alert">${escape(view.fieldError)}</p>` : "";
     return `<div class="person-field lead-head-fit ${open ? "is-open" : ""}" data-field="fit">
-        <button class="lead-fit-pick ${fit?.stale ? "is-stale" : ""}" type="button" data-pick="fit" aria-haspopup="listbox" aria-expanded="${open}" aria-label="Fit${rating === null ? "" : ` ${rating}`}${label ? `, ${escape(label.text)}` : ""}" ${why ? `title="${escape(why)}"` : ""} ${view.saving ? "disabled" : ""}>${bar}${label ? `<span class="lead-fit-icp ${label.muted ? "is-muted" : ""}">${escape(label.text)}</span>` : ""}${intent ? `<span class="lead-fit-intent">· ${intentHtml(intent)}</span>` : ""}</button>
+        <button class="lead-fit-pick ${fit?.stale ? "is-stale" : ""}" type="button" data-pick="fit" aria-haspopup="listbox" aria-expanded="${open}" aria-label="Fit${rating === null ? "" : ` ${rating}`}${label ? `, ${escape(label.text)}` : ""}" ${why ? `title="${escape(why)}"` : ""} ${view.saving ? "disabled" : ""}>${bar}${label ? `<span class="lead-fit-icp ${label.muted ? "is-muted" : ""}">${escape(label.text)}</span>` : ""}${intent ? `<span class="lead-fit-intent" title="${escape(field(person, "intent_score").reason || "")}">· Intent ${escape(intent)}</span>` : ""}</button>
         ${menu("fit", options, "Your rating replaces Tin’s, and later runs keep it.")}${notes}${error}
       </div>`;
+  }
+
+  // Why they have the scores they have, closed until someone asks: the reason, what each score
+  // adds up from, and the news at their company.
+  function leadScoresHtml(person) {
+    const fit = field(person, "fit_score");
+    const intent = field(person, "intent_score");
+    const block = (title, value, parts) => {
+      const added = partsHtml(value, parts);
+      return added ? `<div class="lead-score"><h3>${title} ${escape(value.value)}</h3>${parts === FIT_PARTS && value.reason ? `<p>${escape(value.reason)}</p>` : ""}${added}</div>` : "";
+    };
+    // A fit of 0, or one with no parts, still says why.
+    const ruled = fit && !memberValue(fit) && !fit.value && fit.reason ? `<div class="lead-score"><h3>${fit.value === 0 ? "Fit 0" : "No fit yet"}</h3><p>${escape(fit.reason)}</p></div>` : "";
+    const news = newsHtml(person);
+    const inside = [ruled || (fit && !memberValue(fit) ? block("Fit", fit, FIT_PARTS) : ""), block("Intent", intent, INTENT_PARTS), news ? `<div class="lead-score"><h3>At their company</h3>${news}</div>` : ""].join("");
+    return inside ? `<details class="lead-scores" data-scores ${view.scoresOpen ? "open" : ""}><summary>Why these scores</summary>${inside}</details>` : "";
   }
 
   // One row of pills under the header: their campaign, "Customer" when they are one, then the
@@ -1227,7 +1266,7 @@ window.TinPeople = (() => {
               ${leadChipsHtml(person)}
             </div>
           </header>
-          <div class="person-panel-body">${leadNotesHtml(person)}${leadTimelineHtml(person)}${view.personError ? `<p class="person-quiet">${escape(view.personError)}</p>` : ""}${view.confirming ? "" : '<button class="lead-forget person-forget-start" type="button" data-person-forget>Forget this person</button>'}</div>
+          <div class="person-panel-body">${leadScoresHtml(person)}${leadNotesHtml(person)}${leadTimelineHtml(person)}${view.personError ? `<p class="person-quiet">${escape(view.personError)}</p>` : ""}${view.confirming ? "" : '<button class="lead-forget person-forget-start" type="button" data-person-forget>Forget this person</button>'}</div>
           ${view.confirming ? footerHtml(person) : ""}`;
         const scroller = panel.querySelector(".person-panel-body");
         if (scroller) scroller.scrollTop = scroll;
@@ -1298,6 +1337,7 @@ window.TinPeople = (() => {
       const next = (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
       options[next]?.focus();
     }));
+    panel.querySelector("[data-scores]")?.addEventListener("toggle", (event) => { view.scoresOpen = event.target.open; });
     panel.querySelector("[data-use-tin-score]")?.addEventListener("click", () => change({ fit: null }));
     panel.querySelector("[data-cancel-request]")?.addEventListener("click", cancelRequest);
 

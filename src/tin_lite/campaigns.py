@@ -147,7 +147,8 @@ def first_name(name: str | None) -> str:
 # A campaign's rule: which open leads its sender's daily run puts in it by itself.
 RULE_SOURCES = ("profile_view", "site_visit")
 RULE_SOURCE_WORDS = {"profile_view": "profile viewers", "site_visit": "site visitors"}
-RULE_FIT_RANGE = (1, 99)
+# 1 to 4 was the scale before: a 3 there would let in nearly everyone on this one.
+RULE_FIT_RANGE = (5, 100)
 RULE_DAILY = 5
 RULE_DAILY_RANGE = (1, 25)
 
@@ -178,7 +179,9 @@ def checked_rule(rule: Any) -> dict[str, Any] | None:
     if rule.get("fit_min") is not None:
         fit = _number(rule["fit_min"])
         if fit is None or not RULE_FIT_RANGE[0] <= fit <= RULE_FIT_RANGE[1]:
-            raise CampaignError("invalid", "A rule's fit_min is a fit from 1 to 99.")
+            raise CampaignError(
+                "invalid", "A rule's fit_min is a fit from 5 to 100; 70 is a good one."
+            )
     daily = rule.get("daily", RULE_DAILY)
     if (
         isinstance(daily, bool)
@@ -519,7 +522,7 @@ _PEOPLE = f"""
         (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'headline')
             AS headline,
         (SELECT value_number FROM record_values v WHERE v.record_id = r.id
-            AND v.field = 'icp_fit') AS fit,
+            AND v.field = 'fit_score') AS fit,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
             AND i.kind = 'linkedin_slug') AS slug,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
@@ -965,10 +968,10 @@ async def enroll(
             if row["campaign_id"] == campaign_id:
                 outcome[str(record_id)] = "already"
                 continue
-            if row["lead_status"] != "open":
-                refused = "closed" if row["lead_status"] == "closed" else "handed over"
-            elif row["customer"]:
+            if row["customer"]:
                 refused = "a customer"
+            elif row["lead_status"] != "open":
+                refused = "closed" if row["lead_status"] == "closed" else "handed over"
             elif not row["linkedin"]:
                 refused = "no LinkedIn profile"
             elif connections_only and not connected_:

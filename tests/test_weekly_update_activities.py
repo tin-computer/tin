@@ -241,6 +241,7 @@ async def person(
     email=None,
     customer=None,
     web_tier=None,
+    before=None,
 ):
     record = uuid4()
     await conn.execute(
@@ -251,7 +252,7 @@ async def person(
         datetime(2026, 10, 1, tzinfo=UTC),
     )
     for field, text, number in (
-        ("icp_fit", None, fit),
+        ("fit_score", None, fit),
         ("headline", headline, None),
         ("company", company or None, None),
         ("name", "Never Shown", None),
@@ -269,17 +270,23 @@ async def person(
             text,
             number,
         )
-    await conn.execute(
-        "INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at, "
-        "detail) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
-        uuid4(),
-        project_id,
-        record,
-        kind,
-        f"{kind}:{record}",
-        datetime(2026, 12, 9, 12, tzinfo=UTC),
-        json.dumps({"source": source} if source else {}),
-    )
+    # Someone who visited came twice, which is what makes a good fit a lead.
+    days = (8, 9) if kind == "visited" and not source else (9,)
+    did = [(kind, datetime(2026, 12, day, 12, tzinfo=UTC)) for day in days]
+    if before:
+        did.append((before, datetime(2026, 12, 1, 12, tzinfo=UTC)))
+    for what, at in did:
+        await conn.execute(
+            "INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at, "
+            "detail) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+            uuid4(),
+            project_id,
+            record,
+            what,
+            f"{what}:{record}@{at:%Y-%m-%d}",
+            at,
+            json.dumps({"source": source} if source else {}),
+        )
     if email:
         await conn.execute(
             "INSERT INTO record_identifiers (project_id, kind, value, record_id) "
@@ -320,29 +327,38 @@ async def people(db, project_id):
     """Who counts as a lead in the reported week, and who doesn't."""
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, project_id)
-        # Leads: good-fit visitors, a rated profile viewer, and whoever accepted a request.
-        await person(conn, project_id, fit=4, headline="Head of Support at Lorry")
-        await person(conn, project_id, fit=3, headline="CTO at Fleet")
-        await person(conn, project_id, fit=3, headline="Ops lead", kind="viewed")
-        sales = await person(conn, project_id, fit=4, headline="VP Sales", kind="new_connection")
+        # Leads: good fits who came back to the site, or whose second sign fell in the week.
+        await person(conn, project_id, fit=87, headline="Head of Support at Lorry")
+        await person(conn, project_id, fit=74, headline="CTO at Fleet")
+        await person(
+            conn, project_id, fit=74, headline="Ops lead", kind="viewed", before="accepted"
+        )
+        sales = await person(
+            conn,
+            project_id,
+            fit=87,
+            headline="VP Sales",
+            kind="new_connection",
+            before="reacted",
+        )
         await accepted(conn, project_id, sales, datetime(2026, 12, 9, 12, tzinfo=UTC))
         # Each its own number: someone who connected with no request of ours, and two people
         # looked up for one company's visit ("Acme" and "Acme Ltd").
-        await person(conn, project_id, fit=4, headline="Old friend", kind="new_connection")
+        await person(conn, project_id, fit=87, headline="Old friend", kind="new_connection")
         for headline, company in (("Analyst at Acme", "Acme"), ("Engineer at Acme", "Acme Ltd")):
             await person(
                 conn,
                 project_id,
-                fit=3,
+                fit=74,
                 headline=headline,
                 company=company,
                 source=people_records.COMPANY_VISIT,
             )
-        # Not counted: a poor-fit visitor and viewer, an unrated viewer, a good-fit reaction.
-        await person(conn, project_id, fit=1, headline="Student")
-        await person(conn, project_id, fit=2, headline="Recruiter", kind="viewed")
+        # Not counted: a poor-fit visitor and viewer, an unrated viewer, a single reaction.
+        await person(conn, project_id, fit=0, headline="Student")
+        await person(conn, project_id, fit=45, headline="Recruiter", kind="viewed")
         await person(conn, project_id, fit=None, headline="Human", kind="viewed")
-        await person(conn, project_id, fit=4, headline="Fan", kind="reacted")
+        await person(conn, project_id, fit=87, headline="Fan", kind="reacted")
 
 
 async def work(db, project_id):
@@ -452,9 +468,11 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert metrics["series"]["visits"][:7] == [None] * 7 and metrics["series"]["visits"][-1]
     assert metrics["series"]["leads"][-1] == 4
     assert {part: values[-1] for part, values in metrics["lead_parts"].items()} == {
+        "replied": 0,
         "accepted": 1,
-        "viewed": 1,
         "visited": 2,
+        "viewed": 1,
+        "company": 0,
     }
     assert metrics["series"]["companies_seen"][-1] == 1
     assert metrics["series"]["new_connections"][-1] == 1
@@ -538,7 +556,9 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert chart["panels"][1]["line"] == "some sources not measured last week"
     assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
     people_link = f"https://app.example/leads?project={env.project.id}&person={connection}"
-    row = f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | Strong |"
+    row = (
+        f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | 87 · Strong |"
+    )
     assert row in text
     # Lowlights carry no bold.
     assert "**fell to 70**" not in text
@@ -599,7 +619,7 @@ async def test_a_project_started_after_the_week_still_counts_the_leads_it_names(
     await people(db, env.project.id)
     async with db.pool.acquire() as conn:
         # Read back from LinkedIn's dates: weeks before Tin kept anyone hold only some of them.
-        early = await person(conn, env.project.id, fit=4, headline="COO", kind="new_connection")
+        early = await person(conn, env.project.id, fit=87, headline="COO", kind="new_connection")
         await accepted(conn, env.project.id, early, datetime(2026, 11, 25, tzinfo=UTC))
         await conn.execute(
             "UPDATE records SET created_at = $2 WHERE project_id = $1",
@@ -936,14 +956,14 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     )
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, env.project.id)
-        await person(conn, env.project.id, fit=4, headline="Head of Support at Lorry")
+        await person(conn, env.project.id, fit=87, headline="Head of Support at Lorry")
         # Never leads: a customer, a user, the team, the client's own team, and a
         # company the client listed.
-        await person(conn, env.project.id, fit=4, headline="Buyer", customer="yes")
-        await person(conn, env.project.id, fit=4, headline="User", web_tier="user")
-        await person(conn, env.project.id, fit=4, headline="Ege", email="ege@tin.example")
-        await person(conn, env.project.id, fit=4, headline="Founder", email="max@claw.example")
-        await person(conn, env.project.id, fit=4, headline="CTO at Partner", company="Partner Co")
+        await person(conn, env.project.id, fit=87, headline="Buyer", customer="yes")
+        await person(conn, env.project.id, fit=87, headline="User", web_tier="user")
+        await person(conn, env.project.id, fit=87, headline="Ege", email="ege@tin.example")
+        await person(conn, env.project.id, fit=87, headline="Founder", email="max@claw.example")
+        await person(conn, env.project.id, fit=87, headline="CTO at Partner", company="Partner Co")
     week_call = (
         "# Weekly sync\n\n## Summary\n\nThe team presented the new pricing page.\n"
         "Our fee is 5,000 a month.\n\n## Transcript\n\nMax: I love the explainer.\n"

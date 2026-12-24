@@ -12,7 +12,7 @@ tables that already record them:
 |---|---|---|
 | Contact | each time Tin first reached someone: a connection request, or a campaign's first message to someone already connected. With when they accepted and first wrote back | `linkedin_requests`, `linkedin_messages`, `linkedin_inbox_messages` |
 | Message | what Tin, or the sender by hand, wrote to someone in the contacts | `linkedin_messages`, `linkedin_inbox_messages` |
-| Lead | each person once, on the day they first showed interest | `linkedin_requests`, `record_events` |
+| Lead | each person once, on the day they became one | `people_intent.became`, from `record_events` and members' inboxes |
 
 A row never leaves once it happened. Taking someone out of a campaign, moving them to another or
 closing them changes who is in the campaign now, never what was sent. So a number can always be
@@ -35,7 +35,7 @@ their rows with them.
 | Acceptance rate | Of the requests sent at least 7 days ago, how many were accepted. Newer ones haven't had time to be answered, so they don't count yet, and a campaign with none that old says "too early". Always with its counts: "17% (3 of 18)" |
 | Messaged | People written to, by Tin and by hand apart. By hand counts people a campaign reached, and people asked outside a campaign in the last 30 days, which is whose threads Tin reads: the rest is the sender's own business |
 | Replied | They wrote the sender after we reached them, counted at their first message, for the campaign that reached them last before it. The request's own note, which LinkedIn shows in the thread, isn't one. Out of those who could: they accepted, or were connected already |
-| Lead | Someone who accepted our request, whatever their fit (Tin only asks people who fit), or who viewed a teammate's profile or visited the site and is rated a good fit or better. Once ever, on the first of these |
+| Lead | A good fit (70 or more) with an [intent](people-records.md#intent) of 20 or more, as on the Leads page. Once ever, on the day their intent first reached 20. Whoever was handed over, won or lost since still counts for that day; someone closed as not a fit or do not contact doesn't. Accepting a request alone makes nobody a lead: accepted requests are their own number |
 | Companies seen, new connections, profile viewers | Each its own number, never added to leads |
 | Not measured | Tin couldn't read it. Never written as 0, and never compared with a week it could |
 

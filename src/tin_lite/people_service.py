@@ -14,9 +14,9 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from tin_lite import campaigns, people_icp, record_degrees, warm_paths
 from tin_lite import linkedin_requests as requests
 from tin_lite import outreach_numbers as numbers
-from tin_lite import people_icp, record_degrees, warm_paths
 from tin_lite import people_records as records
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ LIMIT = 30000
 GONE = "This person is no longer in this project."
 # Fields a member's rating replaces, and what "Use Tin's score" gives back. Earlier members
 # picked a profile too, so giving Tin's score back restores both.
-FIT_FIELDS = ("icp", "icp_fit")
+FIT_FIELDS = ("icp", people_icp.FIT)
 UNCHANGED = object()
 
 SAYS = {
@@ -239,7 +239,7 @@ class People:
             "people": people[:LIMIT],
             "truncated": len(people) > LIMIT,
             "fit_shown": people_icp.FIT_SHOWN,
-            "ratings": {str(n): label for n, label in people_icp.RATINGS.items()},
+            "ratings": {str(n): label for n, label in people_icp.BY_HAND.items()},
             # The ICP file's profiles, which Tin names for each person it rates.
             "profiles": icp.get("profiles", []),
             "icp_path": icp.get("path"),
@@ -310,19 +310,19 @@ class People:
         fit: Any = UNCHANGED,
         customer: bool | None = None,
     ) -> dict[str, Any]:
-        """Correct a person. `fit` is {"rating": 1 to 4}, or None to use Tin's score again;
-        `customer` marks them a customer or not."""
+        """Correct a person. `fit` is {"rating": 0 to 100}, or None to use Tin's score
+        again; `customer` marks them a customer (closing them as a lead) or not."""
 
         project = await self._project(project_id, viewer)
         icp = await self._icp(project)
         values: list[records.Value] = []
         if isinstance(fit, dict):
             rating = fit.get("rating")
-            if type(rating) is not int or rating not in people_icp.RATINGS:
-                raise PeopleError(422, "Pick a fit from 1 to 4.")
-            values.append(records.Value("icp_fit", rating))
+            if not people_icp.on_scale(rating):
+                raise PeopleError(422, people_icp.SCALE)
+            values.append(records.Value(people_icp.FIT, rating))
         elif fit is not None and fit is not UNCHANGED:
-            raise PeopleError(422, "Pick a fit from 1 to 4, or Tin's score.")
+            raise PeopleError(422, f"{people_icp.SCALE} Give none to use Tin's score.")
         if customer is not None:
             values.append(records.Value("customer", "yes" if customer else "no"))
         try:
@@ -332,6 +332,7 @@ class People:
                 if customer:
                     # A customer isn't asked to connect, even if a request already waits.
                     await requests.drop_customer(conn, project.id, person_id)
+                    await campaigns.leave(conn, project.id, [person_id], "removed_by_member")
                 if fit is None:
                     await records.restore_run_values(conn, project.id, person_id, FIT_FIELDS)
         except records.RecordError as error:

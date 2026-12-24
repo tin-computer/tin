@@ -9,16 +9,24 @@ window.TinLeads = (() => {
   const PAGE = 50;
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const STATUS = { open: "Open", handed_over: "Handed over", closed: "Closed" };
-  const CLOSED_FOR = { not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
+  const CLOSED_FOR = { customer: "customer", not_a_fit: "not a fit", dont_contact: "do not contact", lost: "lost", excluded_company: "excluded company" };
   // The status menu's choices: a status, and for closed its reason.
   const STATUS_CHOICES = [
     ["open", "Open"],
     ["handed_over", "Handed over"],
+    ["closed:customer", "Closed: customer"],
     ["closed:not_a_fit", "Closed: not a fit"],
     ["closed:dont_contact", "Closed: do not contact"],
     ["closed:lost", "Closed: lost"],
     ["closed:excluded_company", "Closed: excluded company"],
   ];
+  // Fit goes from 0 to 100 and intent to 99 (people_icp.py, people_intent.py). An open one with a
+  // good fit and at least this much intent is a lead; every other open one is a prospect.
+  const STRONG_FIT = 80;
+  const GOOD_FIT = 70;
+  const LEAD_INTENT = 20;
+  const FIT_LINES = { [STRONG_FIT]: `Strong fit (${STRONG_FIT} and up)`, [GOOD_FIT]: `Good fit (${GOOD_FIT} and up)` };
+  const STAGES = { lead: "Leads: good fit, showing interest", prospect: "Prospects: everyone else open" };
   // A closing note is one line.
   const NOTE_LENGTH = 200;
   // Columns in the order they show. Lead always shows; the rest are the Columns menu.
@@ -26,12 +34,12 @@ window.TinLeads = (() => {
     // Where they work and what they do there, in one column (Paper frame 4).
     { key: "company", label: "Company, title", sort: "company", on: true },
     { key: "fit", label: "Fit", sort: "fit", on: true },
+    { key: "intent", label: "Intent", sort: "intent", on: true },
     { key: "icp", label: "ICP", sort: "icp", on: true },
     { key: "added", label: "Added", sort: "added", on: true },
     { key: "engaged", label: "Last engaged", sort: "engaged", on: true },
     { key: "source", label: "Source", sort: "source", on: true },
     { key: "campaign", label: "Campaign", sort: "campaign", on: true },
-    { key: "engagement", label: "Engagement score", sort: "engagement", on: false },
     { key: "location", label: "Location", sort: "location", on: false },
     { key: "via", label: "Degree", sort: "degree", on: false },
     { key: "company_size", label: "Company size", sort: "company_size", on: false },
@@ -43,8 +51,8 @@ window.TinLeads = (() => {
   // The least each column needs to be read. When the shown columns need more than the page
   // has, the table grows to their sum and scrolls sideways rather than squeezing one to 0.
   const LEAST = {
-    pick: 38, lead: 220, company: 240, fit: 72, icp: 88, added: 76, engaged: 112, source: 120,
-    campaign: 176, engagement: 160, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 74,
+    pick: 38, lead: 220, company: 240, fit: 72, intent: 84, icp: 88, added: 76, engaged: 112, source: 120,
+    campaign: 176, location: 120, via: 180, company_size: 112, industry: 130, visit: 84, detail: 74,
   };
   const MEGAPHONE = '<svg class="lead-campaign-icon" aria-hidden="true" viewBox="0 0 14 14"><path d="M2 5.5 V8.5 H4 L9 11.5 V2.5 L4 5.5 Z M11.2 5 Q12.6 7 11.2 9 M4.5 8.5 L5.5 12" /></svg>';
   const SEARCH = '<svg aria-hidden="true" viewBox="0 0 13 13"><circle cx="5.5" cy="5.5" r="4" /><path d="M8.5 8.5L12 12" /></svg>';
@@ -79,7 +87,7 @@ window.TinLeads = (() => {
   };
   const HEAD_ICON = {
     lead: "person", title: "briefcase", company: "building", fit: "target", icp: "target", added: "calendar",
-    engaged: "pulse", source: "source", campaign: "megaphone", engagement: "meter", location: "pin", via: "link",
+    engaged: "pulse", source: "source", campaign: "megaphone", intent: "meter", location: "pin", via: "link",
     company_size: "people", industry: "factory", visit: "globe", name: "megaphone", sequence: "lines",
     sender: "person", daily: "calendar", sent: "send", accepted: "check", rate: "half", replied: "bubble",
     state: "half", reply: "bubble", date: "calendar", status: "half",
@@ -192,13 +200,18 @@ window.TinLeads = (() => {
   // The list.
 
   function columnsKey() {
-    return `tin.leads.columns.${view.projectId}`;
+    return `tin.leads.columns.2.${view.projectId}`;
   }
 
   function loadColumns() {
     const shown = new Set(COLUMNS.filter((column) => column.on).map((column) => column.key));
     try {
-      const saved = JSON.parse(window.localStorage.getItem(columnsKey()) || "null");
+      let saved = JSON.parse(window.localStorage.getItem(columnsKey()) || "null");
+      if (!saved) {
+        // Columns chosen before there was Intent: the same ones, and Intent.
+        const before = JSON.parse(window.localStorage.getItem(`tin.leads.columns.${view.projectId}`) || "null");
+        if (Array.isArray(before)) saved = [...before, "intent"];
+      }
       if (Array.isArray(saved)) return new Set(saved.filter((key) => COLUMNS.some((column) => column.key === key)));
     } catch {
       // A browser without storage shows the usual columns.
@@ -211,8 +224,8 @@ window.TinLeads = (() => {
     if (fresh) {
       close();
       view = {
-        ...options, rows: null, total: 0, everyone: 0, campaigns: [], sources: [], ratings: {}, error: null, loading: false,
-        filters: { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false },
+        ...options, rows: null, total: 0, everyone: 0, campaigns: [], sources: [], error: null, loading: false,
+        filters: { status: "open", query: "", campaign: null, stage: null, fit_min: null, source: null, degree: null, engaged: false, visited: false },
         sort: null, group: "none", limit: PAGE, picked: new Set(), menu: null, saving: false, request: 0, closing: null,
       };
       view.columns = loadColumns();
@@ -242,6 +255,7 @@ window.TinLeads = (() => {
     params.set("status", filters.status);
     if (filters.query.trim()) params.set("query", filters.query.trim());
     if (filters.campaign) params.set("campaign", filters.campaign);
+    if (filters.stage) params.set("stage", filters.stage);
     if (filters.fit_min) params.set("fit_min", String(filters.fit_min));
     if (filters.source) params.set("source", filters.source);
     if (filters.degree) params.set("degree", String(filters.degree));
@@ -264,7 +278,7 @@ window.TinLeads = (() => {
       if (view !== current || request !== current.request) return;
       Object.assign(current, {
         rows: listed.leads, total: listed.total, everyone: listed.everyone, campaigns: listed.campaigns,
-        sources: listed.sources, ratings: listed.ratings, error: null,
+        sources: listed.sources, error: null,
       });
       const shown = new Set(listed.leads.map((lead) => lead.id));
       current.picked = new Set([...current.picked].filter((id) => shown.has(id)));
@@ -321,12 +335,13 @@ window.TinLeads = (() => {
 
   function filterMenu() {
     const filters = view.filters;
-    const fits = Object.keys(view.ratings).map(Number).filter((rating) => rating > 1).sort((a, b) => b - a);
+    const fits = Object.keys(FIT_LINES).map(Number).sort((a, b) => b - a);
     const statuses = [["open", "Open"], ["handed_over", "Handed over"], ["closed", "Closed"], ["all", "Any status"]];
     const group = (title, items) => (items ? `<div class="leads-menu-group"><p>${title}</p>${items}</div>` : "");
     return `<div class="leads-menu is-filters" role="menu" aria-label="Filters">
       ${group("Status", statuses.map(([key, label]) => menuItem(label, `data-filter="status" data-value="${key}"`, filters.status === key)).join(""))}
-      ${group("Fit", fits.map((rating) => menuItem(`${view.ratings[rating]} or better`, `data-filter="fit_min" data-value="${rating}"`, filters.fit_min === rating)).join(""))}
+      ${group("Stage", Object.entries(STAGES).map(([key, label]) => menuItem(label, `data-filter="stage" data-value="${key}"`, filters.stage === key)).join(""))}
+      ${group("Fit", fits.map((rating) => menuItem(FIT_LINES[rating], `data-filter="fit_min" data-value="${rating}"`, filters.fit_min === rating)).join(""))}
       ${group("Campaign", [["none", "No campaign"], ["any", "In a campaign"], ...view.campaigns.map((item) => [item.id, item.name])]
         .map(([key, label]) => menuItem(label, `data-filter="campaign" data-value="${escape(key)}"`, filters.campaign === key)).join(""))}
       ${group("Source", view.sources.map((source) => menuItem(source, `data-filter="source" data-value="${escape(source)}"`, filters.source === source)).join(""))}
@@ -339,7 +354,8 @@ window.TinLeads = (() => {
     const filters = view.filters;
     const chips = [];
     if (filters.status !== "all") chips.push(chip(`Status: ${STATUS[filters.status].toLowerCase()}`, "status"));
-    if (filters.fit_min) chips.push(chip(`${view.ratings[filters.fit_min] || `Fit ${filters.fit_min}`} or better`, "fit_min"));
+    if (filters.stage) chips.push(chip(filters.stage === "lead" ? "Leads" : "Prospects", "stage"));
+    if (filters.fit_min) chips.push(chip(FIT_LINES[filters.fit_min] || `Fit ${filters.fit_min} and up`, "fit_min"));
     if (filters.campaign) {
       const named = view.campaigns.find((item) => item.id === filters.campaign)?.name;
       chips.push(chip(filters.campaign === "none" ? "No campaign" : filters.campaign === "any" ? "In a campaign" : `Campaign: ${named || "…"}`, "campaign"));
@@ -377,6 +393,9 @@ window.TinLeads = (() => {
       // Choosing the chosen one again takes it off.
       const same = view.filters[key] === value;
       view.filters[key] = !same ? value : key === "status" ? "all" : key === "engaged" || key === "visited" ? false : null;
+      // Leads and prospects are open; another status has neither.
+      if (key === "stage" && view.filters.stage) view.filters.status = "open";
+      if (key === "status" && view.filters.status !== "open") view.filters.stage = null;
       view.menu = null;
       refilter();
     }));
@@ -446,20 +465,21 @@ window.TinLeads = (() => {
     return `<span class="lead-clip" title="${escape([lead.company, lead.title].filter(Boolean).join(", "))}">${company}${title}</span>`;
   }
 
-  // Fit as a short bar and its number (Paper frames 2, 4 and 5): the bar fills by the rating
-  // out of 4 and darkens with it, so a strong fit stands out down a long list. Leads, a
+  // Fit as a short bar and its number (Paper frames 2, 4 and 5): the bar fills with the score
+  // and darkens at a good and a strong fit, so those stand out down a long list. Leads, a
   // campaign's People and a lead's panel draw the same one.
-  const FIT_MOST = 4;
+  const SCORE_MOST = 100;
+  const FIT_WORDS = { strong: "Strong fit", good: "Good fit", weak: "Weak fit", out: "Not a fit" };
+  const fitBand = (fit) => (fit >= STRONG_FIT ? "strong" : fit >= GOOD_FIT ? "good" : fit > 0 ? "weak" : "out");
   function fitBar(rating, title = "") {
     if (typeof rating !== "number") return "";
-    const level = Math.max(1, Math.min(FIT_MOST, Math.round(rating)));
-    const width = Math.round((Math.max(0, Math.min(FIT_MOST, rating)) / FIT_MOST) * 100);
-    return `<span class="lead-fit is-${level}" ${title ? `title="${escape(title)}"` : ""}><span class="lead-fit-bar" aria-hidden="true"><i style="width:${width}%"></i></span><span class="lead-fit-number">${escape(rating)}</span></span>`;
+    const width = Math.round((Math.max(0, Math.min(SCORE_MOST, rating)) / SCORE_MOST) * 100);
+    return `<span class="lead-fit is-${fitBand(rating)}" ${title ? `title="${escape(title)}"` : ""}><span class="lead-fit-bar" aria-hidden="true"><i style="width:${width}%"></i></span><span class="lead-fit-number">${escape(rating)}</span></span>`;
   }
 
   function fitCell(lead) {
     if (lead.fit == null) return "";
-    return fitBar(lead.fit, [view.ratings[lead.fit], lead.fit_reason].filter(Boolean).join(": "));
+    return fitBar(lead.fit, [FIT_WORDS[fitBand(lead.fit)], lead.fit_reason].filter(Boolean).join(": "));
   }
 
   // Whose degree it is and who they know in common, for a hover.
@@ -479,9 +499,11 @@ window.TinLeads = (() => {
       return `<span class="lead-mono" title="${escape([lead.engaged, day(lead.engaged_at)].filter(Boolean).join(" · "))}">${escape(ago(lead.engaged_at))}</span>`;
     }
     if (column.key === "source") return `<span class="lead-clip">${escape(lead.source)}</span>`;
-    if (column.key === "engagement") {
-      if (lead.engagement == null) return "";
-      return `<span class="lead-meter" title="${escape(scoreTitle(lead.engagement, partsOf(lead.engagement_reason), lead.engagement_reason))}"><i style="width:${Math.max(0, Math.min(100, lead.engagement))}%"></i></span><span class="lead-mono">${lead.engagement}</span>`;
+    if (column.key === "intent") {
+      // What they and their company did lately, in words on hover; nobody's nothing shows.
+      if (!lead.intent) return "";
+      const width = Math.round((Math.min(SCORE_MOST, lead.intent) / SCORE_MOST) * 100);
+      return `<span class="lead-intent ${lead.intent >= LEAD_INTENT ? "is-lead" : ""}" title="${escape(lead.intent_reason || "")}"><span class="lead-meter" aria-hidden="true"><i style="width:${width}%"></i></span><span class="lead-mono">${escape(lead.intent)}</span></span>`;
     }
     if (column.key === "via") return `<span class="lead-clip" title="${escape(degreeTitle(lead))}">${escape(lead.via || "")}</span>`;
     if (column.key === "location") return `<span class="lead-clip">${escape(lead.location)}</span>`;
@@ -528,7 +550,7 @@ window.TinLeads = (() => {
 
   function emptyHtml() {
     const filters = view.filters;
-    const narrowed = filters.query.trim() || filters.campaign || filters.fit_min || filters.source || filters.degree || filters.engaged || filters.visited || filters.status !== "open";
+    const narrowed = filters.query.trim() || filters.campaign || filters.stage || filters.fit_min || filters.source || filters.degree || filters.engaged || filters.visited || filters.status !== "open";
     if (!view.everyone) {
       return `<div class="leads-empty"><h2>No leads yet</h2><p>People Tin finds come here: who engages with your LinkedIn posts, views your profile, visits your site, and the connections you import.</p></div>`;
     }
@@ -554,7 +576,7 @@ window.TinLeads = (() => {
         refilter();
       });
       body.querySelector("[data-clear-filters]")?.addEventListener("click", () => {
-        Object.assign(view.filters, { status: "open", query: "", campaign: null, fit_min: null, source: null, degree: null, engaged: false, visited: false });
+        Object.assign(view.filters, { status: "open", query: "", campaign: null, stage: null, fit_min: null, source: null, degree: null, engaged: false, visited: false });
         view.main.querySelector("#leads-search").value = "";
         refilter();
       });
@@ -737,33 +759,6 @@ window.TinLeads = (() => {
       opened.error = error.message;
     }
     window.TinPeople.refreshPanel();
-  }
-
-  // What the engagement score counts, each part with the points it gave and the most it can
-  // give (visit_engagement.py), for the score's hover.
-  const SCORE_PARTS = [
-    ["active", "Time active on the site", "of 40"],
-    ["visits", "Separate visits (2, 3 or 5+)", "of 25"],
-    ["buying", "Buying pages read (pricing, demo, contact…)", "of 20"],
-    ["depth", "Read deeply (scrolled 75%, or 3 pages in a visit)", "of 10"],
-    ["recent", "Visited in the last 14 days", "of 5"],
-    ["linkedin", "LinkedIn in the last 30 days (replied 30, commented 15, viewed a profile 10, reacted 5)", ""],
-  ];
-
-  // The list keeps the parts as words ("active 28 · visits 0 · recent 5"); the pane has them.
-  function partsOf(reason) {
-    const parts = {};
-    for (const bit of String(reason || "").split(" · ")) {
-      const found = bit.match(/^(\w+) (\d+)$/);
-      if (found) parts[found[1]] = Number(found[2]);
-    }
-    return parts;
-  }
-
-  function scoreTitle(score, parts, reason = "") {
-    const lines = SCORE_PARTS.map(([key, label, most]) => `${label}: ${parts?.[key] || 0}${most ? ` ${most}` : ""}`);
-    const capped = /capped at \d+[^·]*/.exec(reason || "")?.[0];
-    return [`Engagement score: ${score} out of 100, from their visits and LinkedIn activity.`, "", ...lines, ...(capped ? ["", `${capped[0].toUpperCase()}${capped.slice(1)}`] : [])].join("\n");
   }
 
   // Beside the name: "LinkedIn ↗", and how close the team is to them (the campaign sender's

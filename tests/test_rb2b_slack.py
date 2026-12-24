@@ -27,7 +27,7 @@ from tin_lite.rb2b_activities import RB2BActivities
 MEMBER_ID = "ACoAAB1234567890abcdefghij"
 
 
-def person(fit, *, intent="warm", profile="https://www.linkedin.com/in/jane", reason="Fits."):
+def person(fit, *, intent=20, profile="https://www.linkedin.com/in/jane", reason="Fits."):
     def value(text=None, number=None, why=""):
         return {"text": text, "number": number, "reason": why}
 
@@ -40,8 +40,8 @@ def person(fit, *, intent="warm", profile="https://www.linkedin.com/in/jane", re
             "headline": value("CFO at Acme"),
             "company": value("Acme", why="From RB2B, website https://www.acme.test/"),
             "location": value("Austin, Texas"),
-            "icp_fit": value(number=fit, why=reason),
-            "intent": value(intent),
+            "fit_score": value(number=fit, why=reason),
+            "intent_score": value(number=intent),
         },
     }
 
@@ -287,10 +287,10 @@ def visitor(name, fit, slug=None):
 def test_the_digest_is_a_line_of_names_per_group():
     assert rb2b_slack.digest_message([], people_url="u") is None
     people = [
-        visitor("Collin Canright", 1, "collin"),
+        visitor("Collin Canright", 0, "collin"),
         visitor("Darby Harden", None),
-        visitor("Deborah Nauss", 1, "deborah"),
-        visitor("Jamie Ferguson", 1, "jamie"),
+        visitor("Deborah Nauss", 0, "deborah"),
+        visitor("Jamie Ferguson", 0, "jamie"),
     ]
     companies = [
         {"name": "Peoples California"},
@@ -324,7 +324,7 @@ def test_the_digest_is_a_line_of_names_per_group():
     # Good fits whose visit read no page that counts come first, then weak fits; a company
     # matched twice is named once.
     body = rb2b_slack.digest_message(
-        [visitor("Ann Lee", 2), visitor("Bo Park", 3, "bo")],
+        [visitor("Ann Lee", 45), visitor("Bo Park", 74, "bo")],
         companies=[{"name": "Cencora"}, {"name": "Cencora"}],
         people_url="u",
     )
@@ -333,14 +333,14 @@ def test_the_digest_is_a_line_of_names_per_group():
         "Weak fit: Ann Lee",
         "Company only: Cencora",
     ]
-    loud = visitor("<!channel> & <https://evil.example|Jane>", 1)
+    loud = visitor("<!channel> & <https://evil.example|Jane>", 0)
     body = rb2b_slack.digest_message([loud], people_url="u")
     assert "<!channel>" not in str(body) and "&lt;!channel&gt; &amp;" in body["text"]
 
 
 def test_a_long_digest_stops_and_says_how_many_more():
     body = rb2b_slack.digest_message(
-        [visitor("Jane Doe", 1, "j" * 100)] * 200, people_url="https://tin.test/p"
+        [visitor("Jane Doe", 0, "j" * 100)] * 200, people_url="https://tin.test/p"
     )
     text = text_of(body)
     assert len(text) <= rb2b_slack.TEXT and text.rstrip().endswith("more in Tin")
@@ -447,7 +447,7 @@ async def test_a_visitor_who_isnt_a_fit_waits_for_the_digest(collection_db, monk
     await through(f, run_id, slack)
     assert slack.posts == []
     person = (await records.people(f.db.pool, f.project.id))[0]
-    assert person["fields"]["icp_fit"]["number"] == 1
+    assert person["fields"]["fit_score"]["number"] == 0
 
     runtime = SimpleNamespace(database=f.db, integrations=SimpleNamespace(slack=slack))
     configured = settings()

@@ -536,7 +536,7 @@ async def _campaign_people(
 
     rows = await conn.fetch(
         """SELECT r.id FROM records r
-           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
            LEFT JOIN LATERAL (
                SELECT min(substring(t.tag FROM '([0-9]{1,4})$')::int) AS tier
                FROM record_tags t JOIN records m ON m.id = t.record_id
@@ -544,6 +544,10 @@ async def _campaign_people(
                  AND t.tag ~* '^tier *:? *[0-9]{1,4}$') tier ON true
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
              AND r.lead_status = 'open'
+             -- Rated 1 or 2 on the scale before and not yet on this one: they wait for a fit.
+             AND NOT (fit.record_id IS NULL AND EXISTS (
+                 SELECT 1 FROM record_values old WHERE old.record_id = r.id
+                   AND old.field = 'icp_fit' AND old.value_number <= 2))
              AND EXISTS (SELECT 1 FROM record_tags t JOIN records m ON m.id = t.record_id
                          WHERE t.project_id = $1 AND t.tag = $3
                            AND COALESCE(m.merged_into, m.id) = r.id)

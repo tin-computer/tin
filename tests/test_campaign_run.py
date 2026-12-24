@@ -329,12 +329,19 @@ async def test_an_answer_code_can_t_use_hands_the_lead_over():
         "status": "handed_over",
         "close_reason": None,
         "note": "No.",
+        "reply": "other",
     }
     assert cr.verdict({"status": "closed", "close_reason": "lost", "note": "Uses a rival."}) == {
         "status": "closed",
         "close_reason": "lost",
         "note": "Uses a rival.",
+        "reply": "negative",
     }
+    # Only a plain yes counts as interest; an answer from before it was asked for doesn't say.
+    said = {"status": "handed_over", "note": "Wants a call."}
+    assert cr.verdict({**said, "positive": True})["reply"] == "positive"
+    for unclear in ({}, {"positive": False}, {"positive": "yes"}):
+        assert cr.verdict({**said, **unclear})["reply"] == "other"
 
 
 # ---- the run -----------------------------------------------------------------------------------
@@ -367,10 +374,10 @@ async def test_a_run_places_leads_asks_them_writes_them_and_hands_over_a_reply(
 ):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=4)
-    one = await lead(f, 1, fit=4, company="Acme")
-    two = await lead(f, 2, fit=3, company="Beta")
-    three = await lead(f, 3, fit=2, company="Gamma")
-    customer = await lead(f, 4, fit=4, customer="yes")
+    one = await lead(f, 1, fit=87, company="Acme")
+    two = await lead(f, 2, fit=74, company="Beta")
+    three = await lead(f, 3, fit=45, company="Gamma")
+    customer = await lead(f, 4, fit=87, customer="yes")
     cid = await campaign(f, "Founders", [REQUEST, AFTER, FOLLOW])
     router = Router(
         campaign_enrollment=place,
@@ -541,8 +548,8 @@ async def test_a_lead_the_sender_writes_by_hand_gets_nothing_more_from_the_seque
 ):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=4)
-    one = await lead(f, 1, fit=4, company="Acme")
-    two = await lead(f, 2, fit=3, company="Beta")
+    one = await lead(f, 1, fit=87, company="Acme")
+    two = await lead(f, 2, fit=74, company="Beta")
     cid = await campaign(f, "Founders", [REQUEST, AFTER, FOLLOW], personalize=False)
     await join(f, cid, one, two)
     cloud = Cloud(f.db)
@@ -636,8 +643,8 @@ async def test_a_message_goes_only_while_the_thread_is_as_the_run_s_read_left_it
 ):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=4)
-    one = await lead(f, 1, fit=4, company="Acme")
-    two = await lead(f, 2, fit=3, company="Beta")
+    one = await lead(f, 1, fit=87, company="Acme")
+    two = await lead(f, 2, fit=74, company="Beta")
     cid = await campaign(f, "Founders", [REQUEST, AFTER, FOLLOW], personalize=False)
     await join(f, cid, one, two)
     cloud = Cloud(f.db)
@@ -703,8 +710,8 @@ async def test_a_campaign_without_a_request_writes_only_to_connections(
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    friend = await lead(f, 1, fit=4, company="Acme")
-    stranger = await lead(f, 2, fit=4, company="Beta")
+    friend = await lead(f, 1, fit=87, company="Acme")
+    stranger = await lead(f, 2, fit=87, company="Beta")
     await connected(f, friend)
     cid = await campaign(f, "Warm", [{**AFTER, "kind": "follow_up"}], personalize=False)
     # A member can't put a stranger in it either.
@@ -739,7 +746,7 @@ async def test_nothing_goes_to_a_lead_who_left_or_a_campaign_that_paused(
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    people = [await lead(f, i, fit=4, company="Acme") for i in (1, 2, 3)]
+    people = [await lead(f, i, fit=87, company="Acme") for i in (1, 2, 3)]
     for record_id in people:
         await connected(f, record_id)
     cid = await campaign(f, "Warm", [{**AFTER, "kind": "follow_up"}], personalize=False)
@@ -787,7 +794,7 @@ async def test_nothing_goes_to_a_lead_who_left_or_a_campaign_that_paused(
     assert len(cloud.sent) == 1
 
     # Pausing the campaign pulls what still waits.
-    more = [await lead(f, i, fit=3, company="Acme") for i in (4, 5)]
+    more = [await lead(f, i, fit=74, company="Acme") for i in (4, 5)]
     for record_id in more:
         await connected(f, record_id)
     await join(f, cid, *more)
@@ -807,7 +814,7 @@ async def test_a_lead_linkedin_won_t_take_leaves_and_isn_t_placed_again(
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    one = await lead(f, 1, fit=4, company="Acme")
+    one = await lead(f, 1, fit=87, company="Acme")
     cid = await campaign(f, "Founders", [REQUEST, AFTER])
     await join(f, cid, one)
     router = Router(campaign_enrollment=place)
@@ -829,7 +836,7 @@ async def test_a_lead_linkedin_won_t_take_leaves_and_isn_t_placed_again(
 async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no_temporal, clock):
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=8)
-    people = [await lead(f, i, fit=4, company="Acme") for i in range(1, 9)]
+    people = [await lead(f, i, fit=87, company="Acme") for i in range(1, 9)]
     cid = await campaign(f, "Founders", [REQUEST, AFTER])
     await join(f, cid, *people)
     async with f.db.pool.acquire() as conn:
@@ -883,12 +890,12 @@ async def test_a_run_with_no_model_places_nobody_and_still_sends_saved_words(
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=4)
+    one, two = await lead(f, 1, fit=87, company="Acme"), await lead(f, 2, fit=87)
     await connected(f, one)
     await connected(f, two)
     cid = await campaign(f, "Warm", [{**AFTER, "kind": "follow_up"}])
     await join(f, cid, one, two)
-    await lead(f, 3, fit=4, company="Beta")
+    await lead(f, 3, fit=87, company="Beta")
     cloud = Cloud(f.db)
     acts = work(f, cloud)
     run_id = await a_run(f)
@@ -1073,8 +1080,8 @@ async def test_a_run_saved_for_a_people_tag_runs_as_a_campaign_row(
 
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=4)
-    best, good = await tagged(f, 1, fit=4), await tagged(f, 2, fit=3)
-    await lead(f, 3, fit=4, company="Untagged")
+    best, good = await tagged(f, 1, fit=87), await tagged(f, 2, fit=74)
+    await lead(f, 3, fit=87, company="Untagged")
     run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
     start = LinkedInCampaignActivities(
         database=f.db,
@@ -1120,7 +1127,7 @@ async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
     f = await fixture(collection_db)
     await sending_on(f, daily_cap=10)
     cid = await campaign(f, "Founders", [REQUEST])
-    await join(f, cid, *[await lead(f, i, fit=4, company="Acme") for i in range(1, 11)])
+    await join(f, cid, *[await lead(f, i, fit=87, company="Acme") for i in range(1, 11)])
     async with f.db.pool.acquire() as conn:
         cap = (await requests.sending(conn, f.project.id, USER))["weekly_cap"]
         full = await requests.room(conn, f.project.id, USER, clock.now)
@@ -1159,7 +1166,7 @@ async def test_a_lead_the_run_placed_moves_when_another_campaign_fits_better(
     collection_db, no_temporal, clock
 ):
     f = await fixture(collection_db)
-    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=4, company="Beta")
+    one, two = await lead(f, 1, fit=87, company="Acme"), await lead(f, 2, fit=87, company="Beta")
     first = await campaign(f, "Founders", [REQUEST])
     acts = work(f, Cloud(f.db), Router(campaign_enrollment=place))
     assert (await acts.campaigns_enroll(await a_run(f)))["enrolled"] == 2
@@ -1203,7 +1210,7 @@ async def test_a_campaign_with_nobody_left_and_nothing_new_is_finished(
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    one = await lead(f, 1, fit=4, company="Acme")
+    one = await lead(f, 1, fit=87, company="Acme")
     await connected(f, one)
     done = await campaign(f, "Old", [{**AFTER, "kind": "follow_up"}])
     live = await campaign(f, "New", [REQUEST])
@@ -1232,7 +1239,7 @@ async def test_a_request_nobody_accepted_still_counts_against_the_accepted_share
 ):
     f = await fixture(collection_db)
     await sending_on(f)
-    one, two = await lead(f, 1, fit=4, company="Acme"), await lead(f, 2, fit=4, company="Beta")
+    one, two = await lead(f, 1, fit=87, company="Acme"), await lead(f, 2, fit=87, company="Beta")
     cid = await campaign(f, "Founders", [REQUEST])
     await join(f, cid, one, two)
     acts = work(f, Cloud(f.db))
@@ -1315,3 +1322,39 @@ async def test_one_saved_campaign_s_run_makes_the_sender_s_other_saved_campaigns
     # Running it again changes nothing.
     await start.campaign_prepare(run_id)
     assert await f.db.pool.fetchval("SELECT count(*) FROM campaigns") == 2
+
+
+async def test_a_lead_weak_on_the_old_scale_waits_for_a_fit_and_a_good_one_goes_on(collection_db):
+    from test_linkedin_campaign import TAG, tagged
+
+    from tin_lite import linkedin_requests
+
+    f = await fixture(collection_db)
+    await sending_on(f)
+    old, new = await tagged(f, 1), await tagged(f, 2)
+    async with f.db.pool.acquire() as conn:
+        await records.ensure_fields(conn, f.project.id)
+        await conn.execute(
+            "INSERT INTO record_fields (project_id, key, label, type) "
+            "VALUES ($1, 'icp_fit', 'ICP fit', 'number') ON CONFLICT DO NOTHING",
+            f.project.id,
+        )
+
+        async def waiting() -> list:
+            found = await cr.candidates(conn, f.project.id, USER, "digest", 10)
+            tag, _ = await linkedin_requests._campaign_people(conn, f.project.id, USER, TAG)
+            assert {lead["id"] for lead in found} == set(tag)
+            return set(tag)
+
+        async def rate(field, value):
+            await records.set_values(
+                conn, f.project.id, old, [records.Value(field, value)], set_by_kind="run",
+                set_by=str(uuid4()),
+            )  # fmt: skip
+
+        await rate("icp_fit", 3)
+        assert await waiting() == {old, new}
+        await rate("icp_fit", 2)
+        assert await waiting() == {new}
+        await rate("fit_score", 45)
+        assert await waiting() == {old, new}

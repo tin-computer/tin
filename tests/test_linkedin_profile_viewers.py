@@ -368,7 +368,7 @@ async def test_a_later_newcomers_run_leaves_the_backlog_and_rates_only_whom_it_r
     await run_through(work(f, cloud, router), await viewers_run(f, rating="newcomers"))
     assert rated(router) == {"Dana New"}
     fit = await f.db.pool.fetchval(
-        "SELECT count(*) FROM record_values WHERE record_id=$1 AND field='icp_fit'", old
+        "SELECT count(*) FROM record_values WHERE record_id=$1 AND field='fit_score'", old
     )
     assert fit == 0
 

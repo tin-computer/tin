@@ -15,7 +15,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
+from tin_lite import (
+    campaigns,
+    people_icp,
+    people_intent,
+    posthog_visits,
+    record_degrees,
+    visit_engagement,
+)
 from tin_lite import linkedin_requests as requests
 from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
@@ -52,7 +59,14 @@ CLOSE_WORDS = {
     "dont_contact": "do not contact",
     "lost": "lost",
     "excluded_company": "excluded company",
+    "customer": "a customer",
 }
+# A lead has a good fit and shows interest now; everyone else still open is a prospect.
+STAGES = ("lead", "prospect")
+_LEAD = (
+    f"(r.lead_status = 'open' AND COALESCE(fit.value_number, 0) >= {people_icp.GOOD} "
+    f"AND COALESCE(intent.value_number, 0) >= {people_intent.LEAD})"
+)
 # Where a lead first came from, by the workflow that first wrote them.
 SOURCES = {
     "social.linkedin_engagers": "Post engagers",
@@ -97,7 +111,7 @@ SORTS = {
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
     # The closest anyone on the team is to them.
     "degree": record_degrees.CLOSEST,
-    "engagement": "eng.value_number",
+    "intent": "intent.value_number",
     # A company's headcount, whether People keeps it as a number or as "51-200".
     "company_size": (
         "COALESCE(staff.value_number, "
@@ -125,9 +139,9 @@ _FROM = """
     LEFT JOIN record_values head ON head.record_id = r.id AND head.field = 'headline'
     LEFT JOIN record_values comp ON comp.record_id = r.id AND comp.field = 'company'
     LEFT JOIN record_values loc ON loc.record_id = r.id AND loc.field = 'location'
-    LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+    LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
     LEFT JOIN record_values icp ON icp.record_id = r.id AND icp.field = 'icp'
-    LEFT JOIN record_values eng ON eng.record_id = r.id AND eng.field = 'engagement'
+    LEFT JOIN record_values intent ON intent.record_id = r.id AND intent.field = 'intent_score'
     LEFT JOIN record_values staff ON staff.record_id = r.id AND staff.field = 'company_staff'
     LEFT JOIN record_values ind ON ind.record_id = r.id AND ind.field = 'industry'
     LEFT JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL
@@ -183,8 +197,8 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             raise PeopleError(422, "That isn't a campaign.") from None
     fit_min = filters.get("fit_min")
     if fit_min is not None:
-        if type(fit_min) is not int or fit_min not in people_icp.RATINGS:
-            raise PeopleError(422, "Fit goes from 1 to 4.")
+        if not people_icp.on_scale(fit_min):
+            raise PeopleError(422, people_icp.SCALE)
         clauses.append(f"fit.value_number >= {arg(fit_min)}")
     source = filters.get("source")
     if source:
@@ -217,11 +231,16 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             "AND COALESCE(m.merged_into, m.id) = r.id "
             f"AND COALESCE(v.occurred_at, v.recorded_at) >= {arg(day_start(visited_since))})"
         )
-    engagement_min = filters.get("engagement_min")
-    if engagement_min is not None:
-        if type(engagement_min) is not int or not 0 <= engagement_min <= 100:
-            raise PeopleError(422, "Engagement goes from 0 to 100.")
-        clauses.append(f"eng.value_number >= {arg(engagement_min)}")
+    intent_min = filters.get("intent_min")
+    if intent_min is not None:
+        if type(intent_min) is not int or not 0 <= intent_min <= people_intent.INTENT_MOST:
+            raise PeopleError(422, "Intent goes from 0 to 99.")
+        clauses.append(f"COALESCE(intent.value_number, 0) >= {arg(intent_min)}")
+    stage = filters.get("stage")
+    if stage:
+        if stage not in STAGES:
+            raise PeopleError(422, "Stage is lead or prospect.")
+        clauses.append(_LEAD if stage == "lead" else f"r.lead_status = 'open' AND NOT {_LEAD}")
     degree = filters.get("degree")
     if degree is not None:
         if type(degree) is not int or degree not in (1, 2, 3):
@@ -248,10 +267,15 @@ def day_start(value: Any) -> datetime:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
-def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
-    """Best fit first, then whoever engaged last, unless a column is chosen."""
+def _order(
+    sort: str | None, descending: bool | None, group: str | None, stage: str | None = None
+) -> str:
+    """Best fit first, then whoever engaged last, unless a column is chosen. Among leads, who
+    all fit, the most interested come first."""
 
     default = "fit.value_number DESC NULLS LAST, r.last_engaged_at DESC NULLS LAST"
+    if stage == "lead":
+        default = f"intent.value_number DESC NULLS LAST, {default}"
     parts = []
     if group == "company":
         parts.append("lower(comp.value_text) ASC NULLS LAST")
@@ -297,13 +321,14 @@ async def page(
                 head.value_text AS headline, comp.value_text AS company,
                 loc.value_text AS location, fit.value_number AS fit, fit.reason AS fit_reason,
                 fit.set_by_kind AS fit_set_by_kind, icp.value_text AS icp,
-                eng.value_number AS engagement, eng.reason AS engagement_reason,
+                intent.value_number AS intent, intent.reason AS intent_reason,
+                {_LEAD} AS is_lead,
                 staff.value_text AS staff_text, staff.value_number AS staff_number,
                 ind.value_text AS industry,
                 e.campaign_id, k.name AS campaign, k.sender, k.tag AS campaign_tag,
                 count(*) OVER () AS total
             {_FROM}{where}
-            ORDER BY {_order(sort, descending, group)}
+            ORDER BY {_order(sort, descending, group, (filters or {}).get("stage"))}
             LIMIT ${len(args) + 2} OFFSET ${len(args) + 3}""",  # noqa: S608 - whitelisted parts
         project_id,
         *args,
@@ -414,6 +439,20 @@ def engaged_text(last: dict[str, Any] | None, visits: int, who: str | None) -> s
     }.get(kind, kind)
 
 
+async def _no_customer(conn, project_id: UUID, person_id: UUID, member: str) -> bool:
+    """Someone closed as a customer who is opened again isn't one; whether this opened them."""
+
+    closed_as_one = await conn.fetchval(
+        "SELECT close_reason = 'customer' FROM records WHERE id = $1",
+        await records.current(conn, project_id, person_id),
+    )
+    if closed_as_one:
+        await records.set_by_member(
+            conn, project_id, person_id, [records.Value("customer", "no")], member=member
+        )
+    return bool(closed_as_one)
+
+
 class Leads:
     def __init__(self, database, storage=None, profiles=None):
         self.db, self.storage, self.profiles = database, storage, profiles
@@ -522,12 +561,17 @@ class Leads:
                     # Which of the project's ICPs they match, as People's ICP column shows it;
                     # "none" when the rating found them outside every one.
                     "icp": lead["icp"] or "",
-                    # 0 to 100, from their site visits and what they did on LinkedIn; the
-                    # reason lists its parts.
-                    "engagement": (
-                        int(lead["engagement"]) if lead["engagement"] is not None else None
+                    # 0 to 99, from what they and others at their company did lately
+                    # (people_intent); the reason says what counted.
+                    "intent": int(lead["intent"] or 0),
+                    "intent_reason": lead["intent_reason"] or "",
+                    "stage": (
+                        None
+                        if lead["lead_status"] != "open"
+                        else "lead"
+                        if lead["is_lead"]
+                        else "prospect"
                     ),
-                    "engagement_reason": lead["engagement_reason"] or "",
                     "added_at": lead["created_at"],
                     "source": source_label(lead["source"]),
                     "engaged_at": lead["last_engaged_at"],
@@ -556,7 +600,7 @@ class Leads:
             "next": found["offset"] + len(rows)
             if found["offset"] + len(rows) < found["total"]
             else None,
-            "ratings": {str(n): label for n, label in people_icp.RATINGS.items()},
+            "ratings": {str(n): label for n, label in people_icp.BY_HAND.items()},
             "campaigns": [
                 {
                     "id": c["id"],
@@ -603,14 +647,14 @@ class Leads:
                     conn, project.id, target, campaign["sender"]
                 )
         members = {c["sender"] for c in listed} | {degree["member"] for degree in degrees}
-        engagement = None
+        measured = None
         if seen:
             buying = (
                 await posthog_visits.buying_pages(self.storage, project)
                 if self.storage is not None
                 else visit_engagement.BUYING_PAGES
             )
-            engagement = visit_engagement.engagement(seen, buying=buying)
+            measured = visit_engagement.measures(seen, buying=buying)["numbers"]
         if row["status_set_by_kind"] == "member":
             members.add(row["status_set_by"])
         names = await self._names(viewer, members)
@@ -633,18 +677,8 @@ class Leads:
             "source": source_label(row["source"]),
             # How each of their own visits arrived ("Google search"), by the visit's time.
             "visit_sources": _visit_sources(seen),
-            # Their attention as code counts it: the score, its parts, and the numbers behind
-            # it. None for someone Tin never saw do anything.
-            "engagement": (
-                {
-                    "score": engagement["score"],
-                    "reason": engagement["reason"],
-                    "parts": engagement["parts"],
-                    **engagement["numbers"],
-                }
-                if engagement
-                else None
-            ),
+            # Their visits in numbers. None for someone Tin never saw do anything.
+            "engagement": measured,
             # Each teammate's degree with them, closest first: "2nd · via Mark and 11 others".
             "degrees": [
                 {
@@ -766,11 +800,12 @@ class Leads:
     ) -> dict[str, Any]:
         """Change many leads at once: their status (closing asks for a reason; `open` reopens),
         their campaign (`"none"` takes them out, and Tin won't enroll them again on its own),
-        or whether they are a customer (People's own mark; a customer leaves their campaign
-        and no request of theirs still waiting goes out). Returns what happened to each in
-        `results`, and in `refused` only those a change was refused for, with why. When a
-        call changes several things, a lead's line is the last one: customer, then status,
-        then campaign."""
+        or whether they are a customer (People's own mark: it closes them as a customer, and
+        unmarking opens them again; closing one as "customer" and reopening one set it too. A
+        customer leaves their campaign and no request of theirs still waiting goes out).
+        Returns what happened to each in `results`, and in `refused` only those a change was
+        refused for, with why. When a call changes several things, a lead's line is the last
+        one: customer, then status, then campaign."""
 
         project = await self._project(project_id, viewer)
         if not 0 < len(person_ids) <= CHANGE_LIMIT:
@@ -779,6 +814,8 @@ class Leads:
             raise PeopleError(422, "Name a status, a campaign or a customer mark to change.")
         if customer is not None and type(customer) is not bool:
             raise PeopleError(422, "customer is true or false.")
+        if status == "closed" and close_reason == "customer":
+            customer = True
         results: dict[str, str] = {}
         refused: dict[str, str] = {}
 
@@ -827,6 +864,11 @@ class Leads:
                     )
                 for person_id in person_ids:
                     try:
+                        opened = (
+                            status == "open"
+                            and customer is None
+                            and await _no_customer(conn, project.id, person_id, viewer)
+                        )
                         changed = await records.set_lead_status(
                             conn,
                             project.id,
@@ -840,7 +882,9 @@ class Leads:
                     except records.RecordError:
                         said({str(person_id): GONE})
                         continue
-                    said({str(person_id): STATUS_WORDS[status].lower() if changed else "unchanged"})
+                    if changed or opened or str(person_id) not in results:
+                        words = STATUS_WORDS[status].lower() if changed or opened else "unchanged"
+                        said({str(person_id): words})
                 if status != "open":
                     # Nothing more goes out to a lead someone took over or closed.
                     await campaigns.leave(conn, project.id, person_ids, status)

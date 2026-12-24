@@ -814,14 +814,13 @@ def web_values(the_visit: dict[str, Any]) -> list[records.Value]:
 
 
 def rating_line(fields: dict[str, Any]) -> str:
-    from tin_lite.people_icp import RATINGS
+    from tin_lite.people_icp import fit_text
 
-    fit = (fields.get("icp_fit") or {}).get("number")
-    intent = (fields.get("intent") or {}).get("text")
+    fit = (fields.get("fit_score") or {}).get("number")
+    intent = (fields.get("intent_score") or {}).get("number")
     if fit is None:
         return "not rated"
-    label = f"{int(fit)} · {RATINGS.get(int(fit), '')}"
-    return f"{label}, {intent}" if intent else label
+    return f"{fit_text(fit)}, intent {int(intent)}" if intent else fit_text(fit)
 
 
 def report(people: list[dict[str, Any]], *, now: datetime) -> str:
@@ -842,13 +841,12 @@ def report(people: list[dict[str, Any]], *, now: datetime) -> str:
         name = field(person, "name") or "Someone"
         link = person.get("profile_url")
         who = f"[{name}]({link})" if link else name
+        rated = f"{rating_line(person['fields'])}: {field(person, 'fit_score', 'reason') or ''}"
         lines += [
             f"## {who}",
             "",
             f"- {field(person, 'headline') or 'No headline'}",
-            f"- {rating_line(person['fields'])}: {field(person, 'icp_fit', 'reason') or ''}".rstrip(
-                ": "
-            ),
+            f"- {rated.rstrip(': ')}",
             f"- {field(person, 'web_summary') or 'No visit details yet'}",
             "",
         ]
@@ -859,13 +857,11 @@ def summary(person: dict[str, Any] | None, outcome: str, company: dict | None = 
     """The run's one line: who visited and how they rate, or why there's no one to rate."""
 
     if outcome == "company":
-        from tin_lite.people_icp import RATINGS
-
         name = (company or {}).get("name") or "the visitor's company"
         if not (company or {}).get("judged"):
             return f"RB2B named only {name}; Tin didn't judge it."[:500]
-        fit = company.get("fit")
-        rated = f"{fit} · {RATINGS[fit]}" if fit in RATINGS else "can't tell"
+        level = company.get("level")
+        rated = f"company fit {level} of 4" if type(level) is int else "can't tell what it is"
         if not company.get("worth"):
             return f"RB2B named only {name}: not worth chasing ({rated})."[:500]
         people = len(company.get("people") or [])

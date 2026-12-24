@@ -582,20 +582,22 @@ async def test_a_visitor_is_kept_read_rated_and_listed(collection_db, monkeypatc
     assert "PostHog isn't connected" in fields["web_summary"]["text"]
     assert person["events"] == {"visited": 1}
     # Rated with web search, against the ICP, as one person.
-    assert fields["icp_fit"]["number"] == 4 and fields["intent"]["text"] == "warm"
+    assert fields["fit_score"]["number"] == 92
     assert len(router.requests) == 1 and router.requests[0].web_search_calls
     sent = json.loads(router.requests[0].messages[0].content)["person"]
-    assert sent["did"][0]["kind"] == "visited"
-    assert fields["icp_fit"]["definition"].endswith(f":v{people_icp.SCORER}")
+    assert sent["did"]["newest_first"][0]["what"] == "visited the client's website"
+    assert fields["fit_score"]["definition"].endswith(f":v{people_icp.SCORER}")
 
     tree = f.storage.repo.trees[f.storage.repo.head]
     listed = tree[rb2b.LIST_PATH][1].decode()
-    assert "Jane Doe" in listed and "4 · Strong fit, warm" in listed
+    assert "Jane Doe" in listed and "92 · Strong fit, intent 20" in listed
     state = await f.db.pool.fetchrow(
         "SELECT status, result_summary FROM workflow_runs WHERE id=$1", UUID(run_id)
     )
     assert state["status"] == "succeeded"
-    assert state["result_summary"] == "Jane Doe, Founder at Acme Software: 4 · Strong fit, warm."
+    assert state["result_summary"] == (
+        "Jane Doe, Founder at Acme Software: 92 · Strong fit, intent 20."
+    )
 
 
 async def test_a_visitor_the_founder_forgot_is_left_out(collection_db, monkeypatch):

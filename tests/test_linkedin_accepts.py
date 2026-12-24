@@ -140,7 +140,7 @@ async def test_a_campaign_accept_says_when_the_campaign_s_message_goes_and_follo
     await channel(f)
     slack = Slack(f.db)
     cid = await campaign(f, "Hiring leads", [REQUEST, AFTER])
-    person = await lead(f, 1, fit=4, name="Jane Doe", company="Acme", position="Head of TA")
+    person = await lead(f, 1, fit=87, name="Jane Doe", company="Acme", position="Head of TA")
     await accepted(f, person, 1, campaign_id=cid)
     # Jake's campaigns run goes each day at this time; the message is due in two days.
     run_at = (datetime.now(UTC) + timedelta(hours=3)).replace(microsecond=0)
@@ -155,7 +155,7 @@ async def test_a_campaign_accept_says_when_the_campaign_s_message_goes_and_follo
     goes = (run_at + timedelta(days=2)).date()
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-1|Jane Doe> accepted Jake's connection request\n"
-        "Head of TA · Acme · Strong fit\n"
+        "Head of TA · Acme · Strong fit (87)\n"
         f"Campaign: Hiring leads · asked {day(asked)}\n"
         f"✉️ Tin sends the campaign's message {goes:%a} {goes:%b} {goes.day}. "
         "To write it yourself, hand them over in Tin first"
@@ -236,6 +236,26 @@ async def test_a_request_from_people_is_posted_too_and_old_or_unplaced_ones_are_
         f"Asked by hand · {day(asked)}\n"
         "✍️ No campaign message follows: Jake writes to them"
     )
+
+
+async def test_a_post_keeps_its_fit_until_the_person_is_rated_again(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    slack = Slack(f.db)
+    person = await lead(f, 7, name="Ana Diaz", fit=87)
+    await accepted(f, person, 7)
+    run = runtime(f, slack)
+    await linkedin_accepts.post_accepted(run, settings(), profiles=Profiles())
+    # Written on the old scale, by the release before.
+    await f.db.pool.execute(
+        "UPDATE rb2b_slack_posts SET alert = jsonb_set(alert, '{fit}', '\"Strong fit\"')"
+    )
+    await f.db.pool.execute(
+        "DELETE FROM record_values WHERE record_id = $1 AND field = 'fit_score'", person
+    )
+    assert await linkedin_accepts.follow_posts(run, settings(), every=True) == 0
+    kept = "SELECT alert->>'fit' FROM rb2b_slack_posts"
+    assert await f.db.pool.fetchval(kept) == "Strong fit"
 
 
 async def test_the_post_names_no_sender_when_tin_can_t_read_their_name(collection_db):
