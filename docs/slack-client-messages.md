@@ -1,0 +1,130 @@
+# Client messages in Slack
+
+What a managed client gets from Tin in Slack, where each message lands and when. Every message
+here is off until an operator turns it on for that project. The examples use made-up people.
+
+- **The notifications channel** is the record: one daily post.
+- **The main channel** is for what needs the founder: a new lead, a lead's reply, a booked call or
+  a question asked on the site. It is the only one that tags anyone.
+
+"Lead" is the one definition Tin has (`people_intent`): an open person whose fit is 70 or more and
+whose intent is 20 or more. Fit shows as the 0 to 100 score with its band.
+
+## The daily post
+
+Every day at 9:00 in the project's time zone (`projects.timezone`, weekends too), one post covers
+9:00 the day before to 9:00 that day. A day on which nothing happened posts nothing.
+
+```
+Mon Dec 21: 27 requests sent (2 outside a campaign), 3 accepted, 1 replied, 4 messaged by Tin
+Replied
+• Ray Moss, COO (Initech) · fit 41 · to Maya · Operations: “Not now, try me in March.” · Closed. Asked to wait until March. · Thread
+Accepted
+• Jake: Jane Doe (Acme, fit 81), Ali Kaya (Bolt, fit 64)
+• Maya: Sam Lee (Hooli, not scored)
+• Jane, Ali: ✉️ Tin sends the campaign's message Wed Dec 23. To write it yourself, hand them over in Tin first
+• Sam: ✍️ No message in this campaign: Maya writes to them
+On the site
+• Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
+• Someone at Umbrella · read /demo
+Live on the blog
+• Hiring in 2027, by the numbers · LinkedIn draft
+Campaigns
+  So far              Sent  Accepted  Acceptance rate   Replied
+  Hiring leads         120        40  33% (40 of 120)  12 of 40
+  Operations            60        15   25% (15 of 60)   4 of 15
+  Total                180        55  31% (55 of 180)  16 of 55
+Sending
+• Fewer requests this week: LinkedIn limited the account.
+[Open in Tin]
+```
+
+- **Replied:** everyone who wrote back for the first time, whatever their fit, with what became of
+  it. Only a run's note is said; a teammate's own note stays in Tin.
+- **Accepted:** grouped by sender, then what follows for them, in the accepted post's own words
+  (`linkedin_accepts.facts`).
+- **On the site:** who the evening digest would list, with the page that says most: a buying page
+  when they read one.
+- **Live on the blog:** each merged post, with its LinkedIn draft when the run wrote one.
+- **Campaigns and Sending:** what the campaigns run's own summary said. The table is
+  `campaign_run.table_rows` over every sender's requests; with more than one sender, a campaign
+  says whose it is. Sending is read from the summary each run kept. Neither is a reason to post on
+  its own, since they say how things stand, not what happened.
+
+Replies and accepts are listed by when Tin read them, so one Tin read late is in the next post
+rather than in none. A reply read now but written more than seven days ago is history and isn't
+listed. All counts come from [outreach numbers](outreach-numbers.md).
+
+Turn it on with:
+
+```
+tin-lite notifications-channel <project> <channel> --daily-post on
+```
+
+### What stops while it is on
+
+| Stops | Now |
+|---|---|
+| A post per accepted request (`linkedin_accepts.post_accepted`) | Accepted |
+| The evening visitors digest (`rb2b_slack.post_digests`) | On the site |
+| The LinkedIn campaigns run's summary in the saved workflow's channels (`db.enqueue_summary_posts`) | The counts, Replied, Campaigns and Sending. The report in Files and the summary on the run stay, and the channels stay saved for when the daily post is turned off |
+| "Blog published" (`_announce_blog_post`) | Live on the blog |
+
+A strong or good fit's visit still gets its own post at once until `new_lead` is on too; then it
+is listed here, and the connection request goes out as before. "Blog ready for review" stays,
+since it asks for a merge. Edits to earlier posts go on.
+
+### Tin's first message waits for the post
+
+The post that names an accept is the sender's chance to write first. So where the daily post is
+on, the first message after an accepted request waits until 9:00 on the first weekday after that
+post (`daily_clock.hold_until`, read by `campaigns.next_step`). Someone who accepts on Friday
+afternoon is named on Saturday, and Tin's message goes on Monday at the earliest. A longer delay
+of the step's own still wins, and later messages are unchanged.
+
+### Once only
+
+The post is recorded in `rb2b_slack_posts` as `daily:<local date>` before Slack is called; one that
+failed is retried for six hours. Turned on during a day, it leaves out an accept that already had
+a post of its own; turned off, an accept it listed gets none.
+
+## The main channel
+
+```
+tin-lite main-channel <project> <channel> --name tin-acme --tag U0AAAAAAAAA --posts new_lead,asked
+```
+
+`--tag none` and `--posts none` clear them; the channel `none` removes it. A message never posts
+what happened before it was turned on.
+
+| Message | Switch | When |
+|---|---|---|
+| New lead | `new_lead` | Someone became a lead. One post per person, ever |
+| A lead wrote back | `new_lead` | Someone who was already a lead replied. One post per person |
+| Booked call or question | `asked` | One of the project's conversion events, whatever the person's fit |
+
+```
+@Jake Dana Reyes, Head of Analytics at Northwind Health · Good fit (78)
+Why they fit: Runs analytics at a hospital group.
+What they did: accepted your request on Dec 18; visited on Dec 21, read /pricing
+[Open LinkedIn] [Open in Tin]
+```
+
+- It tags the sender the person came through when the visitor alerts know their Slack user, else
+  `--tag`.
+- A reply from someone who isn't a lead posts nothing here and tags nobody. The daily post lists it.
+- What they did is the same evidence the Leads page shows for their intent.
+- Customers, existing users, closed people, the client's own domain and the weekly update's
+  `not_leads` are left out.
+- Posts go out within about five minutes of Tin recording the sign. A reply is only recorded once
+  Tin reads the sender's inbox, and one in a running campaign waits up to an hour more for the
+  run to read what it says, so someone who asked not to be contacted isn't announced as a lead.
+- Booked calls and questions are read from the project's PostHog: the `conversion_events` in
+  `reports/weekly-update/config.json` whose names say a booking or a question. Tests, spam and the
+  client's own people are dropped. Without PostHog and those events, nothing posts.
+
+## Code
+
+`notifications_daily.py` (the daily post), `daily_clock.py` (its clock), `main_channel.py` (the
+channel and its switches), `main_channel_leads.py` (its messages), migrations `134` and `135`. All
+of it runs in the five-minute loop `rb2b_slack.digest_loop` and sends through `rb2b_slack.send`.

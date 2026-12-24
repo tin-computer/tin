@@ -1460,9 +1460,11 @@ def remarks(notes: dict[str, Any]) -> list[str]:
 
 
 INBOX_UNREAD = (
-    "Tin couldn't read the LinkedIn inbox today, so replies are as of its last read and no "
+    "Tin couldn't read the LinkedIn inbox, so replies are as of its last read and no "
     "follow-up went."
 )
+# The summary's section with those remarks, which the daily post repeats by this name.
+SENDING = "Sending"
 # The most days one report covers, when no run finished for longer.
 REPORT_DAYS = 7
 
@@ -1532,6 +1534,27 @@ def table_rows(
     if len(rows) > 1:
         rows.append(("Total", reached))
     return [[name, *_standing_cells(numbers.standing(found, now))] for name, found in rows]
+
+
+STANDS = {"open": "Not handed over yet.", "handed_over": "Handed over.", "closed": "Closed."}
+
+
+async def outcomes(conn, people: list[UUID]) -> dict[UUID, str]:
+    """What became of people who wrote back, in a sentence or two, for a client's channel. A
+    teammate's own note stays in Tin: only a run's is said."""
+
+    rows = await conn.fetch(
+        "SELECT id, lead_status, "
+        "CASE WHEN status_set_by_kind = 'run' THEN status_note END AS note "
+        "FROM records WHERE id = ANY($1::uuid[])",
+        people,
+    )
+    return {
+        row["id"]: " ".join(
+            bit for bit in (STANDS.get(row["lead_status"] or ""), row["note"]) if bit
+        )
+        for row in rows
+    }
 
 
 def _standing_cells(found: dict[str, Any]) -> list[str]:
@@ -1636,7 +1659,7 @@ def summary(
         )
     if line and (known := remarks(notes)):
         sections.append(
-            {"heading": "Sending", "items": [{"text": text, "url": None} for text in known]}
+            {"heading": SENDING, "items": [{"text": text, "url": None} for text in known]}
         )
     return {
         "version": 1,

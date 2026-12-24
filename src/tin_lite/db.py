@@ -7181,7 +7181,9 @@ class Database:
             "DELETE FROM rb2b_slack_posts WHERE project_id = $1",
             "DELETE FROM rb2b_visits WHERE project_id = $1",
             "DELETE FROM rb2b_hooks WHERE project_id = $1",
+            "DELETE FROM daily_post_items WHERE project_id = $1",
             "DELETE FROM notification_channels WHERE project_id = $1",
+            "DELETE FROM main_channels WHERE project_id = $1",
             "DELETE FROM linkedin_accept_reads WHERE project_id = $1",
             # Request indexing: the pages asked for and the properties an operator opened.
             "DELETE FROM search_indexing_requests WHERE project_id = $1",
@@ -8174,7 +8176,9 @@ class Database:
         return configured
 
     async def enqueue_summary_posts(self, conn: asyncpg.Connection, run_id: UUID) -> None:
-        """One pending post per pinned destination, in the transaction that succeeds the run."""
+        """One pending post per pinned destination, in the transaction that succeeds the run.
+        A project's LinkedIn campaigns run posts nothing of its own while the project has a
+        daily post, which carries the same content (notifications_daily.py)."""
         await conn.execute(
             """
             INSERT INTO run_summary_posts (run_id, project_id, provider_key, channel_id,
@@ -8186,6 +8190,9 @@ class Database:
             WHERE run.id = $1 AND run.status = 'succeeded' AND run.run_summary IS NOT NULL
               AND destination->>'provider_key' = 'messaging.slack'
               AND destination->>'channel_id' ~ '^[A-Z0-9]{1,32}$'
+              AND NOT (run.executor = 'outreach.linkedin_campaign'
+                       AND EXISTS (SELECT 1 FROM notification_channels AS daily
+                                   WHERE daily.project_id = run.project_id AND daily.daily_post))
             ON CONFLICT (run_id, provider_key, channel_id) DO NOTHING
             """,
             run_id,

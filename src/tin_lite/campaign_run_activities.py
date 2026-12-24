@@ -43,7 +43,6 @@ from tin_lite.organic_audit_publication import publish_artifacts
 logger = logging.getLogger(__name__)
 STEPS = 6
 # Where a lead who wrote back stands, before the note that says why.
-STANDS = {"open": "Not handed over yet.", "handed_over": "Handed over.", "closed": "Closed."}
 FALLBACK = "Tin couldn't finish today's run of your LinkedIn campaigns. Try again later."
 
 
@@ -620,22 +619,10 @@ class CampaignsActivities(LinkedInInboxActivities):
             (c for c in reached if c["replied_at"] and since <= c["replied_at"] <= now),
             key=lambda c: c["replied_at"],
         )
-        became = {
-            row["id"]: row
-            for row in await conn.fetch(
-                "SELECT id, lead_status, "
-                # A teammate's own note stays in Tin: the post goes to the client's channel.
-                "CASE WHEN status_set_by_kind = 'run' THEN status_note ELSE '' END AS status_note "
-                "FROM records WHERE id = ANY($1::uuid[])",
-                [c["person"] for c in answered],
-            )
-        }
+        became = await cr.outcomes(conn, [c["person"] for c in answered])
         replies = []
         for c in answered:
-            row = became.get(c["person"])
-            words = STANDS.get(row["lead_status"] if row else "", "")
-            if row and row["status_note"]:
-                words += f" {row['status_note']}"
+            words = became.get(c["person"], "")
             if c["replied_at"] >= today:
                 words = f"Today. {words}"
             replies.append(of(c, words.strip(), c["reply_url"]))

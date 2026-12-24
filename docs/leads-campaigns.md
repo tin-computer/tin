@@ -308,7 +308,8 @@ Each run, in order:
    campaign), 3 accepted, ..."), a table of each campaign so far, and who wrote back with where
    each stands. A run counts up to yesterday, since today isn't over; replies run up to now, so
    a new one never waits a day. All counted by [outreach numbers](outreach-numbers.md); what
-   the run itself did goes in the report only.
+   the run itself did goes in the report only. With the project's
+   [daily post](slack-client-messages.md) on, the summary isn't posted: the daily post carries it.
 
 What a lead is due is derived each run (`campaigns.next_step`) from their request, the
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It

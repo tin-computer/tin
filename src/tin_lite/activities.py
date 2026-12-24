@@ -4171,13 +4171,6 @@ class TinActivities:
         pull_request_url = result.get("external_url")
         if not isinstance(pull_request_url, str) or not pull_request_url:
             return {"outcome": "no_pull_request"}
-        setup = await intel_store.client_setup(self._db.pool, run.project_id)
-        channel = (setup or {}).get("slack_channel_id")
-        poster = getattr(self._settings, "intel_host_project_id", None)
-        if (setup or {}).get("slack_via_client"):
-            poster = run.project_id
-        if poster is None or not channel:
-            return {"outcome": "no_destination"}
         project = await self._db.get_project(run.project_id)
         manifest: dict = {}
         persisted = await self._db.get_effect(f"{run_id}:procedure_artifact_persist")
@@ -4196,6 +4189,26 @@ class TinActivities:
                 logging.getLogger(__name__).warning(
                     "The blog post's result could not be read: %s", type(exc).__name__
                 )
+        from tin_lite import notifications_daily
+
+        title = str(manifest.get("title") or result.get("summary") or "Today's blog post")
+        if await notifications_daily.hold_blog_post(
+            self._db,
+            self._settings,
+            run_id=run_id,
+            project_id=run.project_id,
+            result=result,
+            title=title,
+        ):
+            # Already live: the project's next daily post lists it, in place of a note now.
+            return {"outcome": "daily_post"}
+        setup = await intel_store.client_setup(self._db.pool, run.project_id)
+        channel = (setup or {}).get("slack_channel_id")
+        poster = getattr(self._settings, "intel_host_project_id", None)
+        if (setup or {}).get("slack_via_client"):
+            poster = run.project_id
+        if poster is None or not channel:
+            return {"outcome": "no_destination"}
         base = self._settings.switchboard_public_url.rstrip("/")
         images = [
             (name, f"{base}/api/procedure-screenshots/{token}.png")
@@ -4228,7 +4241,7 @@ class TinActivities:
         body = blog_announce.message(
             merge=await blog_publish.merge_result(self._db, run_id),
             client_name=project.name,
-            title=str(manifest.get("title") or result.get("summary") or "Today's blog post"),
+            title=title,
             summary=str(result.get("summary") or ""),
             pull_request_url=pull_request_url,
             preview=preview,

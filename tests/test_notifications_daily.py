@@ -1,0 +1,737 @@
+"""The daily post in a managed client's notifications channel: its clock, its words, what it
+replaces while it is on, and the weekday Tin's first message waits for after it."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import pytest
+from test_campaign_run import Cloud, a_run, work
+from test_connection_collection import USER
+from test_connection_collection import collection_db as collection_db
+from test_leads import lead
+from test_linkedin_accepts import (
+    AFTER,
+    CHANNEL,
+    REQUEST,
+    Profiles,
+    accepted,
+    campaign,
+    campaigns_run,
+    channel,
+    runtime,
+    settings,
+)
+from test_linkedin_engagers import fixture, member
+from test_rb2b_slack import POSTER, Slack, buttons, text_of
+
+from tin_lite import (
+    blog_publish,
+    campaign_run,
+    campaigns,
+    daily_clock,
+    linkedin_accepts,
+    notifications_daily,
+    rb2b_slack,
+)
+
+NEW_YORK = ZoneInfo("America/New_York")
+# Half an hour after the post is due in UTC, on a Monday and the Saturday before it.
+MONDAY = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+SATURDAY = datetime(2026, 12, 19, 9, 30, tzinfo=UTC)
+FRIDAY_AFTERNOON = datetime(2026, 12, 18, 14, 0, tzinfo=UTC)
+
+
+def at(month: int, day: int, hour: int, minute: int = 0, zone=UTC) -> datetime:
+    return datetime(2026, month, day, hour, minute, tzinfo=zone)
+
+
+# The clock.
+
+
+def test_nothing_is_due_before_nine():
+    assert daily_clock.window(at(12, 21, 8, 59), UTC) is None
+
+
+@pytest.mark.parametrize("day", [18, 19, 20, 21, 22])
+def test_every_day_s_post_covers_the_day_before_weekends_too(day):
+    found = daily_clock.window(at(12, day, 9), UTC)
+    assert found == (f"2026-12-{day}", at(12, day - 1, 9), at(12, day, 9))
+
+
+def test_the_heading_names_the_day_the_post_covers():
+    assert daily_clock.label(at(12, 21, 9)) == "Mon Dec 21"
+
+
+def test_the_window_is_cut_at_nine_in_the_project_s_own_zone():
+    # 9:30 in New York is 14:30 UTC; at 13:30 UTC nothing is due there yet.
+    assert daily_clock.window(at(12, 21, 13, 30), NEW_YORK) is None
+    day, start, end = daily_clock.window(at(12, 21, 14, 30), NEW_YORK)
+    assert day == "2026-12-21"
+    assert (start, end) == (at(12, 20, 9, zone=NEW_YORK), at(12, 21, 9, zone=NEW_YORK))
+    assert daily_clock.zone("Not/AZone") == ZoneInfo("UTC")
+
+
+@pytest.mark.parametrize(
+    ("accept", "reported", "held"),
+    [
+        # Tuesday afternoon: Wednesday's post names them, Tin waits until Thursday.
+        (at(12, 15, 14), at(12, 16, 9), at(12, 17, 9)),
+        # Friday afternoon: Saturday's post, Tin waits until Monday.
+        (at(12, 18, 14), at(12, 19, 9), at(12, 21, 9)),
+        # Thursday after the post: Friday's post, Tin waits until Monday.
+        (at(12, 17, 10), at(12, 18, 9), at(12, 21, 9)),
+        # Monday before the post: that morning's post.
+        (at(12, 21, 8), at(12, 21, 9), at(12, 22, 9)),
+        # Exactly at nine belongs to the next day's post.
+        (at(12, 21, 9), at(12, 22, 9), at(12, 23, 9)),
+    ],
+)
+def test_tin_waits_for_the_weekday_after_the_post_that_names_the_accept(accept, reported, held):
+    assert daily_clock.reported_at(accept, UTC) == reported
+    assert daily_clock.hold_until(accept, UTC) == held
+
+
+# The first message after an accept.
+
+
+def person_row(**changes) -> dict:
+    row = {
+        "request_status": "accepted",
+        "settled_at": FRIDAY_AFTERNOON,
+        "enrolled_at": FRIDAY_AFTERNOON - timedelta(days=3),
+        "message_times": [],
+        "campaign_status": "active",
+        "lead_status": "open",
+        "end_reason": None,
+        "ended_at": None,
+        "relationship": None,
+        "daily_zone": None,
+    }
+    return row | changes
+
+
+def test_the_first_message_waits_for_the_daily_post_only_where_there_is_one():
+    steps = [REQUEST, AFTER | {"delay_days": 1}]
+    accept = {"settled_at": at(12, 21, 8, 30)}
+    tuesday = at(12, 22, 8, 45)
+    # No daily post: the step's own day has passed on Tuesday at 8:30.
+    plain = campaigns.next_step(steps, person_row(**accept), tuesday)
+    held = campaigns.next_step(steps, person_row(**accept, daily_zone="UTC"), tuesday)
+    assert plain["action"] == "message"
+    # Monday's post named them, so Tin waits for Tuesday 9:00.
+    assert held == {"action": "wait", "why": "delay", "until": at(12, 22, 9)}
+    later = campaigns.next_step(steps, person_row(**accept, daily_zone="UTC"), at(12, 22, 9))
+    assert later["action"] == "message"
+    # A longer delay of the step's own still wins.
+    long = [REQUEST, AFTER | {"delay_days": 7}]
+    assert campaigns.next_step(long, person_row(daily_zone="UTC"), MONDAY)["until"] == (
+        FRIDAY_AFTERNOON + timedelta(days=7)
+    )
+
+
+# The words.
+
+
+def fact(name: str, company: str, sender: str, following: str, score: int | None = 81) -> dict:
+    slug = name.lower().replace(" ", "-")
+    return {
+        "person": {"name": name, "company": company, "url": f"https://www.linkedin.com/in/{slug}"},
+        "sender": sender,
+        "score": score,
+        "next": following,
+    }
+
+
+def someone(name: str, title: str, company: str, fit: int | None = None) -> dict:
+    """A People record, as records.people reads one."""
+
+    fields = {"name": {"text": name}, "position": {"text": title}, "company": {"text": company}}
+    if fit is not None:
+        fields["fit_score"] = {"number": fit}
+    slug = name.lower().replace(" ", "-")
+    return {
+        "id": uuid4(),
+        "identifiers": {},
+        "profile_url": f"https://www.linkedin.com/in/{slug}",
+        "fields": fields,
+    }
+
+
+def day(**parts) -> dict:
+    nothing = {
+        "counts": {},
+        "replied": [],
+        "accepted": [],
+        "visitors": [],
+        "companies": [],
+        "blog": [],
+        "campaigns": [],
+        "sending": [],
+    }
+    return {"label": "Mon Dec 21", "open_url": "https://app.tin.test/leads?project=p"} | (
+        nothing | parts
+    )
+
+
+def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page():
+    sends = "✉️ Tin sends the campaign's message Wed Dec 23"
+    writes = "✍️ No message in this campaign: Jake writes to them"
+    body = notifications_daily.message(
+        **day(
+            counts={
+                "sent": 27,
+                "sent_outside_campaigns": 2,
+                "messaged_by_tin": 4,
+                "messaged_by_hand": 1,
+            },
+            replied=[
+                {
+                    "person": someone("Ray Moss", "COO", "Initech", 41),
+                    "sender": "Maya",
+                    "campaign": "Ops <leads>",
+                    "body": "Not now,\nbut *try* me in <March>.",
+                    "became": "Closed. Asked to wait until March.",
+                    "url": "https://www.linkedin.com/messaging/thread/2-ray/",
+                }
+            ],
+            accepted=[
+                fact("Jane Doe", "Acme", "Jake", sends),
+                fact("Ali Kaya", "Bolt", "Jake", sends, 64),
+                fact("Sam Lee", "Initech", "Jake", writes, None),
+                fact("Dana Fox", "Globex", "Maya", sends),
+                fact("Omar Reed", "Hooli", "Maya", sends),
+            ],
+            visitors=[
+                {
+                    "person": someone("Dana Reyes", "Head of Analytics", "Northwind Health", 78),
+                    "did": "read /pricing",
+                }
+            ],
+            companies=[{"name": "Umbrella"}, {"name": "Umbrella", "page": "/demo"}],
+            blog=[
+                {
+                    "title": "Hiring in 2027",
+                    "url": "https://acme.test/blog/hiring",
+                    "draft_url": "https://app.tin.test/document/r?project=p",
+                },
+                {"title": "Notes from the field", "url": None, "draft_url": None},
+            ],
+            campaigns=[
+                ["Ops <leads>", "120", "40", "33% (40 of 120)", "12 of 40"],
+                ["Total", "1,120", "340", "30% (340 of 1,120)", "82 of 340"],
+            ],
+            sending=["Fewer requests this week: LinkedIn limited the account."],
+        )
+    )
+    said = (
+        "Mon Dec 21: 27 requests sent (2 outside a campaign), 5 accepted, 1 replied, "
+        "4 messaged by Tin, 1 messaged by hand"
+    )
+    assert body["text"] == said
+    assert text_of(body) == (
+        f"*{said}*\n"
+        "*Replied*\n"
+        "• <https://www.linkedin.com/in/ray-moss|Ray Moss>, COO (Initech) · fit 41 · to Maya "
+        "· Ops &lt;leads&gt;: “Not now, but try me in &lt;March&gt;.” "
+        "· Closed. Asked to wait until March. "
+        "· <https://www.linkedin.com/messaging/thread/2-ray/|Thread>\n"
+        "*Accepted*\n"
+        "• Jake: <https://www.linkedin.com/in/jane-doe|Jane Doe> (Acme, fit 81), "
+        "<https://www.linkedin.com/in/ali-kaya|Ali Kaya> (Bolt, fit 64), "
+        "<https://www.linkedin.com/in/sam-lee|Sam Lee> (Initech, not scored)\n"
+        "• Maya: <https://www.linkedin.com/in/dana-fox|Dana Fox> (Globex, fit 81), "
+        "<https://www.linkedin.com/in/omar-reed|Omar Reed> (Hooli, fit 81)\n"
+        f"• 4 of them: {sends}\n"
+        f"• Sam: {writes}\n"
+        "*On the site*\n"
+        "• <https://www.linkedin.com/in/dana-reyes|Dana Reyes>, Head of Analytics "
+        "(Northwind Health) · fit 78 · read /pricing\n"
+        "• Someone at Umbrella · read /demo\n"
+        "*Live on the blog*\n"
+        "• <https://acme.test/blog/hiring|Hiring in 2027> · "
+        "<https://app.tin.test/document/r?project=p|LinkedIn draft>\n"
+        "• Notes from the field\n"
+        "*Campaigns*\n"
+        "```\n"
+        "So far        Sent  Accepted     Acceptance rate    Replied\n"
+        "Ops &lt;leads&gt;    120        40     33% (40 of 120)   12 of 40\n"
+        "Total        1,120       340  30% (340 of 1,120)  82 of 340\n"
+        "```\n"
+        "*Sending*\n"
+        "• Fewer requests this week: LinkedIn limited the account."
+    )
+    assert buttons(body) == [("Open in Tin", "https://app.tin.test/leads?project=p")]
+
+
+def test_an_empty_day_has_no_post_and_a_quiet_one_no_counts():
+    assert notifications_daily.message(**day()) is None
+    # How the campaigns stand is not something that happened.
+    standing = day(campaigns=[["Ops", "9", "2", "too early", "–"]], sending=["A slow week."])
+    assert notifications_daily.message(**standing) is None
+    by_hand = notifications_daily.message(**day(counts={"messaged_by_hand": 1}))
+    assert by_hand["text"] == "Mon Dec 21: 1 messaged by hand"
+    only_blog = day(blog=[{"title": "A post", "url": None}])
+    body = notifications_daily.message(**only_blog)
+    assert text_of(body) == "*Mon Dec 21*\n*Live on the blog*\n• A post"
+
+
+def test_a_long_day_is_never_cut_inside_a_line():
+    body = notifications_daily.message(
+        **day(
+            replied=[
+                {
+                    "person": someone(f"Person {n}", "Head of " + "x" * 70, "Acme", 50),
+                    "sender": "Jake",
+                    "body": "word " * 60,
+                }
+                for n in range(40)
+            ],
+            companies=[{"name": f"Company {n}"} for n in range(15)],
+        )
+    )
+    sections = [b["text"]["text"] for b in body["blocks"] if b["type"] == "section"]
+    assert len(sections) > 1 and all(len(text) <= rb2b_slack.TEXT for text in sections)
+    lines = "\n".join(sections).split("\n")
+    assert "• and 28 more in Tin" in lines and lines[-1] == "• and 3 more in Tin"
+    assert not any("…" in line and not line.endswith("”") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("pages", "said"),
+    [
+        (["/", "/blog/post", "/pricing"], "read /pricing"),
+        (["/", "/blog/post"], "read /blog/post"),
+        (["/"], "read the homepage"),
+        ([], ""),
+    ],
+)
+def test_the_page_that_says_most_is_the_one_named(pages, said):
+    assert notifications_daily._read(pages) == said
+
+
+# The passes, against real migrations.
+
+
+async def daily(f, on: bool = True) -> None:
+    await f.db.pool.execute(
+        "UPDATE notification_channels SET daily_post = $2 WHERE project_id = $1",
+        f.project.id,
+        on,
+    )
+
+
+async def accept_on_friday(f, slack, *, index=1, name="Jane Doe"):
+    cid = await campaign(f, "Hiring leads", [REQUEST, AFTER])
+    person = await lead(f, index, fit=87, name=name, company="Acme", position="Head of TA")
+    request = await accepted(f, person, index, campaign_id=cid, settled=FRIDAY_AFTERNOON)
+    # Sent the same morning, inside the same day's post.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET sent_at = $2 WHERE id = $1",
+        request,
+        FRIDAY_AFTERNOON - timedelta(hours=3),
+    )
+    await campaigns_run(f, MONDAY + timedelta(hours=3))
+    return person, request
+
+
+@pytest.mark.asyncio
+async def test_off_by_default_nothing_changes(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    slack = Slack(f.db)
+    await accept_on_friday(f, slack)
+    run = runtime(f, slack)
+
+    assert await notifications_daily.post_daily(run, settings(), now=MONDAY) == 0
+    assert slack.posts == []
+    # Each accept still gets its own post.
+    posted = await linkedin_accepts.post_accepted(
+        run, settings(), now=FRIDAY_AFTERNOON + timedelta(minutes=5), profiles=Profiles()
+    )
+    assert posted == 1
+
+
+@pytest.mark.asyncio
+async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_own(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    await daily(f)
+    slack = Slack(f.db)
+    person, _ = await accept_on_friday(f, slack)
+    await f.db.pool.execute(
+        """INSERT INTO daily_post_items (project_id, item_key, kind, title, url, draft_url,
+               created_at)
+           VALUES ($1, 'blog:one', 'blog', 'Hiring in 2027', 'https://acme.test/blog/hiring',
+                   'https://app.tin.test/document/1', $2),
+                  ($1, 'blog:old', 'blog', 'Last week', NULL, NULL, $3)""",
+        f.project.id,
+        FRIDAY_AFTERNOON,
+        FRIDAY_AFTERNOON - timedelta(days=3),
+    )
+    run = runtime(f, slack)
+
+    # The accept is not posted on its own, on Friday or later.
+    assert (
+        await linkedin_accepts.post_accepted(
+            run, settings(), now=FRIDAY_AFTERNOON + timedelta(minutes=5), profiles=Profiles()
+        )
+        == 0
+    )
+    # Nothing before nine on Saturday.
+    early = SATURDAY - timedelta(hours=1)
+    assert await notifications_daily.post_daily(run, settings(), now=early) == 0
+    assert (
+        await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
+        == 1
+    )
+    (post,) = slack.posts
+    assert post["channel"] == CHANNEL and post["project"] == POSTER
+    assert post["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
+    (body,) = slack.bodies
+    lines = text_of(body).split("\n")
+    assert lines[:3] == [
+        "*Fri Dec 18: 1 request sent, 1 accepted*",
+        "*Accepted*",
+        "• Jake: <https://www.linkedin.com/in/person-1|Jane Doe> (Acme, fit 87)",
+    ]
+    # Tin's message waits for Monday, the weekday after this post, and the line says so in the
+    # accepted post's own words.
+    assert lines[3] == (
+        "• Jane: ✉️ Tin sends the campaign's message Mon Dec 21. "
+        "To write it yourself, hand them over in Tin first"
+    )
+    assert lines[4:6] == [
+        "*Live on the blog*",
+        "• <https://acme.test/blog/hiring|Hiring in 2027> · "
+        "<https://app.tin.test/document/1|LinkedIn draft>",
+    ]
+    assert buttons(body) == [("Open in Tin", f"https://app.tin.test/leads?project={f.project.id}")]
+    async with f.db.pool.acquire() as conn:
+        in_campaign = await campaigns.of_lead(conn, f.project.id, person)
+    assert in_campaign["daily_zone"] == "UTC"
+
+    # Once, however often the loop passes that day.
+    assert (
+        await notifications_daily.post_daily(
+            run, settings(), now=SATURDAY + timedelta(hours=2), profiles=Profiles()
+        )
+        == 0
+    )
+    assert len(slack.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_window_with_nothing_in_it_posts_nothing(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    await daily(f)
+    slack = Slack(f.db)
+    assert await notifications_daily.post_daily(runtime(f, slack), settings(), now=MONDAY) == 0
+    assert slack.posts == []
+    assert not await f.db.pool.fetchval(
+        "SELECT 1 FROM rb2b_slack_posts WHERE project_id = $1", f.project.id
+    )
+
+
+@pytest.mark.asyncio
+async def test_turning_it_on_or_off_never_says_an_accept_twice(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    slack = Slack(f.db)
+    await accept_on_friday(f, slack)
+    run = runtime(f, slack)
+    soon = FRIDAY_AFTERNOON + timedelta(minutes=5)
+
+    # Posted on its own while the daily post was off; turned on later that day.
+    assert await linkedin_accepts.post_accepted(run, settings(), now=soon, profiles=Profiles())
+    await daily(f)
+    assert (
+        await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
+        == 1
+    )
+    assert "*Accepted*" not in text_of(slack.bodies[-1])
+    assert slack.posts[-1]["text"] == "Fri Dec 18: 1 request sent"
+
+    # A second accept the daily post lists; then the daily post is turned off within the day.
+    person = await lead(f, 2, name="Ali Kaya", company="Bolt")
+    await accepted(f, person, 2, settled=at(12, 21, 20))
+    tuesday = at(12, 22, 9, 30)
+    assert (
+        await notifications_daily.post_daily(run, settings(), now=tuesday, profiles=Profiles()) == 1
+    )
+    assert "Ali Kaya" in text_of(slack.bodies[-1])
+    await daily(f, False)
+    posts = len(slack.posts)
+    assert (
+        await linkedin_accepts.post_accepted(
+            run, settings(), now=tuesday + timedelta(minutes=30), profiles=Profiles()
+        )
+        == 0
+    )
+    assert len(slack.posts) == posts
+
+
+@pytest.mark.asyncio
+async def test_the_evening_digest_stops_while_the_daily_post_is_on(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    await channel(f)
+    await f.db.pool.execute(
+        """INSERT INTO rb2b_hooks
+               (project_id, token_hash, token_ciphertext, created_by, slack_channel_id)
+           VALUES ($1, $2, $3, 'user_1', $4)
+           ON CONFLICT (project_id) DO UPDATE SET slack_channel_id = EXCLUDED.slack_channel_id""",
+        f.project.id,
+        uuid4().hex * 2,
+        b"sealed",
+        "C0CLIENT",
+    )
+    seen: list = []
+
+    async def people(conn, project_id, start, end):
+        seen.append(project_id)
+        return []
+
+    monkeypatch.setattr(rb2b_slack, "digest_people", people)
+    run = runtime(f, Slack(f.db))
+    evening = at(12, 21, 18, 30)
+    await rb2b_slack.post_digests(run, settings(), now=evening)
+    assert seen == [f.project.id]
+    await daily(f)
+    await rb2b_slack.post_digests(run, settings(), now=evening)
+    assert seen == [f.project.id]
+
+
+@pytest.mark.asyncio
+async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_not(
+    collection_db, monkeypatch
+):
+    f = await fixture(collection_db)
+    await channel(f)
+    merged, waiting = uuid4(), uuid4()
+
+    async def merge_result(database, run_id):
+        return {"status": "merged"} if run_id == merged else {"status": "left_open"}
+
+    monkeypatch.setattr(blog_publish, "merge_result", merge_result)
+    result = {
+        "summary": "Hiring in 2027",
+        "message": "Post: https://acme.test/blog/hiring\n\n## LinkedIn draft\n\nHiring is slow.\n",
+        "external_url": "https://github.com/acme/site/pull/7",
+    }
+    hold = notifications_daily.hold_blog_post
+    kept = {"project_id": f.project.id, "result": result, "title": "Hiring in 2027, by the numbers"}
+
+    # Without a daily post the note goes out as before.
+    assert not await hold(f.db, settings(), run_id=merged, **kept)
+    await daily(f)
+    assert not await hold(f.db, settings(), run_id=waiting, **kept)
+    for _ in range(2):
+        assert await hold(f.db, settings(), run_id=merged, **kept)
+    # A run that wrote no LinkedIn draft links to none.
+    plain = result | {"message": "Post: https://acme.test/blog/plain"}
+    plain_run = uuid4()
+    monkeypatch.setattr(blog_publish, "merge_result", _merged)
+    assert await hold(f.db, settings(), run_id=plain_run, **(kept | {"result": plain}))
+    rows = await f.db.pool.fetch(
+        "SELECT item_key, title, url, draft_url FROM daily_post_items WHERE project_id = $1 "
+        "ORDER BY created_at",
+        f.project.id,
+    )
+    assert [dict(row) for row in rows] == [
+        {
+            "item_key": f"blog:{merged}",
+            "title": "Hiring in 2027, by the numbers",
+            "url": "https://acme.test/blog/hiring",
+            "draft_url": f"https://app.tin.test/document/{merged}?project={f.project.id}",
+        },
+        {
+            "item_key": f"blog:{plain_run}",
+            "title": "Hiring in 2027, by the numbers",
+            "url": "https://acme.test/blog/plain",
+            "draft_url": None,
+        },
+    ]
+
+
+async def _merged(database, run_id):
+    return {"status": "merged"}
+
+
+# Replies, whatever the fit.
+
+
+async def wrote_back(f, index, *, at, read, body, thread="t1"):
+    """A message from the person in the sender's inbox, which Tin read at `read`."""
+
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_inbox_conversations (project_id, member, conversation_id, url,
+               participants, last_activity_at)
+           VALUES ($1, $2, $3, 'https://x', $4::jsonb, $5)""",
+        f.project.id,
+        USER,
+        thread,
+        json.dumps([{"member": member(index), "slug": f"person-{index}"}]),
+        at,
+    )
+    await f.db.pool.execute(
+        """INSERT INTO linkedin_inbox_messages (project_id, member, conversation_id, message_id,
+               created_at, direction, body, first_seen_at)
+           VALUES ($1, $2, $3, $3 || 'm', $4, 'inbound', $5, $6)""",
+        f.project.id,
+        USER,
+        thread,
+        at,
+        body,
+        read,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reply_is_listed_whatever_the_fit_on_the_day_tin_read_it(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    await daily(f)
+    slack = Slack(f.db)
+    ray = await lead(f, 1, fit=41, name="Ray Moss", company="Initech", position="COO")
+    old = await lead(f, 2, fit=87, name="Ada Park")
+    for index, person in ((1, ray), (2, old)):
+        request = await accepted(f, person, index, settled=at(12, 1, 9))
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET sent_at = $2 WHERE id = $1", request, at(11, 30, 9)
+        )
+    # Written on Thursday, read on Friday afternoon: in Saturday's post, not Friday's.
+    thursday, read = at(12, 17, 12), FRIDAY_AFTERNOON
+    await wrote_back(f, 1, at=thursday, read=read, body="Not now.")
+    # A first read of an old thread is history.
+    await wrote_back(f, 2, at=at(12, 5, 12), read=read, body="Hello", thread="t2")
+    run = runtime(f, slack)
+    post = notifications_daily.post_daily
+    assert await post(run, settings(), now=at(12, 18, 9, 30), profiles=Profiles()) == 0
+    assert await post(run, settings(), now=SATURDAY, profiles=Profiles()) == 1
+    assert text_of(slack.bodies[0]).split("\n*Campaigns*")[0] == (
+        "*Fri Dec 18: 1 replied*\n"
+        "*Replied*\n"
+        "• <https://www.linkedin.com/in/person-1|Ray Moss>, COO (Initech) · fit 41 · to Jake: "
+        "“Not now.” · Not handed over yet. · <https://x|Thread>"
+    )
+    assert "<@" not in text_of(slack.bodies[0])
+    assert await post(run, settings(), now=at(12, 20, 9, 30), profiles=Profiles()) == 0
+
+
+# The campaigns run's own summary, which the daily post carries.
+
+
+@pytest.mark.asyncio
+async def test_the_campaigns_summary_is_in_the_daily_post_and_no_longer_posted_beside_it(
+    collection_db,
+):
+    f = await fixture(collection_db)
+    await channel(f)
+    slack = Slack(f.db)
+    ray, request = await accept_on_friday(f, slack, name="Ray Moss")
+    # Asked outside any campaign, that same day.
+    ada = await lead(f, 2, fit=87, name="Ada Park", company="Globex")
+    outside = await accepted(f, ada, 2, settled=FRIDAY_AFTERNOON)
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET sent_at = $2 WHERE id = $1",
+        outside,
+        FRIDAY_AFTERNOON - timedelta(hours=2),
+    )
+    await wrote_back(
+        f, 1, at=FRIDAY_AFTERNOON + timedelta(hours=1), read=at(12, 18, 16), body="Tell me more"
+    )
+    await f.db.pool.execute(
+        "UPDATE linkedin_inbox_conversations SET url = $2 WHERE project_id = $1",
+        f.project.id,
+        "https://www.linkedin.com/messaging/thread/2-ray/",
+    )
+    await f.db.pool.execute(
+        """UPDATE records SET lead_status = 'handed_over', status_set_by_kind = 'run',
+               status_note = 'Wants a call.' WHERE id = $1""",
+        ray,
+    )
+
+    async def campaigns_day() -> int:
+        """The campaigns run finishes; how many posts of its own it left to send."""
+        run_id = await a_run(f)
+        await f.db.pool.execute(
+            "UPDATE workflow_runs SET summary_destinations = $2::jsonb WHERE id = $1::uuid",
+            run_id,
+            json.dumps(
+                [{"provider_key": "messaging.slack", "channel_id": CHANNEL, "channel_name": "c"}]
+            ),
+        )
+        await work(f, Cloud(f.db)).campaigns_publish(
+            {"run_id": run_id, "notes": {"campaigns": 1, "slow": "LinkedIn limited the account"}}
+        )
+        await f.db.pool.execute(
+            "UPDATE workflow_runs SET finished_at = $2 WHERE id = $1::uuid", run_id, at(12, 18, 17)
+        )
+        # The report and the summary stay on the run either way.
+        assert await f.db.pool.fetchval(
+            "SELECT run_summary IS NOT NULL AND artifact_path IS NOT NULL FROM workflow_runs "
+            "WHERE id = $1::uuid AND status = 'succeeded'",
+            run_id,
+        )
+        return await f.db.pool.fetchval(
+            "SELECT count(*) FROM run_summary_posts WHERE run_id = $1::uuid", run_id
+        )
+
+    assert await campaigns_day() == 1
+    await daily(f)
+    assert await campaigns_day() == 0
+
+    post = notifications_daily.post_daily
+    assert await post(runtime(f, slack), settings(), now=SATURDAY, profiles=Profiles()) == 1
+    said = text_of(slack.bodies[0]).split("\n")
+    assert said[0] == (
+        "*Fri Dec 18: 2 requests sent (1 outside a campaign), 2 accepted, 1 replied*"
+    )
+    assert said[2].endswith(
+        " · to Jake · Hiring leads: “Tell me more” · Handed over. Wants a call. · "
+        "<https://www.linkedin.com/messaging/thread/2-ray/|Thread>"
+    )
+    table = said.index("*Campaigns*")
+    assert [line.split("  ")[0] for line in said[table + 2 : table + 6]] == [
+        "So far",
+        "Hiring leads",
+        "Outside a campaign",
+        "Total",
+    ]
+    assert said[table + 7 :] == [
+        "*Sending*",
+        "• Fewer requests this week: LinkedIn limited the account.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_s_own_note_on_a_reply_never_reaches_the_channel(collection_db):
+    f = await fixture(collection_db)
+    ray = await lead(f, 1, fit=41, name="Ray Moss")
+    await f.db.pool.execute(
+        """UPDATE records SET lead_status = 'handed_over', status_set_by_kind = 'member',
+               status_note = 'Rude on the phone' WHERE id = $1""",
+        ray,
+    )
+    async with f.db.pool.acquire() as conn:
+        assert await campaign_run.outcomes(conn, [ray]) == {ray: "Handed over."}
+
+
+class Names:
+    async def member_profile(self, member):
+        return {"display_name": "Jake Smith" if member == USER else "Maya Chen"}
+
+
+@pytest.mark.asyncio
+async def test_with_two_senders_a_campaign_says_whose_it_is(collection_db):
+    f = await fixture(collection_db)
+    listed = [
+        {"id": uuid4(), "name": "Ops", "sender": sender, "status": "active"}
+        for sender in (USER, "user_2")
+    ]
+    rows = await notifications_daily._campaigns(f.db, settings(), listed, [], MONDAY, Names())
+    assert [row[0] for row in rows] == ["Ops (Jake)", "Ops (Maya)", "Total"]
