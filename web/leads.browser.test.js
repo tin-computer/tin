@@ -430,23 +430,38 @@ test("Leads: every column a member turns on has room, ICP reads short, and group
     const strong = page.waitForRequest(request => request.url().includes("fit_min=80"));
     await page.locator('[data-filter="fit_min"]', {hasText: "Strong fit (80 and up)"}).click();
     await strong;
-    // The green button at the top right shows open leads with a strong fit, and takes that off again.
-    const button = page.locator(".workspace-header .leads-strong");
-    assert.equal(await button.textContent(), "Show strong leads");
-    const [title, green, search] = await Promise.all(["h1", ".leads-strong", ".leads-search"].map(name => page.locator(`.leads-view ${name}`).boundingBox()));
-    assert.ok(green.y < search.y && green.x > title.x + title.width, "above the toolbar, right of the title");
-    assert.ok(Math.abs(green.x + green.width - (search.x + search.width)) <= 1, "at the right edge");
+    // The green button ends the toolbar's one row. On, it is the filter: no chip repeats it, and
+    // it keeps its place and width.
+    const button = page.locator(".leads-bar .leads-strong");
+    assert.equal((await button.innerText()).trim(), "Show strong leads");
+    const boxes = () => page.locator(".leads-bar").evaluate(bar => {
+      const box = node => { const {left, right, top, bottom} = node.getBoundingClientRect(); return {left, right, middle: Math.round((top + bottom) / 2)}; };
+      return {bar: box(bar), button: box(bar.querySelector(".leads-strong")), filter: box(bar.querySelector(".leads-add-filter")), search: box(bar.querySelector(".leads-search"))};
+    });
+    const off = await boxes();
+    assert.ok(Math.abs(off.button.middle - off.filter.middle) <= 1 && Math.abs(off.button.right - off.bar.right) <= 1 && off.search.right < off.button.left, JSON.stringify(off));
     const strongLeads = page.waitForRequest(request => request.url().includes("stage=lead") && request.url().includes("fit_min=80"));
     await button.click();
     assert.match((await strongLeads).url(), /status=open/);
     assert.equal(await button.getAttribute("aria-pressed"), "true");
-    assert.deepEqual(await page.locator(".leads-chip").allTextContents(), ["Status: open✕", "Leads✕", "Strong fit (80 and up)✕"]);
-    // On a phone its three filters wrap inside the page.
+    assert.deepEqual(await page.locator(".leads-chip").allTextContents(), ["Status: open✕"]);
+    assert.deepEqual((await boxes()).button, off.button);
+    // With a lead's panel open the row is still one, and nothing in it is covered or cut.
+    await page.locator('tr[data-person="p-maya"] td.is-company').click();
+    await page.locator("#person-panel").waitFor();
+    await page.waitForFunction(() => { const bar = document.querySelector(".leads-bar"); return bar.clientWidth < 600 && bar.scrollWidth <= bar.clientWidth; });
+    const tight = await boxes();
+    assert.ok(Math.abs(tight.button.middle - tight.filter.middle) <= 1 && Math.abs(tight.button.right - tight.bar.right) <= 1, JSON.stringify(tight));
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".leads-bar").clientWidth > 900);
+    // On a phone it stays beside + Filter, inside the page.
     await page.setViewportSize({width: 390, height: 700});
-    await page.waitForFunction(() => [...document.querySelectorAll(".leads-chip")].every(chip => chip.getBoundingClientRect().right <= window.innerWidth));
+    await page.waitForFunction(() => document.querySelector(".leads-strong").getBoundingClientRect().right <= window.innerWidth);
+    const phone = await boxes();
+    assert.ok(Math.abs(phone.button.middle - phone.filter.middle) <= 2, JSON.stringify(phone));
     await page.setViewportSize({width: 1280, height: 900});
     const everyone = page.waitForRequest(request => request.url().includes("/leads?") && !/stage=|fit_min=/.test(request.url()));
-    await page.locator(".leads-strong", {hasText: "Show everyone"}).click();
+    await button.click();
     await everyone;
     assert.equal(await button.getAttribute("aria-pressed"), "false");
     // Turn every column on: each one, Degree included, is wide enough to read.
