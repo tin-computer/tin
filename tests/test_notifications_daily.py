@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -32,6 +33,7 @@ from tin_lite import (
     blog_publish,
     campaign_run,
     campaigns,
+    cli,
     daily_clock,
     linkedin_accepts,
     notifications_daily,
@@ -735,3 +737,39 @@ async def test_with_two_senders_a_campaign_says_whose_it_is(collection_db):
     ]
     rows = await notifications_daily._campaigns(f.db, settings(), listed, [], MONDAY, Names())
     assert [row[0] for row in rows] == ["Ops (Jake)", "Ops (Maya)", "Total"]
+
+
+@pytest.mark.asyncio
+async def test_the_command_turns_it_on_and_off_and_keeps_the_channel_s_name(
+    collection_db, monkeypatch, capsys
+):
+    f = await fixture(collection_db)
+    await channel(f)
+
+    class Shared:
+        """The command's own Database, on the test's connection, which it must not close."""
+
+        def __new__(cls, dsn):
+            return SimpleNamespace(pool=f.db.pool, connect=cls.nothing, close=cls.nothing)
+
+        @staticmethod
+        async def nothing():
+            return None
+
+    monkeypatch.setattr(cli, "Database", Shared)
+    monkeypatch.setattr(
+        cli, "get_settings", lambda: SimpleNamespace(runtime_dsn="x", rb2b_slack_project_id=POSTER)
+    )
+    for word, on in (("on", True), (None, True), ("off", False)):
+        await cli._notifications_channel(f.project.id, CHANNEL, "", word)
+        row = await f.db.pool.fetchrow(
+            "SELECT channel_name, daily_post FROM notification_channels WHERE project_id = $1",
+            f.project.id,
+        )
+        assert tuple(row) == ("tin-acme-notifications", on)
+    assert "the campaigns' summary post again" in capsys.readouterr().out
+    # Another channel doesn't take the old one's name.
+    await cli._notifications_channel(f.project.id, "C0OTHER", "", None)
+    assert not await f.db.pool.fetchval(
+        "SELECT channel_name FROM notification_channels WHERE project_id = $1", f.project.id
+    )

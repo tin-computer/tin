@@ -416,7 +416,12 @@ async def _notifications_channel(
                 """INSERT INTO notification_channels (project_id, channel_id, channel_name)
                    VALUES ($1, $2, $3)
                    ON CONFLICT (project_id) DO UPDATE SET channel_id = EXCLUDED.channel_id,
-                       channel_name = EXCLUDED.channel_name, updated_at = now()""",
+                       -- The same channel keeps its name when none is given.
+                       channel_name = CASE WHEN EXCLUDED.channel_name = ''
+                               AND notification_channels.channel_id = EXCLUDED.channel_id
+                           THEN notification_channels.channel_name
+                           ELSE EXCLUDED.channel_name END,
+                       updated_at = now()""",
                 project_id,
                 channel,
                 name.strip().removeprefix("#")[:100],
@@ -442,12 +447,16 @@ async def _notifications_channel(
     if daily is not None and daily["daily_post"]:
         print(
             f"one daily post at 9:00 {daily['timezone'] or 'UTC'} (the project's time zone) lists "
-            "requests, replies, accepts, visitors and blog posts gone live; the post per accept, "
-            "the evening visitor digest and the note about a merged blog post are off, and Tin's "
-            "message after an accept waits until the weekday after the post"
+            "requests, replies, accepts, visitors, blog posts gone live and the LinkedIn "
+            "campaigns; the post per accept, the evening visitor digest, the campaigns' own "
+            "summary and the note about a merged blog post are off, and Tin's message after an "
+            "accept waits until the weekday after the post"
         )
     elif daily_post == "off":
-        print("the daily post is off; each accept and the evening visitor digest post again")
+        print(
+            "the daily post is off; each accept, the evening visitor digest and the campaigns' "
+            "summary post again"
+        )
     if settings.rb2b_slack_project_id is None:
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
