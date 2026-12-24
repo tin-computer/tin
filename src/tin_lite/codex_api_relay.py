@@ -69,6 +69,20 @@ class RelayRejected(HTTPException):
 CONTRACT_REJECTION = "This API request exceeds its reserved execution contract"
 # Refusals of one parallel request while others hold the run's room; never a run's cause.
 PARALLEL_REJECTIONS = frozenset({"parallel_limit", "parallel_reservation"})
+# Requests a run may lose (sent, never fully answered) before it stops and names why. Each may
+# have been billed: it is recorded as abandoned and Tin absorbs its unknown cost.
+MAX_ABANDONED = 3
+# Rejections that only mean the model connection failed. The controller continues after one, so
+# it stops being the run's cause once the run's next request is admitted.
+RECOVERABLE = frozenset(
+    {
+        "relay_timeout",
+        "stream_unconfirmed",
+        "upstream_failed",
+        "upstream_rejected",
+        "upstream_unreachable",
+    }
+)
 TERMINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed"})
 # Runaway guards for one provider stream, whether or not its client stays: how long it may be
 # read, and how many bytes may wait for a slow client.
@@ -489,6 +503,19 @@ class CodexAPIRelay:
                 raise HTTPException(
                     409, "This model request was already attempted; do not repurchase"
                 )
+            if route is CODEX_ROUTE and MAX_ABANDONED <= await conn.fetchval(
+                """SELECT count(*) FROM effect_receipts WHERE operation=$1
+                   AND result->>'run_id'=$2 AND result->>'outcome'='abandoned'
+                   AND starts_with(execution_key, $3)""",
+                USAGE,
+                str(run_id),
+                key.removesuffix(fingerprint),
+            ):
+                raise RelayRejected(
+                    409,
+                    "OpenAI left too many of this run's model requests unanswered",
+                    reason="model_unanswered",
+                )
             request_number = None
             if is_session_contract(contract):
                 if not enrolled or billing is None or not session_funded(budget):
@@ -561,9 +588,9 @@ class CodexAPIRelay:
                         if item["status"] != "completed":
                             continue  # In flight beside this one (parallel contracts only).
                         previous = decode_record(item["result"])
-                        if previous.get("outcome") == "abandoned":
-                            # Its cost is unknown; its operation stays pending and keeps
-                            # holding its reservation (agent_api_relay.abandon).
+                        if previous.get("outcome") in {"abandoned", "not_sent"}:
+                            # An abandoned request's cost is unknown; its operation stays
+                            # pending and keeps holding its reservation (abandon).
                             continue
                         priced = price_response(budget["pricing"], previous)
                         if priced is None or priced[0] > budget["request_maximum_nanos"]:
@@ -602,9 +629,48 @@ class CodexAPIRelay:
                 "supplier_cost": None,
                 "pricing": record.get("pricing"),
             }
+            if object_value(record.get("relay_rejection")).get("reason") in RECOVERABLE:
+                await conn.execute(
+                    "UPDATE effect_receipts SET result=result-'relay_rejection' "
+                    "WHERE execution_key=$1",
+                    attempt_key(run_id, turn_number),
+                )
             await self.db.start_effect(conn, execution_key=key, operation=USAGE)
             await self.db.save_effect_progress(conn, execution_key=key, result=observation)
         return key, observation
+
+    async def abandon(self, key, record, reason):
+        """Give up on a request the provider may have answered, so the run can go on.
+
+        Its receipt closes with an unknown cost, and the budget it held is released
+        (billing.absorb_operation). The controller's next turn is a new request, bounded by
+        MAX_ABANDONED; these bytes are never sent again.
+        """
+        facts = {
+            **record,
+            "outcome": "abandoned",
+            "abandoned_reason": reason,
+            "observed_at": datetime.now(UTC).isoformat(),
+        }
+        try:
+            async with self.db.pool.acquire() as conn, conn.transaction():
+                await self.db.complete_effect(conn, execution_key=key, result=facts)
+                billing = getattr(self.db, "billing", None)
+                if billing is not None:
+                    await billing.absorb_operation(conn, operation_id=key, reason=reason)
+        except Exception:  # noqa: BLE001 — the receipt then stays as it was
+            logger.warning("Codex API request was not marked abandoned key=%s", key)
+
+    async def not_sent(self, key, record):
+        """No connection was made, so nothing was bought: the request costs nothing."""
+        facts = {**record, "outcome": "not_sent", "observed_at": datetime.now(UTC).isoformat()}
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            await self.db.complete_effect(conn, execution_key=key, result=facts)
+            billing = getattr(self.db, "billing", None)
+            if billing is not None:
+                await billing.observe_operation(
+                    conn, operation_id=key, nanos=0, observation={"outcome": "not_sent"}
+                )
 
     async def observe(self, key, record, response, *, request_id=None):
         usage = object_value(response.get("usage"))
@@ -642,6 +708,10 @@ class CodexAPIRelay:
                 **web_usage(output, record.get("protocol")),
             },
         }
+        if facts["response_status"] == "failed" and facts["usage"]["total_tokens"] is None:
+            # OpenAI gave up on it and reported no usage: its cost will never be known.
+            await self.abandon(key, facts, "failed_response")
+            return
         async with self.db.pool.acquire() as conn:
             await self.db.complete_effect(conn, execution_key=key, result=facts)
             billing = getattr(self.db, "billing", None)
@@ -685,8 +755,15 @@ class CodexAPIRelay:
                 ),
                 stream=True,
             )
-        except httpx.HTTPError:
-            # Intent stays unconfirmed. HTTPX and Codex are configured not to retry.
+        except asyncio.CancelledError:
+            # The route's bound fired while OpenAI had the request.
+            await self.abandon(key, record, "no_answer")
+            raise
+        except httpx.HTTPError as exc:
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                await self.not_sent(key, record)
+            else:
+                await self.abandon(key, record, "no_answer")
             raise RelayRejected(
                 502, "Codex API request outcome is unconfirmed", reason="upstream_unreachable"
             ) from None
@@ -700,8 +777,10 @@ class CodexAPIRelay:
                 operation,
                 status,
             )
+            if status >= 500:
+                await self.abandon(key, record, "upstream_error")
             raise RelayRejected(
-                429 if status == 429 else 502,
+                429 if status == 429 else 502 if status >= 500 else 424,
                 "OpenAI rejected the Codex API request; the attempt will not be replayed",
                 reason="upstream_rejected",
                 upstream_status=status,
@@ -722,6 +801,7 @@ class CodexAPIRelay:
                 )
                 return Response(bytes(payload), media_type="application/json")
             except (ValueError, httpx.HTTPError):
+                await self.abandon(key, record, "broken_response")
                 raise HTTPException(502, "Codex compaction outcome is unconfirmed") from None
             finally:
                 await upstream.aclose()
@@ -752,6 +832,7 @@ class CodexAPIRelay:
                 ended = True
             except (TimeoutError, httpx.HTTPError, ValueError, RuntimeError, RecursionError):
                 # Never expose provider exception text, partial private body, or credentials.
+                await self.abandon(key, record, "broken_stream")
                 await self.note_rejection(
                     run_id, grant, status=502, reason="stream_unconfirmed", operation=operation
                 )

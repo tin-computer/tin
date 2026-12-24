@@ -25,7 +25,7 @@ from typing import Any
 
 import boundary
 from boundary import RunFailed
-from harness import Turn
+from harness import RESUME_NOTE, Turn
 
 AGENT_CONFIG = Path("/home/user/.tin-lite/agent-worker.json")
 INTEL_CONFIG = Path("/home/user/.tin-lite/intel-worker.json")
@@ -46,11 +46,6 @@ EXIT_SECONDS = 30
 # run's requests unanswered, or the same request was already bought. A resumed conversation
 # sends that request again, so the controller stops instead of resuming.
 RELAY_REFUSED = "Error 409"
-RESUME_NOTE = (
-    "Your session stopped because Tin's model connection failed for a while, and has been "
-    "restarted. Continue the job from where you are and finish with the deliverable and your "
-    "summary and message."
-)
 
 
 def plan_progress(body: dict[str, Any]) -> str | None:
@@ -221,10 +216,6 @@ class AntigravityHarness:
     # Above the longest a model call can wait at Tin's relay: up to 15 minutes for a first
     # answer, and agy's own retries of an abandoned one each wait again.
     IDLE_SECONDS = 65 * 60
-    # agy 1.5.16 exits after a turn whose model call failed past its own retries (4, over about
-    # 47 s), even with its input open. The same conversation is then resumed after a pause, so a
-    # provider outage of several minutes costs the run time, not its work.
-    RESUME_DELAYS = (30, 60, 120, 240, 300)
 
     def __init__(
         self, context: dict[str, Any], schema: dict[str, Any], contract: dict[str, Any]
@@ -316,7 +307,10 @@ class AntigravityHarness:
             self.process.send(brief)
 
     def resume(self, brief: str) -> None:
-        """Start the harness again in the conversation it left."""
+        """Start the harness again in the conversation it left. agy 1.5.16 exits after a turn
+        whose model call failed past its own retries (4, over about 47 s), even with its input
+        open."""
+        self.close()
         self.process = Process(self.conversation)
         self.watch = CommandWatch()
         with contextlib.suppress(OSError):
