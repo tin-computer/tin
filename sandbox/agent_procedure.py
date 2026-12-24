@@ -73,8 +73,7 @@ POLL_SECONDS = 30
 # captures rollouts, so a run the sandbox's end cuts off still leaves most of them.
 TRANSCRIPT_COPY_SECONDS = 4 * 60
 MAX_FIX_TURNS = 3
-# Removes what the repository's own .gitignore ignores, and nothing else.
-CLEAN_IGNORED = "git clean -fdXq"
+CLEAN_IGNORED = pas.CLEAN_IGNORED
 EXIT_SECONDS = 30
 # agy 1.5.16 exits after a turn whose model call failed past its own retries (4, over about
 # 47 s), even with its input open. The controller then resumes the same conversation after a
@@ -657,11 +656,7 @@ def execute() -> int:
     return 0
 
 
-def _pull_request_output() -> bool:
-    try:
-        return pas._decode_context().get("output", {}).get("kind") == "github.pull_request"
-    except Exception:  # noqa: BLE001 — an unreadable context is execute()'s error to report
-        return False
+_pull_request_output = pas._pull_request_output
 
 
 def main() -> int:

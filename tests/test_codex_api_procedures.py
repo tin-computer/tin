@@ -189,6 +189,56 @@ def test_every_verification_command_runs_isolated_before_freeze(monkeypatch):
     assert all(args[: len(bridge.ISOLATION_HELPER)] == bridge.ISOLATION_HELPER for args, _ in calls)
 
 
+def _bridge_main(monkeypatch, *, output, execute):
+    bridge = load_sandbox_module("procedure_app_server")
+    calls = []
+    monkeypatch.setattr(bridge, "ISOLATED", True)
+    monkeypatch.setattr(bridge, "execute", execute)
+    monkeypatch.setattr(bridge, "_decode_context", lambda: {"output": output})
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        bridge.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda **kw: None)
+    )
+    monkeypatch.setattr(
+        bridge.subprocess, "run", lambda args, **kwargs: calls.append((args[-1], kwargs))
+    )
+    return bridge, calls
+
+
+def test_a_pull_request_run_drops_ignored_files_before_the_freeze(monkeypatch):
+    # A website.change run installed the site's dependencies because the repository's own
+    # instructions asked for it; node_modules' links then stopped the freeze and the paid
+    # result was lost (2026-12-24).
+    bridge, calls = _bridge_main(
+        monkeypatch, output={"kind": "github.pull_request"}, execute=lambda: 0
+    )
+    assert bridge.main() == 0
+    assert [name for name, _ in calls] == ["prepare", bridge.CLEAN_IGNORED, "freeze"]
+    # The clean-up is not the run's to fail on; the freeze is.
+    assert calls[1][1]["check"] is False
+    assert calls[2][1]["check"] is True
+
+
+def test_a_failed_pull_request_run_still_drops_ignored_files(monkeypatch):
+    def execute():
+        raise RuntimeError("the agent stopped")
+
+    bridge, calls = _bridge_main(
+        monkeypatch, output={"kind": "github.pull_request"}, execute=execute
+    )
+    with pytest.raises(RuntimeError, match="the agent stopped"):
+        bridge.main()
+    assert [name for name, _ in calls] == ["prepare", bridge.CLEAN_IGNORED, "freeze"]
+
+
+def test_a_run_that_opens_no_pull_request_keeps_its_ignored_files(monkeypatch):
+    bridge, calls = _bridge_main(
+        monkeypatch, output={"kind": "project.artifact"}, execute=lambda: 0
+    )
+    assert bridge.main() == 0
+    assert [name for name, _ in calls] == ["prepare", "freeze"]
+
+
 @pytest.mark.parametrize("contract", [CONTRACT, PROCEDURE_CONTRACT_V2, PROCEDURE_CONTRACT])
 @pytest.mark.parametrize("additional", [False, True])
 def test_namespaced_local_tools_preserve_pinned_limits(contract, additional):

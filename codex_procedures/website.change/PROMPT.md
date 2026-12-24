@@ -74,6 +74,11 @@ If the site does not serve the page's address yet, add the smallest route that f
 other pages are served. The page must actually be served, not left in a folder nothing
 reads.
 
+Installing the site's dependencies and building it to check your work is fine. Before you
+finish, run `git clean -fdX` in the checkout so nothing the repository's `.gitignore` ignores
+(`node_modules`, build output) is left: Tin refuses a checkout that holds symbolic links, and
+the whole change is lost. Don't leave symbolic links or anything else outside the change.
+
 Run available relevant checks. Never claim a full build succeeded if dependencies,
 network access, configuration or services prevent it. The mandatory Tin check is
 `git diff --check`; it is not a site build or factual check. In the PR body separate

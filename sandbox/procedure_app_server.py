@@ -27,6 +27,8 @@ PROCEDURE_HEARTBEAT_SECONDS = 30
 PROGRESS_MAX_CHARS = 1000
 ISOLATED = os.environ.get("TIN_PROCEDURE_ISOLATED") == "1"
 ISOLATION_HELPER = ["/usr/bin/sudo", "-n", "/opt/tin-lite/isolated-procedure"]
+# Removes what the repository's own .gitignore ignores, and nothing else.
+CLEAN_IGNORED = "git clean -fdXq"
 OUTPUT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -1010,6 +1012,13 @@ def execute() -> int:
                 proc.kill()
 
 
+def _pull_request_output() -> bool:
+    try:
+        return _decode_context().get("output", {}).get("kind") == "github.pull_request"
+    except Exception:  # noqa: BLE001 — an unreadable context is execute()'s error to report
+        return False
+
+
 def main() -> int:
     if not ISOLATED:
         return execute()
@@ -1034,6 +1043,15 @@ def main() -> int:
                 [*ISOLATION_HELPER, "verify", command], check=True, timeout=310
             )
     finally:
+        if _pull_request_output():
+            # The agent may have installed the site's dependencies or built it to check its
+            # work. Files the repository ignores (node_modules, build output) are never part of
+            # the pull request, and their links and sheer number would stop the freeze, so
+            # they go now, as the worker, whether or not the run got this far. A failure here
+            # is not the run's: the freeze decides.
+            subprocess.run(  # noqa: S603 — helper runs it after dropping to the worker UID
+                [*ISOLATION_HELPER, "verify", CLEAN_IGNORED], check=False, timeout=310
+            )
         # No privileged Git command or output read until every author process is gone.
         subprocess.run([*ISOLATION_HELPER, "freeze"], check=True, timeout=20)  # noqa: S603
         try:
