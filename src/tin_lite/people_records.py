@@ -419,9 +419,9 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
         others,
         survivor,
     )
-    # An open survivor takes the status the other record was given: someone who asked not to be
-    # contacted, or whom a teammate took over, stays that way.
-    await conn.execute(
+    # An open survivor takes the status the other record was given, and someone who asked not to
+    # be contacted stays that way whichever record says so. Nothing more goes out to either.
+    taken = await conn.fetchrow(
         """UPDATE records s SET lead_status = o.lead_status, close_reason = o.close_reason,
                status_note = o.status_note, status_set_by_kind = o.status_set_by_kind,
                status_set_by = o.status_set_by, status_set_at = o.status_set_at
@@ -429,10 +429,18 @@ async def _merge(conn, survivor: UUID, others: list[UUID]) -> None:
                    AND close_reason IS DISTINCT FROM 'customer'
                  ORDER BY close_reason IS NOT DISTINCT FROM 'dont_contact' DESC,
                           status_set_at DESC NULLS LAST LIMIT 1) o
-           WHERE s.id = $2 AND s.lead_status = 'open'""",
+           WHERE s.id = $2
+             AND (s.lead_status = 'open' OR (o.close_reason = 'dont_contact'
+                                             AND s.close_reason IS DISTINCT FROM 'dont_contact'))
+           RETURNING s.project_id, s.lead_status""",
         others,
         survivor,
     )
+    if taken is not None:
+        from tin_lite import campaigns, linkedin_requests
+
+        await campaigns.leave(conn, taken["project_id"], [survivor], taken["lead_status"])
+        await linkedin_requests.drop_waiting(conn, taken["project_id"], survivor)
     # A customer's mark that came with the other record closes the survivor as one.
     marked = await conn.fetchrow(
         """SELECT project_id, set_by_kind, set_by FROM record_values

@@ -5,9 +5,12 @@ a connection or a profile viewer. No read names both, so `upsert_person` never m
 `match` does, only when the email fits exactly one person:
 
 - their full name matches: the name the product gave, or the one the address spells out
-  (deniz.caliskan@, anasouza@). A first name alone never does: a company can have four people of one name;
+  (deniz.caliskan@, anasouza@). A first name alone never does: a company can have four people
+  of one name;
 - the address's domain names the LinkedIn person's company ("getfielding.com" is Fielding). A
   personal address names no company, so it never matches;
+- they signed in with it, or a member added it. An address only typed into a form could be
+  anyone's;
 - one LinkedIn person fits, and Tin doesn't know another address for them at that domain.
 
 The LinkedIn record survives, with its name, company and fit, and gets the visits. A merge can't
@@ -26,8 +29,12 @@ from tin_lite.people_intent import company_key
 # Letters Unicode doesn't take apart into a plain letter and its mark.
 _PLAIN = str.maketrans({"ı": "i", "İ": "i", "ø": "o", "ł": "l", "ß": "ss", "đ": "d", "æ": "ae"})
 # What a company adds to its name to get a domain: "getfielding", "acmehq".
-_ADDED = re.compile(r"^(?:get|try|use|join|go|hey|with)(?=.{4})|(?<=.{4})(?:app|hq|ai|labs?)$")
-_SHORTEST = 4
+_ADDED = re.compile(r"^(?:get|try|use|join|hey)(?=.{4})|(?<=.{4})(?:app|hq|ai|labs?)$")
+# What a company's full name says beyond the one it goes by: "Kestrel Ventures" is kestrel.vc.
+_DESCRIBES = frozenset(
+    """ai app capital consulting global international lab labs partners search software solutions
+    studio studios systems talent tech technologies technology vc ventures""".split()
+)
 
 
 def _tokens(name: str | None) -> list[str]:
@@ -51,17 +58,17 @@ def spelled(email: str) -> str:
 
 
 def at_company(domain: str, company: str | None) -> bool:
-    """Whether the domain names this company. Looser than matching colleagues, since a full name
-    agrees too: "getfielding.com" is Fielding AI, "kestrel.vc" is Kestrel Ventures."""
+    """Whether the domain names this company. Beyond what matches colleagues, since a full name
+    agrees too: "getfielding.com" is Fielding AI, "kestrel.vc" is Kestrel Ventures. Never a
+    name that only starts the same: anyone can register "kestrel-mail.com"."""
 
     ours, theirs = company_key(domain), company_key(company)
     if not ours or not theirs:
         return False
-    if ours == theirs:
-        return True
-    ours, theirs = _ADDED.sub("", ours), _ADDED.sub("", theirs)
-    short, long = sorted((ours, theirs), key=len)
-    return len(short) >= _SHORTEST and long.startswith(short)
+    words = (company or "").split()
+    while len(words) > 1 and words[-1].strip(".,()").casefold() in _DESCRIBES:
+        words.pop()
+    return bool({ours, _ADDED.sub("", ours)} & {theirs, company_key(" ".join(words))})
 
 
 async def match(conn, project_id: UUID) -> int:
@@ -70,7 +77,9 @@ async def match(conn, project_id: UUID) -> int:
     rows = await conn.fetch(
         """SELECT r.id, name.value_text AS name, company.value_text AS company,
                array_agg(i.value) FILTER (WHERE i.kind = 'email') AS emails,
-               bool_or(i.kind <> 'email') AS linkedin
+               bool_or(i.kind <> 'email') AS linkedin,
+               EXISTS (SELECT 1 FROM record_values tier WHERE tier.record_id = r.id
+                       AND tier.field = 'web_tier' AND tier.value_text = 'lead') AS typed
            FROM records r
            JOIN record_identifiers i ON i.record_id = r.id
            LEFT JOIN record_values name ON name.record_id = r.id AND name.field = 'name'
@@ -93,7 +102,7 @@ async def match(conn, project_id: UUID) -> int:
             by_spelling.setdefault(spelling, []).append(row)
     merged = 0
     for row in rows:
-        if row["linkedin"]:
+        if row["linkedin"] or row["typed"]:
             continue
         name = full_name(row["name"])
         fits: dict[UUID, str] = {}

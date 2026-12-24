@@ -208,5 +208,5 @@ async def _stop(conn, project_id: UUID, record_id: UUID, reason: str) -> None:
 
     from tin_lite import campaigns, linkedin_requests
 
-    await linkedin_requests.drop_customer(conn, project_id, record_id)
+    await linkedin_requests.drop_waiting(conn, project_id, record_id)
     await campaigns.leave(conn, project_id, [record_id], reason)

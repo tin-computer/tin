@@ -49,13 +49,16 @@ person into the LinkedIn one when exactly one fits:
   called Can;
 - the address's domain names their company (`getfielding.com` is Fielding). Personal addresses
   never match;
+- they signed in with the address, or a member added it: one only typed into a form could be
+  anyone's;
 - Tin doesn't know another address for them at that domain.
 
 The LinkedIn record survives. Anyone less certain stays as they are and shows by their email. To
 join two records by hand, `add_people` with both the LinkedIn link and the email.
 
 In any merge a member's value beats a run's, and an open survivor takes a status the other record
-was given (asked not to be contacted, handed over).
+was given. Someone who asked not to be contacted stays that way whichever record says so, and a
+survivor the merge closes leaves their campaign and any request still waiting.
 
 ## Customers
 

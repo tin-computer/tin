@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from test_connection_collection import USER
+from test_connection_collection import collection_db as collection_db
+from test_leads import client, lead
+from test_linkedin_engagers import fixture
 from test_procedure_publication import publication_db as publication_db
 
 from tin_lite import customers, people_match, visitor_people
@@ -35,7 +39,9 @@ def test_a_domain_names_a_company_when_a_full_name_agrees_too():
     assert people_match.at_company("getfielding.com", "Fielding AI")
     assert people_match.at_company("kestrel.vc", "Kestrel Ventures")
     assert people_match.at_company("quanta.vc", "Quanta")
-    assert not people_match.at_company("abc.com", "Abcam")  # too short to go on
+    assert people_match.at_company("kestrel.co.uk", "Kestrel International")
+    for other in ("kestrel-mail.com", "kestrelventures-login.com", "mykestrel.com"):
+        assert not people_match.at_company(other, "Kestrel Ventures")
     assert not people_match.at_company("fielding.com", "Northvale")
     assert not people_match.at_company("fielding.com", None)
     assert people_match.full_name("Yaşar Işık") == ("yasar", "isik")
@@ -159,11 +165,14 @@ async def test_an_emailed_user_joins_the_one_person_they_are(publication_db):
         twice = await person(conn, project_id, email="ana.souza@acme.com")
         away = await person(conn, project_id, email="ana.souza@northvale.com")
         free = await person(conn, project_id, email="denizcaliskan@gmail.com")
+        # Typed into a form, never signed in with.
+        await person(conn, project_id, "ben", name="Ben Ode", company="Acme")
+        typed = await person(conn, project_id, email="ben.ode@acme.com", web_tier="lead")
 
         assert await people_match.match(conn, project_id) == 2
         assert await people_match.match(conn, project_id) == 0
         assert await records.current(conn, project_id, user) == deniz
-        for alone in (first, twice, away, free):
+        for alone in (first, twice, away, free, typed):
             assert await records.current(conn, project_id, alone) == alone
         listed = {p["id"]: p for p in await records.directory(conn, project_id, viewer=ME)}
         assert listed[deniz]["email"] == "deniz.caliskan@getfielding.com"
@@ -195,3 +204,56 @@ async def test_a_merge_keeps_what_members_said(publication_db):
         )
         assert fit == 10
         assert (await state(conn, kept))[:2] == ("closed", "dont_contact")
+
+        # Do not contact wins over any other status, whichever record has it.
+        async def closed(record_id, status, why=None):
+            await records.set_lead_status(
+                conn,
+                project_id,
+                record_id,
+                status,
+                set_by_kind="member",
+                set_by=ME,
+                close_reason=why,
+            )
+
+        taken = await person(conn, project_id, "taken")
+        asked = await person(conn, project_id, email="asked@acme.com")
+        await closed(taken, "handed_over")
+        await closed(asked, "closed", "dont_contact")
+        assert await records.merge(conn, project_id, taken, asked)
+        assert (await state(conn, taken))[:2] == ("closed", "dont_contact")
+        lost = await person(conn, project_id, email="lost@acme.com")
+        await closed(lost, "closed", "lost")
+        assert await records.merge(conn, project_id, taken, lost)
+        assert (await state(conn, taken))[:2] == ("closed", "dont_contact")
+
+
+async def test_a_merge_that_closes_a_lead_stops_what_waits_for_them(collection_db):
+    f = await fixture(collection_db)
+    kept = await lead(f, 1, fit=87, company="Acme")
+    base = f"/api/projects/{f.project.id}"
+    async with client(f) as http:
+        made = (await http.post(f"{base}/campaigns", json={"name": "Hello", "sender": USER})).json()
+        steps = [{"kind": "connection_request", "note": "Hi"}]
+        await http.put(f"{base}/campaigns/{made['id']}/sequence", json={"steps": steps})
+        joined = await http.patch(
+            f"{base}/leads", json={"people": [str(kept)], "campaign": made["id"]}
+        )
+        assert joined.json()["results"] == {str(kept): "enrolled"}
+    async with f.db.pool.acquire() as conn:
+        other = await person(conn, f.project.id, email="asked@acme.com")
+        await records.set_lead_status(
+            conn,
+            f.project.id,
+            other,
+            "closed",
+            set_by_kind="member",
+            set_by=ME,
+            close_reason="dont_contact",
+        )
+        assert await records.merge(conn, f.project.id, kept, other)
+        ended = await conn.fetchrow(
+            "SELECT ended_at, end_reason FROM campaign_enrollments WHERE record_id = $1", kept
+        )
+    assert ended["ended_at"] is not None and ended["end_reason"] == "closed"
