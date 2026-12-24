@@ -57,8 +57,8 @@ test("the tab stays hidden until the project has agent-recs/recs.json", {timeout
 
 test("a broken manifest says what's wrong instead of a page", {timeout: 120000}, async () => {
   await open({agentRecs: {files: {"agent-recs/recs.json": "{"}}}, "/agent-recs", async tab => {
-    await tab.locator(".agent-recs-view .ar-empty").waitFor();
-    assert.match(await tab.locator(".agent-recs-view .ar-empty").innerText(), /isn't valid JSON/);
+    // The same line says the files are being read until they are.
+    await tab.locator(".agent-recs-view .ar-empty", {hasText: "isn't valid JSON"}).waitFor();
   });
 });
 

@@ -100,7 +100,7 @@ the original GitHub execution key. No model runs and no new article is generated
 The confirmed result is separately receipted and shown on the content card/Activity;
 the failed adaptation's historical status is not rewritten as success.
 
-A failed attempt whose PR never opened may be replaced by a **new metered adaptation**:
+A failed or stopped attempt whose PR never opened may be replaced by a **new metered adaptation**:
 Prepare PR, “Retry” on that draft’s row of the content card or `retry_run_id` through MCP (internal attempt
 context, not a revision selector). "Never opened" means GitHub refused the request before
 writing anything (for example because another open PR changed a shared file, as delivery

@@ -141,7 +141,7 @@ def status_projection(run, source, publication, recovery, merge=None):
         "status": "completed"
         if pr
         else "failed"
-        if run.status == RunStatus.FAILED
+        if run.status in {RunStatus.FAILED, RunStatus.STOPPED}
         else "started"
         if run.status == RunStatus.RUNNING
         else "pending",
@@ -327,7 +327,9 @@ async def guard_attempts(conn, *, project_id, inputs, source):
     )
     retry = inputs.get("retry_run_id")
     if retry and retry != str(duplicate):
-        raise ValueError("Choose the latest failed adaptation for this article and repository.")
+        raise ValueError(
+            "Choose the latest failed or stopped adaptation for this article and repository."
+        )
     if not duplicate:
         return
     prior = await conn.fetchrow("SELECT status FROM workflow_runs WHERE id=$1", duplicate)
@@ -341,7 +343,8 @@ async def guard_attempts(conn, *, project_id, inputs, source):
         "WHERE execution_key=$1",
         f"{duplicate}:procedure_pull_request",
     )
-    if prior["status"] == "failed" and not delivered:
+    # A member can only stop a run before any pull request was requested.
+    if prior["status"] in {"failed", "stopped"} and not delivered:
         return
     if prior["status"] in {"pending", "running", "needs_input"}:
         raise ValueError(
