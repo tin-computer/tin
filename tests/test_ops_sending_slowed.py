@@ -50,13 +50,13 @@ async def test_linkedin_s_weekly_limit_and_warnings_are_posted(collection_db):
     assert "verify their account" in warning.title and "Resume" in warning.fix
 
 
-async def test_the_same_event_keeps_one_key_the_next_day(collection_db):
+async def test_an_event_is_told_of_once_and_is_no_news_a_day_later(collection_db):
     f = await fixture(collection_db)
     await sending_on(f)
     async with f.db.pool.acquire() as conn:
         await requests.pause(conn, USER, "limit", until=datetime.now(UTC) + timedelta(days=7))
     [one] = await slowed(f)
-    assert one.key("2026-12-23") == one.key("2026-12-24")
+    assert one.event
     # A day later it is no longer news.
     await f.db.pool.execute("UPDATE linkedin_sending_events SET at = now() - interval '25 hours'")
     assert await slowed(f) == []

@@ -18,6 +18,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
+from tin_lite.blog_share import post_url
 from tin_lite.content_repository_delivery import (
     REQUIRED_CHECKS_READY,
     _merge_when_clean,
@@ -68,10 +69,12 @@ async def publish(*, database, storage, integrations, run, sleep=None, clock=Non
         await database.start_effect(conn, execution_key=key, operation=MERGE_OPERATION)
         try:
             number = published["pull_request_number"]
-            base = {"pull_request": published["external_url"], "number": number}
             manifest = await saved_manifest(database, storage, run)
             result = {
-                **base,
+                "pull_request": published["external_url"],
+                "number": number,
+                # Where the post will be, for the check that it got there (ops_checks.BlogPosts).
+                "post_url": post_url(manifest.get("body")),
                 **await _decide(
                     database=database,
                     integrations=integrations,

@@ -183,7 +183,7 @@ Settings:
   went unseen for 17 hours. `tin-lite x-web-check` says whether the session works, reads every
   pinned List's ownership and newest page, and runs one search. When
   `TIN_LITE_OPS_SLACK_CHANNEL` is set, a dead or held session is posted to Tin's Slack within
-  ten minutes, and again when it is back ([alerts in Slack](ops-alerts.md)).
+  ten minutes, and the message says when it works again ([alerts in Slack](ops-alerts.md)).
 - `TIN_LITE_X_WEB_QUERY_IDS` (optional): a JSON object of x.com GraphQL query IDs by operation
   (`ListLatestTweetsTimeline`, `ListByRestId`, `SearchTimeline`), tried before the ones Tin
   ships. X rotates them; Tin finds `SearchTimeline`'s new ID in x.com's scripts by itself, but

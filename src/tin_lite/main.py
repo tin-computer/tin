@@ -94,7 +94,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "rb2b-waiting-visits": waiting_visits_loop(runtime, resolved_settings),
                 "circleback-waiting-meetings": waiting_meetings_loop(runtime, resolved_settings),
                 "growth-report-waiting": waiting_reports_loop(runtime, resolved_settings),
-                "ops-watch": ops_watch_loop(runtime, resolved_settings),
+                "ops-watch": ops_watch_loop(
+                    runtime, resolved_settings, lambda: app.state.background_loops
+                ),
                 "visit-engagement": engagement_loop(runtime),
                 "people-intent": intent_loop(runtime),
             }
