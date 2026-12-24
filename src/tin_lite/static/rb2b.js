@@ -37,12 +37,12 @@
     };
   }
 
-  function card(expanded) {
+  function card(expanded, tag) {
     const view = ui.view;
     const busy = ui.busy ? " disabled" : "";
     const said = health(view);
     const action = view?.set_up
-      ? `<button class="integration-row-action" type="button" data-integration-expand="${KEY}" aria-expanded="${expanded}">Configure</button>`
+      ? `<button class="integration-configure" type="button" data-integration-expand="${KEY}" aria-expanded="${expanded}">Configure</button>${tag(view.start_error ? "needs" : "connected")}`
       : `<button class="integration-connect" type="button" data-rb2b-setup${busy}>${ui.loading ? "Loading…" : "Set up"}</button>`;
     return `<article class="integration-card rb2b-card ${view?.set_up ? "is-connected" : "is-available"} ${expanded ? "is-expanded" : ""}">
       <div class="integration-card-row">
@@ -51,7 +51,6 @@
           <strong class="integration-name">RB2B</strong>
           <code class="integration-key">${KEY}</code>
         </span>
-        <span class="integration-state-mark is-${view?.start_error ? "needs_attention" : view?.set_up ? "connected" : "available"}" aria-hidden="true"></span>
         ${said
           ? `<span class="integration-primary">${escape(said[0])}</span><span class="integration-health">${escape(said[1])}</span>`
           : `<span class="integration-unlocks">would unlock visitors in Leads · rated against your ICP</span>`}

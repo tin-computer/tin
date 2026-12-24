@@ -108,6 +108,10 @@
   --status-idle: #b5ac9c;
   --status-paused: #b7b09f;
   --avatar: #ddd6c8;
+  --connect-bg: #fbf5de; /* not connected yet: a quiet yellow */
+  --connect-hover: #f6ecc6;
+  --connect-border: #e6d596;
+  --connect-text: #5c4a12;
   --avatar-soft: #e6e1d3;
   --card-border: rgb(var(--ink-rgb) / 14%);
   --card-hairline: rgb(var(--ink-rgb) / 7%);
@@ -196,6 +200,10 @@ html[data-theme="dark"] {
   --accent-hover: #a9bd76;
   --accent-pressed: #8ea058;
   --accent-text: #99af62;
+  --connect-bg: #2f2a19;
+  --connect-hover: #3a341f;
+  --connect-border: #574c28;
+  --connect-text: #e6d596;
   --hot: #db4415;
   --hot-hover: #e8552a;
   --hot-pressed: #c53a10;
@@ -7359,6 +7367,32 @@ button.activity-ref {
 .integration-card.is-expanded { border-color: rgb(var(--ink-rgb) / 28%); }
 .integration-card.is-needs-setup { border-color: rgb(var(--hot-rgb) / 28%); }
 
+/* What is connected shares one card; the divider separates it from what isn't. */
+.integration-group {
+  overflow: hidden;
+  background: var(--paper-card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-card);
+}
+
+.integration-group .integration-card,
+html[data-theme="dark"] .integration-group .integration-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.integration-group .integration-card + .integration-card,
+html[data-theme="dark"] .integration-group .integration-card + .integration-card { border-top: 1px solid var(--card-border); }
+
+.integration-divider {
+  width: 100%;
+  height: 1px;
+  margin: 12px 0;
+  background: var(--paper-border-strong);
+  border: 0;
+}
+
 .integration-card-row {
   display: flex;
   align-items: center;
@@ -7447,30 +7481,6 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
   line-height: 14px;
 }
 
-.integration-state-mark {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
-  background: transparent;
-  border: 1.5px solid rgb(var(--ink-rgb) / 30%);
-  border-radius: var(--radius-pill);
-}
-
-.integration-state-mark.is-connected {
-  background: var(--accent-deep);
-  border-color: var(--accent-deep);
-}
-
-.integration-state-mark.is-needs_attention {
-  background: var(--hot);
-  border-color: var(--hot);
-}
-
-.integration-card.is-needs-setup .integration-state-mark {
-  background: var(--hot);
-  border-color: var(--hot);
-}
-
 .integration-primary,
 .integration-health,
 .integration-unlocks {
@@ -7515,17 +7525,84 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
   width: 84px;
 }
 
-.integration-connect {
+.integration-configure {
   flex: 0 0 auto;
+  min-height: 30px;
   padding: 6px 13px;
-  background: rgb(var(--accent-deep-rgb) / 12%);
-  border-radius: var(--radius-chip);
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 16px;
+  background: transparent;
+  border: 1px solid var(--paper-border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font: 12.5px/16px var(--sans);
   cursor: pointer;
 }
+
+.integration-configure:hover { background: var(--paper-well); }
+
+/* One right column: a status (Connected, Needs you) or the one button a row still needs. */
+.integration-tag,
+.integration-fix,
+.integration-connect {
+  display: inline-flex;
+  min-width: 116px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  font: 700 12.5px/18px var(--sans);
+  white-space: nowrap;
+}
+
+.integration-tag {
+  background: var(--accent-deep);
+  color: var(--on-accent);
+}
+
+.integration-tag svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  fill: var(--on-accent);
+}
+
+.integration-tag svg path {
+  fill: none;
+  stroke: var(--accent-deep);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.integration-tag.is-finishing,
+.integration-tag.is-waiting {
+  background: var(--paper-well);
+  color: var(--ink-secondary);
+}
+
+.integration-tag.is-needs {
+  background: var(--hot-wash);
+  color: var(--setup-text);
+}
+
+.integration-fix {
+  background: var(--hot);
+  color: var(--on-hot);
+  cursor: pointer;
+}
+
+.integration-fix:hover { background: var(--hot-hover); }
+
+.integration-connect {
+  padding: 5px 12px;
+  background: var(--connect-bg);
+  border: 1px solid var(--connect-border);
+  color: var(--connect-text);
+  cursor: pointer;
+}
+
+.integration-connect:hover { background: var(--connect-hover); }
 
 .integration-expanded {
   padding: 0 18px 12px;
@@ -7791,7 +7868,7 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
   min-width: 0;
 }
 
-/* LinkedIn's one card (Paper INVITE-B, INVITE-B3): a row per permission. Main lines are words in
+/* LinkedIn's cards: a row per permission. Main lines are words in
    the sans; the muted line under each is a literal in mono. */
 .linkedin-part {
   display: flex;
@@ -7845,19 +7922,6 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
 
 .linkedin-part-action.is-needs { color: var(--setup-text); font-weight: 700; }
 
-.linkedin-part-connect {
-  flex: 0 0 auto;
-  padding: 5px 11px;
-  background: transparent;
-  border: 1px solid rgb(var(--ink-rgb) / 28%);
-  border-radius: var(--radius-chip);
-  color: var(--ink);
-  font: 700 12.5px/16px var(--sans);
-  cursor: pointer;
-}
-
-.linkedin-part-connect:hover { background: var(--paper-well); }
-
 .linkedin-part-manage {
   display: flex;
   flex-direction: column;
@@ -7890,8 +7954,6 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
   gap: 16px;
   padding-top: 4px;
 }
-
-.linkedin-part-manage .is-danger { color: var(--danger); }
 
 .integration-control-footer > span.linkedin-footnote {
   font: 12.5px/16px var(--sans);
@@ -8420,12 +8482,6 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
     grid-row: 1;
   }
 
-  .integration-state-mark {
-    grid-column: 1;
-    grid-row: 2;
-    justify-self: center;
-  }
-
   .integration-primary,
   .integration-unlocks {
     width: auto;
@@ -8433,11 +8489,22 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
     grid-row: 2;
   }
 
-  .integration-row-action,
-  .integration-connect {
+  .integration-card-row > .integration-tag,
+  .integration-card-row > .integration-fix,
+  .integration-card-row > .integration-connect {
     grid-column: 3;
     grid-row: 1;
   }
+
+  .integration-card-row > .integration-configure {
+    grid-column: 3;
+    grid-row: 2 / span 2;
+    align-self: center;
+    justify-self: end;
+  }
+
+  .integration-card.is-connected .integration-primary,
+  .integration-card.is-connected .integration-health { grid-column: 2; }
 
   .integration-expanded { padding: 0 12px 12px; }
 
@@ -10433,9 +10500,14 @@ html[data-theme="dark"] .tin-diagram svg[data-tin-brand] {
 
 /* LinkedIn setup uses the existing integration dialog. */
 .linkedin-setup { min-width: 0; }
-.linkedin-install-steps { padding-left: 1.4rem; line-height: 1.6; }
-.linkedin-install-steps li + li { margin-top: .75rem; }
-.linkedin-modes { border: 0; padding: 0; margin-top: 1.25rem; min-width: 0; }
+.linkedin-account { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--paper-bg); border: 1px solid var(--card-border); border-radius: var(--radius-chip); font: 700 13.5px/18px var(--sans); }
+.linkedin-account i { display: grid; width: 28px; height: 28px; flex: 0 0 28px; place-items: center; background: var(--avatar); border-radius: 50%; font-size: 12px; font-style: normal; }
+.linkedin-account span { min-width: 0; overflow-wrap: anywhere; }
+.linkedin-setup .linkedin-scope { margin: 12px 0 0; color: var(--ink-secondary); font: 13.5px/20px var(--sans); }
+.linkedin-setup .linkedin-scope:first-child { margin-top: 0; }
+.linkedin-change { padding: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+.linkedin-modes { border: 0; padding: 0; margin: 1.25rem 0 0; min-width: 0; font-size: 13.5px; line-height: 20px; }
+.linkedin-modes p { margin: .5rem 0 0; color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
 .linkedin-modes legend { font-weight: 600; margin-bottom: .75rem; }
 .linkedin-modes label { display: flex; gap: .65rem; align-items: center; padding: .55rem 0; }
 .linkedin-modes input { accent-color: var(--accent); }

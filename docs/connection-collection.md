@@ -23,14 +23,26 @@ publication. The account owner who paired the extension must start the collectio
 
 ## Connect once, then run from Tin
 
-Choose **Integrations → LinkedIn → Connect**. The setup screen gives
-three steps: install Tin for Chrome, sign in to LinkedIn in the same Chrome profile, and
-return to Tin. It detects the extension version and account before enabling confirmation.
-Users choose **Cloud with browser backup**, **Cloud only**, or **This browser only** once.
-New workflow setup uses that choice as its default; existing saved workflows keep their mode.
-Saving the choice does not report cloud setup complete until the session is verified. A
-failed preparation stays in the setup dialog with a retry action. Connected accounts without
-a visible name show a connected-account label, not another account-selection prompt.
+Choose **Integrations → LinkedIn → Connect** (LinkedIn posting is its own card). The dialog
+shows only the next missing step and moves on by itself, because it asks the extension every
+few seconds while it waits:
+- **Add Tin for Chrome.** When the page already knows the extension is missing, Connect opens
+  the Chrome Web Store at once and the dialog waits behind it. From 0.4.6 the extension reaches
+  open Tin tabs when it is installed and brings the waiting one forward; an earlier version
+  needs a refresh, which reopens the setup where it was (for 15 minutes, in that tab).
+- **Sign in to LinkedIn**, in the same Chrome profile. Someone already signed in never sees it:
+  the extension opens LinkedIn in a background tab itself.
+- **Connect your LinkedIn** names the account and what Tin does with it. The mode is **Cloud with
+  browser backup** unless they press Change and pick **Cloud only** or **This browser only**. New
+  workflow setup uses that choice as its default; existing saved workflows keep their mode.
+
+It ends on **LinkedIn is connected**, shown only once the cloud session is verified. After 45
+seconds it says **Almost connected** instead: the dialog can be closed, the extension keeps
+trying, and the card says Finishing until it is ready. A failure stays in the dialog with a
+retry action. When LinkedIn signs the saved session out, the card moves to Needs you with
+Reconnect, and the same person signing in again reconnects without a second yes; the team hears
+of it from the `linkedin_dropped` [ops alert](ops-alerts.md). Connected accounts without a
+visible name show a connected-account label, not another account-selection prompt.
 
 Each member of a project connects their own LinkedIn. A project keeps one LinkedIn reading
 connection per member (`integration_connections` allows one `network.linkedin` row per project

@@ -109,14 +109,6 @@ window.TinRequests = (() => {
     </form>`;
   }
 
-  function summary(data) {
-    if (!data?.offered || !data.reading) return "";
-    const sending = data.sending;
-    if (sending.held) return "sending paused";
-    if (!sending.on) return "";
-    return `sending on · ${data.week?.sent || 0} sent this week · ${data.week?.accepted || 0} accepted`;
-  }
-
   function needsYou(data) {
     return Boolean(data?.offered && data.reading && data.sending?.held);
   }
@@ -223,5 +215,5 @@ window.TinRequests = (() => {
     return `Tin sends it from your LinkedIn${at}, one at a time with your other requests. No note.`;
   }
 
-  return { sendingRow, summary, needsYou, bindSending, picked, queuedText, waitingText };
+  return { sendingRow, needsYou, bindSending, picked, queuedText, waitingText };
 })();
