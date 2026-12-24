@@ -28,7 +28,7 @@ from pydantic import (
 )
 from temporalio.api.workflowservice.v1 import GetSystemInfoRequest
 
-from tin_lite import analytics, project_task_control
+from tin_lite import analytics, ops_issues, project_task_control
 from tin_lite.agent_api_relay import router as agent_api_router
 from tin_lite.agent_recs import agent_recs
 from tin_lite.ai_visibility import AIVisibilityStore
@@ -1860,6 +1860,25 @@ async def temporal_health(request: Request) -> dict[str, str]:
         request.app.state.temporal_health = cached
     if not cached[1]:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return {"status": "ok"}
+
+
+# The alert loop watches everything else, so an outside uptime check watches it: 503 when no pass
+# finished lately, Slack doesn't take its posts, or this morning's digest is missing. It reads
+# one row, so any process can answer, and the word it gives away is which of those it is.
+@router.get("/healthz/ops")
+async def ops_health(request: Request) -> dict[str, str]:
+    settings = request.app.state.settings
+    if ops_issues.target(settings) is None:
+        return {"status": "off"}
+    try:
+        state = await ops_issues.pulse(
+            request.app.state.runtime.database, settings, now=datetime.now(UTC)
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE) from exc
+    if state != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=state)
     return {"status": "ok"}
 
 

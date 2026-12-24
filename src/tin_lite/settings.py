@@ -127,6 +127,8 @@ class Settings(BaseSettings):
     ops_slack_channel: str | None = Field(
         default=None, alias="TIN_LITE_OPS_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
     )
+    # The time zone the ops messages speak in, and whose nine o'clock the morning digest is.
+    ops_timezone: str = Field(default="Europe/Istanbul", alias="TIN_LITE_OPS_TIMEZONE")
     # Another channel for one of those alerts, a member's LinkedIn that dropped. Unset, it goes
     # to the ops channel; without an ops channel nothing is posted, whatever this says.
     linkedin_drops_slack_channel: str | None = Field(

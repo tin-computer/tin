@@ -175,6 +175,7 @@ class PublicReader:
     def allowed(url: str) -> bool:
         try:
             parts = urllib.parse.urlsplit(url)
+            _ = parts.port  # Raises on a port that isn't one.
         except ValueError:
             return False
         return (

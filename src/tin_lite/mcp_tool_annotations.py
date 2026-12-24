@@ -62,6 +62,8 @@ TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "set_stream_owner": CHANGE_SAME,
     "log_work": CHANGE,
     "read_log": READ,
+    "list_ops_issues": READ,
+    "snooze_ops_issue": CHANGE_SAME,
     # Brand and authors
     "get_brand_guide": READ,
     "get_brand": READ,

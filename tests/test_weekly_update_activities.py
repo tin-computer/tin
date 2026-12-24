@@ -843,18 +843,19 @@ async def test_an_automatic_update_changed_while_it_was_saved_posts_nothing(db):
 
 
 async def test_an_automatic_update_tin_cannot_read_waits_and_the_team_hears(db):
-    from tin_lite import ops_watch
+    from tin_lite import ops_checks
 
     env = await setup(db, inputs={"posting": "automatic"})
+    await db.pool.execute(
+        """INSERT INTO work_clients (project_id, slug, name) VALUES ($1, 'example', 'Example')
+           ON CONFLICT DO NOTHING""",
+        env.project.id,
+    )
     await write_and_publish(db, env, '```json\n{"header": "x", "highlights": []}\n```\n')
     assert (await db.get_run(env.run_id)).status.value == "needs_input"
     assert (await pending(db, env)).startswith("The writer's update couldn't be read")
-    held = [
-        problem
-        for problem in await ops_watch.weekly_updates_held(db, None)
-        if problem.subject == str(env.run_id)
-    ]
-    assert len(held) == 1 and "waits in Decisions" in held[0].title
+    [held] = await ops_checks.weekly_updates(db, None)
+    assert "waits in Decisions" in held.title and "couldn't be read" in held.detail
 
 
 async def test_an_automatic_update_reaches_the_teams_slack_only_on_the_teams_word(db):
