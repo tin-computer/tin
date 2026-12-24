@@ -205,5 +205,5 @@ async def post_due(
             channel,
         )
     if outcome in ("sent", "unknown"):
-        await db.pool.execute("UPDATE ops_watch_state SET digest_day = $1", day)
+        await db.pool.execute("UPDATE ops_watch_state SET digest_day = $1 WHERE id", day)
     return outcome

@@ -252,6 +252,18 @@ async def test_one_odd_site_never_hides_another_clients_post(db):
     assert gone.key == f"blog_not_live:{harla}"
 
 
+async def test_an_index_naming_one_sitemap_a_hundred_thousand_times(db):
+    site = Site()
+    child = "<loc>https://h.example/posts.xml</loc>"
+    site.set("/sitemap.xml", body=f"<sitemapindex>{child * 100_000}</sitemapindex>")
+    site.set("/posts.xml", body=sitemap("https://h.example/blog/older"))
+    assert await ops_checks.in_sitemap(site, "https://h.example/blog/b") is False
+    assert len(site.asked) == 3
+    many = "".join(f"<loc>https://h.example/{n}.xml</loc>" for n in range(50))
+    site.set("/sitemap.xml", body=f"<sitemapindex>{many}</sitemapindex>")
+    assert await ops_checks.in_sitemap(site, "https://h.example/blog/b") is None
+
+
 def test_sitemap_addresses_are_read_from_cdata_too():
     locs, is_index = sitemap_locs(
         b"<urlset><loc> https://a.example/?a=1&amp;b=2 </loc>"

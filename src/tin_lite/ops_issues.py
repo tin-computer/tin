@@ -440,7 +440,8 @@ async def beat(db, *, now: datetime, posted: Iterable[str] = ()) -> None:
         """UPDATE ops_watch_state SET swept_at = $1,
                slack_failing_since = CASE WHEN $2 THEN NULL
                    WHEN $3 THEN coalesce(slack_failing_since, $1)
-                   ELSE slack_failing_since END""",
+                   ELSE slack_failing_since END
+           WHERE id""",
         now,
         through,
         "failed" in outcomes,

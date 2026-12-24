@@ -422,11 +422,23 @@ def _path(url: str) -> str | None:
         return None
 
 
-async def in_sitemap(reader, url: str) -> bool | None:
-    """Whether the site's sitemap lists a page; None when no sitemap could be read whole."""
+def _read_sitemap(body: bytes, wanted: str | None) -> tuple[list[str] | None, bool]:
+    """An index's sitemaps, or None for a plain sitemap and whether it lists the path."""
 
     from tin_lite.growth_report_evidence import sitemap_locs
     from tin_lite.intel_fetch.http import sitemap_body
+
+    locs, is_index = sitemap_locs(sitemap_body(body))
+    if not is_index:
+        return None, any(_path(loc) == wanted for loc in locs)
+    # The post's own section first, so a big site's index is rarely read whole. One more than
+    # may be read, so that a longer index still counts as not read whole.
+    ordered = sorted(dict.fromkeys(locs), key=lambda loc: "blog" not in loc and "post" not in loc)
+    return ordered[: SITEMAPS_READ + 1], False
+
+
+async def in_sitemap(reader, url: str) -> bool | None:
+    """Whether the site's sitemap lists a page; None when no sitemap could be read whole."""
 
     wanted = _path(url)
     robots = await reader.get(urljoin(url, "/robots.txt"), retries=0)
@@ -451,17 +463,17 @@ async def in_sitemap(reader, url: str) -> bool | None:
             whole = whole and answer.status == 404
             continue
         try:
-            locs, is_index = sitemap_locs(sitemap_body(answer.body))
+            # In a thread: a big sitemap must not hold up everything else this process serves.
+            children, found = await asyncio.to_thread(_read_sitemap, answer.body, wanted)
         except Exception:  # noqa: BLE001 - an unreadable sitemap proves nothing either way
             whole = False
             continue
-        if is_index:
-            # The post's own section first, so a big site's index is rarely read whole.
-            queue = sorted(locs, key=lambda loc: "blog" not in loc and "post" not in loc) + queue
-            continue
-        read += 1
-        if any(_path(loc) == wanted for loc in locs):
+        if found:
             return True
+        if children is None:
+            read += 1
+        else:
+            queue = children + queue
     return False if read and whole else None
 
 
