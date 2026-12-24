@@ -838,9 +838,10 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
         await requests.sending_event(conn, USER, "limit_hit", project_id=f.project.id)
     acts = work(f, Cloud(f.db))
     answer = await acts.campaigns_top_up(await a_run(f))
-    # A day queues its fifth of the week's target, which is half the cap now.
+    # A day queues its seventh of the week's target, which is half the cap now. (The halved
+    # first week used to keep the day's room under it, which hid a fifth written here.)
     half = math.ceil(cap / 2)
-    assert answer["queued"] == min(full, math.ceil(half / 5), len(people))
+    assert answer["queued"] == min(full, math.ceil(half / cr.SEND_DAYS), len(people))
     assert "weekly limit" in answer["slow"]
     changed = await f.db.pool.fetch(
         "SELECT detail FROM linkedin_sending_events WHERE member = $1 AND kind = 'target_changed'",
