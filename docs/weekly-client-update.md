@@ -84,11 +84,11 @@ Definitions:
 - **Compared** with the week before and nothing else: an average over earlier weeks can say
   the opposite. Two weeks that weren't measured by the same sources aren't compared, nor is a
   week Google hasn't finished ("so far, to Thu Dec 10").
-- **Leads**: each person once, ever, in the week they first accepted our request, or viewed a
-  team member's LinkedIn profile or visited the site as a good or strong fit
+- **Leads**: each person once, ever, in the week they became one: a good fit (70 or more) whose
+  [intent](people-records.md#intent) reached 20, the same lead the Leads page shows
   ([outreach numbers](outreach-numbers.md)). The table (`top_leads`) is every one of them, up to
   Slack's 99 rows, so the number and the names always match. The strongest thing each did this
-  week decides the order: asked for something on the site (`web_tier` lead), viewed a profile
+  week decides the order: wrote back, asked for something on the site (`web_tier` lead), viewed a profile
   more than once, visited, accepted, viewed once; then intent, fit and the latest activity.
   Never counted: people marked customers, people who already use the product (`web_tier` user),
   the team (`team` in the team project's `meetings/routing.json`), the client's own team (its

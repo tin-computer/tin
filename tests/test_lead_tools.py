@@ -91,7 +91,7 @@ async def test_leads_filter_by_company_and_by_a_visit_since_a_day(collection_db)
 
 async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypatch):
     f = await fixture(collection_db)
-    await lead(f, 1, fit=4, company="Acme")
+    await lead(f, 1, fit=87, company="Acme")
     server = mcp(f, monkeypatch)
     project = str(f.project.id)
     usual = await call(server, "list_leads", project_id=project)
@@ -103,6 +103,11 @@ async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypat
     assert picked["leads"] == [
         {"id": usual["leads"][0]["id"], "name": "Person 1", "company": "Acme"}
     ]
+    # Someone the ICP rules out reads apart from someone not rated.
+    await lead(f, 2, fit=0, company="Beta")
+    await lead(f, 3, company="Gamma")
+    rows = (await call(server, "list_leads", project_id=project, columns=["fit"]))["leads"]
+    assert [row.get("fit") for row in rows] == [87, 0, None]
     with pytest.raises(ToolError, match="invalid: email isn't a column"):
         await call(server, "list_leads", project_id=project, columns=["email"])
     with pytest.raises(ToolError, match="invalid"):
@@ -111,7 +116,7 @@ async def test_list_leads_returns_the_columns_asked_for(collection_db, monkeypat
 
 async def test_get_lead_is_the_pane_and_stays_in_the_answer_budget(collection_db, monkeypatch):
     f = await fixture(collection_db)
-    one = await lead(f, 1, fit=3, company="Acme")
+    one = await lead(f, 1, fit=74, company="Acme")
     for day in range(1, 160):
         await event(
             f,
@@ -127,7 +132,7 @@ async def test_get_lead_is_the_pane_and_stays_in_the_answer_budget(collection_db
         server, "add_to_campaign", project_id=project, campaign_id=cid, person_ids=[str(one)]
     )
     found = await call(server, "get_lead", project_id=project, person_id=str(one))
-    assert found["name"] == "Person 1" and found["fields"]["icp_fit"]["value"] == 3
+    assert found["name"] == "Person 1" and found["fields"]["fit_score"]["value"] == 74
     assert found["lead"]["status"] == "open"
     assert found["lead"]["campaign"]["name"] == "Founders"
     assert [step["key"] for step in found["lead"]["campaign"]["steps"]][0] == "queued"
@@ -532,8 +537,8 @@ async def test_update_sequence_previews_without_saving_and_refuses_a_follow_up_a
 async def test_list_replies_reads_every_campaigns_replies_newest_first(collection_db, monkeypatch):
     f = await fixture(collection_db)
     await sending_on(f)
-    one = await lead(f, 1, fit=4, company="Acme", tag=TAG)
-    two = await lead(f, 2, fit=3, tag=TAG)
+    one = await lead(f, 1, fit=87, company="Acme", tag=TAG)
+    two = await lead(f, 2, fit=74, tag=TAG)
     cid = uuid4()
     await top_up(f, cid)
     async with f.db.pool.acquire() as conn:
@@ -781,10 +786,10 @@ async def test_a_campaign_takes_a_rule_over_mcp_and_says_it(collection_db, monke
         steps=[{"kind": "connection_request", "body": ""}],
         rule={"sources": ["site_visit", "profile_view"]},
     )
-    assert found["rule"] == {"sources": ["profile_view", "site_visit"], "fit_min": 3.0, "daily": 5}
+    assert found["rule"] == {"sources": ["profile_view", "site_visit"], "fit_min": 70.0, "daily": 5}
     assert (
         found["rule_words"]
-        == "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day"
+        == "Takes profile viewers and site visitors with a fit of 70 or more, 5 a day"
     )
 
     changed = await call(
@@ -792,9 +797,9 @@ async def test_a_campaign_takes_a_rule_over_mcp_and_says_it(collection_db, monke
         "update_campaign",
         project_id=project,
         campaign_id=found["id"],
-        rule={"sources": ["profile_view"], "fit_min": 4, "daily": 2},
+        rule={"sources": ["profile_view"], "fit_min": 80, "daily": 2},
     )
-    assert changed["rule"] == {"sources": ["profile_view"], "fit_min": 4.0, "daily": 2}
+    assert changed["rule"] == {"sources": ["profile_view"], "fit_min": 80.0, "daily": 2}
     # A change that names no rule leaves it.
     kept = await call(
         server, "update_campaign", project_id=project, campaign_id=found["id"], name="Lookers"

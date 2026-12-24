@@ -68,7 +68,7 @@ class PeopleRateActivities:
             today = await conn.fetchval(
                 """SELECT count(*) FROM record_values v
                    JOIN workflow_runs w ON w.id::text = v.set_by
-                   WHERE w.project_id = $1 AND w.executor = $2 AND v.field = 'icp_fit'
+                   WHERE w.project_id = $1 AND w.executor = $2 AND v.field = 'fit_score'
                      AND v.set_by_kind = 'run' AND v.set_at > now() - interval '1 day'""",
                 run.project_id,
                 KEY,
@@ -78,7 +78,7 @@ class PeopleRateActivities:
         if today >= people_rate.RATED_PER_DAY:
             return {**counts, "held": "daily"}
         await self._progress(run, "rate", 1, "Rating your people against your ICP")
-        tag = people_rate.tag_of(run.input)
+        tag, again = people_rate.tag_of(run.input), people_rate.again_of(run.input)
         definition = people_rating.definition_for(icp)
         before = await settled(self.db.pool, run.id)
         counts["rated"] = await people_rating.rate_unrated(
@@ -91,11 +91,17 @@ class PeopleRateActivities:
             operation=KEY,
             step="people_rate",
             tag=tag,
+            again=again,
             heartbeat=_heartbeat,
         )
         async with self.db.pool.acquire() as conn:
             left = await people_icp.unscored(
-                conn, run.project_id, definition, limit=people_icp.MAX_SCORED, tag=tag
+                conn,
+                run.project_id,
+                definition,
+                limit=people_icp.MAX_SCORED,
+                tag=tag,
+                again=again,
             )
         counts["left"] = len(left)
         # Whom this round gave a current rating; a round that settles nobody ends the run.
@@ -137,7 +143,8 @@ class PeopleRateActivities:
                     await self.db.start_effect(conn, execution_key=key, operation=KEY)
                 people = await rated_by(conn, run.project_id, run.id)
                 tag = people_rate.tag_of(run.input)
-                good = sum(1 for person in people if (person.get("fit") or 0) >= 3)
+                good = sum(1 for person in people if (person.get("fit") or 0) >= people_icp.GOOD)
+                by_hand = people_rate.crossed(await rated_by_hand(conn, run.project_id))
                 summary = people_rate.summary(
                     rated=len(people),
                     good=good,
@@ -147,9 +154,14 @@ class PeopleRateActivities:
                     held=str(control.get("held") or ""),
                     phones=int(control.get("phones") or 0),
                     tag=tag,
+                    crossed=len(by_hand),
                 )
                 document = people_rate.report(
-                    people, rated=len(people), left=int(control.get("left") or 0), tag=tag
+                    people,
+                    rated=len(people),
+                    left=int(control.get("left") or 0),
+                    tag=tag,
+                    by_hand=by_hand,
                 )
                 async with self.db.project_state_lock(conn, project.id):
 
@@ -210,29 +222,61 @@ async def settled(pool, run_id: UUID) -> int:
 
     return await pool.fetchval(
         """SELECT count(*) FROM record_values
-           WHERE field = 'icp_fit' AND set_by_kind = 'run' AND set_by = $1 AND definition <> ''""",
+           WHERE field = 'fit_score' AND set_by_kind = 'run' AND set_by = $1
+             AND definition <> ''""",
         str(run_id),
     )
+
+
+_LISTED = """
+    SELECT r.id, f.value_number AS fit, f.reason,
+        (SELECT value_text FROM record_values WHERE record_id = r.id AND field = 'name') AS name,
+        (SELECT value_text FROM record_values WHERE record_id = r.id AND field = 'headline')
+            AS headline,
+        (SELECT value_number FROM record_values WHERE record_id = r.id
+         AND field = 'intent_score') AS intent,
+        old.value_number AS by_hand
+    FROM record_values f JOIN records r ON r.id = f.record_id
+    LEFT JOIN record_values old ON old.record_id = r.id AND old.field = 'icp_fit'
+     AND old.set_by_kind = 'member'
+    WHERE r.project_id = $1 AND r.merged_into IS NULL AND f.field = 'fit_score'
+      AND f.set_by_kind = 'run'"""
+
+
+def _people(rows) -> list[dict]:
+    return [
+        {
+            **dict(row),
+            **{
+                key: int(row[key]) if row[key] is not None else None
+                for key in ("fit", "intent", "by_hand")
+            },
+        }
+        for row in rows
+    ]
 
 
 async def rated_by(conn, project_id: UUID, run_id: UUID) -> list[dict]:
     """The people this run rated, best fit first."""
 
-    rows = await conn.fetch(
-        """SELECT r.id, f.value_number AS fit, f.reason,
-               (SELECT value_text FROM record_values WHERE record_id = r.id AND field = 'name')
-                   AS name,
-               (SELECT value_text FROM record_values WHERE record_id = r.id AND field = 'headline')
-                   AS headline,
-               (SELECT value_text FROM record_values WHERE record_id = r.id AND field = 'intent')
-                   AS intent
-           FROM record_values f JOIN records r ON r.id = f.record_id
-           WHERE r.project_id = $1 AND r.merged_into IS NULL AND f.field = 'icp_fit'
-             AND f.set_by_kind = 'run' AND f.set_by = $2
-           ORDER BY f.value_number DESC NULLS LAST, name""",
-        project_id,
-        str(run_id),
+    return _people(
+        await conn.fetch(
+            f"{_LISTED} AND f.set_by = $2 ORDER BY f.value_number DESC NULLS LAST, name",
+            project_id,
+            str(run_id),
+        )
     )
-    return [
-        {**dict(row), "fit": int(row["fit"]) if row["fit"] is not None else None} for row in rows
-    ]
+
+
+async def rated_by_hand(conn, project_id: UUID) -> list[dict]:
+    """People a member had rated from 1 to 4 whom a run rated on the new scale in the last
+    month, whichever run did: `by_hand` is what the member had set."""
+
+    return _people(
+        await conn.fetch(
+            f"""{_LISTED} AND old.value_number IS NOT NULL
+                AND f.set_at > now() - interval '30 days'
+                ORDER BY f.value_number DESC NULLS LAST, name""",
+            project_id,
+        )
+    )

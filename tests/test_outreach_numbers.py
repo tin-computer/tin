@@ -118,7 +118,7 @@ async def made_up(f) -> dict:
 
     founders = await campaign(f, "Founders", [REQUEST, AFTER])
     heads = await campaign(f, "Heads of hiring", [REQUEST, AFTER])
-    people = [await lead(f, n, fit=4) for n in range(1, 9)]
+    people = [await lead(f, n, fit=87) for n in range(1, 9)]
     stays, removed, moved, late, waits, never, outside, by_hand = people
     await join(f, founders, stays, removed, moved, late, waits)
     await asked(f, stays, ago(20), cid=founders, accepted=ago(18))
@@ -305,9 +305,10 @@ async def test_new_requests_never_lower_the_rate(collection_db):
 async def test_two_records_of_one_person_are_one_person(collection_db):
     f = await fixture(collection_db)
     cid = await campaign(f, "Founders", [REQUEST])
-    known, double = await lead(f, 1, fit=4), await lead(f, 2, fit=4)
+    known, double = await lead(f, 1, fit=87), await lead(f, 2, fit=87)
     await join(f, cid, double)
     await asked(f, double, ago(10), cid=cid, accepted=ago(9))
+    await event(f, double, "accepted", days=9)
     await event(f, known, "viewed", days=4)
     async with f.db.pool.acquire() as conn:
         both = {"linkedin_member": member(1), "linkedin_slug": "person-2"}
@@ -317,29 +318,32 @@ async def test_two_records_of_one_person_are_one_person(collection_db):
     async with f.db.pool.acquire() as conn:
         leads = await numbers.leads(conn, f.project.id)
         assert await numbers.disagreements(conn, f.project.id, NOW) == []
-    assert [(row["kind"], row["at"]) for row in leads] == [("accepted", ago(9))]
+    # The view of one record and the accept of the other are one person's two signs.
+    assert [(row["person"], row["kind"]) for row in leads] == [(known, "viewed")]
 
 
 async def test_someone_is_a_lead_once(collection_db):
     f = await fixture(collection_db)
-    # Accepting is enough whatever the fit; a look at a profile needs a good one.
+    # It takes a good fit and two signs, or one that says more, such as a second visit.
     unrated, viewer, poor, company = [
-        await lead(f, n, fit=fit) for n, fit in ((1, None), (2, 3), (3, 2), (4, 4))
+        await lead(f, n, fit=fit) for n, fit in ((1, None), (2, 74), (3, 45), (4, 87))
     ]
-    await asked(f, unrated, ago(20), accepted=ago(16))
+    accepter = await lead(f, 5, fit=87)
+    await asked(f, accepter, ago(20), accepted=ago(16))
+    await event(f, accepter, "accepted", days=16)
+    await event(f, unrated, "accepted", days=16)
     await event(f, unrated, "visited", days=2)
     await event(f, viewer, "viewed", days=12)
     await event(f, viewer, "viewed", days=1)
     await event(f, viewer, "visited", days=1)
     await event(f, poor, "viewed", days=1)
-    # A visit Tin only matched to a company, and a connection nobody asked for, name no lead.
+    await event(f, poor, "accepted", days=1)
+    # A visit Tin only matched to a company is one sign, not a visit of theirs.
     await event(f, company, "visited", days=1, detail={"source": records.COMPANY_VISIT})
-    await event(f, company, "new_connection", days=1)
     async with f.db.pool.acquire() as conn:
         found = await numbers.leads(conn, f.project.id)
     assert [(row["person"], row["kind"]) for row in found] == [
-        (unrated, "accepted"),
-        (viewer, "viewed"),
+        (viewer, "visited"),
     ]
 
 

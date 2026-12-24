@@ -47,7 +47,7 @@ async def rated(f, name, fit, **values):
             conn,
             f.project.id,
             record_id,
-            [Value("icp_fit", fit, "r"), *(Value(k, v) for k, v in values.items())],
+            [Value("fit_score", fit, "r"), *(Value(k, v) for k, v in values.items())],
             set_by_kind="run",
             set_by="test",
         )
@@ -67,10 +67,10 @@ async def look(f, delegate, **kwargs):
 
 async def test_good_and_strong_leads_get_their_numbers_once(collection_db):
     f = await fixture(collection_db)
-    strong = await rated(f, "Ada Byron", 4)
-    good = await rated(f, "Bob Stone", 3)
+    strong = await rated(f, "Ada Byron", 87)
+    good = await rated(f, "Bob Stone", 72)
     weak = await rated(f, "Cy Ray", 2)
-    customer = await rated(f, "Dee Link", 4, customer="yes")
+    customer = await rated(f, "Dee Link", 87, customer="yes")
     delegate = Delegate({"ada-byron": ["+1 314 555 0101", "+13145550101", "(314) 555-0199"],
                          "bob-stone": []})  # fmt: skip
 
@@ -98,7 +98,7 @@ async def test_good_and_strong_leads_get_their_numbers_once(collection_db):
 
 async def test_a_members_own_phone_is_kept(collection_db):
     f = await fixture(collection_db)
-    ada = await rated(f, "Ada Byron", 4)
+    ada = await rated(f, "Ada Byron", 87)
     async with f.db.pool.acquire() as conn:
         await records.ensure_fields(conn, f.project.id)
         await records.set_values(
@@ -113,8 +113,8 @@ async def test_a_members_own_phone_is_kept(collection_db):
 
 async def test_the_daily_guard_holds_lookups_for_a_later_run(collection_db, monkeypatch):
     f = await fixture(collection_db)
-    await rated(f, "Ada Byron", 4)
-    await rated(f, "Bob Stone", 4)
+    await rated(f, "Ada Byron", 87)
+    await rated(f, "Bob Stone", 87)
     monkeypatch.setattr(lead_phones, "PARALLEL", 1)
     monkeypatch.setattr(lead_phones, "USD_PER_DAY", lead_phones.MAX_USD)
     delegate = Delegate({"ada-byron": ["+1 314 555 0101"], "bob-stone": ["+1 314 555 0102"]})
@@ -126,7 +126,7 @@ async def test_the_daily_guard_holds_lookups_for_a_later_run(collection_db, monk
 
 async def test_delegate_refusing_the_input_ends_the_lookup(collection_db):
     f = await fixture(collection_db)
-    ada = await rated(f, "Ada Byron", 4)
+    ada = await rated(f, "Ada Byron", 87)
     counts = await look(f, Delegate({}, refuse=("invalid_input", 422)))
     assert counts["looked_up"] == 1 and counts["left"] == 0
     assert await field(f, ada, "phone") is None
@@ -138,7 +138,7 @@ async def test_delegate_refusing_the_input_ends_the_lookup(collection_db):
 )
 async def test_a_refusal_that_may_change_leaves_the_lead_for_a_later_run(collection_db, refuse):
     f = await fixture(collection_db)
-    await rated(f, "Ada Byron", 4)
+    await rated(f, "Ada Byron", 87)
     counts = await look(f, Delegate({}, refuse=refuse))
     assert counts["looked_up"] == 0 and counts["later"] == 1 and counts["left"] == 1
     # A refusal before any order bought nothing and drops its reservation; a 5xx may hide a
@@ -153,7 +153,7 @@ async def test_a_refusal_that_may_change_leaves_the_lead_for_a_later_run(collect
 
 async def test_delegate_down_never_fails_the_run_and_the_order_is_read_later(collection_db):
     f = await fixture(collection_db)
-    ada = await rated(f, "Ada Byron", 4)
+    ada = await rated(f, "Ada Byron", 87)
     delegate = Delegate({"ada-byron": ["+1 314 555 0101"]}, down=True)
     counts = await look(f, delegate)
     assert counts["later"] == 1 and counts["left"] == 1 and len(delegate.orders) == 1
@@ -165,14 +165,14 @@ async def test_delegate_down_never_fails_the_run_and_the_order_is_read_later(col
 
 async def test_any_linkedin_identity_gets_a_lookup(collection_db):
     f = await fixture(collection_db)
-    accented = await rated(f, "Çağla Öz", 4)
+    accented = await rated(f, "Çağla Öz", 87)
     member = "ACoAAB" + "x" * 30
     async with f.db.pool.acquire() as conn:
         only_member = await records.upsert_person(
             conn, f.project.id, {"linkedin_member": member}, source="test"
         )
         await records.set_values(
-            conn, f.project.id, only_member, [Value("icp_fit", 3, "r")],
+            conn, f.project.id, only_member, [Value("fit_score", 72, "r")],
             set_by_kind="run", set_by="test",
         )  # fmt: skip
         await records.add_event(
@@ -186,7 +186,7 @@ async def test_any_linkedin_identity_gets_a_lookup(collection_db):
 
 async def test_without_delegate_nothing_is_looked_up(collection_db):
     f = await fixture(collection_db)
-    await rated(f, "Ada Byron", 4)
+    await rated(f, "Ada Byron", 87)
     counts = await lead_phones.look_up_wanted(f.db, None, f.project.id, run_id=uuid4(), seconds=60)
     assert counts["looked_up"] == 0
 

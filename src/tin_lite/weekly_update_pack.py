@@ -35,7 +35,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tin_lite import campaigns, people_icp
+from tin_lite import campaigns, people_icp, people_intent, posthog_visits
 from tin_lite import outreach_numbers as numbers
 from tin_lite import weekly_update as wu
 from tin_lite.domain import LINKEDIN_CONNECTIONS_WORKFLOW_NAME
@@ -97,6 +97,8 @@ SECRETISH = re.compile(
 )
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
+# What the pack calls a person's two scores: fit 0 to 100, intent 0 to 99.
+LEAD_KEYS = {people_icp.FIT: "fit", people_intent.FIELD: "intent"}
 MAX_COMMITS = 100
 MAX_INDEXED = 100
 # What people did that Tin reads for the week. A lead is outreach_numbers' to say: these are the
@@ -113,10 +115,19 @@ FEES = re.compile(
     r"\b(?:our|tin'?s|monthly|agency|management) fees?\b|\binvoic",
     re.I,
 )
-# What a lead did, strongest first: asked for something on the site, came back to a profile,
-# visited the site, accepted a request, viewed a profile once. An accepted request ranks below a
-# visit because Tin did the asking.
-SIGNALS = ("asked", "viewed again", "visited", "accepted", "viewed")
+# What a lead did, strongest first: wrote back, asked for something on the site, came back to a
+# profile, visited the site, accepted a request, viewed a profile once, or only others at their
+# company did something. An accepted request ranks below a visit because Tin did the asking.
+SIGNALS = ("replied", "asked", "viewed again", "visited", "accepted", "viewed", "company")
+# The source each of outreach_numbers.LEAD_KINDS is read from: without it in a week, that part
+# of the week's leads isn't known.
+LEAD_SOURCE = {
+    "replied": "accepted",
+    "accepted": "accepted",
+    "visited": "visited",
+    "viewed": "viewed",
+    "company": "visited",
+}
 # Words that don't tell two companies apart: "Tom James" and "Tom James Company" are one.
 COMPANY_WORDS = re.compile(
     r"\b(?:the|company|co|corp|corporation|inc|incorporated|llc|ltd|limited|plc|gmbh|ag|sa|"
@@ -179,14 +190,15 @@ def _measured_weeks(weeks: list[date], seen: dict[date, int]) -> list[date]:
 def signal(lead: dict[str, Any]) -> str | None:
     """The strongest thing a lead did this week (SIGNALS), or None for a company-only visit."""
     did = lead.get("did") or {}
+    if did.get("replied"):
+        return "replied"
     if did and lead.get("web_tier") == "lead":
         return "asked"
     if did.get("viewed", 0) > 1:
         return "viewed again"
-    return next((kind for kind in ("visited", "accepted", "viewed") if did.get(kind)), None)
-
-
-INTENT_ORDER = {"hot": 0, "warm": 1, "cold": 2}
+    return next(
+        (kind for kind in ("visited", "accepted", "viewed", "company") if did.get(kind)), None
+    )
 
 
 def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dict[str, Any]]:
@@ -200,7 +212,7 @@ def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dic
         ({**lead, "signal": signal(lead) or "accepted"} for lead in eligible),
         key=lambda lead: (
             SIGNALS.index(lead["signal"]),
-            INTENT_ORDER.get(lead.get("intent"), 3),
+            -float(lead.get("intent") or 0),
             -_fit_value(lead),
         ),
     )
@@ -208,7 +220,7 @@ def top_leads(leads: list[dict[str, Any]], count: int | None = None) -> list[dic
 
 
 def _fit_value(lead: dict[str, Any]) -> float:
-    fit = lead.get("icp_fit")
+    fit = lead.get("fit")
     value = fit.get("value") if isinstance(fit, dict) else fit
     return float(value) if isinstance(value, int | float) else 0.0
 
@@ -325,9 +337,11 @@ class PackReader:
             "sources": dict(self.status),
             "labels": {k: wu.METRICS.get(k, k) for k in self.series},
             "notes": {
-                "leads": "Each person once, ever, in the week they first showed interest: they "
-                "accepted our connection request, or they viewed a team member's LinkedIn "
-                "profile or visited the site as someone rated a good or strong fit. people.json's "
+                "leads": "Each person once, ever, in the week they became a lead: a good fit "
+                "(70 or more of 100) who showed real interest (an intent of 20 or more): they "
+                "wrote back, came back to the site or read a buying page, or did two different "
+                "things, such as accepting our request and viewing a profile. Accepting alone "
+                "isn't enough: accepted requests are their own number. people.json's "
                 "top_leads names every one of this week's. Never counted: customers, people who "
                 "already use the product, the team, the client's own team, other clients of the "
                 "team and config.json's not_leads; people.json's not_counted_this_week says how "
@@ -683,8 +697,9 @@ class PackReader:
             return {"status": "no people yet"}
         since, until = self._bounds(self.first, self.end)
         week_since, week_until = self._bounds(self.start, self.end)
+        buying = await posthog_visits.buying_pages(self.storage, self.project)
         async with self.db.pool.acquire() as conn:
-            everyone = await numbers.leads(conn, self.project.id)
+            everyone = await numbers.leads(conn, self.project.id, buying=buying)
             reached = await numbers.contacts(conn, self.project.id)
             written = await numbers.messages(conn, self.project.id, since, until)
             # Whoever sent lately: someone who stopped long ago has nothing left to read.
@@ -726,7 +741,7 @@ class PackReader:
             local = at.astimezone(self.tz).date()
             return local - timedelta(days=local.weekday())
 
-        # Leads: each once, in the week of their first sign of interest.
+        # Leads: each once, in the week they became one.
         by_week: dict[date, list[dict[str, Any]]] = defaultdict(list)
         not_counted: dict[str, set[UUID]] = defaultdict(set)
         for lead in everyone:
@@ -770,6 +785,13 @@ class PackReader:
         for contact in reached:
             if contact["accepted_at"] and week_since <= contact["accepted_at"] < week_until:
                 note(contact["person"], "accepted", contact["accepted_at"])
+            if contact["replied_at"] and week_since <= contact["replied_at"] < week_until:
+                note(contact["person"], "replied", contact["replied_at"])
+        # What made someone a lead can be something nothing above read: a reply in a thread
+        # they started, or a colleague's visit.
+        for lead in by_week[self.start]:
+            if lead["kind"] not in (did.get(lead["person"]) or {"did": {}})["did"]:
+                note(lead["person"], lead["kind"], lead["at"])
         bounds = {s: self._bounds(s, e) for s, e in self.weeks}
         weekly_outreach = {s: numbers.period(reached, written, *b) for s, b in bounds.items()}
         ran = {s: set() for s, _e in self.weeks}
@@ -795,7 +817,9 @@ class PackReader:
         self.series["leads"] = [len(by_week[s]) if ran[s] else None for s, _e in self.weeks]
         self.lead_parts = {
             kind: [
-                sum(lead["kind"] == kind for lead in by_week[s]) if kind in ran[s] else None
+                sum(lead["kind"] == kind for lead in by_week[s])
+                if LEAD_SOURCE[kind] in ran[s]
+                else None
                 for s, _e in self.weeks
             ]
             for kind in numbers.LEAD_KINDS
@@ -860,8 +884,9 @@ class PackReader:
         values = await self.db.pool.fetch(
             """SELECT record_id, field, value_text, value_number, reason FROM record_values
                WHERE record_id = ANY($1::uuid[])
-                 AND field IN ('name', 'headline', 'company', 'position', 'location', 'intent',
-                               'web_source', 'web_tier', 'web_summary', 'customer', 'icp_fit')""",
+                 AND field IN ('name', 'headline', 'company', 'position', 'location',
+                               'web_source', 'web_tier', 'web_summary', 'customer',
+                               'fit_score', 'intent_score')""",
             [*chosen, *returned[:MAX_RETURNED]],
         )
         fields: dict[UUID, dict[str, Any]] = defaultdict(dict)
@@ -869,9 +894,10 @@ class PackReader:
             shown = (
                 value["value_text"] if value["value_text"] is not None else value["value_number"]
             )
-            if value["field"] in {"web_source", "icp_fit"} and value["reason"]:
+            if value["field"] in {"web_source", people_icp.FIT} and value["reason"]:
                 shown = {"value": shown, "why": value["reason"][:300]}
-            fields[value["record_id"]][value["field"]] = shown
+            key = LEAD_KEYS.get(value["field"], value["field"])
+            fields[value["record_id"]][key] = shown
         new = await self.db.pool.fetchval(
             """SELECT count(*) FROM records WHERE project_id = $1 AND merged_into IS NULL
                AND created_at >= $2 AND created_at < $3""",
@@ -926,7 +952,7 @@ class PackReader:
                     "headline",
                     "position",
                     "intent",
-                    "icp_fit",
+                    "fit",
                     "web_summary",
                     "did",
                     "signal",
@@ -992,7 +1018,7 @@ class PackReader:
         aren't compared: the chart has room to name one of them, so more are only said."""
         now, last = ran[self.start], ran[self.start - timedelta(days=7)]
         ever = set().union(*ran.values())
-        stopped = [SOURCE_WORDS[kind] for kind in numbers.LEAD_KINDS if kind in ever - now]
+        stopped = [words for kind, words in SOURCE_WORDS.items() if kind in ever - now]
         if stopped:
             self.status["people"] = f"ok, but not measured this week: {', '.join(stopped)}"
         for kinds, week in ((last - now, "this week"), (now - last, "last week")):

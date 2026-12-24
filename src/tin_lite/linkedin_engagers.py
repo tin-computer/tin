@@ -23,7 +23,7 @@ from tin_lite import people_rating, record_degrees
 from tin_lite import people_records as records
 from tin_lite.domain import LINKEDIN_ENGAGERS_WORKFLOW_NAME
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName
-from tin_lite.people_icp import FIT_SHOWN, RATINGS
+from tin_lite.people_icp import FIT_SHOWN, fit_text
 from tin_lite.people_records import Value
 
 KEY = LINKEDIN_ENGAGERS_WORKFLOW_NAME
@@ -127,7 +127,7 @@ COLUMNS = (
     "LinkedIn",
     "Connected",
     "ICP",
-    "ICP fit",
+    "Fit",
     "Why",
     "Reacted to posts from",
 )
@@ -160,7 +160,7 @@ async def engagers(conn, project_id: UUID, member: str) -> list[dict]:
     ]
 
     def order(person):
-        fit = (person["fields"].get("icp_fit") or {}).get("number")
+        fit = (person["fields"].get("fit_score") or {}).get("number")
         name = (person["fields"].get("name") or {}).get("text") or ""
         return (fit is None, -(fit or 0), name.casefold())
 
@@ -176,7 +176,7 @@ def render(people: list[dict], *, notes: dict, now: datetime) -> dict[str, str]:
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(COLUMNS)
     for person in people:
-        fit = field(person, "icp_fit", "number")
+        fit = (person["fields"].get("fit_score") or {}).get("number")
         writer.writerow(
             [
                 _cell(field(person, "name")),
@@ -184,21 +184,12 @@ def render(people: list[dict], *, notes: dict, now: datetime) -> dict[str, str]:
                 person["profile_url"],
                 {"connected": "yes", "none": "no"}.get(field(person, "linkedin_relationship"), ""),
                 _cell(field(person, "icp")),
-                rating_text(fit),
-                _cell(field(person, "icp_fit", "reason")),
+                fit_text(fit),
+                _cell(field(person, "fit_score", "reason")),
                 ", ".join(person["posts"]),
             ]
         )
     return {CSV_PATH: buffer.getvalue(), SUMMARY_PATH: summary_markdown(people, notes, now=now)}
-
-
-def rating_text(rating) -> str:
-    """A rating as the list shows it: "4 · Contact this week"."""
-
-    if rating in ("", None):
-        return ""
-    rating = int(rating)
-    return f"{rating} · {RATINGS[rating]}" if rating in RATINGS else str(rating)
 
 
 def _cell(value: str) -> str:
@@ -211,7 +202,7 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
         return (person["fields"].get(key) or {}).get(part)
 
     new = [p for p in people if field(p, "linkedin_relationship") == "none"]
-    fitting = [p for p in people if (field(p, "icp_fit", "number") or 0) >= FIT_SHOWN]
+    fitting = [p for p in people if (field(p, "fit_score", "number") or 0) >= FIT_SHOWN]
     fitting_new = [p for p in fitting if p in new]
     lines = [
         "# People who engaged with your LinkedIn posts",
@@ -241,8 +232,8 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
             lines.append(
                 f"- [{field(person, 'name') or 'Someone'}]({person['profile_url']}), "
                 f"{field(person, 'headline') or 'no headline'}: "
-                f"{field(person, 'icp')}, {rating_text(field(person, 'icp_fit', 'number'))}. "
-                f"{field(person, 'icp_fit', 'reason')}"
+                f"{field(person, 'icp')}, {fit_text(field(person, 'fit_score', 'number'))}. "
+                f"{field(person, 'fit_score', 'reason')}"
             )
     lines += [
         "",

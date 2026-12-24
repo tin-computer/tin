@@ -7,7 +7,7 @@ that it was accepted (the quick read in rb2b_alerts.read_recent, or the daily re
 project's notifications channel gets one 🟡 post:
 
     🟡 Jane Doe accepted Jake's connection request
-    Founder · Acme Software · Strong fit
+    Founder · Acme Software · Strong fit (87)
     Campaign: 2nd degree · Jake · asked Dec 16
     ✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over first.
     [Open chat] [Open in Tin]
@@ -63,6 +63,7 @@ CLOSED = {
     "dont_contact": "don't contact",
     "lost": "lost",
     "excluded_company": "excluded company",
+    "customer": "a customer now",
 }
 
 
@@ -267,7 +268,8 @@ NOT_SCORED = "Not scored yet"
 def fit_words(fit: int | None) -> str:
     """The person's fit whatever it is: a blank would read as a good one left out."""
 
-    return people_icp.RATINGS.get(int(fit), NOT_SCORED) if fit is not None else NOT_SCORED
+    band = people_icp.band(fit)
+    return f"{people_icp.BANDS[band]} ({int(fit)})" if band else NOT_SCORED
 
 
 def _final(post: dict) -> bool:
@@ -426,7 +428,8 @@ async def follow_posts(
                 person,
                 people_icp.FIT,
             )
-        fit = fit_words(fit)
+        # Nobody rated again yet: the post keeps the fit it was written with.
+        fit = fit_words(fit) if fit is not None else post.get("fit") or NOT_SCORED
         if (line, fit) == (post.get("next"), post.get("fit")):
             continue
         post.update(next=line, fit=fit)

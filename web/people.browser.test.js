@@ -62,22 +62,22 @@ test("the grid lists people best fit first, by segment, with the reason behind a
     await page.locator(".people-table").waitFor();
     const names = () => page.locator(".people-table tbody td.is-name").allTextContents();
     assert.deepEqual(await names(), ["Maya Lindqvist", "Daniel Okafor", "Sofia Marchetti", "Lea Fischer", "Hannah Kim"]);
-    // Without visitors the tab opens on All people; Hot shows once anyone is hot.
-    assert.deepEqual(await page.locator(".people-sections .workflow-section").allTextContents(), ["Hot 1", "All people 5", "ICP fit 3", "Not connected yet 3"]);
+    // Without visitors the tab opens on All people; Leads shows once anyone is one.
+    assert.deepEqual(await page.locator(".people-sections .workflow-section").allTextContents(), ["Leads 2", "All people 5", "Good fit 3", "Not connected yet 3"]);
     assert.equal(await page.getByRole("tab", {name: "All people 5"}).getAttribute("aria-selected"), "true");
     // A score made under an older ICP file reads "old"; a person not scored shows a dash.
-    assert.equal(await page.locator('td[data-fit="p-sofia"]').textContent(), "old3");
+    assert.equal(await page.locator('td[data-fit="p-sofia"]').textContent(), "old72");
     assert.equal(await page.locator('td[data-fit="p-hannah"]').textContent(), "—");
     assert.equal(await page.locator(".people-pager code").textContent(), "1–5 of 5");
 
     await page.locator('td[data-fit="p-sofia"]').hover();
     const hover = page.locator(".people-hover.is-visible");
     await hover.waitFor();
-    assert.match(await hover.innerText(), /no marketing lead[\s\S]*3 · Good fit · ICP 1 · oct 15[\s\S]*Rated before strategy\/ICP\.md or Tin’s rating changed\. The next run rates again\./);
+    assert.match(await hover.innerText(), /no marketing lead[\s\S]*72 · Good fit · ICP 1 · oct 15[\s\S]*Rated before strategy\/ICP\.md or Tin’s rating changed\. The next run rates again\./);
 
     await page.getByRole("tab", {name: "Not connected yet 3"}).click();
     assert.deepEqual(await names(), ["Daniel Okafor", "Lea Fischer", "Hannah Kim"]);
-    await page.getByRole("tab", {name: "ICP fit 3"}).click();
+    await page.getByRole("tab", {name: "Good fit 3"}).click();
     assert.deepEqual(await names(), ["Maya Lindqvist", "Daniel Okafor", "Sofia Marchetti"]);
     await page.getByRole("button", {name: "Name"}).click();
     assert.deepEqual(await names(), ["Daniel Okafor", "Maya Lindqvist", "Sofia Marchetti"]);
@@ -142,7 +142,14 @@ test("a person opens beside a narrower grid, and the address keeps them", {timeo
     assert.equal(await page.locator(".people-table th.is-headline").isVisible(), false);
     assert.equal(await page.locator(".people-table th.is-touch").isVisible(), false);
     assert.equal(new URL(page.url()).searchParams.get("person"), "p-maya");
-    assert.match(await panel.locator(".person-section").first().innerText(), /Fields\s*5[\s\S]*ICP fit\s*4 · Strong fit\s*engagers · oct 15[\s\S]*Intent\s*🔥 hot[\s\S]*Customer\s*No/);
+    assert.match(await panel.locator(".person-section").first().innerText(), /Fields\s*5[\s\S]*Fit\s*87 · Strong fit\s*engagers · oct 15[\s\S]*Intent\s*39[\s\S]*Customer\s*No/);
+    // Each score says what it adds up from, in points that sum to it, with why.
+    for (const [name, score] of [["Fit", 87], ["Intent", 39]]) {
+      const parts = panel.locator(".person-field", {has: page.locator(".person-field-line > span", {hasText: new RegExp(`^${name}$`)})}).locator(".person-score-parts li");
+      const given = (await parts.locator("code").allInnerTexts()).map(text => parseInt(text, 10));
+      assert.equal(given.reduce((sum, points) => sum + points, 0), score, name);
+      assert.match(await parts.first().innerText(), name === "Fit" ? /Role\s*50\/50\s*Decides what the team buys\./ : /Answers\s*30\/30\s*Replied with interest on Oct 13/);
+    }
     await panel.getByText("Reacted to your post with Insightful").waitFor();
     assert.equal(await panel.getByText("Viewed your profile").count(), 1);
     // The timeline names the teammate too (TEAM-C).
@@ -251,10 +258,10 @@ test("a member rates someone from a menu, and can give Tin's score back", {timeo
     assert.equal(await page.locator('tr[data-person="p-maya"] td.is-icp').getAttribute("title"), "ICP 1: founders who need growth done");
     await page.getByRole("row", {name: "Lea Fischer"}).click();
     const panel = page.locator("#person-panel");
-    await panel.getByRole("button", {name: "1 · Not a fit"}).click();
-    const menu = panel.getByRole("listbox", {name: "ICP fit"});
+    await panel.getByRole("button", {name: "0 · Not a fit"}).click();
+    const menu = panel.getByRole("listbox", {name: "Fit"});
     assert.deepEqual(await menu.getByRole("option").allInnerTexts(), [
-      "4 · Strong fit", "3 · Good fit", "2 · Weak fit", "1 · Not a fit\nTin",
+      "85 · Strong fit", "75 · Good fit", "45 · Weak fit", "0 · Not a fit\nTin",
     ]);
     assert.match(await menu.innerText(), /Your rating replaces Tin’s, and later runs keep it\./);
     // Escape closes the menu, not the person.
@@ -262,19 +269,19 @@ test("a member rates someone from a menu, and can give Tin's score back", {timeo
     assert.equal(await menu.count(), 0);
     assert.equal(await panel.count(), 1);
 
-    await panel.getByRole("button", {name: "1 · Not a fit"}).click();
-    await menu.getByRole("option", {name: "3 · Good fit"}).click();
-    await panel.getByText("Set by you. Tin rated 1 · Not a fit: Runs a small B2B team with no marketing lead.").waitFor();
-    assert.match(await panel.locator(".person-field").nth(1).innerText(), /ICP fit\s*3 · Good fit\s*you · /);
+    await panel.getByRole("button", {name: "0 · Not a fit"}).click();
+    await menu.getByRole("option", {name: "75 · Good fit"}).click();
+    await panel.getByText("Set by you. Tin rated 0 · Not a fit: Runs a small B2B team with no marketing lead.").waitFor();
+    assert.match(await panel.locator(".person-field").nth(1).innerText(), /Fit\s*75 · Good fit\s*you · /);
     // The grid shows who set it, and the person now counts as a fit.
-    assert.equal(await page.locator('td[data-fit="p-lea"]').textContent(), "you3");
-    assert.equal(await page.getByRole("tab", {name: /^ICP fit/}).textContent(), "ICP fit 4");
+    assert.equal(await page.locator('td[data-fit="p-lea"]').textContent(), "you75");
+    assert.equal(await page.getByRole("tab", {name: /^Good fit/}).textContent(), "Good fit 4");
 
     await panel.getByRole("button", {name: "Use Tin’s score"}).click();
-    await page.locator('td[data-fit="p-lea"]', {hasText: /^1$/}).waitFor();
+    await page.locator('td[data-fit="p-lea"]', {hasText: /^0$/}).waitFor();
     // Back to Tin's rating; the fixture dates it by the edit, so the day depends on the clock.
-    assert.match(await panel.locator(".person-field").nth(1).innerText(), /ICP fit\s*1 · Not a fit\s*engagers · [a-z]{3} \d{1,2}/);
-    assert.equal(await page.getByRole("tab", {name: /^ICP fit/}).textContent(), "ICP fit 3");
+    assert.match(await panel.locator(".person-field").nth(1).innerText(), /Fit\s*0 · Not a fit\s*engagers · [a-z]{3} \d{1,2}/);
+    assert.equal(await page.getByRole("tab", {name: /^Good fit/}).textContent(), "Good fit 3");
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
@@ -329,7 +336,7 @@ test("notes show in the panel and in search, and a new one makes the score old",
     assert.match(await panel.locator(".person-notes h3").innerText(), /Notes\s*1/);
     assert.equal(await box.inputValue(), "");
     // The score Tin made before the note is old until the next run reads it.
-    assert.match(await panel.locator(".person-field").nth(1).innerText(), /old · 4 · Strong fit[\s\S]*Your note came after this rating\. The next run reads it and rates again\./);
+    assert.match(await panel.locator(".person-field").nth(1).innerText(), /old · 87 · Strong fit[\s\S]*Your note came after this rating\. The next run reads it and rates again\./);
 
     await panel.getByRole("button", {name: "Edit"}).click();
     await panel.getByRole("textbox", {name: "Edit note"}).fill("Customer since September.");
@@ -364,7 +371,7 @@ test("someone a visitor journeys run named reads by their email, their visit and
     // Anyone who visited makes Visitors the tab People opens on.
     assert.deepEqual(
       await page.locator(".people-sections .workflow-section").allTextContents(),
-      ["Visitors 1", "Hot 1", "All people 6", "ICP fit 3", "Not connected yet 3"],
+      ["Visitors 1", "Leads 2", "All people 6", "Good fit 3", "Not connected yet 3"],
     );
     assert.equal(await page.getByRole("tab", {name: "Visitors 1"}).getAttribute("aria-selected"), "true");
     const row = page.getByRole("row", {name: "Ana Souza"});
@@ -401,7 +408,7 @@ test("someone a visitor journeys run named reads by their email, their visit and
   }
 });
 
-test("Visitors opens first, with each person's company and intent, sorted hot first", {timeout: 120000}, async () => {
+test("Visitors opens first, with each person's company and intent, most interested first", {timeout: 120000}, async () => {
   const {server, base} = await serveApp({engagers: true, people: [...syntheticPeople(), ...visitorPeople()]});
   const browser = await chromium.launch({headless: true});
   try {
@@ -410,7 +417,7 @@ test("Visitors opens first, with each person's company and intent, sorted hot fi
     const names = () => page.locator(".people-table tbody td.is-name .people-name > :first-child").allInnerTexts();
     assert.deepEqual(
       await page.locator(".people-sections .workflow-section").allTextContents(),
-      ["Visitors 2", "Hot 2", "All people 9", "ICP fit 5", "Not connected yet 3", "From ads 1"],
+      ["Visitors 2", "Leads 4", "All people 9", "Good fit 5", "Not connected yet 3", "From ads 1"],
     );
     // RB2B's visitor and the person found for their company's visit; imported connections wait in All people.
     assert.equal(await page.getByRole("tab", {name: "Visitors 2"}).getAttribute("aria-selected"), "true");
@@ -421,18 +428,18 @@ test("Visitors opens first, with each person's company and intent, sorted hot fi
     assert.equal(await page.locator(".people-table th.is-linkedin").count(), 0);
     const rosa = page.getByRole("row", {name: "Rosa Alvarez"});
     assert.equal(await rosa.locator("td.is-company").innerText(), "Valley Bank");
-    assert.equal(await rosa.locator("td.is-intent").innerText(), "🔥 hot");
+    assert.equal(await rosa.locator("td.is-intent").innerText(), "38");
     // Intent has its own column; the fit cell holds only the number.
-    assert.equal(await rosa.locator("td.is-fit").innerText(), "4");
+    assert.equal(await rosa.locator("td.is-fit").innerText(), "92");
     assert.equal(await page.getByRole("row", {name: "Omar Haddad"}).locator("td.is-touch").innerText(), "oct 19");
     assert.equal(await rosa.locator("td.is-touch").innerText(), "oct 20");
 
-    await page.getByRole("tab", {name: "Hot 2"}).click();
-    assert.deepEqual(await names(), ["Maya Lindqvist", "Rosa Alvarez"]);
+    await page.getByRole("tab", {name: "Leads 4"}).click();
+    assert.deepEqual(await names(), ["Rosa Alvarez", "Maya Lindqvist", "Omar Haddad", "Sofia Marchetti"]);
     await page.getByRole("tab", {name: "All people 9"}).click();
     await page.getByRole("button", {name: "Intent"}).click();
-    // Hot, warm, cold, then no intent; names break ties.
-    assert.deepEqual((await page.locator(".people-table tbody td.is-intent").allInnerTexts()).slice(0, 5), ["🔥 hot", "🔥 hot", "🌤 warm", "🌤 warm", "🧊 cold"]);
+    // The most interested first; nobody without any before them.
+    assert.deepEqual((await page.locator(".people-table tbody td.is-intent").allInnerTexts()).slice(0, 5), ["39", "38", "28", "27", "12"]);
     assert.deepEqual((await names()).slice(0, 2), ["Maya Lindqvist", "Rosa Alvarez"]);
     assert.equal(await page.locator(".people-table th.is-intent").getAttribute("aria-sort"), "descending");
     await page.getByRole("button", {name: "Company"}).click();
@@ -506,7 +513,7 @@ test("the panel names the way in, where they work, and a visit only their compan
     await field("Way in").waitFor();
     // The same 🤝 line Slack posts, from People.
     assert.match(await field("Way in").innerText(), /^Way in\s*🤝 Emre knows Mira Chen \(Treasury\) at Valley Bank$/);
-    assert.match(await field("Intent").innerText(), /Intent\s*🔥 hot/);
+    assert.match(await field("Intent").innerText(), /Intent\s*38/);
     // Her headline already says her role and company, so only where she lives is added.
     assert.equal(await panel.locator(".person-panel-work").innerText(), "Austin, Texas");
     assert.equal(await panel.locator(".person-panel-found").count(), 0);

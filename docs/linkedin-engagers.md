@@ -51,14 +51,14 @@ connect: to send the people who fit a
    saved before 1.6.0 has no `rating` input and keeps rating the backlog, as it always did.
    - Each person goes to the model one at a time, four at once:
      Gemini 4 Neon (route `people.icp`) with Google Search grounding, and the ICP file. The
-     model reads the person's fields, what they did (reactions, profile views, website visits)
-     and the five newest notes members wrote, as data, and searches the web as far as the
-     rating needs.
-   - Each answer sets `icp` (the closest profile, or `none`), `icp_fit` (1 not a fit, 2 weak
-     fit, 3 good fit, 4 strong fit) and `intent` (hot, warm or cold), with a reason. Both are
-     null when there's no name or role to judge.
-   - A rating a member set is never replaced. A rating older than the person's newest note,
-     or than something new they did, is made again.
+     model reads everything Tin knows about the person ([Fit](people-records.md#fit)), as
+     data, and searches the web as far as the rating needs.
+   - Each answer sets `icp` (the closest profile, or `none`), `fit_score` (0 to 100; 70 is a
+     good fit, 80 a strong one) from the levels the model picked, and `company_trigger` where
+     it found news at their company. There's no fit when there's no name or role to judge.
+     Intent is worked out in code ([Intent](people-records.md#intent)).
+   - A rating a member set is never replaced. One is made again after a new note, a change of
+     job or employer, or once it is over 90 days old and the person did something since.
    - An answer outside the contract is kept as unrated under the ICP definition, so it isn't
      bought again; a call that didn't answer is left for a later run.
    - At most 600 people per run, and no new ones after 14 minutes. Without `GEMINI_API_KEY`

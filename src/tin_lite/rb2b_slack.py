@@ -1,11 +1,11 @@
 """RB2B visitors in Slack: a post for each strong or good fit, and a digest of the rest.
 
-A visitor rated 4 (strong fit) or 3 (good fit) gets a post of their own as soon as their run
-has rated them (`rb2b_notify`, through rb2b_alerts, which says when a good fit's visit counts
-and asks for a connection request). Everyone else of the day (good fits whose visit read no
-page that counts, weak fits, people who aren't a fit, people Tin couldn't rate, and company
-visits that got no post) goes in one digest at 18:00 in the project's time zone, covering the
-day since the previous digest. A day with nobody to list posts nothing.
+A visitor whose fit is good (people_icp.GOOD) or strong (STRONG) gets a post of their own as
+soon as their run has rated them (`rb2b_notify`, through rb2b_alerts, which says when a good
+fit's visit counts and asks for a connection request). Everyone else of the day (good fits whose
+visit read no page that counts, weak fits, people who aren't a fit, people Tin couldn't rate,
+and company visits that got no post) goes in one digest at 18:00 in the project's time zone,
+covering the day since the previous digest. A day with nobody to list posts nothing.
 
 These posts are for Tin's managed clients. Where they go is one lookup (`destination`): the
 channel Tin shares with the client in Tin's own Slack workspace, which an operator sets as the
@@ -38,11 +38,9 @@ from tin_lite.integrations import (
     IntegrationError,
     IntegrationRateLimitedError,
 )
+from tin_lite.people_icp import GOOD, STRONG, band
 
 logger = logging.getLogger(__name__)
-# A strong or good fit gets a post of their own (rb2b_alerts); the rest wait for the digest.
-STRONG, GOOD = 4, 3
-POSTED = {STRONG: "Strong fit", GOOD: "Good fit"}
 DIGEST_AT = time(18, 0)
 LOOP_SECONDS = 300
 TEXT = 2900
@@ -103,8 +101,15 @@ def _field(person: dict, key: str, part: str = "text"):
 
 
 def _fit(person: dict) -> int | None:
-    number = _field(person, "icp_fit", "number")
+    number = _field(person, "fit_score", "number")
     return int(number) if number is not None else None
+
+
+def posted(fit: int | None) -> bool:
+    """A strong or good fit gets a post of their own (rb2b_alerts); the rest wait for the
+    digest."""
+
+    return fit is not None and fit >= GOOD
 
 
 def _profile(person: dict) -> str:
@@ -168,7 +173,8 @@ def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) ->
     `alert` holds `kind` (person: RB2B or LinkedIn named them; company: RB2B named only their
     company), `people` (alert_person), `did` ("Read /pricing", "Viewed Jake's LinkedIn
     profile"), `source` ("from Google", "direct" or None), `facts` (or None), `company` for a
-    company visit, and `sender` (the sender's first name, or None when nobody sends)."""
+    company visit, and `sender` (the sender's first name, or None when nobody sends). A company
+    visit with nobody to contact says so."""
 
     people, sender = alert["people"], alert.get("sender")
     did, source, facts = alert.get("did") or "", alert.get("source"), alert.get("facts")
@@ -198,6 +204,11 @@ def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) ->
                     + (f" ({_escape(person['title'])})" if person.get("title") else "")
                     for person in rest
                 )
+            )
+        if not people:
+            lines.append(
+                "The company fits your ICP."
+                + (" Tin found nobody there who does yet." if alert.get("looked", True) else "")
             )
         text = f"👋 Someone at {alert.get('company') or 'a company'} {_lowered(did)}"
     else:
@@ -267,11 +278,17 @@ def _button(text: str, url: str, action: str) -> dict:
 
 # The evening digest: everyone else of the day, a line per group, each a list of names.
 DIGEST_GROUPS = (
-    (3, "Good fit, no key page"),
-    (2, "Weak fit"),
-    (1, "Not a fit"),
+    ("good", "Good fit, no key page"),
+    ("weak", "Weak fit"),
+    ("out", "Not a fit"),
     (None, "Not rated"),
 )
+
+
+def _digest_band(person: dict) -> str | None:
+    found = band(_fit(person))
+    # A strong fit always gets a post; one rated so only since is good news all the same.
+    return "good" if found == "strong" else found
 
 
 def digest_message(
@@ -288,12 +305,8 @@ def digest_message(
     count = len(people) + len(companies)
     said = f"{count} more visitor{'s' if count != 1 else ''} today"
     groups = []
-    for fit, label in DIGEST_GROUPS:
-        group = [
-            person
-            for person in people
-            if (_fit(person) if _fit(person) in (1, 2, 3) else None) == fit
-        ]
+    for wanted, label in DIGEST_GROUPS:
+        group = [person for person in people if _digest_band(person) == wanted]
         if group:
             groups.append((label, [_digest_name(person) for person in group]))
     names = list(dict.fromkeys(_cut(c.get("name") or "A company", 80) for c in companies))
@@ -470,7 +483,7 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
         if not found:
             continue
         fit = _fit(found[0])
-        if fit not in POSTED or (fit == GOOD and not await _alerted(conn, project_id, row["id"])):
+        if not posted(fit) or (fit < STRONG and not await _alerted(conn, project_id, row["id"])):
             people.append(found[0])
     return people
 

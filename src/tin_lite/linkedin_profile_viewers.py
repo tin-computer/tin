@@ -32,7 +32,7 @@ from tin_lite import people_rating, record_degrees
 from tin_lite import people_records as records
 from tin_lite.connection_collection import ACCOUNT_FIELD
 from tin_lite.domain import LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME
-from tin_lite.people_icp import FIT_SHOWN
+from tin_lite.people_icp import FIT_SHOWN, fit_text
 from tin_lite.people_records import Value
 
 KEY = LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME
@@ -206,7 +206,7 @@ async def need_ids(conn, project_id: UUID, member: str, *, limit: int) -> list[d
                  WHERE e.project_id = $1 AND COALESCE(x.merged_into, x.id) = r.id
                    AND e.kind = 'viewed' AND {READER} = $2)
              AND EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
-                         AND v.field = 'icp_fit' AND v.value_number >= $3)
+                         AND v.field = 'fit_score' AND v.value_number >= $3)
              AND NOT EXISTS (SELECT 1 FROM record_relationships x WHERE x.record_id = r.id
                              AND x.member = $2 AND x.state <> 'none')
              AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
@@ -265,7 +265,7 @@ COLUMNS = (
     "LinkedIn",
     "Connected",
     "ICP",
-    "ICP fit",
+    "Fit",
     "Why",
     "Last viewed",
     "Views",
@@ -301,7 +301,7 @@ async def viewers(conn, project_id: UUID, member: str) -> list[dict]:
         listed.append({**person, "last_viewed": max(seen), "views": len(seen)})
 
     def order(person):
-        fit = (person["fields"].get("icp_fit") or {}).get("number")
+        fit = (person["fields"].get("fit_score") or {}).get("number")
         name = (person["fields"].get("name") or {}).get("text") or ""
         return (fit is None, -(fit or 0), -person["last_viewed"].timestamp(), name.casefold())
 
@@ -317,7 +317,7 @@ def render(people: list[dict], *, notes: dict, now: datetime) -> dict[str, str]:
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(COLUMNS)
     for person in people:
-        fit = field(person, "icp_fit", "number")
+        fit = (person["fields"].get("fit_score") or {}).get("number")
         writer.writerow(
             [
                 engagers._cell(field(person, "name")),
@@ -327,8 +327,8 @@ def render(people: list[dict], *, notes: dict, now: datetime) -> dict[str, str]:
                     field(person, "linkedin_relationship"), ""
                 ),
                 engagers._cell(field(person, "icp")),
-                engagers.rating_text(fit),
-                engagers._cell(field(person, "icp_fit", "reason")),
+                fit_text(fit),
+                engagers._cell(field(person, "fit_score", "reason")),
                 f"{person['last_viewed']:%Y-%m-%d}",
                 person["views"],
             ]
@@ -341,7 +341,7 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
         return (person["fields"].get(key) or {}).get(part)
 
     new = [p for p in people if field(p, "linkedin_relationship") == "none"]
-    fitting = [p for p in people if (field(p, "icp_fit", "number") or 0) >= FIT_SHOWN]
+    fitting = [p for p in people if (field(p, "fit_score", "number") or 0) >= FIT_SHOWN]
     fitting_new = [p for p in fitting if p in new]
     lines = [
         "# People who viewed your LinkedIn profile",
@@ -375,8 +375,8 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
                 f"- [{field(person, 'name') or 'Someone'}]({person['profile_url']}), "
                 f"{field(person, 'headline') or 'no headline'}: "
                 f"{field(person, 'icp')}, "
-                f"{engagers.rating_text(field(person, 'icp_fit', 'number'))}, "
-                f"viewed {person['last_viewed']:%-d %b}. {field(person, 'icp_fit', 'reason')}"
+                f"{fit_text(field(person, 'fit_score', 'number'))}, "
+                f"viewed {person['last_viewed']:%-d %b}. {field(person, 'fit_score', 'reason')}"
             )
     lines += [
         "",

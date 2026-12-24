@@ -187,16 +187,15 @@ async def test_a_withdrawn_request_stays_counted_and_asking_again_is_another(col
         async with f.db.pool.acquire() as conn:
             lines = await numbers.of_campaigns(conn, f.project.id, [first, second], now)
             assert await numbers.disagreements(conn, f.project.id, now) == []
-            return lines, await numbers.leads(conn, f.project.id)
+            return lines
 
-    before, _ = await counted()
+    before = await counted()
     assert before[first]["acceptance"] == {"rate": 0.0, "count": 0, "of": 2}
     # One is withdrawn; the other turns out to have accepted, which LinkedIn gives no date for.
     await withdraw(f, Cloud(f.db, outcomes={member(2): "connected"}))
-    after, leads = await counted()
+    after = await counted()
     assert (after[first]["sent"], after[first]["people"]) == (2, 2)
     assert after[first]["acceptance"] == {"rate": 0.5, "count": 1, "of": 2}
-    assert [lead["person"] for lead in leads] == [late]
     row = await request(f, late)
     assert row["accepted_at"] is None and row["settled_at"]
     # The connections list dates it on its next read.
@@ -233,7 +232,7 @@ async def test_a_withdrawn_request_stays_counted_and_asking_again_is_another(col
         USER,
         member(1),
     )
-    again, _ = await counted()
+    again = await counted()
     assert (again[first]["sent"], again[second]["sent"]) == (2, 1)
     assert again[second]["acceptance"] is None
 

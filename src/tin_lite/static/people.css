@@ -52,8 +52,7 @@
 .people-table th.is-fit { width: 56px; }
 /* Where they work now, from LinkedIn, RB2B or the people found at a visiting company. */
 .people-table th.is-company { width: 176px; }
-/* "🔥 hot", sorted hot, warm, cold, then no intent. */
-.people-table th.is-intent { width: 84px; }
+.people-table th.is-intent { width: 64px; }
 /* How their last visit arrived ("Ad · Google Ads"), shown once any source is known. */
 .people-table th.is-source { width: 128px; }
 .people-table th.is-universe { width: 160px; }
@@ -211,14 +210,14 @@
   color: var(--ink-muted);
 }
 
-.people-table th.is-fit { text-align: right; }
+.people-table th:is(.is-fit, .is-intent) { text-align: right; }
 
-.people-table td.is-fit {
+.people-table td:is(.is-fit, .is-intent) {
   font: 12.5px/16px var(--mono);
   text-align: right;
 }
 
-.people-table td.is-fit > span { display: inline; }
+.people-table td:is(.is-fit, .is-intent) > span { display: inline; }
 
 .people-table td.is-fit small {
   margin-right: 6px;
@@ -226,9 +225,7 @@
   font: 11px/14px var(--mono);
 }
 
-.people-table td.is-intent { color: var(--ink-secondary); }
-
-.people-table td.is-intent.is-hot { color: var(--ink); }
+.people-table td.is-intent.is-secondary { color: var(--ink-secondary); }
 
 .people-table td.is-intent.is-muted { color: var(--ink-muted); }
 
@@ -822,6 +819,41 @@ body.has-person-panel .main {
 }
 
 .person-field-notes p.is-quiet { color: var(--ink-muted); }
+
+/* What a score adds up from: a part, its points out of the most it can give, and why. */
+.person-score-parts,
+.person-news {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.person-score-parts li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 12px;
+  color: var(--ink);
+  font: 12.5px/17px var(--sans);
+}
+
+.person-score-parts li.is-none { color: var(--ink-muted); }
+.person-score-parts code { font: 12px/17px var(--mono); }
+.person-score-parts small { color: var(--ink-muted); font: inherit; }
+
+.person-score-parts li p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink-secondary);
+  font: 12.5px/17px var(--sans);
+}
+
+.person-news li { color: var(--ink); font: 12.5px/17px var(--sans); }
+.person-news a { color: inherit; }
+.person-news svg { width: 9px; height: 9px; margin-left: 4px; fill: none; stroke: currentcolor; }
+.person-news small { color: var(--ink-muted); font: 11px/14px var(--mono); }
 
 /* A value a member can change reads as text; hovering shows it opens (PEOPLE-E1). */
 .person-pick {

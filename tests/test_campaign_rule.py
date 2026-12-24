@@ -7,6 +7,7 @@ Real migrations and SQL in a disposable database; LinkedIn and the model are syn
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -78,17 +79,28 @@ async def test_a_rule_with_no_fit_takes_the_fit_tin_calls_good(collection_db, mo
     await sending_on(f)
     campaign = await ruled(f)
     assert campaign["rule_fit_min"] is None
-    assert campaigns.rule_of(campaign)["fit_min"] == people_icp.FIT_SHOWN == 3
-    good = await lead(f, 1, fit=3)
+    assert campaigns.rule_of(campaign)["fit_min"] == people_icp.FIT_SHOWN == 70
+    good = await lead(f, 1, fit=74)
     await did(f, good, "viewed")
     assert await taken(f, campaign) == [good]
-    # The line moves with the scale, and so does the field fit is read from.
-    monkeypatch.setattr(people_icp, "FIT_SHOWN", 4)
-    assert campaigns.rule_of(campaign)["fit_min"] == 4
+    # The line moves with the scale.
+    monkeypatch.setattr(people_icp, "FIT_SHOWN", 80)
+    assert campaigns.rule_of(campaign)["fit_min"] == 80
     assert await taken(f, campaign) == []
-    monkeypatch.setattr(people_icp, "FIT", "fit_score")
-    monkeypatch.setattr(people_icp, "FIT_SHOWN", 3)
-    assert await taken(f, campaign) == []
+
+
+async def test_a_rule_from_the_scale_before_moves_to_the_new_one(collection_db):
+    f = await fixture(collection_db)
+    sql = Path("migrations/131_campaign_rule_fit.sql").read_text()  # noqa: ASYNC240
+    for old, new in ((3, 70), (4, 80), (70, 70), (None, 70)):
+        campaign = await ruled(f, name=f"From {old}")
+        async with f.db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE campaigns SET rule_fit_min = $2 WHERE id = $1", campaign["id"], old
+            )
+            await conn.execute(sql)
+            moved = await campaigns.get(conn, f.project.id, campaign["id"])
+        assert campaigns.rule_of(moved)["fit_min"] == new
 
 
 @pytest.mark.parametrize(
@@ -101,7 +113,9 @@ async def test_a_rule_with_no_fit_takes_the_fit_tin_calls_good(collection_db, mo
         {"sources": ["profile_view"], "daily": 26},
         {"sources": ["profile_view"], "daily": True},
         {"sources": ["profile_view"], "fit_min": 0},
-        {"sources": ["profile_view"], "fit_min": 100},
+        {"sources": ["profile_view"], "fit_min": 101},
+        # A 3 from the scale before.
+        {"sources": ["profile_view"], "fit_min": 3},
         {"sources": ["profile_view"], "fit_min": "3"},
         {"sources": ["profile_view"], "tag": "x"},
         "profile_view",
@@ -116,9 +130,9 @@ async def test_a_rule_tin_cannot_use_is_refused(rule):
 async def test_a_rule_reads_as_a_sentence():
     assert (
         campaigns.rule_words(
-            {"sources": ["profile_view", "site_visit"], "fit_min": 3.0, "daily": 5}
+            {"sources": ["profile_view", "site_visit"], "fit_min": 70.0, "daily": 5}
         )
-        == "Takes profile viewers and site visitors with a fit of 3 or more, 5 a day"
+        == "Takes profile viewers and site visitors with a fit of 70 or more, 5 a day"
     )
     assert (
         campaigns.rule_words({"sources": ["site_visit"], "fit_min": 70.0, "daily": 1})
@@ -128,8 +142,8 @@ async def test_a_rule_reads_as_a_sentence():
 
 async def test_a_rule_is_kept_and_cleared_and_never_beside_a_tag(collection_db):
     f = await fixture(collection_db)
-    campaign = await ruled(f, {"sources": ["site_visit"], "fit_min": 4, "daily": 2})
-    assert campaigns.rule_of(campaign) == {"sources": ["site_visit"], "fit_min": 4.0, "daily": 2}
+    campaign = await ruled(f, {"sources": ["site_visit"], "fit_min": 80, "daily": 2})
+    assert campaigns.rule_of(campaign) == {"sources": ["site_visit"], "fit_min": 80.0, "daily": 2}
     async with f.db.pool.acquire() as conn:
         await campaigns.set_rule(conn, f.project.id, campaign["id"], {})
         assert campaigns.rule_of(await campaigns.get(conn, f.project.id, campaign["id"])) is None
@@ -143,23 +157,23 @@ async def test_a_rule_takes_who_viewed_or_visited_and_fits_best_fit_first(collec
     f = await fixture(collection_db)
     await sending_on(f)
     campaign = await ruled(f)
-    viewer = await lead(f, 1, fit=3)
+    viewer = await lead(f, 1, fit=74)
     await did(f, viewer, "viewed", days=1)
-    visitor = await lead(f, 2, fit=4)
+    visitor = await lead(f, 2, fit=87)
     await did(f, visitor, "visited", days=3)
-    later = await lead(f, 3, fit=3)
+    later = await lead(f, 3, fit=74)
     await did(f, later, "viewed", days=5)
-    low = await lead(f, 4, fit=2)
+    low = await lead(f, 4, fit=45)
     await did(f, low, "viewed")
     unrated = await lead(f, 5)
     await did(f, unrated, "visited")
     # Fits, and did neither.
-    await lead(f, 6, fit=4)
+    await lead(f, 6, fit=87)
     # A teammate's profile, not the sender's.
-    theirs = await lead(f, 7, fit=4)
+    theirs = await lead(f, 7, fit=87)
     await did(f, theirs, "viewed", by="user_teammate")
     # A colleague visited: the company's visit isn't theirs.
-    colleague = await lead(f, 8, fit=4)
+    colleague = await lead(f, 8, fit=87)
     await did(f, colleague, "visited", detail={"source": records.COMPANY_VISIT})
 
     assert await taken(f, campaign) == [visitor, viewer, later]
@@ -168,7 +182,7 @@ async def test_a_rule_takes_who_viewed_or_visited_and_fits_best_fit_first(collec
 
     only_views = {**campaign, "rule_sources": ["profile_view"]}
     assert await taken(f, only_views) == [viewer, later]
-    strong = {**campaign, "rule_fit_min": 4}
+    strong = {**campaign, "rule_fit_min": 80}
     assert await taken(f, strong) == [visitor]
 
 
@@ -179,7 +193,7 @@ async def test_a_rule_leaves_out_who_a_campaign_may_not_ask(collection_db):
     other = await a_campaign(f, "Other", [REQUEST])
     people = []
     for index in range(1, 7):
-        people.append(await lead(f, index, fit=4))
+        people.append(await lead(f, index, fit=87))
         await did(f, people[-1], "viewed")
     fine, customer, closed, elsewhere, removed, before = people
     async with f.db.pool.acquire() as conn:
@@ -219,7 +233,7 @@ async def test_the_daily_run_enrolls_a_rule_s_day_and_asks_them(collection_db, n
     await sending_on(f, daily_cap=10)
     campaign = await ruled(f, {**BOTH, "daily": 2})
     people = []
-    for index, fit in enumerate([3, 4, 4, 3], start=1):
+    for index, fit in enumerate([74, 87, 87, 74], start=1):
         people.append(await lead(f, index, fit=fit))
         await did(f, people[-1], "viewed", days=index)
     run_id = await a_run(f)
@@ -266,7 +280,7 @@ async def test_a_rule_campaign_never_finishes_on_its_own(collection_db):
     f = await fixture(collection_db)
     await sending_on(f)
     campaign = await ruled(f)
-    person = await lead(f, 1, fit=4)
+    person = await lead(f, 1, fit=87)
     await join(f, campaign["id"], person)
     async with f.db.pool.acquire() as conn:
         await conn.execute(
@@ -289,12 +303,12 @@ async def test_a_rule_s_people_do_not_wait_behind_a_sender_s_full_campaign(
     await sending_on(f, daily_cap=2)
     # A long list in another campaign: more people due a request than a week of sending.
     long_list = await a_campaign(f, "Long list", [{"kind": "connection_request", "body": "Hi"}])
-    crowd = [await lead(f, index, fit=4) for index in range(1, 21)]
+    crowd = [await lead(f, index, fit=87) for index in range(1, 21)]
     await join(f, long_list, *crowd)
     campaign = await ruled(f, {**BOTH, "daily": 1})
     viewers = []
     for index in (30, 31, 32):
-        viewers.append(await lead(f, index, fit=3))
+        viewers.append(await lead(f, index, fit=74))
         await did(f, viewers[-1], "viewed", days=index - 29)
     acts = work(f, Cloud(f.db))
     run_id = await a_run(f)
