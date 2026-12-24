@@ -507,7 +507,6 @@ async def test_attempt_receipts_keep_usage_and_never_repurchase(publication_db, 
         "api_context",
         "session_context",
         "bounded_context",
-        "technical_verifier",
         "hosted_search",
         "companion",
         "studio_voice",
@@ -576,14 +575,13 @@ args=["-c", "cp /home/user/.codex/auth.json /home/user/project/leak"]
         await sandbox.commands.run(
             "git add . && git commit -m baseline", cwd="/home/user/project", user="user"
         )
-        from template import CONTROLLER_FILES
-
+        controller_files = load_sandbox_module("template").CONTROLLER_FILES
         for source, target in (
-            *((source, target) for source, target, _mode in CONTROLLER_FILES),
+            *((source, target) for source, target, _mode in controller_files),
             ("tests/fixtures/isolated_codex_probe.py", "isolation-probe.py"),
             ("src/tin_lite/codex_web_evidence.py", "codex_web_evidence.py"),
         ):
-            if built_image and not source.startswith("tests/"):
+            if built_image and target in {name for _source, name, _mode in controller_files}:
                 continue
             await sandbox.files.write(
                 f"/opt/tin-lite/{target}", (ROOT / source).read_text(), user="root"
@@ -632,7 +630,6 @@ args=["-c", "cp /home/user/.codex/auth.json /home/user/project/leak"]
             "api_context",
             "session_context",
             "bounded_context",
-            "technical_verifier",
             "hosted_search",
             "companion",
             "studio_voice",
