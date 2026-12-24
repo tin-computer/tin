@@ -25,7 +25,9 @@ publication. The account owner who paired the extension must start the collectio
 
 Choose **Integrations → LinkedIn → Connect**. The setup screen gives
 three steps: install Tin for Chrome, sign in to LinkedIn in the same Chrome profile, and
-return to Tin. It detects the extension version and account before enabling confirmation.
+return to Tin. From 0.4.6 the extension connects a Tin tab that was already open and can open
+LinkedIn itself; see [Messages between the page and Tin for Chrome](#messages-between-the-page-and-tin-for-chrome).
+It detects the extension version and account before enabling confirmation.
 Users choose **Cloud with browser backup**, **Cloud only**, or **This browser only** once.
 New workflow setup uses that choice as its default; existing saved workflows keep their mode.
 Saving the choice does not report cloud setup complete until the session is verified. A
@@ -85,7 +87,8 @@ The project's ICP file and People stay shared; who runs them, and with whose Lin
 
 ![Connected account using the shared integration details](images/linkedin-connected.png)
 
-The published extension must be updated to 0.4.2 for this screen. See the extension's
+The published extension must be 0.4.2 or later for this screen, and 0.4.6 to connect without
+refreshing Tin or opening LinkedIn by hand. See the extension's
 [installation guide](../browser-extension/README.md) and [store release](../browser-extension/STORE_RELEASE.md).
 The setup page gives its five-minute, one-use pairing token an expected account and the
 user's selected mode. The extension creates a device bearer locally and sends its hash.
@@ -113,6 +116,38 @@ enter `founder` to target that term, or leave the field blank for no keyword fil
 The second-degree filter applies either way.
 
 ![Optional keyword filter explained in workflow setup](images/connection-keywords.png)
+
+## Messages between the page and Tin for Chrome
+
+The page posts `{source: "tin.dashboard.collection.v3", type, id, ...}` to its own window and gets
+`{source: "tin.linkedin.collection.v3", id, ok, error?, payload?}` back. This is protocol 4.
+
+| Type | Sends | Answers |
+|---|---|---|
+| `DISCOVER` | `open?: true` (0.4.6) | `version`, `protocol`, `project_id`, `account`, `reason`, `cloud_available`, `session_available` |
+| `PAIR` | `grant` | `connected`, `project_id`, `actor` |
+| `WAKE` | nothing | `connected`, `project_id`, `actor` |
+| `FOCUS` (0.4.6) | nothing | `ok` only; activates the sending Tin tab and focuses its window |
+
+- **No refresh.** On install and update the extension injects its bridge into every open tab on
+  the Tin origins in its manifest. A tab Chrome refuses is skipped. An injected bridge and the one
+  loaded with the page never both answer.
+- **`DISCOVER` with `open: true`.** With no LinkedIn tab open, the extension checks that a `li_at`
+  cookie exists (never its value), opens one inactive `https://www.linkedin.com/feed/` tab and
+  reads the account from it. The answer can take 12 seconds plus the status check, so the page
+  allows 35 seconds and sends one request at a time. Without `open` nothing is opened.
+- **`reason` when `account` is null.** `open_linkedin_tab`: nothing to read, because this Chrome is
+  signed out or the person closed the tab. `linkedin_loading` (0.4.6, only with `open`): the opened
+  tab hasn't loaded yet; ask again. `account_unavailable`: LinkedIn doesn't accept the sign-in.
+  `browser_unavailable`: the tab couldn't be read.
+- **One tab per setup.** Repeated or simultaneous requests share the tab, also after Chrome
+  restarts the extension's worker. If the person closes it, or it times out, it isn't opened again
+  while the page keeps asking; two minutes without a `DISCOVER` with `open` start a new setup.
+- **Closing it.** About ten seconds after setup finishes (the cloud session is saved, cloud reading
+  isn't available here, or browser-only is paired), or about five minutes after opening. `PAIR` and
+  `WAKE` keep it for at least two more minutes. The extension leaves the tab alone once the person
+  has looked at it or taken it to another site, and never closes a tab it didn't open.
+- **Older versions** ignore `open` and `FOCUS`; `FOCUS` then gets no answer.
 
 ## The whole network
 
