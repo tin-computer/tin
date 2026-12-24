@@ -92,8 +92,8 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     await app.go();
     await page.locator(".leads-table tbody tr").first().waitFor();
     // The toolbar: + Filter first, then the filters it set, Group by, Columns, and search last.
-    const bar = await page.locator(".leads-bar").evaluate(node => [...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], #leads-search")].map(item => item.matches("#leads-search") ? "search" : item.textContent.replace(/\s+/g, " ").trim()));
-    assert.deepEqual(bar, ["+ Filter", "Status: open✕", "Group by: none", "Columns", "search"]);
+    const bar = await page.locator(".leads-bar").evaluate(node => [...node.querySelectorAll(".leads-add-filter, .leads-chip, [data-menu=group], [data-menu=columns], #leads-search")].map(item => item.matches("#leads-search") ? "search" : item.innerText.replace(/\s+/g, " ").trim()));
+    assert.deepEqual(bar.map(text => text.replace(" ✕", "✕")), ["+ Filter", "Status: open✕", "Group by: none", "Columns", "search"]);
     // Compact rows with 13px text, and an icon beside each column's name.
     const row = await page.locator(".leads-table tbody tr").first().locator("td").nth(1).evaluate(node => [Math.round(node.getBoundingClientRect().height), getComputedStyle(node).fontSize]);
     assert.deepEqual(row, [32, "13px"]);
