@@ -6,7 +6,8 @@ same number, and each part says what it counted:
     intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company 0-2) + recency 0-9
 
 - response: 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply
-  (the campaign's reply step says which are). A reply that ended the lead counts for nothing;
+  (the campaign's reply step says which are). A reply answers something a member wrote
+  (`replies_in`), and one that ended the lead counts for nothing;
 - website: 1 a real visit (REAL_SECONDS or more; one nothing measured counts), 2 came back or
   read a buying page, or signed up, 3 both. A visitor whose recordings show no mouse or key
   activity counts for nothing;
@@ -20,7 +21,8 @@ same number, and each part says what it counted:
 
 Everything counts for WINDOW_DAYS. Engagement with a competitor isn't here: it says nothing
 about interest in this client. A fit of people_icp.GOOD with an intent of LEAD makes a lead; the
-two are never averaged.
+two are never averaged. Every place that says "lead" means that one (`is_lead`); `became` says
+since when, which is what the weekly update counts.
 
 `records.intent_at` says when a person's intent was last worked out and is NULL when something
 moved it since (people_records.intent_due). `refresh_loop` works out whoever is due, with the
@@ -51,9 +53,9 @@ WRITER = "people.intent"
 DEFINITION = "intent:v1"
 INTENT_MOST = 99
 # An open lead with a good fit and at least this much intent is a lead; anyone else is a
-# prospect. It takes three levels in all: a positive reply alone, a return to the site that read
-# a buying page, or a reply with a visit. Recency never makes a lead by itself.
-LEAD = 30
+# prospect. It takes two levels in all: a reply, a return to the site, a buying page, or two
+# different signs. One first step never makes a lead, however recent: it gives 19 at most.
+LEAD = 20
 WINDOW_DAYS = 90
 RECENT_DAYS = 30
 RECENCY = 9
@@ -339,7 +341,11 @@ def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
 
 
 async def company_visits(
-    conn, project_id: UUID, *, buying: tuple[str, ...] | list[str] = ()
+    conn,
+    project_id: UUID,
+    *,
+    buying: tuple[str, ...] | list[str] = (),
+    days: int = WINDOW_DAYS,
 ) -> dict[str, list[dict[str, Any]]]:
     """Visits in the window that named only a company, by company_key of its name and of the
     company it is now part of: {id, at, page, buying, level, reason, triggers}. One whose
@@ -351,7 +357,7 @@ async def company_visits(
              AND received_at > now() - make_interval(days => $2)
            ORDER BY received_at""",
         project_id,
-        WINDOW_DAYS,
+        days,
     )
     return await asyncio.to_thread(_company_visits, rows, buying)
 
@@ -382,8 +388,10 @@ def _company_visits(rows: list, buying: tuple[str, ...] | list[str]) -> dict[str
 
 async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
     """Each person's one-to-one LinkedIn messages with members, oldest first: {thread, member,
-    at, direction, body}. A request's note, which LinkedIn shows as the person's own message
-    once they accept, is left out."""
+    at, direction, body}. LinkedIn files the note on a member's request as the person's own
+    message once they accept. The note of a request Tin sent is left out, and what follows it in
+    the thread answers it (`answers`); one a member sent by hand is given back as theirs
+    (`_by_hand`)."""
 
     rows = await conn.fetch(
         f"""{campaigns._THREADS}
@@ -410,36 +418,68 @@ async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict
             ids,
         )
     }
+    names = {
+        row["record_id"]: row["value_text"]
+        for row in await conn.fetch(
+            """SELECT record_id, value_text FROM record_values
+               WHERE record_id = ANY($1::uuid[]) AND field = 'name'""",
+            ids,
+        )
+    }
     found: dict[UUID, list[dict[str, Any]]] = {}
+    opened: set[tuple] = set()
+    noted: set[tuple] = set()
     for row in rows:
+        thread = (row["record_id"], row["member"], row["conversation_id"])
         if (row["record_id"], " ".join(row["body"].split())) in notes:
+            noted.add(thread)
             continue
+        first = thread not in opened and thread not in noted
+        opened.add(thread)
+        by_hand = (
+            first
+            and row["direction"] == "inbound"
+            and _by_hand(row["body"], names.get(row["record_id"]))
+        )
         found.setdefault(row["record_id"], []).append(
             {
                 "thread": (row["member"], row["conversation_id"]),
                 "member": row["member"],
                 "at": row["created_at"],
-                "direction": row["direction"],
+                "direction": "outbound" if by_hand else row["direction"],
                 "body": row["body"],
+                "answers": thread in noted,
             }
         )
     return found
 
 
-def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
-    """When the person wrote back in threads a member started: someone who wrote first may be
-    selling something, and a thread they started says nothing about buying."""
+def _by_hand(body: str, name: str | None) -> bool:
+    """Whether a thread's first message, filed as the person's, greets them by name: the note a
+    member wrote on a request by hand ("Hi Ann, I run Acme")."""
 
-    ours: dict[Any, bool] = {}
+    called = re.findall(r"\w+", (name or "").casefold())[:1]
+    opening = re.findall(r"\w+", body[:80].casefold())[:3]
+    return bool(called) and len(called[0]) > 1 and called[0] in opening[1:]
+
+
+def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
+    """When the person answered something a member wrote, whoever wrote first. What someone
+    sends before anyone here wrote to them is often a pitch and says nothing about buying."""
+
+    written: set[Any] = set()
     found = []
     for message in messages:
-        started = ours.setdefault(message["thread"], message["direction"] == "outbound")
-        if started and message["direction"] == "inbound":
+        if message["direction"] == "outbound":
+            written.add(message["thread"])
+        elif message["thread"] in written or message.get("answers"):
             found.append(message["at"])
     return found
 
 
-async def _evidence(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
+async def _evidence(
+    conn, project_id: UUID, ids: list[UUID], *, days: int = WINDOW_DAYS
+) -> dict[UUID, dict[str, Any]]:
     people = {
         row["id"]: {
             "name": row["name"] or "",
@@ -471,7 +511,7 @@ async def _evidence(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, dict[
         project_id,
         ids,
         list(records.ENGAGED),
-        WINDOW_DAYS + 1,
+        days + 1,
     )
 
     def read_events() -> None:
@@ -594,6 +634,127 @@ def _work_out(
             {**parts[record_id], "company": company_part(signals, triggers, now=now)}, now=now
         )
     return found
+
+
+# Since when someone is a lead.
+
+# How far back a lead's first day is looked for: Tin keeps nobody's activity from before.
+EVER_DAYS = 3650
+
+
+async def became(
+    conn,
+    project_id: UUID,
+    *,
+    buying: tuple[str, ...] | list[str] = visit_engagement.BUYING_PAGES,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Everyone who has ever been a lead, once, as {person, at, kind}: the first moment what
+    they and their company had done gave a good fit an intent of LEAD, and the sign that did it.
+    Read from the dated facts themselves, so it is the same whenever it is asked. A lead handed
+    over, won or lost since was one; someone the team said isn't a fit or must not be contacted
+    wasn't. A fit counts as known all along, and so does news with no day of its own."""
+
+    from tin_lite.people_icp import FIT, GOOD
+
+    now = now or datetime.now(UTC)
+    fits = [
+        row["id"]
+        for row in await conn.fetch(
+            """SELECT r.id FROM records r
+               JOIN record_values v ON v.record_id = r.id AND v.field = $2
+               WHERE r.project_id = $1 AND r.merged_into IS NULL AND v.value_number >= $3
+                 AND NOT (r.lead_status = 'closed' AND COALESCE(r.close_reason, '') IN
+                          ('not_a_fit', 'dont_contact', 'excluded_company'))""",
+            project_id,
+            FIT,
+            GOOD,
+        )
+    ]
+    if not fits:
+        return []
+    keys = await companies(conn, project_id)
+    touched = {keys[record_id] for record_id in fits if record_id in keys}
+    everyone = list(dict.fromkeys([*fits, *(r for r, key in keys.items() if key in touched)]))
+    people = await _evidence(conn, project_id, everyone, days=EVER_DAYS)
+    unnamed = await company_visits(conn, project_id, buying=buying, days=EVER_DAYS)
+    return await asyncio.to_thread(_became, set(fits), people, keys, unnamed, buying, now)
+
+
+def _became(
+    fits: set[UUID],
+    people: dict[UUID, dict[str, Any]],
+    keys: dict[UUID, str],
+    unnamed: dict[str, list[dict[str, Any]]],
+    buying: tuple[str, ...] | list[str],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    groups: dict[Any, dict[UUID, dict[str, Any]]] = {}
+    for record_id, person in people.items():
+        # Someone with no company Tin can match is on their own.
+        groups.setdefault(keys.get(record_id) or record_id, {})[record_id] = person
+    found = []
+    for key, group in groups.items():
+        waiting = fits & group.keys()
+        visits = unnamed.get(key, []) if isinstance(key, str) else []
+        # The score only rises when something happens, so only those moments are looked at.
+        moments = {event["at"] for person in group.values() for event in person["events"]}
+        moments |= {at for person in group.values() for at in person["replies"]}
+        moments |= {visit["at"] for visit in visits}
+        for person in (*group.values(), *visits):
+            moments |= {news["at"] for news in person["triggers"] if news["dated"]}
+        for at in sorted(moment for moment in moments if moment <= now):
+            if not waiting:
+                break
+            then = {
+                record_id: {
+                    **person,
+                    "ended": False,
+                    "events": [event for event in person["events"] if event["at"] <= at],
+                    "replies": [reply for reply in person["replies"] if reply <= at],
+                    "triggers": _news_at(person["triggers"], at),
+                }
+                for record_id, person in group.items()
+            }
+            seen = [
+                {**visit, "triggers": _news_at(visit["triggers"], at)}
+                for visit in visits
+                if visit["at"] <= at
+            ]
+            unnamed_then = {key: seen} if isinstance(key, str) else {}
+            scores = _work_out(then, keys, unnamed_then, buying, at)
+            for record_id in [r for r in waiting if scores[r]["score"] >= LEAD]:
+                waiting.discard(record_id)
+                parts = own_parts(then[record_id], now=at, buying=buying)
+                last = scores[record_id]["detail"]["last_at"]
+                found.append({"person": record_id, "at": at, "kind": _made_by(parts, last)})
+    return sorted(found, key=lambda row: (row["at"], str(row["person"])))
+
+
+def _news_at(triggers: list[dict[str, Any]], at: datetime) -> list[dict[str, Any]]:
+    return [
+        news if news["dated"] else {**news, "at": at}
+        for news in triggers
+        if not news["dated"] or news["at"] <= at
+    ]
+
+
+def _made_by(parts: dict[str, Any], last: str | None) -> str:
+    """The newest of someone's signs, or "company" when it was somebody else's there."""
+
+    kinds = {
+        "response": "replied" if parts["response"]["points"] > 1 else "accepted",
+        "website": "visited",
+        "linkedin": "viewed",
+    }
+    return next(
+        (kind for key, kind in kinds.items() if parts[key]["at"] and _iso(parts[key]) == last),
+        "company",
+    )
+
+
+def _iso(part: dict[str, Any]) -> str:
+    return part["at"].isoformat()
 
 
 async def _keep(conn, project_id: UUID, found: dict[UUID, dict[str, Any]]) -> int:

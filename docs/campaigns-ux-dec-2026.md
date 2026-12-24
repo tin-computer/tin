@@ -263,7 +263,7 @@ The pictures are in `docs/campaigns-ux/`. `paper-*.png` are the Paper frames. `b
 Notes 9 and 19 are spec only. Fit is `record_values.icp_fit`, a number from 1 to 4
 (`people_icp.RATINGS`), and the tables show it as a plain number. A project's ICP file can
 hold up to 12 profiles, and each person gets one. The mocks draw fit as a bar out of 10.
-This branch leaves fit as it is. (Later in December fit moved to 0 to 99 and intent to a number
+This branch leaves fit as it is. (Later in December fit moved to 0 to 100 and intent to a number
 of its own; see [People records](people-records.md#fit). The rest of this page describes the
 screens as they were then.)
 

@@ -320,7 +320,7 @@ export async function serveApp({decisionCount = 4, people = syntheticPeople(), e
           }
         } else {
           const rating = change.fit.rating;
-          if (!Number.isInteger(rating) || rating < 0 || rating > 99 || [1, 2, 3, 4].includes(rating)) return refuse(422, "Fit goes from 0 to 99: 70 and up is a good fit, 80 and up a strong one, 0 not a fit.");
+          if (!Number.isInteger(rating) || rating < 0 || rating > 100 || [1, 2, 3, 4].includes(rating)) return refuse(422, "Fit goes from 0 to 100: 70 and up is a good fit, 80 and up a strong one, 0 not a fit.");
           const before = fields.fit_score;
           const previous = before?.by === "engagers" ? {value: before.value, reason: before.reason} : before?.previous || null;
           fields.fit_score = {value: rating, reason: "", by: "you", at: stamp, stale: false, stale_reason: null, definition: "", previous};

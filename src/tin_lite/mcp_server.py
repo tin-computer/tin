@@ -1460,8 +1460,8 @@ def create_mcp_app(
             "came_from": value("web_source"),
             "came_from_detail": (fields.get("web_source") or {}).get("reason") or None,
             "icp": value("icp"),
-            # Two scores from 0 to 99, and "lead" for an open one with a good fit who shows
-            # interest now; any other open one is a "prospect".
+            # Fit from 0 to 100, intent from 0 to 99, and "lead" for an open one with a good fit
+            # who shows interest now; any other open one is a "prospect".
             "fit": fit.get("value"),
             "intent": intent.get("value") or 0,
             "intent_reason": intent.get("reason") or None,
@@ -1494,10 +1494,10 @@ def create_mcp_app(
         offset: int = 0,
     ) -> dict[str, Any]:
         """List a project's people, best ICP fit first: who they are and their company, the ICP
-        profile they come closest to, their fit (0 to 99: 70 and up is good, 80 and up strong,
+        profile they come closest to, their fit (0 to 100: 70 and up is good, 80 and up strong,
         0 not a fit) with who set it and why, their intent (0 to 99: what they and others at
         their company did in the last 90 days, worked out by code), their `stage` ("lead": open
-        with a fit of 70 and an intent of 30 or more, else "prospect"), whether they are a
+        with a fit of 70 and an intent of 20 or more, else "prospect"), whether they are a
         customer, their newest note, and way_in: who on the team is connected to them or knows
         someone at their company ("🤝 Emre knows Mira Chen (Treasury) at Valley Bank"), read
         from Leads alone, or null when there's no path.
@@ -1758,11 +1758,12 @@ def create_mcp_app(
         offset: int = 0,
     ) -> dict[str, Any]:
         """List the project's leads: everyone the project keeps, with each one's status (open,
-        handed_over or closed with close_reason), fit (0 to 99: 70 and up is good, 80 and up strong,
-        0 not a fit), intent (0 to 99: what they and others at their company did in the last 90
-        days), `stage` (an open one is a "lead" with a fit of 70 and an intent of 30 or more, else a
-        "prospect"), what they last did and when, where they came from, and the campaign they are in
-        with its sender. Open leads by default; `status` may be handed_over, closed or all. Filter
+        handed_over or closed with close_reason), fit (0 to 100: 70 and up is good, 80 and up
+        strong, 0 not a fit), intent (0 to 99: what they and others at their company did in the
+        last 90 days), `stage` (an open one is a "lead" with a fit of 70 and an intent of 20 or
+        more, else a "prospect"), what they last did and when, where they came from, and the
+        campaign they are in with its sender. Open leads by default; `status` may be handed_over,
+        closed or all. Filter
         by `query` (name, title or company), `company` (part of its name), `campaign` (an id from
         list_campaigns, "none" or "any"), `fit_min`, `source`, `tag`, `engaged` (did something Tin
         saw), `visited_since` (a date, YYYY-MM-DD: a visit by them or their company on or after it),
@@ -2125,14 +2126,25 @@ def create_mcp_app(
 
     @server.tool()
     async def create_campaign(
-        project_id: str, name: str, sender: str, steps: list[dict[str, Any]] | None = None
+        project_id: str,
+        name: str,
+        sender: str,
+        steps: list[dict[str, Any]] | None = None,
+        rule: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Make a LinkedIn campaign, paused: `sender` is the id of the teammate whose LinkedIn
         sends it (from list_campaigns' senders). `steps` is its sequence, as update_sequence
-        takes it. Add people with add_to_campaign. Making a campaign sends nothing."""
+        takes it. Add people with add_to_campaign. Making a campaign sends nothing.
+        `rule` makes the sender's daily run fill it by itself: {"sources": ["profile_view",
+        "site_visit"], "fit_min": 70, "daily": 5} takes the open leads who viewed the sender's
+        LinkedIn profile or visited the site themselves and whose ICP fit is `fit_min` or
+        more (5 to 100, default 70), best fit first, `daily` of them a run (1 to 25, default 5). For
+        requests with no message, give it one connection_request step with an empty body."""
         parsed, viewer, service = await leads_service(project_id, "create_campaign")
         found = await people_result(
-            service.create_campaign(parsed, viewer, name=name, sender=sender, steps=steps)
+            service.create_campaign(
+                parsed, viewer, name=name, sender=sender, steps=steps, rule=rule
+            )
         )
         found.pop("leads", None)
         found.pop("replies", None)
@@ -2147,6 +2159,7 @@ def create_mcp_app(
         personalize: bool | None = None,
         sender: str | None = None,
         description: str | None = None,
+        rule: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Rename a campaign, write its `description` (plain text up to 2,000 characters
         that its page shows under the name, such as who the people are and why; "" clears
@@ -2162,7 +2175,9 @@ def create_mcp_app(
         the variables filled. An active campaign sends only while its sender has a daily
         "Run your LinkedIn campaigns" workflow (outreach.linkedin_campaign, `account` = the sender);
         `daily_run` in the answer says whether there is one. A campaign that runs from a
-        tag is paused and resumed from its saved workflow instead."""
+        tag is paused and resumed from its saved workflow instead. `rule` sets which leads
+        the daily run puts in it, as create_campaign takes it; {} takes the rule away, and
+        the people already in it stay."""
         parsed, viewer, service = await leads_service(project_id, "update_campaign")
         if status is not None and status not in ("active", "paused", "archived"):
             raise ToolError("invalid: status is active, paused or archived.")
@@ -2176,6 +2191,7 @@ def create_mcp_app(
                 personalize=personalize,
                 sender=sender,
                 description=description,
+                rule=rule,
             )
         )
         if found is None:
@@ -2247,7 +2263,7 @@ def create_mcp_app(
     ) -> dict[str, Any]:
         """Correct one person the way a member does in Leads, only as the founder asked.
 
-        Give at most one of: rating, a fit from 0 to 99 (0 not a fit, 70 and up good, 80 and up
+        Give at most one of: rating, a fit from 0 to 100 (0 not a fit, 70 and up good, 80 and up
         strong; the old 1 to 4 is refused); use_tin_score=true (drop the member's rating and use
         Tin's own). No run replaces a member's rating. customer marks them a customer (true,
         which closes them as a lead) or not (false).

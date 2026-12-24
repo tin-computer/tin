@@ -308,6 +308,7 @@ async def test_two_records_of_one_person_are_one_person(collection_db):
     known, double = await lead(f, 1, fit=87), await lead(f, 2, fit=87)
     await join(f, cid, double)
     await asked(f, double, ago(10), cid=cid, accepted=ago(9))
+    await event(f, double, "accepted", days=9)
     await event(f, known, "viewed", days=4)
     async with f.db.pool.acquire() as conn:
         both = {"linkedin_member": member(1), "linkedin_slug": "person-2"}
@@ -317,29 +318,32 @@ async def test_two_records_of_one_person_are_one_person(collection_db):
     async with f.db.pool.acquire() as conn:
         leads = await numbers.leads(conn, f.project.id)
         assert await numbers.disagreements(conn, f.project.id, NOW) == []
-    assert [(row["kind"], row["at"]) for row in leads] == [("accepted", ago(9))]
+    # The view of one record and the accept of the other are one person's two signs.
+    assert [(row["person"], row["kind"]) for row in leads] == [(known, "viewed")]
 
 
 async def test_someone_is_a_lead_once(collection_db):
     f = await fixture(collection_db)
-    # Accepting is enough whatever the fit; a look at a profile needs a good one.
+    # It takes a good fit and two signs, or one that says more, such as a second visit.
     unrated, viewer, poor, company = [
         await lead(f, n, fit=fit) for n, fit in ((1, None), (2, 74), (3, 45), (4, 87))
     ]
-    await asked(f, unrated, ago(20), accepted=ago(16))
+    accepter = await lead(f, 5, fit=87)
+    await asked(f, accepter, ago(20), accepted=ago(16))
+    await event(f, accepter, "accepted", days=16)
+    await event(f, unrated, "accepted", days=16)
     await event(f, unrated, "visited", days=2)
     await event(f, viewer, "viewed", days=12)
     await event(f, viewer, "viewed", days=1)
     await event(f, viewer, "visited", days=1)
     await event(f, poor, "viewed", days=1)
-    # A visit Tin only matched to a company, and a connection nobody asked for, name no lead.
+    await event(f, poor, "accepted", days=1)
+    # A visit Tin only matched to a company is one sign, not a visit of theirs.
     await event(f, company, "visited", days=1, detail={"source": records.COMPANY_VISIT})
-    await event(f, company, "new_connection", days=1)
     async with f.db.pool.acquire() as conn:
         found = await numbers.leads(conn, f.project.id)
     assert [(row["person"], row["kind"]) for row in found] == [
-        (unrated, "accepted"),
-        (viewer, "viewed"),
+        (viewer, "visited"),
     ]
 
 
@@ -493,6 +497,7 @@ async def test_a_teammate_s_note_never_reaches_the_post(collection_db):
 OWN_COUNTS = {
     "outreach_numbers": "the one place",
     "linkedin_requests": "pacing: how many LinkedIn allows, how many wait",
+    "linkedin_withdrawals": "pacing: how many old requests were tried today",
     "campaign_run": "pacing: the week's ceiling",
     "campaign_run_activities": "the run's own message limit",
     "linkedin_messages_store": "pacing and limits",

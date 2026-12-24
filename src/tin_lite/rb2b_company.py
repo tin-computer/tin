@@ -230,7 +230,7 @@ def judge_instructions(profiles: list[str]) -> str:
         "Null only when you can't tell who the organisation is. An internet provider's or a "
         "hosting company's network says nothing about who visited: 0.\n\n"
         f"{people_icp.TRIGGER_RULE}\n\n"
-        "You also get what the team already knows there: people, with their fit (0 to 99, 70 is "
+        "You also get what the team already knows there: people, with their fit (0 to 100, 70 is "
         "good), what they did and whether they are customers, and the organisation's earlier "
         "visits. A customer means the organisation already buys.\n\n"
         "Search the web as far as the decision needs: what the organisation is, its size, who "

@@ -43,11 +43,12 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_feed_details",
         "linkedin_inbox_conversations",
         "linkedin_inbox_messages",
-        # A connection request and the reads of who accepted use the same sandbox.
+        # A connection request, a withdrawal and the reads of who accepted use the same sandbox.
         "linkedin_engagers_accepted",
         "linkedin_viewers_accepted",
         "linkedin_requests_send",
         "linkedin_requests_check",
+        "linkedin_requests_withdraw",
         "linkedin_campaign_accepted",
         "linkedin_campaign_conversations",
         "linkedin_campaign_messages",

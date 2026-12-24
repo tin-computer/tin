@@ -845,9 +845,10 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
         await requests.sending_event(conn, USER, "limit_hit", project_id=f.project.id)
     acts = work(f, Cloud(f.db))
     answer = await acts.campaigns_top_up(await a_run(f))
-    # A day queues its fifth of the week's target, which is half the cap now.
+    # A day queues its seventh of the week's target, which is half the cap now. (The halved
+    # first week used to keep the day's room under it, which hid a fifth written here.)
     half = math.ceil(cap / 2)
-    assert answer["queued"] == min(full, math.ceil(half / 5), len(people))
+    assert answer["queued"] == min(full, math.ceil(half / cr.SEND_DAYS), len(people))
     assert "weekly limit" in answer["slow"]
     changed = await f.db.pool.fetch(
         "SELECT detail FROM linkedin_sending_events WHERE member = $1 AND kind = 'target_changed'",
@@ -862,6 +863,26 @@ async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no
         )
         == 1
     )
+
+
+async def test_half_pace_after_linkedin_s_limit_starts_when_sending_can_go_again():
+    hit = datetime(2026, 12, 10, 15, tzinfo=UTC)
+    limit = {"kind": "limit_hit", "at": hit}
+
+    def slowed(days, *events):
+        return cr.slowed_by_limit([limit, *events], hit + timedelta(days=days))
+
+    # Held for seven days, then half pace for seven.
+    assert [slowed(days) for days in (0, 6, 8, 13.9, 14)] == [True, True, True, True, False]
+    # Resumed by the member on day 2: half pace for a week from then.
+    early = {"kind": "resumed", "at": hit + timedelta(days=2)}
+    assert [slowed(days, early) for days in (3, 8.9, 9)] == [True, True, False]
+    # A resume from before the limit says nothing about it.
+    before = {"kind": "resumed", "at": hit - timedelta(days=2)}
+    assert slowed(10, before) is True
+    # The limit met again after the hold starts both over.
+    assert slowed(20, {"kind": "limit_hit", "at": hit + timedelta(days=7)}) is True
+    assert not cr.slowed_by_limit([{"kind": "warning", "at": hit}], hit)
 
 
 async def test_a_run_with_no_model_places_nobody_and_still_sends_saved_words(
@@ -928,6 +949,11 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         calls.append("accepted")
         return {"outcome": "read", "accepted": 2}
 
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(control):
+        calls.append(("withdraw", control["read"]))
+        return {"withdrawn": 12 if control["read"] == 0 else 3, "more": control["read"] == 0}
+
     @activity.defn(name="campaigns_conversations")
     async def conversations(control):
         calls.append(("conversations", control["read"]))
@@ -988,6 +1014,7 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
                 enroll,
                 top_up,
                 accepted,
+                withdraw,
                 conversations,
                 messages,
                 replies,
@@ -1010,6 +1037,9 @@ async def test_the_workflow_keeps_only_counts_and_ids_in_history():
         "enroll",
         "top_up",
         "accepted",
+        # A full read asks for one more.
+        ("withdraw", 0),
+        ("withdraw", 1),
         ("conversations", 0),
         ("messages", 0),
         "replies",
@@ -1108,7 +1138,7 @@ async def test_the_model_sets_the_week_s_target_inside_the_ceiling(
     answer = await acts.campaigns_top_up(await a_run(f))
     asked = router.of("campaign_week_target")[0]
     assert asked["ceiling"] == cap and asked["last_target"] is None
-    assert answer["queued"] == min(full, math.ceil((cap // 4) / 5), 10)
+    assert answer["queued"] == min(full, math.ceil((cap // 4) / 7), 10)
     assert answer["slow"].startswith("Many")
     kept = json.loads(
         await f.db.pool.fetchval(

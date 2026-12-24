@@ -1903,6 +1903,31 @@ class LinkedInEngagersWorkflow:
             raise
 
 
+# Reads of withdrawals per run, a dozen requests each: the day's most (linkedin_withdrawals)
+# is reached first.
+WITHDRAW_READS = 3
+
+
+async def _withdraw_old_requests(run_id: str) -> None:
+    """Take back the member's connection requests nobody answered in three weeks, a few at a
+    time. One try each, and never in the way of the run: what is left waits for another day."""
+
+    for read in range(WITHDRAW_READS):
+        try:
+            done = await workflow.execute_activity(
+                "linkedin_requests_withdraw",
+                {"run_id": run_id, "read": read},
+                start_to_close_timeout=timedelta(minutes=8),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            return
+        if not done["more"]:
+            return
+
+
 @workflow.defn(name=LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME)
 class LinkedInProfileViewersWorkflow:
     """Read who viewed the founder's profile, newest first, up to ten pages at a time, until a
@@ -1963,6 +1988,8 @@ class LinkedInProfileViewersWorkflow:
                     # Who accepted the member's connection requests, about once a day.
                     accepted = await call("linkedin_viewers_accepted", minutes=8)
                     notes["accepted"] = accepted["accepted"]
+                if workflow.patched("linkedin-withdraw-v1"):
+                    await _withdraw_old_requests(run_id)
             await call("linkedin_viewers_publish", {"run_id": run_id, "notes": notes})
         except BaseException as exc:
             await call("linkedin_viewers_failure", failure_input(run_id, exc))
@@ -2037,6 +2064,8 @@ class LinkedInCampaignWorkflow:
         enrolled = await call("campaigns_enroll", minutes=8)
         queued = await call("campaigns_top_up")
         accepted = await call("campaigns_accepted", minutes=8)
+        if workflow.patched("linkedin-withdraw-v1"):
+            await _withdraw_old_requests(run_id)
         notes = {
             "campaigns": enrolled["campaigns"],
             "enrolled": enrolled["enrolled"],
@@ -3117,11 +3146,12 @@ class IntelDailyWorkflow:
 @workflow.defn(name="client.weekly_update")
 class WeeklyUpdateWorkflow:
     """A client's weekly update (client.weekly_update): pin the week, read it into the pack,
-    the writer as a child procedure, the checked update in Files, one approval in Decisions,
-    then Slack. History holds the run ID, the week's Monday and the writer's ids; the pack, the
-    update and every message stay in Postgres and Files. A source missing or the Slack post
-    failing never fails the run; a failed writer does. Discarding the Decision cancels the
-    run, which then records nothing more; unanswered, it closes after REVIEW_DAYS."""
+    the writer as a child procedure, the checked update in Files, one approval in Decisions
+    (unless the saved workflow posts on its own), then Slack. History holds the run ID, the
+    week's Monday and the writer's ids; the pack, the update and every message stay in Postgres
+    and Files. A source missing or the Slack post failing never fails the run; a failed writer
+    does. Discarding the Decision cancels the run, which then records nothing more; unanswered,
+    it closes after REVIEW_DAYS."""
 
     def __init__(self) -> None:
         self._approved = False
@@ -3185,19 +3215,21 @@ class WeeklyUpdateWorkflow:
                 await writer(again)
             await call("weekly_update_collect")
             await call("weekly_update_publish", minutes=10)
-            await call("weekly_update_request_review")
-            try:
-                await workflow.wait_condition(
-                    lambda: self._approved or self._stopped,
-                    timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
-                )
-            except TimeoutError:
-                # Unanswered, the Decision closes unposted. An approval already on its way
-                # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
-                if not (self._approved or self._stopped):
-                    if await call("weekly_update_expire", minutes=2):
-                        return
-                    await workflow.wait_condition(lambda: self._approved or self._stopped)
+            # Runs from before `posting` recorded no result here: they wait, as they did.
+            review = await call("weekly_update_request_review")
+            if not (review or {}).get("automatic"):
+                try:
+                    await workflow.wait_condition(
+                        lambda: self._approved or self._stopped,
+                        timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
+                    )
+                except TimeoutError:
+                    # Unanswered, the Decision closes unposted. An approval already on its way
+                    # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
+                    if not (self._approved or self._stopped):
+                        if await call("weekly_update_expire", minutes=2):
+                            return
+                        await workflow.wait_condition(lambda: self._approved or self._stopped)
             if self._stopped:
                 return
             await call("weekly_update_record_approval", minutes=5)

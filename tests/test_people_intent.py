@@ -101,13 +101,15 @@ def test_the_score_is_tens_of_interest_and_nine_for_how_recent():
     # A month on, the tens stay and the recency is gone; after 90 days so are the tens.
     assert score(visit(30)) == 10
     assert score(visit(89)) == 10 and score(visit(92)) == 0
-    # A lead takes three levels, however recent two are: a reply alone isn't one, a positive
-    # reply is, and so are a reply and a visit.
-    yes = did("replied", 60, reply="positive")
-    assert score(did("replied", 60), visit(60)) >= people_intent.LEAD
-    assert score(did("replied", 0)) < people_intent.LEAD <= score(yes)
+    # A lead takes two levels: one first step isn't enough however recent, a reply is however
+    # old, and so are a return, a buying page and two different signs.
     colleague = {"points": 1, "why": "Ann visited on Dec 16", "at": NOW}
-    assert score(visit(0), company=colleague) < people_intent.LEAD
+    for once in (did("accepted", 0), did("viewed", 0), visit(0)):
+        assert score(once) < people_intent.LEAD
+        assert score(once, company=colleague) >= people_intent.LEAD
+    assert score(did("replied", 60)) >= people_intent.LEAD
+    assert score(visit(60), visit(61)) >= people_intent.LEAD <= score(visit(60, "/pricing"))
+    assert score(did("accepted", 60), did("viewed", 60)) >= people_intent.LEAD
     everything = [
         did("replied", 0, reply="positive"),
         visit(0, "/pricing"),
@@ -297,14 +299,27 @@ async def test_time_alone_makes_a_score_due_again(collection_db):
     assert (await intent(f, ann))[0] == 0
 
 
-async def test_a_reply_in_a_members_inbox_counts_when_the_member_wrote_first(collection_db):
+async def test_an_answer_in_a_members_inbox_counts_whoever_wrote_first(collection_db):
     f = await fixture(collection_db)
     asked = await lead(f, 1, tag="outreach")
     selling = await lead(f, 2, tag="outreach")
+    # LinkedIn files a note the member wrote by hand as hers, and she answers it.
+    by_hand = await lead(f, 3, tag="outreach", name="Pia Moon")
+    # He wrote first, and wrote again once a member answered.
+    came = await lead(f, 4, tag="outreach", name="Jake Webb")
+    # The note alone is no answer.
+    silent = await lead(f, 5, tag="outreach", name="Sia Mann")
+    threads = {
+        1: (("outbound", "Hello"), ("inbound", "Hello")),
+        2: (("inbound", "Hello, we sell leads"), ("outbound", "No thanks")),
+        3: (("inbound", "Hey Pia, I run Acme."), ("inbound", "just booked!")),
+        4: (("inbound", "Hi, found Acme"), ("outbound", "Hi Jake"), ("inbound", "Can we talk?")),
+        5: (("inbound", "Hi Sia, I run Acme."),),
+    }
     await sweep(f)
     since = datetime.now(UTC) - timedelta(days=5)
     async with f.db.pool.acquire() as conn:
-        for index, order in ((1, ("outbound", "inbound")), (2, ("inbound", "outbound"))):
+        for index, said in threads.items():
             thread = f"2-thread-{index}"
             await conn.execute(
                 """INSERT INTO linkedin_inbox_conversations (project_id, member, conversation_id,
@@ -320,9 +335,9 @@ async def test_a_reply_in_a_members_inbox_counts_when_the_member_wrote_first(col
                     "id": f"m{n}",
                     "created_at": (since + timedelta(days=n)).isoformat(),
                     "direction": direction,
-                    "body": "Hello",
+                    "body": body,
                 }
-                for n, direction in enumerate(order)
+                for n, (direction, body) in enumerate(said)
             ]
             await linkedin_inbox_store.record_messages(
                 conn,
@@ -331,11 +346,65 @@ async def test_a_reply_in_a_members_inbox_counts_when_the_member_wrote_first(col
                 since=since,
                 conversations=[{"id": thread, "messages": messages}],
             )
-    # New messages make both due; only the one a member wrote to first answered.
-    assert await due(f) == {asked, selling}
+    # New messages make them all due; an answer to something a member wrote counts.
+    assert await due(f) == {asked, selling, by_hand, came, silent}
     await sweep(f)
-    assert (await intent(f, asked))[2]["response"] == 2
-    assert await intent(f, selling) is None
+    for answered in (asked, by_hand, came):
+        assert (await intent(f, answered))[2]["response"] == 2
+    assert await intent(f, selling) is None and await intent(f, silent) is None
+
+
+async def test_someone_became_a_lead_on_the_day_their_interest_reached_the_line(collection_db):
+    f = await fixture(collection_db)
+    twice = await lead(f, 1, fit=87, company="Acme")
+    colleague = await lead(f, 2, fit=74, company="Acme, Inc.")
+    once = await lead(f, 3, fit=87)
+    poor = await lead(f, 4, fit=60)
+    gone = await lead(f, 5, fit=87)
+    lost = await lead(f, 6, fit=87)
+    for person in (twice, poor, gone, lost):
+        await event(f, person, "viewed", days=40)
+        await event(f, person, "accepted", days=30)
+    await event(f, once, "accepted", days=2)
+    await event(f, colleague, "visited", days=20, detail={"open_seconds": 60})
+    async with f.db.pool.acquire() as conn:
+        for person, reason in ((gone, "not_a_fit"), (lost, "lost")):
+            await records.set_lead_status(
+                conn,
+                f.project.id,
+                person,
+                "closed",
+                close_reason=reason,
+                set_by_kind="member",
+                set_by=USER,
+            )
+        found = await people_intent.became(conn, f.project.id)
+        later = await people_intent.became(
+            conn, f.project.id, now=datetime.now(UTC) + timedelta(days=200)
+        )
+    today = datetime.now(UTC).date()
+    # A profile view and then an accept; one sign, a weak fit and no fit at all make none, and
+    # neither does a colleague who only viewed and accepted. A lead lost since was one.
+    assert {row["person"]: (row["kind"], (today - row["at"].date()).days) for row in found} == {
+        twice: ("accepted", 30),
+        lost: ("accepted", 30),
+    }
+    # The day stays the same however late it is asked, though their score is long back to 0.
+    assert found == later
+
+
+async def test_what_happens_at_someones_company_can_make_them_a_lead(collection_db):
+    f = await fixture(collection_db)
+    ann = await lead(f, 1, fit=87, company="Acme", name="Ann Lee")
+    bo = await lead(f, 2, company="acme.com", name="Bo Yu")
+    await event(f, ann, "viewed", days=9)
+    await event(f, bo, "visited", days=4, detail={"open_seconds": 60})
+    async with f.db.pool.acquire() as conn:
+        found = await people_intent.became(conn, f.project.id)
+        assert [(row["person"], row["kind"]) for row in found] == [(ann, "company")]
+        # The same people the Leads page calls leads now.
+        await people_intent.refresh(conn, f.project.id, [ann])
+    assert (await intent(f, ann))[0] >= people_intent.LEAD
 
 
 async def test_a_merge_keeps_what_both_did(collection_db):

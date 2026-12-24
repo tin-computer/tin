@@ -1772,6 +1772,40 @@ class BillingService:
                 billable,
             )
 
+    async def absorb_operation(self, conn, *, operation_id, reason):
+        """Close a session's request whose cost will never be known.
+
+        A Codex session's request holds everything the session has left, so an unanswered one
+        would end the session. Its cost is recorded as unknown, not as zero, and Tin bears it;
+        what it held funds the session's next request. The session's maximum doesn't grow.
+        """
+        async with conn.transaction():
+            root = await conn.fetchrow(
+                """SELECT * FROM billing_run_budgets
+                   WHERE run_id=(SELECT root_run_id FROM billing_operations WHERE id=$1)
+                   FOR UPDATE""",
+                operation_id,
+            )
+            if (
+                root is None
+                or root["status"] == "settled"
+                or not session_funded(object_value(root["terms"]))
+            ):
+                return
+            held = await conn.fetchval(
+                """UPDATE billing_operations SET status='absorbed', observation=$2::jsonb
+                   WHERE id=$1 AND status='pending' RETURNING maximum_nanos""",
+                operation_id,
+                json.dumps({"cost": "unknown", "absorbed_reason": reason}),
+            )
+            if held is not None:
+                await conn.execute(
+                    """UPDATE billing_run_budgets SET committed_nanos=committed_nanos-$2
+                       WHERE run_id=$1""",
+                    root["run_id"],
+                    held,
+                )
+
     async def settle(self, root_id):
         async with self.db.pool.acquire() as conn, conn.transaction():
             initial = await conn.fetchrow(

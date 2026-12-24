@@ -22,8 +22,8 @@ USER = Depends(require_user)
 class Fit(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # A member's fit, 0 to 99: 70 and up is good, 80 and up strong.
-    rating: int = Field(ge=0, le=99)
+    # A member's fit, 0 to 100: 70 and up is good, 80 and up strong.
+    rating: int = Field(ge=0, le=100)
 
 
 class PersonChange(BaseModel):

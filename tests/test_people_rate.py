@@ -9,7 +9,7 @@ import pytest
 from test_connection_collection import collection_db as collection_db
 from test_linkedin_engagers import ICP, Router, fixture
 
-from tin_lite import people_rate
+from tin_lite import people_icp, people_rate
 from tin_lite import people_records as records
 from tin_lite.people_rate_activities import PeopleRateActivities
 from tin_lite.people_records import Value
@@ -499,7 +499,7 @@ async def test_moving_to_the_new_scale_rates_everyone_once_and_lists_whom_the_te
     # Rated before, so rated again, whatever they did.
     people = {p["id"]: p["fields"] for p in await records.people(f.db.pool, f.project.id)}
     assert [people[who]["fit_score"]["number"] for who in (ada, bob, cy)] == [92, 0, 0]
-    # The old ratings stay where they were, and none of them is read as a fit out of 99.
+    # The old ratings stay where they were, and none of them is read as a fit out of 100.
     assert people[ada]["icp_fit"]["number"] == 4
     listed = f.storage.repo.trees[f.storage.repo.head][people_rate.PATH][1].decode()
     crossed = listed[listed.index("## Rated by hand before") : listed.index("## Everyone rated")]
@@ -572,6 +572,39 @@ async def test_a_new_job_or_an_old_rating_with_something_new_rates_someone_again
     assert await rated_again() == 0
     await did("reacted", "reacted:new")
     assert await rated_again() == 1
+
+
+async def test_someone_weak_on_the_old_scale_waits_until_they_do_something(collection_db):
+    f = await fixture(collection_db)
+    weak = await person(f, "Bo Yu", "Analyst")
+    good = await person(f, "Ada Byron", "Founder at Acme")
+    async with f.db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO record_fields (project_id, key, label, type) "
+            "VALUES ($1, 'icp_fit', 'ICP fit', 'number')",
+            f.project.id,
+        )
+        for record_id, rating in ((weak, 2), (good, 3)):
+            await records.set_values(
+                conn,
+                f.project.id,
+                record_id,
+                [Value("icp_fit", rating)],
+                set_by_kind="run",
+                set_by="test",
+            )
+
+        async def waiting(**which):
+            found = await people_icp.unscored(conn, f.project.id, "x", limit=9, **which)
+            return {row["id"] for row in found}
+
+        assert await waiting() == await waiting(among=[weak, good]) == {good}
+        # Asked for by name they are rated, and so they are once they do something new.
+        assert await waiting(only=weak) == {weak}
+        await conn.execute(
+            "UPDATE records SET last_engaged_at = now() + interval '1 minute' WHERE id = $1", weak
+        )
+        assert await waiting() == {weak, good}
 
 
 def test_a_blank_tag_means_everyone_who_did_something():

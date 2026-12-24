@@ -144,6 +144,102 @@ def first_name(name: str | None) -> str:
     return parts[0] if parts else ""
 
 
+# A campaign's rule: which open leads its sender's daily run puts in it by itself.
+RULE_SOURCES = ("profile_view", "site_visit")
+RULE_SOURCE_WORDS = {"profile_view": "profile viewers", "site_visit": "site visitors"}
+# 1 to 4 was the scale before: a 3 there would let in nearly everyone on this one.
+RULE_FIT_RANGE = (5, 100)
+RULE_DAILY = 5
+RULE_DAILY_RANGE = (1, 25)
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def checked_rule(rule: Any) -> dict[str, Any] | None:
+    """A rule as it is kept: `sources` (any of RULE_SOURCES, in that order), `fit_min` and
+    `daily`. A rule given no `fit_min` keeps none and takes the fit Tin calls good
+    (`people_icp.FIT_SHOWN`), so it follows the scale fit is on. None or {} is no rule."""
+
+    if rule is None or rule == {}:
+        return None
+    if not isinstance(rule, dict) or set(rule) - {"sources", "fit_min", "daily"}:
+        raise CampaignError("invalid", "A rule has sources, fit_min and daily.")
+    sources = rule.get("sources")
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or any(source not in RULE_SOURCES for source in sources)
+    ):
+        raise CampaignError("invalid", "A rule's sources are profile_view, site_visit or both.")
+    fit = None
+    if rule.get("fit_min") is not None:
+        fit = _number(rule["fit_min"])
+        if fit is None or not RULE_FIT_RANGE[0] <= fit <= RULE_FIT_RANGE[1]:
+            raise CampaignError(
+                "invalid", "A rule's fit_min is a fit from 5 to 100; 70 is a good one."
+            )
+    daily = rule.get("daily", RULE_DAILY)
+    if (
+        isinstance(daily, bool)
+        or not isinstance(daily, int)
+        or not RULE_DAILY_RANGE[0] <= daily <= RULE_DAILY_RANGE[1]
+    ):
+        raise CampaignError("invalid", "A rule takes 1 to 25 people a day.")
+    return {
+        "sources": [source for source in RULE_SOURCES if source in sources],
+        "fit_min": fit,
+        "daily": daily,
+    }
+
+
+def rule_of(campaign: dict[str, Any]) -> dict[str, Any] | None:
+    """The campaign row's rule with the fit it takes from, or None when it has none."""
+
+    from tin_lite import people_icp
+
+    if not campaign.get("rule_sources"):
+        return None
+    fit = campaign["rule_fit_min"]
+    return {
+        "sources": list(campaign["rule_sources"]),
+        "fit_min": float(people_icp.FIT_SHOWN if fit is None else fit),
+        "daily": campaign["rule_daily"],
+    }
+
+
+def rule_words(rule: dict[str, Any]) -> str:
+    who = " and ".join(RULE_SOURCE_WORDS[source] for source in rule["sources"])
+    return f"Takes {who} with a fit of {rule['fit_min']:g} or more, {rule['daily']} a day"
+
+
+async def set_rule(conn, project_id: UUID, campaign_id: UUID, rule: Any) -> None:
+    """Give the campaign a rule, or take it away (None or {}). A campaign that takes a People
+    tag keeps to its tag."""
+
+    checked = checked_rule(rule)
+    campaign = await get(conn, project_id, campaign_id)
+    if campaign is None:
+        raise CampaignError("not_found", "This campaign is no longer here.")
+    if checked and campaign["tag"]:
+        raise CampaignError(
+            "conflict", "This campaign takes a People tag, so it can't take a rule too."
+        )
+    await conn.execute(
+        """UPDATE campaigns SET rule_sources = $3, rule_fit_min = $4, rule_daily = $5,
+               updated_at = now()
+           WHERE project_id = $1 AND id = $2""",
+        project_id,
+        campaign_id,
+        checked["sources"] if checked else None,
+        checked["fit_min"] if checked else None,
+        checked["daily"] if checked else None,
+    )
+
+
 async def create(conn, project_id: UUID, *, name: str, sender: str, member: str) -> UUID:
     name = clean_name(name)
     if await conn.fetchval(

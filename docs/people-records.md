@@ -61,7 +61,7 @@ the next run fills the field.
 The built-in fields are:
 - `name`, `headline` (text);
 - `icp` (which named profile in the ICP file, or `none`);
-- `fit_score` (0 to 99): how well they fit what the project sells, from the shared rating, with
+- `fit_score` (0 to 100): how well they fit what the project sells, from the shared rating, with
   its reason and, in `detail`, each part's level and why. See [Fit](#fit);
 - `intent_score` (0 to 99): how much interest they and their company show now, worked out in
   code, with its parts as the reason. See [Intent](#intent);
@@ -84,9 +84,9 @@ The built-in fields are:
   is set yet. Nothing writes `company_revenue` or `company_owner` yet. The rater reads all
   four. `get_person` and `get_lead` return them under `fields`.
 
-Three fields from before the 0 to 99 scale are kept and no longer shown or written: `icp_fit`
+Three fields from before the 0 to 100 scale are kept and no longer shown or written: `icp_fit`
 (1 to 4), `intent` (hot, warm or cold) and `engagement` (0 to 100). The new scores have keys of
-their own so that a 4 is never read as 4 out of 99 while two releases run side by side. Only
+their own so that a 4 is never read as 4 out of 100 while two releases run side by side. Only
 the rater still looks at `icp_fit`: to know whom to rate, and what a member had set.
 
 A person no source gave a company gets one from what Tin has (`records.fill_company`): their
@@ -155,7 +155,7 @@ note above everything else.
 what the model reads. The model never picks the number. It answers five questions, one level
 each with a reason, and code adds them:
 
-    fit = 10 x (role 0-5 + company 0-4) + size 0-3 + likeness 0-3 + signals 0-3
+    fit = 10 x (role 0-5 + company 0-4) + size 0-3 + likeness 0-3 + signals 0-4
 
 | Part | Levels |
 |---|---|
@@ -163,10 +163,10 @@ each with a reason, and code adds them:
 | Company | 4 matches a profile on type, size and place, 3 on type with size or place a little off, 2 a neighbouring type or clearly the wrong size, 1 neither, or not known, 0 ruled out |
 | Size | 3 in the middle of the range the client wants, 2 inside it (or the ICP gives none), 1 just outside, 0 far outside or not known |
 | Like your customers | 1 each for the industry, ownership and region the ICP's best customers share |
-| Stronger-fit signals | 1 for each sign of a stronger fit the ICP lists that holds here, up to 3 |
+| Stronger-fit signals | 1 for each sign of a stronger fit the ICP lists that holds here, up to 4 |
 
-Role and company decide the tens; the other three only order people inside the same ten. A 0 on
-role or company makes the fit 0. 70 is a good fit and 80 a strong one (`people_icp.band`). The
+Role and company decide the tens; the other three only order people inside the same ten: all ten small
+points together are worth one step of role or company. A 0 on role or company makes the fit 0. 70 is a good fit and 80 a strong one (`people_icp.band`). The
 rubric and the points are the same for every project; the ICP file (`strategy/ICP.md`, read up
 to 32 KB) says what they mean for this one: who buys, which companies, who is out.
 
@@ -241,7 +241,7 @@ lists everyone with one, imported connections included, with the universe in a C
 opens sorted by universe. `list_people(tag=...)` and `connection_request_results(tag=...)` read
 the same tag.
 
-- **Grid:** name, company, headline, ICP, Fit, Intent (0 to 99; a dash without any), came from
+- **Grid:** name, company, headline, ICP, Fit (0 to 100), Intent (0 to 99; a dash without any), came from
   and last touch. Notes live in the panel and in search. A visit's last touch is its day alone;
   the segment and Came from say what it was.
   - The name opens the person's LinkedIn profile in a new tab, when Tin knows it; the rest of
@@ -259,7 +259,7 @@ the same tag.
     the day LinkedIn's "3d ago" gives.
   - The segments are Visitors (anyone with a `visited` event or an "On the site" value, which
     includes people found for a visit only their company made), Leads (open, a fit of 70 or more
-    and an intent of 30 or more), Social
+    and an intent of 20 or more), Social
     (reacted, commented, viewed a member's profile, became a member's new connection or
     starred the project's repository), all
     people, Connections, Good fit (70 or more) and not connected yet, plus Invited once a
@@ -315,7 +315,7 @@ the same tag.
     (Clerk), read when the view is built; without one, "a teammate". The service turns member
     IDs into `who` ("you", a first name or "a teammate") before anything leaves Tin.
 - **Correcting a person:** `PATCH …/people/{person_id}`.
-  - `{"fit": {"rating": 75}}` sets the fit (0 to 99; 1 to 4, the old scale, is refused);
+  - `{"fit": {"rating": 75}}` sets the fit (0 to 100; 1 to 4, the old scale, is refused);
     Tin's profile and intent stay.
     `{"fit": null}` uses Tin's rating again.
   - `{"customer": true}` marks a customer. Their fit stays and their lead closes as `customer`
@@ -346,7 +346,7 @@ member can read, correct, annotate and forget the project's people; other users 
 MCP gives a member's coding agent the same: `list_people` (segments including `visitors`,
 `leads` and `good_fit`, a search over notes and companies, each row's `company`, `visited`, `company_visit` and
 `way_in` from People),
-`get_person`, `update_person` (a fit of 0 to 99, Tin's rating again, customer),
+`get_person`, `update_person` (a fit of 0 to 100, Tin's rating again, customer),
 `add_person_note`, `delete_person_note` (the caller's own) and `forget_person`, which needs the
 person's exact name.
 
@@ -370,9 +370,18 @@ Everything counts for 90 days. A visitor whose recordings show no mouse or key a
 without case, punctuation or legal suffix. The rater finds the triggers, so a company has them
 only once someone there, or the company itself, was rated.
 
-An open person with a fit of 70 or more and an intent of 30 or more is a **lead**; every other
-open person is a **prospect**. The two scores are never averaged. 30 takes three levels in all,
-so recency alone never makes a lead: a positive reply does, one visit and a colleague's doesn't.
+An open person with a fit of 70 or more and an intent of 20 or more is a **lead**; every other
+open person is a **prospect**. The two scores are never averaged. 20 takes two levels: a reply, a
+second visit, a buying page, or two different signs, such as accepting a request and viewing a
+profile. One first step gives 19 at most, however recent. This is the one definition of a lead:
+the Leads page, MCP and the [weekly update](outreach-numbers.md) all use it. The weekly update
+counts each lead once, in the week they became one (`people_intent.became`), which it reads from
+the dated facts: the first moment they added up to 20.
+
+A reply answers something a member wrote, whoever wrote first. LinkedIn files the note on a
+request as the other person's message: Tin leaves out the notes it sent, and reads a thread's
+first message as the member's when it greets the person by name ("Hey Ann, ..."). What
+someone wrote before a member ever wrote to them isn't an answer: mostly it's a pitch.
 
 `records.intent_at` is when a person's intent was last worked out, and NULL once something moved
 it. `people_intent.refresh_loop` works out whoever is due every 30 seconds, with the colleagues it

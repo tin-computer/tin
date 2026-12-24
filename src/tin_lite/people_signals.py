@@ -361,7 +361,7 @@ async def everything(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] 
         said = _filled({"set_by": by, "note": _cut(value["reason"])})
         # A plain value reads plainly; one the team set, or that says where it's from, says so.
         about[_NAMES.get(key, key)] = {"value": shown, **said} if said else shown
-    # A member who rated them by hand before the 0 to 99 scale and said why knows something.
+    # A member who rated them by hand before the 0 to 100 scale and said why knows something.
     before = person["fields"].get(OLD_FIT) or {}
     if before.get("set_by_kind") == "member" and before.get("reason"):
         about["what_the_team_said_of_their_fit"] = _cut(before["reason"], 500)

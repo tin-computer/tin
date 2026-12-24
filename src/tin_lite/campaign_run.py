@@ -80,7 +80,7 @@ MAX_OUTPUT_TOKENS = 16_000
 # Leads one run reads for enrollment, and how far ahead of the sender's sending it enrolls: a
 # week of their requests, so a campaign's line never runs months ahead of what leads do next.
 ENROLL_READ = 40
-ENROLL_AHEAD_DAYS = 5
+ENROLL_AHEAD_DAYS = 7
 # Replies one run reads and judges: a runaway guard well above a day's replies.
 REPLIES_READ = 50
 THREAD_READ = 12
@@ -91,16 +91,17 @@ REPLY_DAYS = 14
 # run open overnight.
 SEND_WAIT = timedelta(hours=3)
 # Pacing: after one of these the sender's campaigns queue half a day of requests for a week.
+# LinkedIn's weekly limit holds sending for a week first, so its slow week starts after that.
 SLOW_DAYS = 7
 # How far back LinkedIn's limits and warnings are counted for the week's target.
 TROUBLE_DAYS = 28
-# A week's target is spread over its working days.
-WORKDAYS = 5
+# A week's target is spread over all of its days: requests go out on weekends too.
+SEND_DAYS = 7
 # A campaign with nobody left to write to and nothing new for this long is finished.
 FINISH_DAYS = 14
 SLOW_SHARE = 0.5
 # Requests out with no answer (every project) past which the campaigns slow down: LinkedIn
-# limits open invitations, and nothing withdraws old ones yet.
+# limits open invitations. See `pending_high`.
 PENDING_HIGH = 300
 # The share of requests accepted, of those sent 7 to 35 days ago, under which they slow down.
 ACCEPTED_LOW = 0.15
@@ -145,6 +146,20 @@ def opens_with_request(campaign: dict[str, Any]) -> bool:
 # ---- pacing ------------------------------------------------------------------------------------
 
 
+def slowed_by_limit(events: list[dict[str, Any]], now: datetime) -> bool:
+    """Whether LinkedIn's weekly limit still slows the sender: for a week after sending could
+    go again, which is when the hold ended or the member resumed before that."""
+
+    resumed = [event["at"] for event in events if event["kind"] == "resumed"]
+    return any(
+        now
+        < min([event["at"] + requests.LIMIT_HOLD, *(at for at in resumed if at > event["at"])])
+        + timedelta(days=SLOW_DAYS)
+        for event in events
+        if event["kind"] == "limit_hit"
+    )
+
+
 async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[str, Any]:
     """What a week's target is decided from: the sender's ceilings, what went out and came
     back, LinkedIn's limits and warnings, and the target in force."""
@@ -153,10 +168,13 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
     events = await requests.sending_events(conn, sender, now - timedelta(days=TROUBLE_DAYS))
     trouble = [event for event in events if event["kind"] in ("limit_hit", "warning")]
     week = now - timedelta(days=SLOW_DAYS)
+    zone = ZoneInfo(settings["timezone"])
+    first_day = now.astimezone(zone).date() - timedelta(days=SEND_DAYS - 1)
     row = await conn.fetchrow(
         """SELECT count(*) FILTER (WHERE status = 'sent') AS pending,
                count(*) FILTER (WHERE status IN ('queued', 'sending')) AS waiting,
                count(*) FILTER (WHERE sent_at >= $3) AS week,
+               count(*) FILTER (WHERE sent_at >= $4) AS this_week,
                count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
                                 AND status IN ('sent', 'accepted', 'not_pending')) AS asked,
                count(*) FILTER (WHERE sent_at BETWEEN $2 AND $3
@@ -165,6 +183,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         sender,
         now - timedelta(days=35),
         week,
+        requests._at(first_day, 0, zone),
     )
     last = await conn.fetchrow(
         """SELECT at, detail FROM linkedin_sending_events
@@ -180,6 +199,8 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         "weekly_cap": int(settings["weekly_cap"]),
         "daily_cap": int(settings["daily_cap"]),
         "sent_last_7_days": row["week"],
+        # Today and the six days before it, by the sender's calendar: what the target covers.
+        "sent_this_week": row["this_week"],
         "pending": row["pending"],
         "waiting": row["waiting"],
         "asked": row["asked"],
@@ -192,6 +213,7 @@ async def signals(conn, project_id: UUID, sender: str, now: datetime) -> dict[st
         ),
         "limits_hit_last_28_days": sum(1 for e in trouble if e["kind"] == "limit_hit"),
         "warnings_last_28_days": sum(1 for e in trouble if e["kind"] == "warning"),
+        "slowed_by_limit": slowed_by_limit(events, now),
         "trouble_at": max((e["at"] for e in trouble), default=None),
         "target": target if isinstance(target, int) and not isinstance(target, bool) else None,
         "target_why": detail.get("why") if isinstance(detail.get("why"), str) else None,
@@ -216,12 +238,21 @@ def target_due(found: dict[str, Any], now: datetime) -> bool:
 
 def ceiling(found: dict[str, Any]) -> int:
     """The most a week's target may be: the sender's weekly cap, and half of it for a week
-    after LinkedIn's limit or a warning. Code holds this whatever the model answers."""
+    after a warning or once LinkedIn's limit stops holding sending. Code holds this whatever
+    the model answers."""
 
     cap = found["weekly_cap"]
-    if found["limits_hit_last_7_days"] or found["warnings_last_7_days"]:
+    if found["slowed_by_limit"] or found["warnings_last_7_days"]:
         return max(math.ceil(cap * SLOW_SHARE), 1) if cap > 0 else 0
     return cap
+
+
+def pending_high(found: dict[str, Any]) -> int:
+    """How many unanswered requests are too many: more than PENDING_HIGH, and more than the
+    sender's weekly cap leaves open before Tin withdraws them (linkedin_withdrawals), so a full
+    pace doesn't slow itself down but withdrawals that fall behind do."""
+
+    return max(PENDING_HIGH, found["weekly_cap"] * requests.CHECK_DAYS // 7)
 
 
 def code_target(found: dict[str, Any]) -> tuple[int, str]:
@@ -230,11 +261,11 @@ def code_target(found: dict[str, Any]) -> tuple[int, str]:
 
     top = ceiling(found)
     half = min(top, max(math.ceil(found["weekly_cap"] * SLOW_SHARE), 1))
-    if found["limits_hit_last_7_days"]:
-        return top, "LinkedIn's weekly limit was reached in the last week"
+    if found["slowed_by_limit"]:
+        return top, "LinkedIn's weekly limit was reached in the last two weeks"
     if found["warnings_last_7_days"]:
         return top, "LinkedIn gave a warning in the last week"
-    if found["pending"] > PENDING_HIGH:
+    if found["pending"] > pending_high(found):
         return half, f"{found['pending']:,} requests are out with no answer"
     if found["asked"] >= ACCEPTED_SAMPLE and found["accepted"] / found["asked"] < ACCEPTED_LOW:
         return half, (
@@ -255,11 +286,12 @@ requests went out in the last 7 days, how many are still unanswered (`pending`),
 the requests sent 1 to 5 weeks ago were accepted, and how often LinkedIn limited or warned \
 the account lately.
 
-- With no limit, no warning, few pending requests and a normal acceptance rate, send the \
-ceiling.
+- With no limit, no warning, no more pending requests than `pending_high` and a normal \
+acceptance rate, send the ceiling.
 - Lower the target after a limit or a warning, and more after several. Come back up over a \
 few quiet weeks, not at once.
-- Lower it when hundreds of requests are unanswered: sending more adds to the pile.
+- Lower it when `pending` is above `pending_high`: sending more adds to the pile. Up to there \
+the pile is normal, since a request nobody answers is withdrawn after three weeks.
 - Lower it when under about one in six requests is accepted over 30 or more requests: the \
 account is asking the wrong people.
 - Never answer 0 unless the ceiling is 0. A small steady week is safer than stopping.
@@ -284,6 +316,7 @@ def target_input(found: dict[str, Any]) -> dict[str, Any]:
         "last_target": found["target"],
         "sent_last_7_days": found["sent_last_7_days"],
         "pending": found["pending"],
+        "pending_high": pending_high(found),
         "requests_sent_1_to_5_weeks_ago": asked,
         "of_those_accepted": found["accepted"],
         "limits_hit_last_7_days": found["limits_hit_last_7_days"],
@@ -331,12 +364,13 @@ async def keep_target(
 
 def pace_of(target: int, why: str | None, found: dict[str, Any], room: int) -> dict[str, Any]:
     """How many requests the campaigns queue today under the week's target: no more than the
-    day's room in the sender's line, a working day's fifth of the target, and what is left of
-    the target after the last seven days' requests and the ones already waiting. `why` says
+    day's room in the sender's line, a day's seventh of the target, and what is left of the
+    target after the requests of today and the six days before it and the ones already waiting
+    (a full seven days back would still hold this day last week's, and skip a day). `why` says
     the reason when the target is under the sender's cap."""
 
-    left = target - found["sent_last_7_days"] - found["waiting"]
-    today = max(min(room, math.ceil(target / WORKDAYS), left), 0)
+    left = target - found["sent_this_week"] - found["waiting"]
+    today = max(min(room, math.ceil(target / SEND_DAYS), left), 0)
     return {"room": today, "why": why if target < found["weekly_cap"] else None, "target": target}
 
 
@@ -474,6 +508,85 @@ async def tag_people(
     return [person for person in people if person not in gone][:limit]
 
 
+def rule_room(campaign: dict[str, Any], people: list[dict[str, Any]], now: datetime) -> int:
+    """How many people a campaign with a rule takes this run: its day's few, less the ones
+    already in it whose request is still to go. Its people don't wait for room behind the
+    sender's other campaigns (`enroll_room`), since their requests are queued first; this keeps
+    them from piling up when the sender's line has no room for days."""
+
+    due = 0
+    for row in people:
+        if row["campaign_id"] != campaign["id"] or row.get("lead_status") != "open":
+            continue
+        if row.get("request_status") in ("queued", "sending"):
+            due += 1
+        elif campaigns.next_step(campaign["steps"], row, now)["action"] == "request":
+            due += 1
+    return max(campaign["rule_daily"] - due, 0)
+
+
+def rule_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The requests due, with those of campaigns that take a rule ahead of the rest: someone
+    who just looked is asked the same day, whatever waits in the sender's other campaigns."""
+
+    return sorted(items, key=lambda item: not item["campaign"]["rule_sources"])
+
+
+# Why the run put someone in a campaign with a rule, as their pane reads it.
+RULE_REASON = "Viewed your profile or visited the site, and fits"
+
+
+async def rule_people(
+    conn, project_id: UUID, sender: str, campaign: dict[str, Any], limit: int
+) -> list[UUID]:
+    """The next people a campaign with a rule takes: open leads on LinkedIn at or over its
+    fit who viewed the sender's profile or visited the site themselves (as its sources say),
+    best fit first then whoever did so last. As for a tag's people, they are in no campaign,
+    were never in this one, weren't taken out of one by a member, aren't customers, and the
+    sender can ask them now."""
+
+    from tin_lite import people_icp
+
+    rule = campaigns.rule_of(campaign)
+    if rule is None or limit <= 0:
+        return []
+    rows = await conn.fetch(
+        """SELECT r.id FROM records r
+           JOIN record_values fit ON fit.record_id = r.id AND fit.field = $8
+           JOIN LATERAL (
+               SELECT max(e.occurred_at) AS at FROM record_events e
+               WHERE e.project_id = $1 AND e.record_id = r.id
+                 AND (('profile_view' = ANY($3::text[]) AND e.kind = 'viewed'
+                       AND starts_with(e.event_key, $4))
+                   OR ('site_visit' = ANY($3::text[]) AND e.kind = 'visited'
+                       AND e.detail->>'source' IS DISTINCT FROM $5))) seen ON seen.at IS NOT NULL
+           WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
+             AND r.lead_status = 'open' AND fit.value_number >= $2
+             AND EXISTS (SELECT 1 FROM record_identifiers i WHERE i.record_id = r.id
+                         AND i.kind IN ('linkedin_member', 'linkedin_slug'))
+             AND NOT EXISTS (SELECT 1 FROM record_values v WHERE v.record_id = r.id
+                             AND v.field = 'customer' AND v.value_text = 'yes')
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e WHERE e.record_id = r.id
+                             AND (e.ended_at IS NULL OR e.campaign_id = $6
+                                  OR e.end_reason IN ('removed_by_member', 'undeliverable')))
+           ORDER BY fit.value_number DESC, seen.at DESC, r.created_at, r.id
+           LIMIT $7""",
+        project_id,
+        rule["fit_min"],
+        rule["sources"],
+        f"linkedin:viewed:{sender}:",
+        records.COMPANY_VISIT,
+        campaign["id"],
+        max(limit * 4, 40),
+        people_icp.FIT,
+    )
+    people = [row["id"] for row in rows]
+    if not people:
+        return []
+    askable = await requests.pickable(conn, project_id, sender, only=people)
+    return [person for person in people if person in askable][:limit]
+
+
 async def candidates(
     conn, project_id: UUID, sender: str, digest: str, limit: int
 ) -> list[dict[str, Any]]:
@@ -531,7 +644,7 @@ For each lead pick the one campaign whose words are written for someone like the
 - Pick none when no campaign's words fit the lead's role, company or what they did, or when \
 you can't tell. Leaving a lead out is normal and costs nothing; a message to the wrong person \
 costs the sender's name.
-- `fit` is 0 to 99, how well the lead fits what the client sells; 70 or more is a good fit. \
+- `fit` is 0 to 100, how well the lead fits what the client sells; 70 or more is a good fit. \
 A lead under 70 joins only when a campaign is clearly written for people like them, and one \
 at 0 is someone the client's ICP rules out. null is not rated yet.
 - A campaign marked connections_only takes only leads with connected true. A campaign that \
@@ -540,7 +653,7 @@ it too and skips the request.
 - A campaign marked names_a_mutual is written around a shared connection: it takes only \
 leads with a_mutual set, and suits a 2nd-degree lead (degree 2) who has one.
 - `intent` is 0 to 99, how much interest the lead and their company showed lately, and \
-`what_they_did` says from what; 30 or more is someone paying attention now. \
+`what_they_did` says from what; 20 or more is someone paying attention now. \
 Prefer a campaign written for people who showed interest when the lead did, and one written \
 for cold outreach when they didn't.
 - A lead with now_in set was already placed in that campaign and has had nothing yet. Answer \
@@ -1174,14 +1287,15 @@ async def finish_done(
 ) -> int:
     """Mark the sender's campaigns that have run their course `finished`: someone was in it,
     nobody in it is due or waiting for anything, and nothing went out or came in for
-    FINISH_DAYS. A campaign that takes a People tag never finishes on its own. A member's
+    FINISH_DAYS. A campaign that takes a People tag or a rule never finishes on its own. A member's
     Resume starts it again. Returns how many."""
 
     quiet = now - timedelta(days=FINISH_DAYS)
     done = 0
     for campaign in found:
-        if campaign["tag"] or campaign["updated_at"] > quiet:
-            # People can be given a tag any day: a campaign that takes one keeps waiting.
+        if campaign["tag"] or campaign["rule_sources"] or campaign["updated_at"] > quiet:
+            # People can be given a tag, or come to match a rule, any day: a campaign that
+            # takes either keeps waiting.
             continue
         rows = [row for row in people if row["campaign_id"] == campaign["id"]]
         if any(

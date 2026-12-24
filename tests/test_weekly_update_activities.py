@@ -241,6 +241,7 @@ async def person(
     email=None,
     customer=None,
     web_tier=None,
+    before=None,
 ):
     record = uuid4()
     await conn.execute(
@@ -269,17 +270,23 @@ async def person(
             text,
             number,
         )
-    await conn.execute(
-        "INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at, "
-        "detail) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
-        uuid4(),
-        project_id,
-        record,
-        kind,
-        f"{kind}:{record}",
-        datetime(2026, 12, 9, 12, tzinfo=UTC),
-        json.dumps({"source": source} if source else {}),
-    )
+    # Someone who visited came twice, which is what makes a good fit a lead.
+    days = (8, 9) if kind == "visited" and not source else (9,)
+    did = [(kind, datetime(2026, 12, day, 12, tzinfo=UTC)) for day in days]
+    if before:
+        did.append((before, datetime(2026, 12, 1, 12, tzinfo=UTC)))
+    for what, at in did:
+        await conn.execute(
+            "INSERT INTO record_events (id, project_id, record_id, kind, event_key, occurred_at, "
+            "detail) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+            uuid4(),
+            project_id,
+            record,
+            what,
+            f"{what}:{record}@{at:%Y-%m-%d}",
+            at,
+            json.dumps({"source": source} if source else {}),
+        )
     if email:
         await conn.execute(
             "INSERT INTO record_identifiers (project_id, kind, value, record_id) "
@@ -320,11 +327,20 @@ async def people(db, project_id):
     """Who counts as a lead in the reported week, and who doesn't."""
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, project_id)
-        # Leads: good-fit visitors, a rated profile viewer, and whoever accepted a request.
+        # Leads: good fits who came back to the site, or whose second sign fell in the week.
         await person(conn, project_id, fit=87, headline="Head of Support at Lorry")
         await person(conn, project_id, fit=74, headline="CTO at Fleet")
-        await person(conn, project_id, fit=74, headline="Ops lead", kind="viewed")
-        sales = await person(conn, project_id, fit=87, headline="VP Sales", kind="new_connection")
+        await person(
+            conn, project_id, fit=74, headline="Ops lead", kind="viewed", before="accepted"
+        )
+        sales = await person(
+            conn,
+            project_id,
+            fit=87,
+            headline="VP Sales",
+            kind="new_connection",
+            before="reacted",
+        )
         await accepted(conn, project_id, sales, datetime(2026, 12, 9, 12, tzinfo=UTC))
         # Each its own number: someone who connected with no request of ours, and two people
         # looked up for one company's visit ("Acme" and "Acme Ltd").
@@ -338,7 +354,7 @@ async def people(db, project_id):
                 company=company,
                 source=people_records.COMPANY_VISIT,
             )
-        # Not counted: a poor-fit visitor and viewer, an unrated viewer, a good-fit reaction.
+        # Not counted: a poor-fit visitor and viewer, an unrated viewer, a single reaction.
         await person(conn, project_id, fit=0, headline="Student")
         await person(conn, project_id, fit=45, headline="Recruiter", kind="viewed")
         await person(conn, project_id, fit=None, headline="Human", kind="viewed")
@@ -452,9 +468,11 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert metrics["series"]["visits"][:7] == [None] * 7 and metrics["series"]["visits"][-1]
     assert metrics["series"]["leads"][-1] == 4
     assert {part: values[-1] for part, values in metrics["lead_parts"].items()} == {
+        "replied": 0,
         "accepted": 1,
-        "viewed": 1,
         "visited": 2,
+        "viewed": 1,
+        "company": 0,
     }
     assert metrics["series"]["companies_seen"][-1] == 1
     assert metrics["series"]["new_connections"][-1] == 1
@@ -767,6 +785,143 @@ async def test_a_team_channel_posts_through_the_tin_teams_slack(db):
     await write_and_publish(db, alone, update_document())
     await approved_by(db, alone, "user_team")
     assert await alone.acts.post(str(alone.run_id)) == {"outcome": "no_destination"}
+
+
+async def started_by(db, env, clerk_user_id):
+    await db.pool.execute(
+        "UPDATE workflow_runs SET started_by_clerk_user_id = $2 WHERE id = $1",
+        env.run_id,
+        clerk_user_id,
+    )
+
+
+async def pending(db, env):
+    return await db.pool.fetchval(
+        "SELECT explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
+        env.run_id,
+    )
+
+
+async def test_an_automatic_update_posts_without_a_decision(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    files = await write_and_publish(db, env, update_document())
+    running = await db.get_run(env.run_id)
+    assert running.status.value == "running" and not running.review_required
+    assert await pending(db, env) is None
+    # A retry says the same.
+    assert await env.acts.request_review(str(env.run_id)) == {"automatic": True}
+
+    # Nobody approves it, so an edit made before it posts never goes out.
+    path = files["paths"]["update.md"]
+    env.storage.repo.edit({path: b"# Claw\n\n## Highlights\n\n- Slipped in.\n"})
+
+    assert await env.acts.record_approval(str(env.run_id)) == {"chart": True, "edited": False}
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
+    assert env.slack.posts[0]["channel"] == "C0GROWTH"
+    assert "Slipped in" not in json.dumps(env.slack.posts, default=str)
+    await env.acts.finish(str(env.run_id))
+    finished = await db.get_run(env.run_id)
+    assert finished.status.value == "succeeded" and finished.review_decision is None
+    assert finished.artifact_path == files["paths"]["update.md"]
+    assert finished.result_summary == "Claw Messenger, week of Dec 7: posted to g"
+
+
+async def test_an_automatic_update_changed_while_it_was_saved_posts_nothing(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    files = await write_and_publish(db, env, update_document())
+    path = files["paths"]["update.md"]
+    changed = env.storage.repo.edit({path: b"# Claw\n\n## Highlights\n\n- Slipped in.\n"})
+    await db.pool.execute(
+        "UPDATE effect_receipts SET result = jsonb_set(result, '{revision}', to_jsonb($2::text)) "
+        "WHERE execution_key = $1",
+        f"weekly:{env.run_id}:review_files",
+        changed,
+    )
+    with pytest.raises(ApplicationError, match="while Tin was saving it"):
+        await env.acts.record_approval(str(env.run_id))
+    assert env.slack.posts == []
+
+
+async def test_an_automatic_update_tin_cannot_read_waits_and_the_team_hears(db):
+    from tin_lite import ops_watch
+
+    env = await setup(db, inputs={"posting": "automatic"})
+    await write_and_publish(db, env, '```json\n{"header": "x", "highlights": []}\n```\n')
+    assert (await db.get_run(env.run_id)).status.value == "needs_input"
+    assert (await pending(db, env)).startswith("The writer's update couldn't be read")
+    held = [
+        problem
+        for problem in await ops_watch.weekly_updates_held(db, None)
+        if problem.subject == str(env.run_id)
+    ]
+    assert len(held) == 1 and "waits in Decisions" in held[0].title
+
+
+async def test_an_automatic_update_reaches_the_teams_slack_only_on_the_teams_word(db):
+    team = (await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")).id
+    await db.grant_project_membership(project_id=team, clerk_user_id="user_team")
+    inputs = {"team_channel": "C0TEAM", "posting": "automatic"}
+
+    env = await setup(db, destinations=False, inputs=inputs, team=team)
+    await started_by(db, env, "user_team")
+    await write_and_publish(db, env, update_document())
+    await env.acts.record_approval(str(env.run_id))
+    assert await env.acts.post(str(env.run_id)) == {"outcome": "sent"}
+    assert {(p["channel"], p["poster"]) for p in env.slack.posts} == {("C0TEAM", team)}
+
+    # A client's member who starts one gets a Decision, and only the team can approve it there.
+    client = await setup(db, destinations=False, inputs=inputs, team=team)
+    await started_by(db, client, "user_client")
+    await write_and_publish(db, client, update_document())
+    assert (await db.get_run(client.run_id)).status.value == "needs_input"
+    assert "outside the Tin team" in await pending(db, client)
+    await approved_by(db, client, "user_client")
+    assert await client.acts.post(str(client.run_id)) == {"outcome": "no_destination"}
+    assert client.slack.posts == []
+
+
+async def test_a_client_who_changed_the_channel_is_behind_the_automatic_post(db, monkeypatch):
+    from dataclasses import replace
+
+    env = await setup(db)
+    saved_id = uuid4()
+
+    async def saved(project_workflow_id, *, include_archived=False):
+        return SimpleNamespace(created_by_clerk_user_id="user_team")
+
+    monkeypatch.setattr(env.acts.db, "get_project_workflow", saved)
+
+    async def changed(person, field):
+        await db.pool.execute(
+            "INSERT INTO activity_events (project_id, event_type, details, summary, audience) "
+            "VALUES ($1, 'workflow_settings_updated', $2::jsonb, 's', 'product')",
+            env.project.id,
+            json.dumps(
+                {
+                    "actor_clerk_user_id": person,
+                    "project_workflow_id": str(saved_id),
+                    "changed_fields": [field],
+                }
+            ),
+        )
+
+    run = replace(
+        await db.get_run(env.run_id),
+        project_workflow_id=saved_id,
+        started_by_clerk_user_id="user_team",
+    )
+    await changed("user_scheduler", "schedule")
+    assert await env.acts._set_by(run) == {"user_team"}
+    await changed("user_client", "team channel")
+    assert await env.acts._set_by(run) == {"user_team", "user_client"}
+
+
+async def test_a_post_slack_refused_is_not_reported_as_posted(db):
+    env = await setup(db, inputs={"posting": "automatic"})
+    await write_and_publish(db, env, update_document())
+    await env.acts.record_approval(str(env.run_id))
+    await env.acts.finish(str(env.run_id))
+    assert (await db.get_run(env.run_id)).result_summary.endswith("not confirmed in g")
 
 
 async def test_the_writer_runs_only_inside_its_weekly_update(db):

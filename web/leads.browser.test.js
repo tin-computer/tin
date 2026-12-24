@@ -105,7 +105,7 @@ test("Leads: detail icons, removing from a campaign, closing with a reason, and 
     assert.notEqual(ana[1], ana[2], "the title is greyer than the company");
     // Fit is a bar filled by the score, with the number beside it.
     const fits = await page.locator(".leads-table td.is-fit .lead-fit").evaluateAll(nodes => nodes.map(node => [node.textContent.trim(), node.querySelector(".lead-fit-bar i")?.style.width]));
-    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number) / 99 * 100)}%`), JSON.stringify(fits));
+    assert.ok(fits.length > 0 && fits.every(([number, width]) => width === `${Math.round(Number(number))}%`), JSON.stringify(fits));
     for (const key of ["lead", "company", "fit", "added"]) assert.equal(await page.locator(`.leads-table th.is-${key} .leads-head-icon`).count(), 1, key);
     const maya = page.locator('tr[data-person="p-maya"]');
     const titles = await maya.locator(".lead-icon").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")));

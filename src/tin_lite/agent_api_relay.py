@@ -26,6 +26,7 @@ from fastapi.responses import Response, StreamingResponse
 from tin_lite.agent_harness import AGENT_CARDS, CONTRACTS, is_agent_contract
 from tin_lite.codex_api import USAGE
 from tin_lite.codex_api_relay import (
+    MAX_ABANDONED,
     MAX_EVENT_BYTES,
     MAX_STREAM_BYTES,
     PARALLEL_REJECTIONS,
@@ -91,9 +92,8 @@ HEADERS_SECONDS = 15 * 60
 # A request the relay gave up on (no answer in time, or a stream that broke) may have been
 # billed: it is recorded as abandoned, its cost stays unconfirmed (Tin absorbs it at
 # settlement, never the founder) and it no longer holds one of the run's request slots. The
-# harness may then send the same bytes again, which buys them again, at most this many times
-# a run; past that the run stops and names why.
-MAX_ABANDONED = 3
+# harness may then send the same bytes again, which buys them again, at most MAX_ABANDONED
+# times a run; past that the run stops and names why.
 # The relay's own upper bound on one harness request: admission's wait for a slot, the retry
 # budget and the wait for a first answer. A runaway guard; the steps above answer first.
 REQUEST_SECONDS = 25 * 60

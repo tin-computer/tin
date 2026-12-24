@@ -135,7 +135,7 @@ const CUSTOM_API_TEMPLATE = Object.freeze({
   status: "available",
 });
 const CONNECT_REQUEST_KEY = "tin-lite:connect-providers";
-const CONNECT_PROVIDERS = new Set(["infra.github", "infra.github_user", "analytics.gsc", "workspace.google", "ads.google", "payments.stripe", "analytics.posthog", "social.x", "social.linkedin"]);
+const CONNECT_PROVIDERS = new Set(["infra.github", "infra.github_user", "analytics.gsc", "workspace.google", "ads.google", "payments.stripe", "analytics.posthog", "social.x", "social.linkedin", "network.linkedin"]);
 let pendingConnectRequest = null;
 
 function rememberConnectRequest(projectId, providers) {
@@ -5289,7 +5289,7 @@ function requestsContext() {
       render();
     },
     openLinkedInCard: () => {
-      state.expandedIntegration = "linkedin";
+      state.expandedIntegration = LINKEDIN_READING;
       navigate("integrations");
     },
   };
@@ -7112,7 +7112,7 @@ function renderConnectRequest(requested) {
     .filter(Boolean);
   const done = items.filter((integration) => integration.connection_id && integration.status === "connected" &&
     (!RESOURCE_SCOPED_INTEGRATIONS.has(integration.key) || integrationSelection(integration)));
-  const cards = withLinkedInCard(items);
+  const cards = listedIntegrations(items);
   const projectName = escapeHtml(state.project?.name || "your project");
   main.innerHTML = `<section class="product-view integrations-view connect-view">
     <header class="workspace-header">
@@ -7124,7 +7124,7 @@ function renderConnectRequest(requested) {
       <button class="button-quiet" type="button" data-connect-show-all>${state.projectAccess === "locked" ? "Back to setup" : "All integrations"}</button>
     </header>
     <div class="integration-list">
-      ${cards.length ? cards.map(renderIntegrationCard).join("") : `<div class="integration-no-results"><strong>Nothing to connect.</strong><span>The link named no integration Tin offers.</span></div>`}
+      ${cards.length ? renderIntegrationList(cards) : `<div class="integration-no-results"><strong>Nothing to connect.</strong><span>The link named no integration Tin offers.</span></div>`}
     </div>
     <footer class="connect-footer">
       ${done.length === items.length && items.length
@@ -7178,13 +7178,11 @@ function bindIntegrationCardControls() {
       renderIntegrations();
     });
   });
-  document.querySelectorAll("[data-linkedin-turn-off]").forEach((button) => {
-    button.addEventListener("click", turnOffLinkedInReading);
-  });
   document.querySelectorAll("[data-linkedin-disconnect]").forEach((button) => {
-    button.addEventListener("click", disconnectLinkedIn);
+    button.addEventListener("click", () => disconnectLinkedIn(button.dataset.linkedinDisconnect));
   });
   bindAnalyticsCard();
+  attendLinkedInSetup();
 }
 
 function renderIntegrations() {
@@ -7200,7 +7198,7 @@ function renderIntegrations() {
     });
   }
   const catalog = [
-    ...withLinkedInCard(state.integrations),
+    ...listedIntegrations(state.integrations),
     ...[window.TinRB2B?.entry()].filter(Boolean),
     CUSTOM_API_TEMPLATE,
   ];
@@ -7215,14 +7213,14 @@ function renderIntegrations() {
     const matchesFilter = state.integrationFilter === "all" ||
       (state.integrationFilter === "connected" && connected && integration.status === "connected") ||
       (state.integrationFilter === "needs_attention" && integration.status === "needs_attention") ||
-      (state.integrationFilter === "available" && !connected);
+      (state.integrationFilter === "available" && (!connected || integration.status === "finishing"));
     return matchesSearch && matchesFilter;
   });
   const counts = {
     all: catalog.length,
     connected: catalog.filter((item) => item.connection_id && item.status === "connected").length,
     needs_attention: catalog.filter((item) => item.status === "needs_attention").length,
-    available: catalog.filter((item) => !item.connection_id).length,
+    available: catalog.filter((item) => !item.connection_id || item.status === "finishing").length,
   };
   main.innerHTML = `<section class="product-view integrations-view">
     <header class="workspace-header">
@@ -7242,7 +7240,7 @@ function renderIntegrations() {
       ].map(([key, label]) => `<button class="filter ${state.integrationFilter === key ? "is-active" : ""}" type="button" data-integration-filter="${key}">${label} ${counts[key]}</button>`).join("")}
     </div>
     <div class="integration-list">
-      ${visible.length ? visible.map(renderIntegrationCard).join("") : `<div class="integration-no-results"><strong>No integrations match.</strong><span>Try another search or filter.</span></div>`}
+      ${visible.length ? renderIntegrationList(visible) : `<div class="integration-no-results"><strong>No integrations match.</strong><span>Try another search or filter.</span></div>`}
     </div>
   </section>`;
 
@@ -7265,10 +7263,37 @@ function renderIntegrations() {
 // Black marks that take the ink colour in the dark theme.
 const MONOCHROME_LOGOS = new Set(["infra.github", "infra.github_user", "social.x"]);
 
+const CONNECTED_CHECK = '<svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" /><path d="M4.6 8.3l2.3 2.3 4.5-4.9" /></svg>';
+
+// The right end of a row: a status, not a button. Configure sits to its left.
+function integrationTag(kind) {
+  if (kind === "connected") return `<span class="integration-tag">${CONNECTED_CHECK}Connected</span>`;
+  return `<span class="integration-tag is-${kind}">${{ finishing: "Finishing…", needs: "Needs you", waiting: "Waiting" }[kind]}</span>`;
+}
+
+function integrationConfigure(key, expanded, attribute = "expand") {
+  const dialog = attribute === "choose";
+  return `<button class="integration-configure" type="button" data-integration-${attribute}="${escapeHtml(key)}" ${dialog ? 'aria-haspopup="dialog"' : `aria-expanded="${expanded}"`}>Configure</button>`;
+}
+
+// What is connected shares one card on top, anything that needs the person first; what isn't
+// connected yet stays a card each, under the divider.
+function renderIntegrationList(items) {
+  const inUse = (item) => item.status !== "finishing" && Boolean(item.connection_id || item.status === "needs_attention");
+  const needs = (item) => item.status === "needs_attention" || (RESOURCE_SCOPED_INTEGRATIONS.has(item.key) && !integrationSelection(item));
+  const using = items.filter(inUse);
+  const top = [...using.filter(needs), ...using.filter((item) => !needs(item))];
+  const rest = items.filter((item) => !inUse(item));
+  return `${top.length ? `<div class="integration-group">${top.map(renderIntegrationCard).join("")}</div>` : ""}
+    ${top.length && rest.length ? '<hr class="integration-divider" />' : ""}
+    ${rest.map(renderIntegrationCard).join("")}`;
+}
+
 function renderIntegrationCard(integration) {
-  if (integration.merged) return renderLinkedInCard(integration);
+  if (integration.key === LINKEDIN_READING) return renderLinkedInCard(integration);
+  if (integration.key === LINKEDIN_POSTING) return renderLinkedInPostingCard(integration);
   if (integration.key === ANALYTICS_KEY) return renderAnalyticsCard(integration);
-  if (integration.key === window.TinRB2B?.KEY) return window.TinRB2B.card(state.expandedIntegration === integration.key);
+  if (integration.key === window.TinRB2B?.KEY) return window.TinRB2B.card(state.expandedIntegration === integration.key, integrationTag);
   const expanded = state.expandedIntegration === integration.key;
   const connected = Boolean(integration.connection_id);
   const selected = integrationSelection(integration);
@@ -7319,12 +7344,12 @@ function renderIntegrationCard(integration) {
         <strong class="integration-name">${escapeHtml(integration.name)}</strong>
         <code class="integration-key">${escapeHtml(integration.key)}</code>
       </span>
-      <span class="integration-state-mark is-${escapeHtml(integration.status)}" aria-hidden="true"></span>
       ${connected ? `<span class="integration-primary">${escapeHtml(primary)}</span>
-        <span class="integration-health">${escapeHtml(health)}</span>
-        ${RESOURCE_SCOPED_INTEGRATIONS.has(integration.key)
-          ? `<button class="integration-row-action" type="button" data-integration-choose="${escapeHtml(integration.key)}" aria-haspopup="dialog">${needsResource ? "Set up" : "Configure"}</button>`
-          : `<button class="integration-row-action" type="button" data-integration-expand="${escapeHtml(integration.key)}" aria-expanded="${expanded}">Configure</button>`}`
+        <span class="integration-health" title="${escapeHtml(health)}">${escapeHtml(health)}</span>
+        ${needsResource
+          ? `<button class="integration-fix" type="button" data-integration-choose="${escapeHtml(integration.key)}" aria-haspopup="dialog">Set up</button>`
+          : `${integrationConfigure(integration.key, expanded, RESOURCE_SCOPED_INTEGRATIONS.has(integration.key) ? "choose" : "expand")}
+        ${integrationTag(integration.status === "needs_attention" ? "needs" : "connected")}`}`
         : `<span class="integration-unlocks">would unlock ${escapeHtml(unlocks)}</span>
         <button class="integration-connect" type="button" data-integration-connect="${escapeHtml(integration.key)}">Connect</button>`}
     </div>
@@ -7440,14 +7465,12 @@ function renderAnalyticsCard(integration) {
   const typed = view.state === "not_set_up" && !view.address && !stopping;
   const busy = state.analyticsBusy ? " disabled" : "";
   const action = view.state === "needs_attention"
-    ? `<button class="analytics-again" type="button" data-analytics-setup${busy}>Set up again</button>`
+    ? `<button class="integration-fix" type="button" data-analytics-setup${busy}>Set up again</button>`
     : setUp
-      ? `<button class="integration-row-action" type="button" data-integration-expand="${ANALYTICS_KEY}" aria-expanded="${expanded}">Configure</button>`
+      ? `${integrationConfigure(ANALYTICS_KEY, expanded)}${integrationTag(view.state === "waiting" ? "waiting" : "connected")}`
       : view.state === "not_set_up" && view.address && !stopping
         ? `<button class="integration-connect" type="button" data-analytics-setup${busy}>${state.analyticsError ? "Try again" : "Set up"}</button>`
         : "";
-  const mark = view.state === "live" || view.state === "quiet" || view.state === "needs_attention" || view.state === "waiting"
-    ? view.state : "off";
   return `<article class="integration-card analytics-card ${setUp ? "is-connected" : "is-available"} ${view.state === "needs_attention" ? "is-needs" : ""} ${expanded ? "is-expanded" : ""}">
     <div class="integration-card-row">
       <span class="integration-badge" aria-hidden="true">${ANALYTICS_LOGO}</span>
@@ -7455,7 +7478,6 @@ function renderAnalyticsCard(integration) {
         <strong class="integration-name">${escapeHtml(integration.name)}</strong>
         <code class="integration-key">${ANALYTICS_KEY}</code>
       </span>
-      <span class="analytics-mark is-${mark}" aria-hidden="true"></span>
       <span class="integration-primary ${host ? "" : "is-muted"}">${escapeHtml(host || "no address yet")}</span>
       ${health
         ? `<span class="analytics-health"><span>${escapeHtml(health[0])}</span>${health[1] ? `<small>${escapeHtml(health[1])}</small>` : ""}</span>`
@@ -7839,83 +7861,106 @@ function linkedInPostingHealth(integration) {
   return `approved posts only · ${count} ${count === 1 ? "account" : "accounts"}`;
 }
 
-// One LinkedIn card (Paper INVITE-B, INVITE-B3). Posting (LinkedIn sign-in, through Zernio) and
-// reading (Tin for Chrome, each member's own session) stay two connections underneath, with
-// their own keys, APIs and MCP tools; the card shows them as rows.
-const LINKEDIN_PARTS = ["social.linkedin", "network.linkedin"];
+// LinkedIn is two connections and two cards. Reading and sending use the member's own session,
+// through Tin for Chrome; posting is a LinkedIn sign-in (through Zernio) for the project's
+// pages and profiles. People connected one when they were asked for the other.
+const LINKEDIN_READING = "network.linkedin";
+const LINKEDIN_POSTING = "social.linkedin";
+const LINKEDIN_PARTS = [LINKEDIN_READING, LINKEDIN_POSTING];
+// How long a setup may say Finishing; the team's alert (ops_watch) waits as long.
+const LINKEDIN_FINISH_MS = 10 * 60 * 1000;
 
-function linkedInCard(integrations) {
-  const posting = integrations.find((item) => item.key === "social.linkedin") || null;
-  const reading = integrations.find((item) => item.key === "network.linkedin") || null;
-  const parts = [posting, reading].filter(Boolean);
-  if (!parts.length) return null;
-  const connected = parts.some((part) => part.connection_id);
-  const needs = parts.some((part) => part.connection_id && part.status === "needs_attention")
-    || window.TinRequests.needsYou(state.linkedInRequests);
-  return {
-    key: "linkedin",
-    name: "LinkedIn",
-    badge: "in",
-    merged: true,
-    posting,
-    reading,
-    description: parts.flatMap((part) => [part.name, part.key, part.description]).filter(Boolean).join(" "),
-    unlocks: [...new Set(parts.flatMap((part) => part.unlocks || []))],
-    configured: parts.some((part) => part.configured),
-    connection_id: connected ? "linkedin" : null,
-    status: needs ? "needs_attention" : connected ? "connected" : "available",
-  };
+// available, connected, finishing (paired, cloud setup still running), unfinished (never chose
+// where Tin works, or the cloud setup never got there) or dropped (it worked, and LinkedIn signed
+// the saved session out).
+function linkedInState(reading) {
+  if (!reading?.connection_id) return "available";
+  if (linkedInSetupReady(reading)) return "connected";
+  const config = reading.configuration || {};
+  if (!config.collection_permission) return "unfinished";
+  if (["reconnect", "available"].includes(config.session_state)) return "dropped";
+  // The extension stops trying after some answers, so an old setup needs the person again.
+  return Date.now() - Date.parse(config.collection_permission.confirmed_at) < LINKEDIN_FINISH_MS ? "finishing" : "unfinished";
 }
 
-// The integrations with LinkedIn's two connections as one card, where the first of them stood.
-function withLinkedInCard(integrations) {
-  const card = linkedInCard(integrations);
-  if (!card) return integrations;
-  const listed = [];
-  for (const item of integrations) {
-    if (!LINKEDIN_PARTS.includes(item.key)) listed.push(item);
-    else if (!listed.includes(card)) listed.push(card);
-  }
-  return listed;
+// The integrations as the page lists them: LinkedIn's own account first, then posting, where
+// the first of them stood, with the status a person would give each.
+function listedIntegrations(integrations) {
+  const parts = LINKEDIN_PARTS.map((key) => integrations.find((item) => item.key === key)).filter(Boolean).map((item) => {
+    if (item.key !== LINKEDIN_READING) return item;
+    const setup = linkedInState(item);
+    const needs = ["dropped", "unfinished"].includes(setup) || (setup === "connected" && window.TinRequests.needsYou(state.linkedInRequests));
+    return { ...item, status: needs ? "needs_attention" : setup };
+  });
+  const first = integrations.findIndex((item) => LINKEDIN_PARTS.includes(item.key));
+  return integrations.flatMap((item, index) => index === first ? parts : LINKEDIN_PARTS.includes(item.key) ? [] : [item]);
 }
 
-function renderLinkedInCard(card) {
-  const expanded = state.expandedIntegration === card.key;
-  const { posting, reading } = card;
-  const connected = Boolean(card.connection_id);
-  const readingSetup = Boolean(reading?.connection_id) && !linkedInSetupReady(reading);
-  const kinds = [posting && "posting", reading && "reading", reading && "sending"].filter(Boolean).join(" · ");
-  const accounts = posting?.connection_id ? linkedInPostingAccounts(posting).map((account) => account.name).filter(Boolean) : [];
-  const primary = accounts.length ? accounts.join(", ")
-    : reading?.connection_id ? linkedInAccountLabel(reading)
-      : "LinkedIn connected";
-  const health = !connected ? ""
-    : posting?.connection_id && posting.status === "needs_attention" ? "posting needs reconnecting"
-      : readingSetup ? linkedInHealth(reading)
-        : linkedInSendingSummary(card) || (reading?.connection_id ? linkedInHealth(reading) : linkedInPostingHealth(posting));
-  const offered = [posting, reading].filter(Boolean);
-  // One part offered connects straight away; both open the card's steps.
-  const connect = offered.length === 1
-    ? `<button class="integration-connect" type="button" data-integration-connect="${escapeHtml(offered[0].key)}">Connect</button>`
-    : `<button class="integration-connect" type="button" data-integration-expand="linkedin" aria-expanded="${expanded}">Connect</button>`;
-  return `<article class="integration-card linkedin-card ${connected ? "is-connected" : "is-available"} ${readingSetup ? "is-needs-setup" : ""} ${expanded ? "is-expanded" : ""}">
+function linkedInCardShell({ key, name, kinds, unlocks, integration, primary, health, actions, details }) {
+  const connected = Boolean(integration.connection_id);
+  const expanded = connected && state.expandedIntegration === key;
+  return `<article class="integration-card linkedin-card ${connected ? "is-connected" : "is-available"} ${integration.status === "needs_attention" ? "is-needs-setup" : ""} ${expanded ? "is-expanded" : ""}" data-linkedin-card="${key}">
     <div class="integration-card-row">
       <span class="integration-badge" aria-hidden="true"><img src="/assets/integrations/linkedin.svg" alt="" /></span>
       <span class="integration-identity">
-        <strong class="integration-name">LinkedIn</strong>
-        <code class="integration-key">${escapeHtml(kinds)}</code>
+        <strong class="integration-name">${name}</strong>
+        <code class="integration-key">${kinds}</code>
       </span>
-      <span class="integration-state-mark is-${escapeHtml(card.status)}" aria-hidden="true"></span>
-      ${connected ? `<span class="integration-primary">${escapeHtml(primary)}</span>
-        <span class="integration-health">${escapeHtml(health)}</span>
-        ${readingSetup
-          ? `<button class="integration-row-action" type="button" data-integration-connect="network.linkedin" aria-haspopup="dialog">Finish setup</button>`
-          : `<button class="integration-row-action" type="button" data-integration-expand="linkedin" aria-expanded="${expanded}">Configure</button>`}`
-        : `<span class="integration-unlocks">would unlock ${escapeHtml(card.unlocks.join(" · "))}</span>
-        ${connect}`}
+      ${connected
+        ? `<span class="integration-primary">${escapeHtml(primary)}</span>
+        <span class="integration-health" title="${escapeHtml(health)}">${escapeHtml(health)}</span>
+        ${integrationConfigure(key, expanded)}${actions}`
+        : `<span class="integration-unlocks">${unlocks}</span>
+        <button class="integration-connect" type="button" data-integration-connect="${key}">Connect</button>`}
     </div>
-    ${expanded ? renderLinkedInExpanded(card) : ""}
+    ${expanded ? `<div class="integration-expanded linkedin-expanded">${details()}</div>` : ""}
   </article>`;
+}
+
+function renderLinkedInCard(reading) {
+  const setup = linkedInState(reading);
+  const held = setup === "connected" && window.TinRequests.needsYou(state.linkedInRequests);
+  const fix = { dropped: "Reconnect", unfinished: "Finish setup" }[setup];
+  return linkedInCardShell({
+    key: LINKEDIN_READING,
+    name: "LinkedIn",
+    kinds: "your account · reading · sending",
+    unlocks: "reads your posts and who engaged, sends requests",
+    integration: reading,
+    primary: linkedInAccountLabel(reading),
+    health: held ? "sending paused" : linkedInHealth(reading),
+    actions: fix
+      ? `<button class="integration-fix" type="button" data-integration-connect="${LINKEDIN_READING}" aria-haspopup="dialog">${fix}</button>`
+      : integrationTag(held ? "needs" : setup),
+    details: () => `${linkedInReadingPart(reading)}
+      ${window.TinRequests.sendingRow(state.linkedInRequests)}
+      ${linkedInFooter(LINKEDIN_READING, "Each teammate connects their own LinkedIn.")}`,
+  });
+}
+
+function renderLinkedInPostingCard(posting) {
+  const needs = posting.status === "needs_attention";
+  return linkedInCardShell({
+    key: LINKEDIN_POSTING,
+    name: "LinkedIn posting",
+    kinds: "your profile or company page",
+    unlocks: "publishes the posts you approve",
+    integration: posting,
+    primary: linkedInPostingAccounts(posting).map((account) => account.name).filter(Boolean).join(", ") || "No account can post",
+    health: linkedInPostingHealth(posting),
+    actions: needs
+      ? `<button class="integration-fix" type="button" data-integration-connect="${LINKEDIN_POSTING}">Reconnect</button>`
+      : integrationTag("connected"),
+    details: () => `${linkedInPostingPart(posting)}${linkedInFooter(LINKEDIN_POSTING, "")}`,
+  });
+}
+
+function linkedInFooter(key, note) {
+  return `<div class="integration-control-footer">
+    <span class="linkedin-footnote">${note}</span>
+    <button type="button" class="integration-disconnect" data-linkedin-disconnect="${key}">Disconnect</button>
+    <button type="button" class="integration-done" data-integration-expand="${key}">Done</button>
+  </div>`;
 }
 
 function linkedInPart(label, main, { meta = "", action = "", needs = "", extra = "" } = {}) {
@@ -7932,11 +7977,6 @@ function linkedInPart(label, main, { meta = "", action = "", needs = "", extra =
 }
 
 function linkedInPostingPart(posting) {
-  if (!posting.connection_id) {
-    return linkedInPart("Posting", "Post drafts you approve, as you or your company page, and read their results", {
-      action: `<button class="linkedin-part-connect" type="button" data-integration-connect="social.linkedin">Sign in with LinkedIn</button>`,
-    });
-  }
   const accounts = posting.configuration?.accounts || [];
   const yours = accounts.filter((account) => account.can_post !== false);
   const active = yours.filter((account) => account.active).map((account) => account.name);
@@ -7951,7 +7991,6 @@ function linkedInPostingPart(posting) {
       <div>
         <button class="integration-reconnect" type="button" data-linkedin-posting-refresh>Check again</button>
         <button class="integration-reconnect" type="button" data-integration-connect="social.linkedin">${posting.status === "needs_attention" ? "Reconnect" : "Add accounts"}</button>
-        <button class="integration-reconnect is-danger" type="button" data-integration-disconnect="social.linkedin">Disconnect posting</button>
       </div>
     </div>` : "";
   return linkedInPart("Posting", `${active.join(", ") || "No account can post"} · approved posts only`, {
@@ -7965,11 +8004,6 @@ function linkedInPostingPart(posting) {
 }
 
 function linkedInReadingPart(reading) {
-  if (!reading.connection_id) {
-    return linkedInPart("Reading", "Read your posts and who engaged with them, with your own session", {
-      action: `<button class="linkedin-part-connect" type="button" data-integration-connect="network.linkedin">Add Tin for Chrome</button>`,
-    });
-  }
   const config = reading.configuration || {};
   const mode = { cloud_preferred: "cloud with browser backup", cloud_only: "cloud only", local_only: "this browser only" }[config.collection_permission?.mode];
   const checked = config.session_verified_at ? `checked ${timeLabel(config.session_verified_at)}`
@@ -7980,32 +8014,9 @@ function linkedInReadingPart(reading) {
   return linkedInPart("Reading", `Your posts and who engaged · ${mode || "setup not finished"}`, {
     meta: `Tin for Chrome · your own session · ${checked}`,
     needs: ready ? "" : `${health.charAt(0).toUpperCase()}${health.slice(1)}.`,
-    action: `<button class="linkedin-part-action" type="button" data-linkedin-turn-off>Turn off</button>`,
+    action: ready ? `<button class="linkedin-part-action" type="button" data-integration-connect="${LINKEDIN_READING}" aria-haspopup="dialog">Settings</button>`
+      : linkedInState(reading) === "finishing" ? `<button class="linkedin-part-action" type="button" data-integration-connect="${LINKEDIN_READING}" aria-haspopup="dialog">Check setup</button>` : "",
   });
-}
-
-// Sending connection requests (#450): a row of the card, from linkedin-requests.js.
-function linkedInSendingRow(card) {
-  return card.reading ? window.TinRequests.sendingRow(state.linkedInRequests) : "";
-}
-
-function linkedInSendingSummary(card) {
-  return card.reading ? window.TinRequests.summary(state.linkedInRequests) : "";
-}
-
-function renderLinkedInExpanded(card) {
-  const { posting, reading } = card;
-  const rows = [posting ? linkedInPostingPart(posting) : "", reading ? linkedInReadingPart(reading) : "", linkedInSendingRow(card)];
-  const connected = Boolean(posting?.connection_id || reading?.connection_id);
-  return `<div class="integration-expanded linkedin-expanded">
-    ${rows.join("")}
-    ${connected ? `<div class="integration-control-footer">
-      <span class="linkedin-footnote">${reading ? "Reading and sending use your own LinkedIn; each teammate connects their own." : ""}</span>
-      ${reading?.connection_id ? `<button type="button" class="integration-reconnect" data-integration-connect="network.linkedin">${linkedInSetupReady(reading) ? "Settings" : "Finish setup"}</button>` : ""}
-      <button type="button" class="integration-disconnect" data-linkedin-disconnect>Disconnect LinkedIn</button>
-      <button type="button" class="integration-done" data-integration-expand="linkedin">Done</button>
-    </div>` : ""}
-  </div>`;
 }
 
 function renderIntegrationExpanded(integration) {
@@ -8158,11 +8169,14 @@ function linkedInSetupReady(integration) {
 
 function linkedInHealth(integration) {
   const config = integration.configuration || {}, permission = config.collection_permission;
-  if (!permission) return "finish setup";
-  if (permission.mode === "local_only") return "keep Chrome open while collecting";
-  if (config.session_state === "reconnect") return "reconnect LinkedIn";
-  if (config.session_state === "available" && Date.parse(config.session_expires_at) > Date.now()) return `cloud access enabled${config.session_verified_at ? ` · checked ${timeLabel(config.session_verified_at)}` : ""}`;
-  return "cloud setup incomplete";
+  if (!permission) return "choose where Tin works";
+  if (permission.mode === "local_only") return "reading · only while Chrome is open";
+  const setup = linkedInState(integration);
+  if (setup === "dropped") return "signed out of LinkedIn";
+  if (setup === "finishing") return "finishing setup";
+  if (setup === "unfinished") return "setup didn't finish";
+  const does = state.linkedInRequests?.offered && state.linkedInRequests.sending?.on ? "reading and sending" : "reading";
+  return `${does}${config.session_verified_at ? ` · checked ${timeLabel(config.session_verified_at)}` : ""}`;
 }
 
 function linkedInMessage(type, payload = {}, timeoutMs = 5000) {
@@ -8209,116 +8223,359 @@ function linkedInSetupError(code) {
   }[code] || `LinkedIn could not connect${/^[a-z_]{1,60}$/.test(code || "") ? ` (${code})` : ""}. Check that it is open in this Chrome profile, then try again.`;
 }
 
+// Connecting LinkedIn shows only the next missing step and moves on by itself: Tin asks the
+// extension every few seconds while the dialog waits, and says when it is done.
+const LINKEDIN_STORE_URL = "https://chromewebstore.google.com/detail/tin-computer-for-linkedin/eanmnipacaadfahphbcijncgpfkdcbec";
+const LINKEDIN_CHECK_MS = 2500;
+const LINKEDIN_RESUME_KEY = "tin-linkedin-setup";
+const LINKEDIN_RESUME_MS = 15 * 60 * 1000;
+const LINKEDIN_WAITING = new Set(["checking", "install", "update", "signin"]);
+const LINKEDIN_SIGNED_OUT = new Set(["open_linkedin_tab", "account_unavailable", "account_logged_out", "session_expired", "login_or_checkpoint"]);
+const LINKEDIN_STOPS = new Set(["account_changed", "session_expired", "challenge", "rate_limited", "access_denied", "unsupported_identity", "refresh_linkedin_context", "search_setup_unavailable", "ambiguous_search_contract", "login_or_checkpoint", "platform_limit", "invalid_session"]);
+const LINKEDIN_MODES = {
+  cloud_preferred: ["Cloud with browser backup", "Browser backup needs Chrome open and may open a LinkedIn tab."],
+  cloud_only: ["Cloud only", ""],
+  local_only: ["This browser only", ""],
+};
+// null until the page has asked; it only decides whether Connect can open the store at once.
+let linkedInExtension = null;
+let linkedInWatch = null;
+
+// The store has the extension for desktop Chromium browsers only.
+function linkedInBrowserSupported() {
+  const agent = navigator.userAgent;
+  return /Chrome|Chromium/.test(agent) && !/Mobile|Android/.test(agent);
+}
+
+function linkedInStoreUrl(choice) {
+  return choice.existing?.setup_url || LINKEDIN_STORE_URL;
+}
+
+// A newly added extension reaches an open Tin tab only after a refresh, so a refresh reopens the setup.
+function rememberLinkedInSetup(projectId) {
+  try {
+    if (projectId) window.sessionStorage.setItem(LINKEDIN_RESUME_KEY, JSON.stringify({ project: projectId, at: Date.now() }));
+    else window.sessionStorage.removeItem(LINKEDIN_RESUME_KEY);
+  } catch (_ignored) {
+    // Without session storage a refresh just closes the dialog.
+  }
+}
+
+function linkedInSetupToResume(projectId) {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(LINKEDIN_RESUME_KEY) || "null");
+    return saved?.project === projectId && Date.now() - saved.at < LINKEDIN_RESUME_MS;
+  } catch (_ignored) {
+    return false;
+  }
+}
+
+function linkedInScope(choice) {
+  if (choice.mode === "local_only") return "Tin reads LinkedIn only while Chrome is open. It sends no connection requests.";
+  return choice.sends
+    ? "Tin reads LinkedIn and sends your connection requests, even while Chrome is closed."
+    : "Tin reads LinkedIn, even while Chrome is closed.";
+}
+
+function linkedInAccountStep(choice) {
+  const name = choice.account.name || choice.account.profile_url || "Your signed-in LinkedIn account";
+  const [, note] = LINKEDIN_MODES[choice.mode];
+  return `<div class="linkedin-account"><i aria-hidden="true">${escapeHtml(name.charAt(0).toUpperCase())}</i><span>${escapeHtml(name)}</span></div>
+    <p class="linkedin-scope">${linkedInScope(choice)} ${choice.changing ? "" : `<button type="button" class="linkedin-change" data-linkedin-change>Change</button>`}</p>
+    ${choice.changing ? `<fieldset class="linkedin-modes"><legend>Where should Tin work?</legend>
+      ${Object.entries(LINKEDIN_MODES).map(([mode, [label]]) => `<label><input type="radio" name="linkedin_mode" value="${mode}" ${mode === choice.mode ? "checked" : ""}> ${label}</label>`).join("")}
+      <p>${choice.mode === "local_only" ? "Your LinkedIn login stays in this browser." : `Tin securely stores your LinkedIn login and refreshes it while Chrome is open.${note ? ` ${note}` : ""}`} Disconnect here anytime.</p>
+    </fieldset>` : ""}`;
+}
+
+function linkedInStepView(choice) {
+  const store = `<p class="linkedin-scope"><button type="button" class="linkedin-change" data-linkedin-store>Open Chrome Web Store</button></p>`;
+  return {
+    checking: { title: "Connect your LinkedIn", copy: "Looking for Tin for Chrome and your LinkedIn.", action: "Checking…", busy: true },
+    browser: { title: "Open Tin in Chrome", copy: "LinkedIn connects through Tin for Chrome, on a computer. Open this page there to continue.", action: "Done", only: true },
+    install: { title: "Add Tin for Chrome", copy: "Once it's added, refresh this page.", action: choice.opened ? "Refresh this page" : "Open Chrome Web Store", body: choice.opened ? store : "" },
+    update: { title: "Update Tin for Chrome", copy: "This version is too old to connect. Update it, then refresh this page.", action: choice.opened ? "Refresh this page" : "Open Chrome Web Store", body: choice.opened ? store : "" },
+    signin: { title: "Open LinkedIn", copy: "Sign in if it asks, and keep the tab open. Setup continues here.", action: "Open LinkedIn" },
+    account: { title: "Connect your LinkedIn", copy: "", action: choice.failed ? "Try again" : choice.settings ? "Save" : "Connect", body: choice.account ? linkedInAccountStep(choice) : "" },
+    working: { title: "Connecting your LinkedIn", copy: "This can take up to a minute. Keep Chrome open.", action: "Connecting…", busy: true },
+    stopped: { title: "Refresh to continue", copy: "Tin for Chrome stopped answering this page. Refresh it and setup carries on.", action: "Refresh this page" },
+    almost: { title: "Almost connected", copy: "LinkedIn is slow to answer. Tin keeps trying, so you can close this. The LinkedIn card shows when it's ready.", action: "Done", only: true },
+    done: {
+      title: "LinkedIn is connected",
+      copy: choice.cloudMissing ? "Cloud access isn't available here yet, so keep Chrome open while Tin reads LinkedIn."
+        : choice.mode === "local_only" ? "Tin can now read your LinkedIn while Chrome is open."
+          : choice.sends ? "Tin can now read your LinkedIn and send your connection requests." : "Tin can now read your LinkedIn.",
+      action: "Done",
+      only: true,
+    },
+  }[choice.step];
+}
+
+function showLinkedInStep(choice, step = choice.step) {
+  if (state.linkedInChoice !== choice) return;
+  const moved = choice.step !== step;
+  choice.step = step;
+  const view = linkedInStepView(choice);
+  const confirm = integrationProjectForm.querySelector("[data-confirm-integration-project]");
+  integrationProjectTitle.textContent = view.title;
+  integrationProjectCopy.textContent = view.copy;
+  integrationProjectCopy.hidden = !view.copy;
+  integrationProjectOptions.innerHTML = view.body ? `<div class="linkedin-setup">${view.body}</div>` : "";
+  confirm.textContent = view.action;
+  confirm.disabled = Boolean(view.busy);
+  integrationProjectForm.querySelector("[data-cancel-integration-project]").hidden = Boolean(view.only);
+  integrationProjectOptions.querySelector("[data-linkedin-store]")?.addEventListener("click", () => openLinkedInStore(choice));
+  integrationProjectOptions.querySelector("[data-linkedin-change]")?.addEventListener("click", () => {
+    choice.changing = true;
+    showLinkedInStep(choice);
+    integrationProjectOptions.querySelector("input:checked").focus();
+  });
+  integrationProjectOptions.querySelectorAll('[name="linkedin_mode"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      choice.mode = input.value;
+      showLinkedInStep(choice);
+      integrationProjectOptions.querySelector("input:checked").focus();
+    });
+  });
+  if (moved) showIntegrationDialogError(null);
+  if (moved && !view.busy) confirm.focus();
+}
+
+function openLinkedInStore(choice) {
+  window.open(linkedInStoreUrl(choice), "_blank", "noopener");
+  choice.opened = true;
+  rememberLinkedInSetup(choice.context.projectId);
+}
+
+function refreshLinkedInSetup(choice) {
+  rememberLinkedInSetup(choice.context.projectId);
+  window.location.reload();
+}
+
 async function chooseLinkedInConnection(context) {
-  const existing = state.integrations.find(item => item.key === "network.linkedin");
-  const choice = {context,existing,mode:existing?.configuration?.collection_permission?.mode || "cloud_preferred",account:null};
+  const existing = state.integrations.find((item) => item.key === LINKEDIN_READING);
+  const setup = linkedInState(existing);
+  const choice = {
+    context,
+    existing,
+    step: null,
+    account: null,
+    mode: existing?.configuration?.collection_permission?.mode || "cloud_preferred",
+    sends: Boolean(state.linkedInRequests?.offered),
+    settings: setup === "connected",
+    changing: setup === "connected",
+    // Whoever was connected already agreed to this; the same person signing in is enough.
+    reconnect: setup !== "connected" && Boolean(existing?.configuration?.collection_permission),
+    misses: 0,
+  };
   state.linkedInChoice = choice;
-  integrationProjectTitle.textContent = "Connect LinkedIn";
-  integrationProjectCopy.textContent = "Use the LinkedIn account signed in to this Chrome profile.";
   integrationProjectOptions.setAttribute("aria-label", "LinkedIn setup");
   integrationProjectOptions.removeAttribute("role");
-  integrationProjectOptions.innerHTML = `<div class="linkedin-setup">
-    <ol class="linkedin-install-steps">
-      <li><a href="${escapeHtml(existing?.setup_url || "https://chromewebstore.google.com/detail/tin-computer-for-linkedin/eanmnipacaadfahphbcijncgpfkdcbec")}" target="_blank" rel="noopener noreferrer">Install Tin for Chrome</a>. Choose <strong>Add to Chrome</strong>, then <strong>Add extension</strong>.</li>
-      <li><a href="https://www.linkedin.com/feed/" target="_blank" rel="noopener noreferrer">Open LinkedIn</a> and sign in.</li>
-      <li>Return here. If you just installed Tin, refresh this tab first.</li>
-    </ol>
-    <p data-linkedin-account role="status">Checking the extension…</p>
-    <button type="button" class="button-quiet" data-linkedin-check>Check again</button>
-    <fieldset class="linkedin-modes" hidden><legend>Where should Tin collect?</legend>
-      <label><input type="radio" name="linkedin_mode" value="cloud_preferred"> Cloud with browser backup</label>
-      <label><input type="radio" name="linkedin_mode" value="cloud_only"> Cloud only</label>
-      <label><input type="radio" name="linkedin_mode" value="local_only"> This browser only</label>
-      <p data-linkedin-mode-copy></p>
-    </fieldset></div>`;
-  const confirm = integrationProjectForm.querySelector("[data-confirm-integration-project]");
-  confirm.textContent = existing?.connection_id ? "Save connection" : "Connect";
-  confirm.disabled = true;
-  function modeCopy() {
-    const cloud = choice.mode !== "local_only";
-    integrationProjectOptions.querySelector("[data-linkedin-mode-copy]").textContent = cloud
-      ? "Allow Tin to collect for this project while Chrome is closed. Tin securely stores your login for up to 7 days and refreshes it while Chrome is open. Disconnect here anytime." + (choice.mode === "cloud_preferred" ? " Browser backup needs Chrome open and may open a LinkedIn tab." : "")
-      : "Tin collects in Chrome without uploading your login. Keep Chrome open and your computer awake while collecting.";
+  integrationProjectCopy.setAttribute("aria-live", "polite");
+  const absent = linkedInExtension === false;
+  if (absent && linkedInBrowserSupported()) {
+    // Known to be missing: this click goes straight to the store, with the dialog waiting here.
+    openLinkedInStore(choice);
   }
-  integrationProjectOptions.querySelectorAll('[name="linkedin_mode"]').forEach(input => {
-    input.checked = input.value === choice.mode;
-    input.addEventListener("change", () => {choice.mode = input.value;modeCopy();});
-  });
-  modeCopy();
-  const check = async () => {
-    confirm.disabled = true; choice.account = null;
-    const account = integrationProjectOptions.querySelector("[data-linkedin-account]");
-    account.textContent = "Checking the extension…";
-    try {
-      const result = await linkedInMessage("DISCOVER");
-      if (state.linkedInChoice !== choice || !isCurrentProjectContext(context)) return;
-      if (result?.protocol !== 4) throw new Error("update_extension");
-      if (!result.account) throw new Error(result.reason || "open_linkedin_tab");
-      choice.account = result.account;choice.deviceProject = result.project_id;
-      account.textContent = `Account: ${result.account.name || result.account.profile_url || "your signed-in LinkedIn account"}`;
-      integrationProjectOptions.querySelector(".linkedin-install-steps").hidden = true;
-      integrationProjectOptions.querySelector(".linkedin-modes").hidden = false;
-      confirm.disabled = false;showIntegrationDialogError(null);
-    } catch (error) {
-      if (state.linkedInChoice !== choice) return;
-      account.textContent = linkedInSetupError(error.message);
-      integrationProjectOptions.querySelector(".linkedin-install-steps").hidden = false;
-    }
-  };
-  integrationProjectOptions.querySelector("[data-linkedin-check]").addEventListener("click", check);
-  showIntegrationDialogError(null);
   integrationProjectDialog.showModal();
-  await check();
+  showLinkedInStep(choice, !absent ? "checking" : linkedInBrowserSupported() ? "install" : "browser");
+  await checkLinkedInSetup(choice);
+}
+
+// One look at what is still missing; books the next one while the dialog waits.
+async function checkLinkedInSetup(choice) {
+  window.clearTimeout(choice.timer);
+  if (choice.looking || state.linkedInChoice !== choice || !LINKEDIN_WAITING.has(choice.step)) return;
+  choice.looking = true;
+  const step = await nextLinkedInStep(choice);
+  choice.looking = false;
+  if (state.linkedInChoice !== choice || !isCurrentProjectContext(choice.context)) return;
+  if (step !== choice.step) showLinkedInStep(choice, step);
+  if (step === "signin" && choice.note) showIntegrationDialogError(choice.note);
+  if (step === "account" && choice.reconnect && choice.account.key === choice.existing?.configuration?.actor?.key) {
+    await confirmLinkedInConnection();
+    return;
+  }
+  if (LINKEDIN_WAITING.has(choice.step)) choice.timer = window.setTimeout(() => checkLinkedInSetup(choice), LINKEDIN_CHECK_MS);
+}
+
+async function nextLinkedInStep(choice) {
+  let result;
+  try {
+    result = await linkedInMessage("DISCOVER", {}, choice.found ? 12000 : 5000);
+  } catch (error) {
+    if (state.linkedInChoice !== choice) return choice.step;
+    if (error.message !== "extension_unavailable") {
+      choice.note = linkedInSetupError(error.message);
+      return "signin";
+    }
+    choice.misses += 1;
+    // It answered before: one slow answer is not a missing extension.
+    if (choice.found) return choice.misses > 2 ? "stopped" : choice.step;
+    linkedInExtension = false;
+    if (choice.step === "update") return "update";
+    return linkedInBrowserSupported() ? "install" : "browser";
+  }
+  linkedInExtension = true;
+  choice.found = true;
+  choice.misses = 0;
+  if (result?.protocol !== 4) return "update";
+  if (!result.account) {
+    const reason = result.reason || "open_linkedin_tab";
+    choice.waits = (choice.waits || 0) + 1;
+    // A LinkedIn tab that is still loading can't be read yet; give it a moment before saying so.
+    if (!LINKEDIN_SIGNED_OUT.has(reason) && choice.waits < 3) return choice.step === "install" ? "checking" : choice.step;
+    choice.note = LINKEDIN_SIGNED_OUT.has(reason) ? "" : linkedInSetupError(reason);
+    return "signin";
+  }
+  choice.account = result.account;
+  choice.deviceProject = result.project_id;
+  return "account";
+}
+
+// The dialog's main button, whichever step is on screen.
+async function confirmLinkedInStep() {
+  const choice = state.linkedInChoice;
+  if (choice.step === "stopped" || (choice.opened && ["install", "update"].includes(choice.step))) {
+    refreshLinkedInSetup(choice);
+  } else if (choice.step === "install" || choice.step === "update") {
+    openLinkedInStore(choice);
+    showLinkedInStep(choice);
+  } else if (choice.step === "signin") {
+    window.open("https://www.linkedin.com/feed/", "_blank", "noopener");
+  } else if (choice.step === "account") {
+    if (choice.recheck) {
+      choice.recheck = choice.failed = false;
+      showLinkedInStep(choice, "checking");
+      await checkLinkedInSetup(choice);
+      return;
+    }
+    await confirmLinkedInConnection();
+  } else if (["browser", "almost", "done"].includes(choice.step)) {
+    integrationProjectDialog.close();
+  }
 }
 
 async function confirmLinkedInConnection() {
   const choice = state.linkedInChoice;
   if (!choice?.account || !isCurrentProjectContext(choice.context)) return;
-  const confirm = integrationProjectForm.querySelector("[data-confirm-integration-project]");
-  confirm.disabled = true;confirm.textContent = "Connecting…";
+  const current = () => state.linkedInChoice === choice && isCurrentProjectContext(choice.context);
+  showLinkedInStep(choice, "working");
   try {
-    const body = JSON.stringify({actor:choice.account,mode:choice.mode,consent_version:1});
-    const prefix = `/api/projects/${choice.context.projectId}/connection-collection`;
+    const body = JSON.stringify({ actor: choice.account, mode: choice.mode, consent_version: 1 });
+    const prefix = `/api/projects/${encodeURIComponent(choice.context.projectId)}/connection-collection`;
     // Existing pairing can update permission without replacing its device or active account.
     const sameAccount = choice.deviceProject === choice.context.projectId && choice.existing?.configuration?.actor?.key === choice.account.key;
     if (sameAccount) {
-      await api(`${prefix}/preferences`, {method:"PUT",body});
+      await api(`${prefix}/preferences`, { method: "PUT", body });
     } else {
-      const grant = await api(`${prefix}/pairing`, {method:"POST",body});
-      const paired = await linkedInMessage("PAIR", {grant:grant.grant}, 30000);
+      const grant = await api(`${prefix}/pairing`, { method: "POST", body });
+      const paired = await linkedInMessage("PAIR", { grant: grant.grant }, 30000);
       if (paired?.project_id !== choice.context.projectId) throw new Error("account_changed");
       choice.deviceProject = paired.project_id;
-      choice.existing = {configuration:{actor:choice.account}};
+      choice.existing = { configuration: { actor: choice.account } };
     }
+    choice.saved = true;
     await linkedInMessage("WAKE");
-    let ready = choice.mode === "local_only", cloudAvailable = true, reason = "";
-    if (!ready) {
-      confirm.textContent = "Preparing cloud access…";
-      integrationProjectOptions.querySelector("[data-linkedin-account]").textContent = "Keep LinkedIn open for a moment while Tin finishes connecting.";
-      const deadline = Date.now() + 45000;
-      while (Date.now() < deadline && state.linkedInChoice === choice && isCurrentProjectContext(choice.context)) {
-        let status;
-        status = await linkedInMessage("DISCOVER", {}, 35000);
-        if (status.project_id !== choice.context.projectId || status.account?.key !== choice.account.key) throw new Error("account_changed");
-        if (["session_expired","challenge","rate_limited","access_denied","unsupported_identity","refresh_linkedin_context","search_setup_unavailable","ambiguous_search_contract","login_or_checkpoint","platform_limit","invalid_session"].includes(status.reason)) throw new Error(status.reason);
-        reason = status.reason || reason;
-        ready = status.session_available === true;
-        cloudAvailable = status.cloud_available === true;
-        if (ready || !cloudAvailable) break;
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-    }
-    if (!isCurrentProjectContext(choice.context) || state.linkedInChoice !== choice) return;
-    // Name what the extension last reported rather than a generic line.
-    if (!ready && cloudAvailable) throw new Error(reason || "cloud_setup_pending");
-    integrationProjectDialog.close();
-    showToast(ready ? "LinkedIn connected. Start collections from Tin." : cloudAvailable ? "LinkedIn connected. Keep Chrome open while cloud setup finishes." : "LinkedIn connected. Cloud collection is not available here yet.");
-    await bootstrap();
+    const outcome = choice.mode === "local_only" ? "done" : await waitForLinkedInCloud(choice, current, 45000);
+    if (!current()) return;
+    rememberLinkedInSetup(null);
+    showLinkedInStep(choice, outcome);
+    if (outcome === "almost") await finishLinkedInCloud(choice, current);
   } catch (error) {
-    if (state.linkedInChoice !== choice) return;
-    showIntegrationDialogError(linkedInSetupError(error.message));
-    confirm.disabled = false;confirm.textContent = "Try again";
+    if (!current()) return;
+    if (error.message === "extension_unavailable") showLinkedInStep(choice, "stopped");
+    else failLinkedInSetup(choice, error);
   }
+}
+
+function failLinkedInSetup(choice, error) {
+  choice.failed = true;
+  choice.recheck = ["account_changed", "pairing_expired", "session_expired", "challenge", "login_or_checkpoint", "open_linkedin_tab", "account_unavailable"].includes(error.message);
+  showLinkedInStep(choice, "account");
+  showIntegrationDialogError(linkedInSetupError(error.message));
+}
+
+// Whether Tin's own LinkedIn session works yet. Throws what LinkedIn or Tin refused.
+async function linkedInCloudReady(choice) {
+  const status = await linkedInMessage("DISCOVER", {}, 35000);
+  if (LINKEDIN_STOPS.has(status.reason)) throw new Error(status.reason);
+  if (status.project_id !== choice.context.projectId || (status.account && status.account.key !== choice.account.key)) throw new Error("account_changed");
+  choice.cloudMissing = status.cloud_available !== true;
+  return status.session_available === true || choice.cloudMissing;
+}
+
+// "done" once Tin's own LinkedIn session works, "almost" when LinkedIn is still slow to answer.
+async function waitForLinkedInCloud(choice, current, forMs) {
+  const deadline = Date.now() + forMs;
+  while (Date.now() < deadline && current()) {
+    if (await linkedInCloudReady(choice)) return "done";
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return "almost";
+}
+
+// The extension keeps retrying a slow LinkedIn by itself; the open dialog says so when it gets
+// there. Some answers stop it until the person tries again: those are said too.
+async function finishLinkedInCloud(choice, current) {
+  while (current()) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    if (!current()) return;
+    try {
+      const ready = await linkedInCloudReady(choice);
+      if (!current()) return;
+      if (ready) {
+        showLinkedInStep(choice, "done");
+        return;
+      }
+    } catch (error) {
+      if (!current()) return;
+      // One missed answer is not a stopped setup.
+      if (error.message === "extension_unavailable") continue;
+      failLinkedInSetup(choice, error);
+      return;
+    }
+  }
+}
+
+// After each draw of the cards: whether the extension is here (so Connect can go straight to
+// the store), a setup the page was refreshed in, and a setup that finishes by itself.
+function attendLinkedInSetup() {
+  window.clearTimeout(linkedInWatch);
+  const context = currentProjectContext();
+  const reading = state.integrations.find((item) => item.key === LINKEDIN_READING);
+  if (!context.projectId || !reading?.configured) return;
+  const setup = linkedInState(reading);
+  if (setup !== "connected" && !integrationProjectDialog.open && linkedInSetupToResume(context.projectId)) {
+    rememberLinkedInSetup(null);
+    chooseLinkedInConnection(context);
+    return;
+  }
+  if (setup !== "connected" && linkedInExtension === null) {
+    linkedInExtension = undefined;
+    linkedInMessage("DISCOVER", {}, 3000).then(
+      () => { linkedInExtension = true; },
+      (error) => { if (linkedInExtension === undefined) linkedInExtension = error.message !== "extension_unavailable"; },
+    );
+  }
+  if (setup === "finishing") linkedInWatch = window.setTimeout(() => watchLinkedInSetup(context), 10000);
+}
+
+async function watchLinkedInSetup(context) {
+  if (!isCurrentProjectContext(context) || !main.querySelector(".integrations-view")) return;
+  try {
+    const integrations = await api(`/api/projects/${encodeURIComponent(context.projectId)}/integrations`);
+    if (!isCurrentProjectContext(context) || !main.querySelector(".integrations-view")) return;
+    const now = linkedInState(integrations.find((item) => item.key === LINKEDIN_READING));
+    if (now !== "finishing") {
+      state.integrations = integrations;
+      renderIntegrations();
+      return;
+    }
+  } catch (_ignored) {
+    // The next look tries again.
+  }
+  linkedInWatch = window.setTimeout(() => watchLinkedInSetup(context), 10000);
 }
 
 async function connectIntegration(providerKey, capabilities = null) {
@@ -8363,25 +8620,19 @@ async function connectIntegration(providerKey, capabilities = null) {
   }
 }
 
-async function turnOffLinkedInReading() {
-  const posting = state.integrations.find((item) => item.key === "social.linkedin");
-  await removeConnections(["network.linkedin"], {
-    question: `Turn off reading your LinkedIn in ${state.project?.name || "this project"}? Tin deletes your saved LinkedIn session here.${posting?.connection_id ? " Posting stays connected." : ""}`,
-    done: "LinkedIn reading turned off.",
-  });
-}
-
-async function disconnectLinkedIn() {
-  const posting = state.integrations.find((item) => item.key === "social.linkedin");
-  const reading = state.integrations.find((item) => item.key === "network.linkedin");
-  const keys = [posting, reading].filter((part) => part?.connection_id).map((part) => part.key);
-  const accounts = posting?.connection_id ? linkedInPostingAccounts(posting, { everyone: true }).map((account) => account.name).filter(Boolean) : [];
-  const removes = [
-    posting?.connection_id ? `Tin stops posting${accounts.length ? ` as ${accounts.join(", ")}` : ""} for everyone in this project.` : "",
-    reading?.connection_id ? "Tin deletes your saved LinkedIn session here." : "",
-  ].filter(Boolean).join(" ");
-  await removeConnections(keys, {
-    question: `Disconnect LinkedIn from ${state.project?.name || "this project"}? ${removes}`,
+async function disconnectLinkedIn(key) {
+  const posting = state.integrations.find((item) => item.key === LINKEDIN_POSTING);
+  const project = state.project?.name || "this project";
+  if (key === LINKEDIN_POSTING) {
+    const accounts = linkedInPostingAccounts(posting, { everyone: true }).map((account) => account.name).filter(Boolean);
+    await removeConnections([key], {
+      question: `Disconnect LinkedIn posting from ${project}? Tin stops posting${accounts.length ? ` as ${accounts.join(", ")}` : ""} for everyone in this project.`,
+      done: "LinkedIn posting disconnected.",
+    });
+    return;
+  }
+  await removeConnections([key], {
+    question: `Disconnect your LinkedIn from ${project}? Tin stops reading and sending, and deletes your saved LinkedIn session here.${posting?.connection_id ? " Posting stays connected." : ""}`,
     done: "LinkedIn disconnected.",
   });
 }
@@ -9843,7 +10094,7 @@ projectInviteDialog.addEventListener("close", () => {
 integrationProjectForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   showIntegrationDialogError(null);
-  if (state.linkedInChoice) { await confirmLinkedInConnection(); return; }
+  if (state.linkedInChoice) { await confirmLinkedInStep(); return; }
   if (state.resourceChoice) {
     await confirmIntegrationResource();
     return;
@@ -9873,7 +10124,16 @@ integrationProjectDialog.addEventListener("close", () => {
   integrationProjectForm.querySelector("[data-cancel-integration-project]").textContent = "Cancel";
   integrationProjectOptions.setAttribute("aria-label", "Tin project");
   state.googleAdsChoice = null;
+  const linkedIn = state.linkedInChoice;
   state.linkedInChoice = null;
+  integrationProjectCopy.hidden = false;
+  integrationProjectCopy.removeAttribute("aria-live");
+  integrationProjectForm.querySelector("[data-cancel-integration-project]").hidden = false;
+  if (linkedIn) {
+    window.clearTimeout(linkedIn.timer);
+    rememberLinkedInSetup(null);
+    if (linkedIn.saved && isCurrentProjectContext(linkedIn.context)) bootstrap();
+  }
   integrationProjectOptions.setAttribute("role", "radiogroup");
   state.stripeKeyChoice = null;
   const stripeKey = integrationProjectOptions.querySelector('input[name="restricted_key"]');
@@ -9929,6 +10189,7 @@ document.addEventListener("visibilitychange", () => {
     stopLockPolling();
   } else {
     schedulePolling({ immediate: true });
+    if (state.linkedInChoice) checkLinkedInSetup(state.linkedInChoice);
     // Back from the terminal: show what the agent did while this tab was hidden.
     if (main.querySelector(".lock-page") && !lockProgress(state.lockSetup).ready) scheduleLockPolling({ immediate: true });
   }

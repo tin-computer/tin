@@ -5,7 +5,7 @@ MCP uses. A lead is a person in People; `people_api` still serves the person's o
 """
 
 import json
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -44,6 +44,8 @@ class NewCampaign(BaseModel):
     name: str = Field(max_length=200)
     sender: str = Field(max_length=200)
     steps: list[Step] | None = Field(default=None, max_length=20)
+    # Which leads the daily run puts in it: sources, fit_min and daily (campaigns.checked_rule).
+    rule: dict[str, Any] | None = None
 
 
 class CampaignChange(BaseModel):
@@ -53,6 +55,8 @@ class CampaignChange(BaseModel):
     status: Literal["active", "paused"] | None = None
     personalize: bool | None = None
     description: str | None = Field(default=None, max_length=4000)
+    # {} takes the rule away.
+    rule: dict[str, Any] | None = None
 
 
 class Sequence(BaseModel):
@@ -189,6 +193,7 @@ async def create_campaign(
             name=new.name,
             sender=new.sender,
             steps=_steps(new.steps) if new.steps else None,
+            rule=new.rule,
         )
     )
 
@@ -217,6 +222,7 @@ async def change_campaign(
             status=change.status,
             personalize=change.personalize,
             description=change.description,
+            rule=change.rule,
         )
     )
 

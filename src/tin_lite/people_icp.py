@@ -1,13 +1,13 @@
-"""Fit: how well a person fits what the project sells, from 0 to 99.
+"""Fit: how well a person fits what the project sells, from 0 to 100.
 
 The model reads `strategy/ICP.md`, everything Tin knows about one person (people_signals) and
 searches the web as far as the rating needs. It never picks the number. It answers five
 questions, one level each, with a reason, and code adds the points:
 
-    fit = 10 x (role 0-5 + company 0-4) + size 0-3 + likeness 0-3 + signals 0-3
+    fit = 10 x (role 0-5 + company 0-4) + size 0-3 + likeness 0-3 + signals 0-4
 
 Role and company decide the tens; size, likeness and signals only order people inside the same
-ten, so no pile of small things beats the right person at the right company. A 0 on role or
+ten: all ten small points together are worth one step of role or company. A 0 on role or
 company rules the person out: their fit is 0, with the reason. 70 is a good fit and 80 a strong
 one (`band`); 70 needs a role that shapes the decision at a company of the right type.
 
@@ -41,14 +41,16 @@ ICP_PATHS = ("strategy/ICP.md", "context/linkedin/ICP.md")
 ICP_BYTES = 32768
 MAX_PROFILES = 12
 # The scoring's version, part of every score's definition: changing how Tin rates marks every
-# earlier score stale, so the next run rates everyone again. 4 is the 0 to 99 scale.
+# earlier score stale, so the next run rates everyone again. 4 is the 0 to 100 scale.
 SCORER = 4
 # The field a fit is kept in. The 1 to 4 ratings before SCORER 4 stay in `icp_fit`, unread but
-# for whom to rate and what a member had set (people_rate): one is never read as 4 out of 99.
+# for whom to rate and what a member had set (people_rate): one is never read as 4 out of 100.
 FIT = "fit_score"
 OLD_FIT = "icp_fit"
+# On that scale, 1 was not a fit and 2 a weak one.
+OLD_WEAK = 2
 TRIGGER = "company_trigger"
-FIT_MOST = 99
+FIT_MOST = 100
 GOOD, STRONG = 70, 80
 # People at this fit or higher count as fitting: the People segment, phone lookups and alerts.
 FIT_SHOWN = GOOD
@@ -79,7 +81,7 @@ SIZE = {
     0: "far outside it, or the size isn't known",
 }
 LIKENESS = ("industry", "ownership", "region")
-SIGNALS_COUNTED = 3
+SIGNALS_COUNTED = 4
 # The same words beside the levels, for the pane and the lists.
 PART_LABELS = {
     "role": "Role",
@@ -88,7 +90,7 @@ PART_LABELS = {
     "likeness": "Like your customers",
     "signals": "Stronger-fit signals",
 }
-PART_MOST = {"role": 5, "company": 4, "size": 3, "likeness": 3, "signals": 3}
+PART_MOST = {"role": 5, "company": 4, "size": 3, "likeness": 3, "signals": SIGNALS_COUNTED}
 # News about a company that can start a purchase now, which counts towards intent.
 TRIGGERS = 3
 TRIGGER_CHARS = 160
@@ -178,7 +180,7 @@ BANDS = {"strong": "Strong fit", "good": "Good fit", "weak": "Weak fit", "out": 
 
 # The fits a member picks from in the app; an agent can give any number.
 BY_HAND = {85: BANDS["strong"], 75: BANDS["good"], 45: BANDS["weak"], 0: BANDS["out"]}
-SCALE = "Fit goes from 0 to 99: 70 and up is a good fit, 80 and up a strong one, 0 not a fit."
+SCALE = "Fit goes from 0 to 100: 70 and up is a good fit, 80 and up a strong one, 0 not a fit."
 
 
 def on_scale(fit: Any) -> bool:
@@ -627,9 +629,10 @@ async def unscored(
     rating is anyone who did something Tin saw, and anyone rated before. A score is current
     under the scorer and the ICP file's path, newer than the person's notes, for the job they
     hold now, and under RATED_DAYS old or with nothing new from them since; one a member set is
-    never replaced. `only` limits it to one person, `among` to those people. `tag` takes the
-    people with that People tag instead of those worth rating. `again` counts a score as old
-    once the ICP file's words changed at all."""
+    never replaced. Someone rated 1 or 2 on the scale before waits until they do something new:
+    rating them all again costs most and finds next to nobody. `only` limits it to one person,
+    `among` to those people. `tag` takes the people with that People tag instead of those worth
+    rating. `again` counts a score as old once the ICP file's words changed at all."""
 
     rows = await conn.fetch(
         f"""SELECT r.id, {ABOUT} AS about
@@ -657,6 +660,12 @@ async def unscored(
                  AND (fit.set_at > now() - make_interval(days => $6)
                       OR r.last_engaged_at IS NULL OR r.last_engaged_at <= fit.set_at),
                  false)
+             AND NOT ($7::uuid IS NULL AND $9::text IS NULL AND NOT $10
+                      AND fit.record_id IS NULL
+                      AND EXISTS (SELECT 1 FROM record_values old WHERE old.record_id = r.id
+                                  AND old.field = '{OLD_FIT}' AND old.value_number <= {OLD_WEAK}
+                                  AND (r.last_engaged_at IS NULL
+                                       OR r.last_engaged_at <= old.set_at)))
              AND NOT (r.id = ANY($4::uuid[]))
              AND ($7::uuid IS NULL OR r.id = $7)
              AND ($8::uuid[] IS NULL OR r.id = ANY($8::uuid[]))

@@ -10,7 +10,8 @@ happened:
   Taking someone out of a campaign, moving them or closing them changes who is in it now, never
   what was sent.
 - `messages`: what Tin or the sender by hand wrote to those people.
-- `leads`: each person once, on the day they first showed interest.
+- `leads`: each person once, on the day they became one: a good fit whose intent reached the
+  line (`people_intent.became`), the same lead the Leads page and MCP show.
 
 A number is a count of these rows, so it can always be opened to the names behind it. Two kinds
 of number are never mixed: what happened in a period (`period`), and how the people asked have
@@ -27,9 +28,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp
+from tin_lite import campaigns, people_intent, visit_engagement
 from tin_lite.linkedin_requests import CHECK_DAYS
-from tin_lite.people_records import COMPANY_VISIT
 
 # A request counts toward the acceptance rate once it had this long to be answered: most who
 # accept do within a week, so a rate over yesterday's requests would only say they are new.
@@ -42,9 +42,10 @@ NOT_MEASURED = "not measured"
 TOO_EARLY = "too early"
 # A message that went, or that LinkedIn took without saying so: Tin never sends it again.
 WENT = ("sent", "uncertain")
-# What makes someone a lead: they accepted our request, whoever they are (Tin only asks people
-# who fit), or they looked at a teammate's profile or the site and are a good fit or better.
-LEAD_KINDS = ("accepted", "viewed", "visited")
+# The sign that made someone a lead (people_intent.became): they wrote back, accepted our request
+# or connected, visited the site, did something on LinkedIn (mostly a look at a teammate's
+# profile), or others at their company showed interest too.
+LEAD_KINDS = ("replied", "accepted", "visited", "viewed", "company")
 
 
 def _words(column: str) -> str:
@@ -164,26 +165,6 @@ _MESSAGES = f"""{_ASKS},
         ORDER BY c.n DESC LIMIT 1) c ON true
     ORDER BY w.at, w.person"""  # noqa: S608 - constant SQL
 
-# Each person's first sign of interest. A visit Tin only matched to a company isn't a person's.
-_LEADS = """
-    SELECT DISTINCT ON (s.person) s.person, s.kind, s.at, s.fit
-    FROM (
-        SELECT COALESCE(m.merged_into, m.id) AS person, 'accepted' AS kind,
-            COALESCE(q.accepted_at, q.settled_at) AS at, NULL::numeric AS fit
-        FROM linkedin_requests q JOIN records m ON m.id = q.record_id
-        WHERE q.project_id = $1 AND q.status = 'accepted'
-        UNION ALL
-        SELECT COALESCE(r.merged_into, r.id), e.kind, COALESCE(e.occurred_at, e.recorded_at),
-            v.value_number
-        FROM record_events e
-        JOIN records r ON r.id = e.record_id
-        JOIN record_values v ON v.record_id = COALESCE(r.merged_into, r.id) AND v.field = $2
-         AND v.value_number >= $3
-        WHERE e.project_id = $1 AND e.kind IN ('viewed', 'visited')
-          AND e.detail->>'source' IS DISTINCT FROM $4) s
-    WHERE s.at IS NOT NULL
-    ORDER BY s.person, s.at, s.kind"""
-
 
 async def contacts(
     conn,
@@ -230,11 +211,16 @@ async def messages(
     return [dict(row) for row in rows]
 
 
-async def leads(conn, project_id: UUID) -> list[dict[str, Any]]:
-    """Every lead once, by the first thing that made them one (`kind`) and when (`at`)."""
+async def leads(
+    conn,
+    project_id: UUID,
+    *,
+    buying: tuple[str, ...] | list[str] = visit_engagement.BUYING_PAGES,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Every lead once, with when they became one (`at`) and the sign that did it (`kind`)."""
 
-    rows = await conn.fetch(_LEADS, project_id, people_icp.FIT, people_icp.FIT_SHOWN, COMPANY_VISIT)
-    return sorted((dict(row) for row in rows), key=lambda row: (row["at"], str(row["person"])))
+    return await people_intent.became(conn, project_id, buying=buying, now=now)
 
 
 def _within(at: datetime | None, since: datetime, until: datetime) -> bool:

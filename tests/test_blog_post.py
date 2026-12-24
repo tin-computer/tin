@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -634,17 +635,12 @@ def test_the_ceiling_follows_what_the_project_can_cover_instead_of_dropping_to_t
 
 
 def test_only_plain_png_files_are_collected_from_the_agents_folder(tmp_path, monkeypatch) -> None:
-    import importlib.util
     import os
     import pwd
-    from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location(
-        "isolated_procedure_for_test",
-        Path(__file__).resolve().parents[1] / "sandbox" / "isolated_procedure.py",
-    )
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
+    from test_codex_isolation import load_sandbox_module
+
+    helper = load_sandbox_module("sandbox_guard")
     source, target = tmp_path / "home" / "scratch" / "screenshots", tmp_path / "kept"
     source.mkdir(parents=True)
     (source / "1-phone-top.png").write_bytes(PNG + b"phone")
@@ -742,6 +738,106 @@ async def test_a_post_on_a_protected_page_stays_a_pull_request(monkeypatch):
         clock=None,
     )
     assert result["status"] == "left_open" and "/pricing" in result["reason"]
+
+
+class _BlockedPullRequest:
+    """GitHub reporting a pull request as `blocked`, as it does while a review is missing."""
+
+    def __init__(self, *, allowed=True, required=("build", "api"), checks=None):
+        self.bypass = {"allowed": allowed, "required": list(required), "rulesets": [11]}
+        states = {"build": "success", "api": "success"} if checks is None else checks
+        self.checks = [
+            {"name": name, "state": state, "preview": False} for name, state in states.items()
+        ]
+        self.merges = 0
+
+    async def github_required_status_checks(self, **_):
+        return {"readable": True, "contexts": self.bypass["required"]}
+
+    async def github_pull_request_merge_state(self, **_):
+        return {
+            "state": "open",
+            "merged": False,
+            "mergeable": True,
+            "mergeable_state": "blocked",
+            "head_sha": "a" * 40,
+            "head_ref": "tin/x",
+            "base_ref": "main",
+            "same_repository": True,
+        }
+
+    async def github_merge_bypass(self, **_):
+        return self.bypass
+
+    async def github_commit_checks(self, **_):
+        return {"readable": True, "checks": self.checks}
+
+    async def github_merge_pull_request(self, **_):
+        self.merges += 1
+        return {"merged": True, "commit": "b" * 40, "url": "https://github.com/acme/site"}
+
+
+async def _merge_blocked(github, *, use_bypass=True):
+    from tin_lite import content_repository_delivery as delivery
+
+    now = datetime(2026, 12, 23, tzinfo=UTC)
+    clock = [now]
+
+    async def sleep(seconds):
+        clock[0] += timedelta(seconds=seconds)
+
+    binding = SimpleNamespace(repository="acme/site", default_branch="main")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(delivery, "binding_from", lambda _source: binding)
+        return await delivery._merge_when_clean(
+            integrations=github,
+            run=_Run("main"),
+            source={},
+            manifest={"title": "A post", "files": []},
+            new_paths=(),
+            number=7,
+            branch="tin/x",
+            sleep=sleep,
+            clock=lambda: clock[0],
+            ready=delivery.REQUIRED_CHECKS_READY,
+            record_state=True,
+            use_bypass=use_bypass,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_post_merges_where_the_repository_lets_tin_past_its_review():
+    github = _BlockedPullRequest()
+    result = await _merge_blocked(github)
+    assert result["status"] == "merged" and github.merges == 1
+    assert result["mergeable_state"] == "blocked"
+    assert result["bypass"] == {"rulesets": [11], "required_checks": ["build", "api"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("github", "reason"),
+    [
+        (_BlockedPullRequest(allowed=False), "GitHub needs a review"),
+        # The bypass lifts the required checks too, so Tin holds the merge to them.
+        (_BlockedPullRequest(checks={"build": "success", "api": "failure"}), "Its api check"),
+        (_BlockedPullRequest(checks={"build": "success", "api": "pending"}), "Its api check"),
+        (_BlockedPullRequest(checks={"build": "success"}), "Its api check"),
+        (_BlockedPullRequest(required=(), checks={"lint": "failure"}), "Its lint check"),
+        (_BlockedPullRequest(required=(), checks={}), "No check had reported"),
+    ],
+)
+async def test_a_blocked_post_stays_open_without_a_bypass_or_a_passed_check(github, reason):
+    result = await _merge_blocked(github)
+    assert result["status"] == "left_open" and github.merges == 0
+    assert result["reason"].startswith(reason) or "Nothing builds" in result["reason"]
+
+
+@pytest.mark.asyncio
+async def test_other_merges_never_use_the_bypass():
+    github = _BlockedPullRequest()
+    result = await _merge_blocked(github, use_bypass=False)
+    assert result["status"] == "left_open" and github.merges == 0
 
 
 def test_the_note_says_whether_the_post_was_merged():

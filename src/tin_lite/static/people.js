@@ -41,14 +41,14 @@ window.TinPeople = (() => {
   ];
   // Segments that show only while someone is in them (or they're open).
   const WHEN_ANY = ["visitors", "leads", "social", "connections", "invited", "ads", "universe"];
-  // Fit and intent both go from 0 to 99. Fit's bands (people_icp.py), and the intent an open
+  // Fit goes from 0 to 100 and intent to 99. Fit's bands (people_icp.py), and the intent an open
   // person with a good fit needs to be a lead (people_intent.py).
   const BANDS = [[80, "Strong fit"], [70, "Good fit"], [1, "Weak fit"], [0, "Not a fit"]];
-  const LEAD_INTENT = 30;
+  const LEAD_INTENT = 20;
   // What each score adds up from: its name, what a level is worth and the most it can give.
   const FIT_PARTS = [
     ["role", "Role", 10, 50], ["company", "Company", 10, 40], ["size", "Size", 1, 3],
-    ["likeness", "Like your customers", 1, 3], ["signals", "Signs of a stronger fit", 1, 3],
+    ["likeness", "Like your customers", 1, 3], ["signals", "Signs of a stronger fit", 1, 4],
   ];
   const INTENT_PARTS = [
     ["response", "Answers", 10, 30], ["website", "Website", 10, 30], ["linkedin", "LinkedIn", 10, 10],

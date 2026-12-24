@@ -53,7 +53,7 @@ connect: to send the people who fit a
      Gemini 4 Neon (route `people.icp`) with Google Search grounding, and the ICP file. The
      model reads everything Tin knows about the person ([Fit](people-records.md#fit)), as
      data, and searches the web as far as the rating needs.
-   - Each answer sets `icp` (the closest profile, or `none`), `fit_score` (0 to 99; 70 is a
+   - Each answer sets `icp` (the closest profile, or `none`), `fit_score` (0 to 100; 70 is a
      good fit, 80 a strong one) from the levels the model picked, and `company_trigger` where
      it found news at their company. There's no fit when there's no name or role to judge.
      Intent is worked out in code ([Intent](people-records.md#intent)).

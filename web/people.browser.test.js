@@ -533,9 +533,11 @@ test("the panel names the way in, where they work, and a visit only their compan
     assert.equal(await panel.locator(".person-panel-found").innerText(), "Found for a company visit, not the actual visitor");
     assert.equal(await panel.locator("h2 .people-company-mark").count(), 1);
     // In Tin's orange, and heavier than the lines around it.
-    const found = await panel.locator(".person-panel-found").evaluate((node) => ({color: getComputedStyle(node).color, fontWeight: getComputedStyle(node).fontWeight}));
-    assert.equal(Number(found.fontWeight) >= 600, true);
-    assert.notEqual(found.color, await panel.locator(".person-panel-work").evaluate((node) => getComputedStyle(node).color));
+    // The panel redraws as the person's details arrive, and a replaced line has no style to read.
+    await page.waitForFunction(() => {
+      const [found, work] = [".person-panel-found", ".person-panel-work"].map((name) => document.querySelector(`#person-panel ${name}`));
+      return found && work && Number(getComputedStyle(found).fontWeight) >= 600 && getComputedStyle(found).color !== getComputedStyle(work).color;
+    });
     if (process.env.TIN_PEOPLE_SCREENSHOTS) {
       await page.screenshot({path: `${process.env.TIN_PEOPLE_SCREENSHOTS}/company-visit-panel.png`});
       await mark.hover();

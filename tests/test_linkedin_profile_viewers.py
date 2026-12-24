@@ -6,6 +6,7 @@ reads and the model are synthetic.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -431,12 +432,9 @@ async def test_a_list_tin_cant_read_keeps_the_overview_and_says_so(collection_db
     assert "Tin is looking into it" not in text
 
 
-async def test_the_daily_read_says_who_accepted_your_connection_requests(collection_db):
-    f = await fixture(collection_db)
-    cloud = Cloud([[viewer("Ada", who=member(1)), viewer("Bob", who=member(2))]])
-    w = work(f, cloud)
-    await run_through(w, await viewers_run(f))
-    # Two days ago the member asked both; Ada has accepted since.
+async def two_requests_out(f):
+    """Ada and Bob, asked to connect two days ago and still unanswered as far as Tin knows."""
+
     batch = uuid4()
     await f.db.pool.execute(
         """INSERT INTO linkedin_request_batches (id, project_id, member, status, decided_at)
@@ -459,6 +457,16 @@ async def test_the_daily_read_says_who_accepted_your_connection_requests(collect
             USER,
             who,
         )
+    return batch
+
+
+async def test_the_daily_read_says_who_accepted_your_connection_requests(collection_db):
+    f = await fixture(collection_db)
+    cloud = Cloud([[viewer("Ada", who=member(1)), viewer("Bob", who=member(2))]])
+    w = work(f, cloud)
+    await run_through(w, await viewers_run(f))
+    # Ada has accepted since.
+    batch = await two_requests_out(f)
     cloud.states = {member(1): "connected"}
     run_id = await viewers_run(f)
     notes = await run_through(w, run_id)
@@ -479,6 +487,36 @@ async def test_the_daily_read_says_who_accepted_your_connection_requests(collect
     # The next run the same day leaves it for tomorrow.
     await run_through(w, await viewers_run(f))
     assert len([c for c in cloud.calls if c["kind"] == "linkedin_relationships"]) == 1
+
+
+async def test_a_long_read_of_who_accepted_heartbeats_while_it_waits(collection_db, monkeypatch):
+    """20 people take about three minutes, longer than the workflow's heartbeat timeout: 28 of 36
+    real reads were cancelled that way before this one heartbeated."""
+
+    import tin_lite.linkedin_engagers_activities as acts
+
+    f = await fixture(collection_db)
+    cloud = Cloud([[viewer("Ada", who=member(1)), viewer("Bob", who=member(2))]])
+    w = work(f, cloud)
+    await run_through(w, await viewers_run(f))
+    await two_requests_out(f)
+    cloud.states = {member(1): "connected"}
+    quick = cloud.engagement
+    beats = []
+    monkeypatch.setattr(acts, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(acts, "_heartbeat", beats.append)
+
+    async def engagement(*args, **kwargs):
+        await asyncio.sleep(0.1)
+        return await quick(*args, **kwargs)
+
+    cloud.engagement = engagement
+    run = await f.db.get_run(UUID(await viewers_run(f)))
+    read = await acts.read_accepted(
+        w.db, w.settings, w.cipher, cloud, run, key=f"{run.id}:viewers:accepted"
+    )
+    assert read["outcome"] == "read" and read["accepted"] == 1
+    assert beats.count({"waiting": "linkedin_relationships"}) >= 3
 
 
 async def test_a_signed_out_session_stops_the_run_with_what_to_do(collection_db):
@@ -622,6 +660,11 @@ def stubs(calls, reads):
         calls.append("accepted")
         return {"outcome": "read", "accepted": 1}
 
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(control):
+        calls.append(("withdraw", control["read"]))
+        return {"withdrawn": 12 if control["read"] == 0 else 3, "more": control["read"] == 0}
+
     @activity.defn(name="linkedin_viewers_publish")
     async def publish(control):
         calls.append(("publish", control["notes"]))
@@ -630,7 +673,7 @@ def stubs(calls, reads):
     async def failure(argument):
         raise AssertionError("The run must not fail")
 
-    return [prepare, read, score, ids, accepted, publish, failure]
+    return [prepare, read, score, ids, accepted, withdraw, publish, failure]
 
 
 def outcome(*, new=5, more=True, kind="read", reason=None):
@@ -681,6 +724,9 @@ async def test_the_workflow_reads_until_nobody_new_and_keeps_only_counts(reads, 
     stopped = any(r["outcome"] == "stopped" for r in reads[: len(expected)])
     # Who accepted is read after the lookups, unless LinkedIn objected.
     assert ("ids" in calls) is not stopped and ("accepted" in calls) is not stopped
+    # Old requests are withdrawn after that, a dozen at a time while a full read went through.
+    withdrawn = [c[1] for c in calls if isinstance(c, tuple) and c[0] == "withdraw"]
+    assert withdrawn == ([] if stopped else [0, 1])
     notes = next(c[1] for c in calls if isinstance(c, tuple) and c[0] == "publish")
     assert notes.get("accepted") == (None if stopped else 1)
     assert notes["new"] == sum(reads[i]["new"] for i in expected) and notes["total_views"] == 455

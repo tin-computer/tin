@@ -58,6 +58,17 @@ PROCEDURE_COMMAND = (
     f"{PROCEDURE_EXIT_PATH}; exit $status"
 )
 PROCEDURE_STDOUT_MAX = 16 * 1024 * 1024
+FAILURE_LINE = "TIN_RUN_FAILURE="
+
+
+def guard_command(action: str) -> str:
+    """A root helper action (sandbox/sandbox_guard.py). Images built before 2026-12-24, and
+    sandboxes started from them, carry it as isolated-procedure."""
+    return (
+        "guard=/opt/tin-lite/sandbox_guard.py; "
+        "test -e $guard || guard=/opt/tin-lite/isolated-procedure; "
+        f"/usr/bin/sudo -n $guard {action}"
+    )
 
 
 class ProcedureDetached(Exception):  # noqa: N818 — an outcome, not an error
@@ -290,6 +301,7 @@ class SandboxTaskInput(SandboxRunInput):
     api_contract: dict | None = None
     api_grant: str | None = None
     usage_sink: CodexUsageSink | None = None
+    cause_sink: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -321,6 +333,8 @@ class SandboxProcedureInput(SandboxRunInput):
     api_grant: str | None = None
     project_revision: str | None = None
     failure_sink: Callable[[BaseException], Awaitable[None]] | None = None
+    # Told the cause a controller names when it fails (a code, never text from the run).
+    cause_sink: Callable[[str], None] | None = None
     interrupted_output_sink: Callable[[bytes], Awaitable[None]] | None = None
     progress_sink: Callable[[str], Awaitable[None]] | None = None
     # Resolves when Tin's worker is stopping: the procedure is let go of (ProcedureDetached),
@@ -655,6 +669,7 @@ class E2BRuntime:
             stdout_buffer += chunk
             while "\n" in stdout_buffer:
                 line, stdout_buffer = stdout_buffer.split("\n", 1)
+                _deliver_cause(line, run_input)
                 event = _task_event(line)
                 if event is not None and on_event is not None:
                     await on_event(event)
@@ -663,9 +678,7 @@ class E2BRuntime:
             if run_input.isolated:
                 if not run_input.api_url or not run_input.api_grant:
                     raise ValueError("isolated tasks require their API contract")
-                ready = await sandbox.commands.run(
-                    "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check", timeout=45
-                )
+                ready = await sandbox.commands.run(guard_command("check"), timeout=45)
                 if ready.stdout.strip() != "TIN_ISOLATION_READY_V1":
                     raise RuntimeError("isolated task runtime is unavailable")
                 ready = await sandbox.commands.run("/opt/tin-lite/run-task --check-api", timeout=15)
@@ -840,14 +853,14 @@ class E2BRuntime:
                     raise ValueError("isolated browser execution requires the API controller")
                 # Before any broker credential is fetched, fail closed on an old/missing
                 # image. Merely passing an env flag to the legacy runner is not isolation.
-                ready = await check("/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check", 45)
+                ready = await check(guard_command("check"), 45)
                 if ready.stdout.strip() != "TIN_ISOLATION_READY_V1":
                     raise RuntimeError("isolated sandbox did not confirm its runtime protocol")
                 if run_input.api_url is not None and is_agent_contract(run_input.api_contract):
                     # Another harness: the image must carry its pinned CLI and the helper that
                     # starts it as the worker. An older image fails closed before any spend.
                     ready = await check(
-                        "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check-agent",
+                        guard_command("check-agent"),
                         45,
                     )
                     expected = agent_ready_line(run_input.api_contract)
@@ -857,7 +870,7 @@ class E2BRuntime:
                         # The judge's CLI and read-only SQLite must be in the image before
                         # any spend; an older image fails closed here.
                         ready = await check(
-                            "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure check-intel",
+                            guard_command("check-intel"),
                             45,
                         )
                         if ready.stdout.strip() != f"TIN_INTEL_READY_V1 {INTEL_CLI_VERSION}":
@@ -1209,9 +1222,7 @@ class E2BRuntime:
             return
         # This installed root-owned helper kills the author and rejects symlinks,
         # hardlinks and special files before giving files to the controller.
-        await sandbox.commands.run(
-            "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure freeze", timeout=20
-        )
+        await sandbox.commands.run(guard_command("freeze"), timeout=20)
         roots = ["/home/user/project"]
         if run_input.workspace_archive is not None:
             roots.insert(0, "/home/user/state")
@@ -1688,8 +1699,22 @@ def _line_reader(
             await run_input.usage_sink(value)
         elif line.startswith("TIN_CODEX_PROGRESS="):
             await _deliver_progress(line.partition("=")[2], run_input)
+        else:
+            _deliver_cause(line, run_input)
 
     return receive_line
+
+
+def _deliver_cause(line: str, run_input: SandboxProcedureInput | SandboxTaskInput) -> None:
+    """Why the controller says the run failed, as its code. A malformed line is dropped."""
+    if not line.startswith(FAILURE_LINE) or run_input.cause_sink is None:
+        return
+    try:
+        value = json.loads(line.removeprefix(FAILURE_LINE))
+    except ValueError:
+        return
+    if isinstance(value, dict) and isinstance(value.get("code"), str):
+        run_input.cause_sink(value["code"])
 
 
 async def _until_detached(work, run_input: SandboxProcedureInput, seen, handle=None):

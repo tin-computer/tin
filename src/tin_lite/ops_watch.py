@@ -12,6 +12,12 @@ host project's Slack (Tin's own app), with what to do about it:
 - runs that failed for a reason of Tin's own (`error_kind` internal), by workflow;
 - Tin's own Slack posts (client briefs, the world summary) that Slack refused;
 - X List seedings that stopped or ended unknown;
+- old connection requests LinkedIn won't let Tin withdraw (linkedin_withdrawals.py);
+- a member's LinkedIn sending that LinkedIn limited or warned about, and campaigns whose week
+  Tin slowed down (linkedin_sending_events), each once, when it happens;
+- a member's LinkedIn that dropped: Tin lost their saved session, so reading and sending stop
+  until they reconnect. Once per saved session, to TIN_LITE_LINKEDIN_DROPS_SLACK_CHANNEL when
+  that is set. A member who connected but whose session never arrived is told of the same way;
 - LinkedIn accepts (linkedin_accepts.py): a member with connection requests waiting whose
   quick read of who accepted hasn't worked for a day, a daily read that failed, accepts on a
   managed client's project with no notifications channel to post them to, and the
@@ -34,6 +40,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import intel_slack, linkedin_requests, outreach_numbers, x_web
+from tin_lite.linkedin_messages_store import LIMIT_HOLD as MESSAGES_HOLD
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +59,11 @@ class Problem:
     title: str
     detail: str
     fix: str = ""
+    # The day it happened, for something that happens once: posted once, not again the next day.
+    day: str | None = None
 
     def key(self, day: str) -> str:
-        return f"ops:{self.check}:{self.subject}:{day}"[:100]
+        return f"ops:{self.check}:{self.subject}:{self.day or day}"[:100]
 
 
 def message(problem: Problem) -> dict:
@@ -339,6 +348,227 @@ async def accept_reads(db, settings, *, hours: int = QUICK_LATE_HOURS) -> list[P
     return problems
 
 
+async def withdrawals_stuck(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Members whose old unanswered requests Tin tried to withdraw in the last day and LinkedIn
+    took none of: LinkedIn may have changed the call. A few left among others that went are
+    tried again on their own."""
+
+    rows = await db.pool.fetch(
+        """SELECT q.project_id, p.name, q.member,
+                  count(*) FILTER (WHERE q.status = 'sent') AS stuck
+           FROM linkedin_requests q JOIN projects p ON p.id = q.project_id
+           WHERE q.withdraw_tried_at > now() - make_interval(hours => $1)
+           GROUP BY q.project_id, p.name, q.member
+           HAVING count(*) FILTER (WHERE q.status = 'sent') >= 3
+              AND count(q.withdrawn_at) = 0
+           ORDER BY p.name, q.member""",
+        hours,
+    )
+    names = await _names(settings, {row["member"] for row in rows})
+    return [
+        Problem(
+            "withdrawals_stuck",
+            f"{str(row['project_id'])[:8]}:{row['member']}",
+            f"LinkedIn withdrew none of {names.get(row['member']) or _member(row['member'])}'s "
+            f"old connection requests on {row['name']}",
+            f"Tin tried {row['stuck']} in the last day. Until they go, unanswered requests pile "
+            "up and slow the member's campaigns.",
+            "read the receipts of operation linkedin_request_v1 whose key holds `:withdraw:`; a "
+            "changed LinkedIn call needs a runner fix (linkedin_invitations).",
+        )
+        for row in rows
+    ]
+
+
+WARNED = {
+    "challenge": "LinkedIn asked {who} to verify their account",
+    "rate_limited": "LinkedIn asked {who} to slow down",
+}
+WARNED_DEFAULT = "LinkedIn refused a request from {who}"
+
+
+async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
+    """What LinkedIn limited or warned a member about in the last day, and campaigns whose
+    weekly target Tin set to a smaller share of the member's cap than before. One post each."""
+
+    events = await db.pool.fetch(
+        """WITH events AS (
+               SELECT e.*, (e.detail->>'share')::float8 AS share,
+                      lag((e.detail->>'share')::float8) OVER (
+                          PARTITION BY e.member, e.kind ORDER BY e.at, e.id) AS share_before
+               FROM linkedin_sending_events e
+               WHERE e.kind IN ('limit_hit', 'warning', 'target_changed'))
+           SELECT e.id, e.member, e.kind, e.at, e.detail->>'reason' AS reason,
+                  e.detail->>'why' AS why, e.detail->>'target' AS target,
+                  e.detail->>'cap' AS cap, s.projects, s.held_until
+           FROM events e
+           LEFT JOIN LATERAL (
+               SELECT string_agg(p.name, ', ' ORDER BY p.name) AS projects,
+                      max(x.paused_until) FILTER (WHERE x.paused_reason = 'limit') AS held_until
+               FROM linkedin_sending x JOIN projects p ON p.id = x.project_id
+               WHERE x.member = e.member AND x.enabled) s ON true
+           WHERE e.at > now() - make_interval(hours => $1)
+             AND (e.kind <> 'target_changed'
+                  OR coalesce(e.share, 1) < coalesce(e.share_before, 1))
+           ORDER BY e.at""",
+        hours,
+    )
+    messages = await db.pool.fetch(
+        """SELECT m.member, max(m.settled_at) AS at,
+                  string_agg(DISTINCT p.name, ', ') AS projects
+           FROM linkedin_messages m JOIN projects p ON p.id = m.project_id
+           WHERE m.status = 'limit' AND m.settled_at > now() - make_interval(hours => $1)
+           GROUP BY m.member, (m.settled_at AT TIME ZONE 'UTC')::date ORDER BY at""",
+        hours,
+    )
+    names = await _names(settings, {row["member"] for row in (*events, *messages)})
+
+    def account(row) -> str:
+        name = names.get(row["member"]) or _member(row["member"])
+        return f"{name} ({row['projects']})" if row["projects"] else name
+
+    problems = []
+    for row in events:
+        who, fix = account(row), ""
+        if row["kind"] == "limit_hit":
+            title = f"LinkedIn's weekly limit stopped connection requests from {who}"
+            until = row["held_until"]
+            detail = (
+                f"They wait until {until:%b} {until.day}, {until:%H:%M} UTC, then"
+                if until is not None and until > datetime.now(UTC)
+                else "Sending has been resumed;"
+            ) + " campaigns ask at half pace for a week. Messages to connections still go."
+            fix = (
+                "nothing, unless this is a free LinkedIn account whose campaign adds a note. "
+                "LinkedIn allows a few of those a month and refuses the rest the same way: take "
+                "the note out."
+            )
+        elif row["kind"] == "warning":
+            title = WARNED.get(row["reason"], WARNED_DEFAULT).format(who=who)
+            detail = (
+                "All their LinkedIn sending is paused until they resume it. Campaigns ask at "
+                "half pace for a week after the warning."
+            )
+            fix = (
+                "the member opens LinkedIn, clears anything it asks for, then presses Resume on "
+                "their LinkedIn card in Tin."
+            )
+        else:
+            title = f"Tin slowed connection requests from {who}"
+            detail = (
+                f"Campaigns ask {row['target']} people this week; the weekly cap is "
+                f"{row['cap']}. Reason: {row['why'] or 'none kept'}"
+            )
+        problems.append(
+            Problem(
+                "sending_slowed",
+                str(row["id"]),
+                title,
+                detail,
+                fix,
+                day=row["at"].astimezone(UTC).date().isoformat(),
+            )
+        )
+    for row in messages:
+        problems.append(
+            Problem(
+                "sending_slowed",
+                f"messages:{row['member']}",
+                f"LinkedIn's limit stopped messages from {account(row)}",
+                f"They wait {int(MESSAGES_HOLD.total_seconds() // 3600)} hours, then go on.",
+                day=row["at"].astimezone(UTC).date().isoformat(),
+            )
+        )
+    return problems
+
+
+# Tin for Chrome saves a lost session again within a minute when Chrome is open and the member is
+# still signed in there: such a drop needs nobody. A new connection gets its first session as fast,
+# and the LinkedIn card says Finishing for as long (app.js LINKEDIN_FINISH_MS).
+DROP_SETTLE_MINUTES = 10
+
+
+async def linkedin_dropped(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Members whose saved LinkedIn session, read in the cloud, was lost in the last day and
+    hasn't come back, or who connected in the last day without Tin ever getting one: the runs
+    fail the same way, and pairing alone looks like success. One who left the project,
+    disconnected or reads only in their own Chrome isn't one. Sessions lost before Tin kept the
+    time (session_lost_at) are left out."""
+
+    rows = await db.pool.fetch(
+        """SELECT c.connected_by_clerk_user_id AS member, p.name AS project,
+                  c.configuration->'actor'->>'name' AS name,
+                  c.id, c.configuration->>'session_generation' AS session, l.lost, l.since,
+                  (SELECT count(*) FROM linkedin_requests q
+                   WHERE q.project_id = c.project_id AND q.status = 'queued'
+                     AND q.member = c.connected_by_clerk_user_id) AS waiting,
+                  EXISTS (SELECT 1 FROM linkedin_sending s
+                          WHERE s.project_id = c.project_id
+                            AND s.member = c.connected_by_clerk_user_id AND s.enabled
+                            AND s.paused_reason IS NOT NULL AND s.paused_until IS NULL) AS held
+           FROM integration_connections c
+           JOIN projects p ON p.id = c.project_id
+           JOIN project_memberships m ON m.project_id = c.project_id
+               AND m.clerk_user_id = c.connected_by_clerk_user_id
+           CROSS JOIN LATERAL (
+               SELECT s.lost, CASE WHEN s.lost
+                          THEN (c.configuration->>'session_lost_at')::timestamptz
+                          ELSE (c.configuration->'collection_permission'->>'confirmed_at')
+                              ::timestamptz END AS since
+               FROM (SELECT c.configuration->>'session_state' = 'reconnect' AS lost) s) l
+           WHERE c.provider_key = 'network.linkedin' AND c.status = 'connected'
+             AND coalesce(c.configuration->>'session_state', 'missing')
+                 IN ('reconnect', 'missing')
+             AND c.configuration->'collection_permission'->>'mode'
+                 IN ('cloud_preferred', 'cloud_only')
+             AND l.since > now() - make_interval(hours => $1)
+             AND l.since <= now() - make_interval(mins => $2)
+             AND EXISTS (SELECT 1 FROM connection_extension_devices d
+                         WHERE d.connection_id = c.id AND d.revoked_at IS NULL)
+           ORDER BY l.since, p.name""",
+        hours,
+        DROP_SETTLE_MINUTES,
+    )
+    names = await _names(settings, {row["member"] for row in rows if not row["name"]})
+    problems = []
+    for row in rows:
+        who = row["name"] or names.get(row["member"]) or _member(row["member"])
+        since = row["since"].astimezone(UTC)
+        when = f"{since:%b} {since.day}, {since:%H:%M} UTC"
+        if row["lost"]:
+            subject, title = row["session"], "LinkedIn dropped"
+            detail = f"Signed out of LinkedIn since {when}. Reading and sending are paused."
+            fix = "ask them to press Reconnect on the LinkedIn card in Integrations"
+        else:
+            # Trying again keeps the connection, so this is once a day, not once per try.
+            subject, title = f"setup:{row['id']}", "LinkedIn setup didn't finish"
+            detail = (
+                f"Connected {when}, but Tin has no working LinkedIn session yet, so it can't "
+                "read or send."
+            )
+            fix = (
+                "ask them to press Finish setup on the LinkedIn card in Integrations, in the "
+                "Chrome where they are signed in to LinkedIn"
+            )
+        if row["waiting"]:
+            noun = "request is" if row["waiting"] == 1 else "requests are"
+            detail += f" {row['waiting']} connection {noun} waiting."
+        if row["held"]:
+            # A send that met the lost session paused sending until the member resumes it.
+            fix += ", then Resume on the same card to start sending again"
+        problems.append(
+            Problem(
+                "linkedin_dropped",
+                subject,
+                f"{title}: {who}, {row['project']}",
+                detail,
+                f"{fix}.",
+                day=since.date().isoformat(),
+            )
+        )
+    return problems
+
+
 async def accepts_unposted(db, settings, *, hours: int = 24) -> list[Problem]:
     """Accepts on a managed client's project (invoiced) that had no channel to go to."""
 
@@ -397,6 +627,40 @@ async def notifications_refused(db, settings, *, hours: int = 24) -> list[Proble
     ]
 
 
+async def weekly_updates_held(db, settings, *, hours: int = 24) -> list[Problem]:
+    """Weekly updates set to post on their own that didn't: nobody is watching Decisions for
+    them. A failure on Tin's side is runs_failed_internally's."""
+    rows = await db.pool.fetch(
+        """SELECT r.id, p.name, r.status, r.error_message, d.explanation
+           FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+           LEFT JOIN run_decisions d ON d.run_id = r.id AND d.status = 'pending'
+           WHERE r.executor = 'client.weekly_update' AND r.input->>'posting' = 'automatic'
+             AND ((r.status = 'needs_input'
+                   AND r.review_requested_at > now() - make_interval(hours => $1))
+               OR (r.status = 'failed' AND r.error_kind IS DISTINCT FROM 'internal'
+                   AND r.finished_at > now() - make_interval(hours => $1)))
+           ORDER BY p.name, r.created_at""",
+        hours,
+    )
+    problems = []
+    for row in rows:
+        waits = row["status"] == "needs_input"
+        reason = (row["explanation"] if waits else row["error_message"]) or "no reason kept"
+        problems.append(
+            Problem(
+                "weekly_held",
+                str(row["id"]),
+                f"{row['name']}'s weekly update "
+                f"{'waits in Decisions' if waits else 'failed'} instead of posting",
+                reason[:200],
+                "open the client's Decisions, fix update.md if it needs it, and approve."
+                if waits
+                else "fix the cause, then start the client's weekly update again.",
+            )
+        )
+    return problems
+
+
 class NumbersCheck:
     """Whether every project's outreach numbers add up, every NUMBERS_SECONDS: it reads each
     project's whole outreach, so the last answer counts in between."""
@@ -453,8 +717,12 @@ CHECKS = (
     slack_refused,
     x_seeds_stopped,
     accept_reads,
+    withdrawals_stuck,
+    sending_slowed,
+    linkedin_dropped,
     accepts_unposted,
     notifications_refused,
+    weekly_updates_held,
     NumbersCheck(),
 )
 
@@ -462,22 +730,25 @@ CHECKS = (
 # Posting.
 
 
-def target(settings) -> tuple[UUID, str] | None:
+def target(settings, check: str | None = None) -> tuple[UUID, str] | None:
+    """Tin's Slack and the channel a check posts to; None when alerts are off, which the ops
+    channel alone decides."""
     poster = getattr(settings, "intel_host_project_id", None)
     channel = getattr(settings, "ops_slack_channel", None)
     if poster is None or not channel:
         return None
+    if check == "linkedin_dropped":
+        channel = getattr(settings, "linkedin_drops_slack_channel", None) or channel
     return poster, channel
 
 
 async def report(db, slack, settings, problems: list[Problem], *, day: str) -> dict[str, str]:
     """Post each problem once for the day. Returns each key's outcome."""
-    where = target(settings)
     outcomes: dict[str, str] = {}
-    if where is None:
+    if target(settings) is None:
         return outcomes
-    poster, channel = where
     for problem in problems:
+        poster, channel = target(settings, problem.check)
         key = problem.key(day)
         try:
             outcomes[key] = await intel_slack.send(

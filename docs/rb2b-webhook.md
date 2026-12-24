@@ -83,7 +83,7 @@ card; the project's next visitor tries the waiting ones again, up to three, from
    recording query leaves the visit its pages. The step then reads the person's other visits
    from PostHog, one event a session, and works out their intent
    ([People records](people-records.md#intent)). None of that can fail the step.
-4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 0 to 99), with web
+4. **Rate** (`rb2b_rate`): the shared ICP rating for this person only (fit 0 to 100), with web
    search. Skipped without an ICP file or `GEMINI_API_KEY`.
 5. **Post** (`rb2b_notify`): a strong fit (80 or more), or a good one (70 or more) with a visit that read a page that
    counts, gets a post of their own in the project's Slack channel and a connection request

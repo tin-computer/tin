@@ -18,7 +18,8 @@ own numbers and saves the message (update.md), the chart's numbers (chart.json) 
 (chart.png) in Files. The run then waits in Decisions. A teammate may change any of the three
 in Files, by hand or with their coding agent, and approves; Tin posts the files as they are at
 approval to the channels the saved workflow names. Unanswered for REVIEW_DAYS, the Decision
-closes and nothing is posted.
+closes and nothing is posted. A saved workflow whose `posting` is `automatic` posts them as soon
+as they are saved instead, and waits in Decisions only when Tin can't post them on its own.
 
 This module is the definition and the pure parts: the week, the chart's numbers, reading and
 checking the writer's update, the message it becomes in Files and the Slack it becomes from
@@ -42,8 +43,8 @@ KEY = "client.weekly_update"
 WRITER_KEY = "client.weekly_update_writer"
 WORKFLOW_ID = UUID("5b33d4c9-c33d-4be8-88ba-cfec2c229855")
 WRITER_WORKFLOW_ID = UUID("c4432565-e8ef-4ec4-b95c-8bc790601d4a")
-VERSION_LABEL = "1.1.0"
-WRITER_VERSION_LABEL = "1.1.0"
+VERSION_LABEL = "1.2.0"
+WRITER_VERSION_LABEL = "1.1.1"
 DEFAULT_SCHEDULE = {"cadence": "weekly", "weekdays": ["monday"], "local_time": "08:00"}
 POLICY = {"version": "weekly-update-v1"}
 
@@ -63,6 +64,9 @@ CHART_NAME = "chart.png"
 CHART_MAX_BYTES = 5_000_000
 # An unanswered Decision closes after this long, before the next Monday's run.
 REVIEW_DAYS = WEEKLY_UPDATE_REVIEW_DAYS
+# The `posting` input: wait for an approval in Decisions, or post as soon as it is written.
+AFTER_APPROVAL = "after_approval"
+AUTOMATIC = "automatic"
 
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -80,9 +84,19 @@ INPUT_SCHEMA: dict[str, Any] = {
             "type": "string",
             "pattern": "^[A-Z0-9]{1,32}$",
             "title": "Tin team channel",
-            "description": "A channel ID in the Tin team's own Slack. The approved update also "
+            "description": "A channel ID in the Tin team's own Slack. The update also "
             "posts there, through the team's Slack, for a client whose own Slack isn't the "
             "place yet.",
+        },
+        "posting": {
+            "type": "string",
+            "enum": [AFTER_APPROVAL, AUTOMATIC],
+            "default": AFTER_APPROVAL,
+            "title": "When it posts",
+            "description": "after_approval waits in Decisions until someone approves. automatic "
+            "posts it as soon as it is written, and waits only when Tin couldn't read the "
+            "writer's update or may not post it to the team channel on its own.",
+            "x-tin-ui": {"control": "select"},
         },
     },
     "required": ["project_id"],
@@ -163,7 +177,7 @@ DESCRIPTION = (
     " Tin checks it and draws the chart, then waits in Decisions: change update.md, "
     "chart.json or chart.png in reports/weekly-update/<Monday>/ if you like, and approve to "
     "post them as they are to the channels this saved workflow names. Unanswered for six "
-    "days, nothing is posted."
+    "days, nothing is posted. With posting set to automatic, it posts without waiting."
 )
 REVIEW_REASON = "Posts in the client's Slack channel."
 REVIEW_SUMMARY = (
@@ -195,7 +209,8 @@ PRESENTATION = WorkflowDiagram(
         DiagramEdge("read", "pack", label="a missing source is noted"),
         DiagramEdge("pack", "writer"),
         DiagramEdge("writer", "files"),
-        DiagramEdge("files", "review"),
+        DiagramEdge("files", "review", label="posting: after approval"),
+        DiagramEdge("files", "slack", label="posting: automatic"),
         DiagramEdge("review", "slack", kind="signal", label="the files as they are then"),
         DiagramEdge("review", "closed", kind="signal"),
     ),
@@ -562,11 +577,13 @@ def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
 FIT_WORDS = {"out": "Not a fit", "weak": "Weak", "good": "Good", "strong": "Strong"}
 NOT_SCORED = "Not scored"
 SIGNAL_WORDS = {
+    "replied": "Wrote back",
     "asked": "Asked for something on the site",
     "accepted": "Accepted the connection request",
     "viewed again": "Viewed a profile more than once",
     "visited": "Visited the site",
     "viewed": "Viewed a profile",
+    "company": "Others at their company showed interest",
     # What a run that started before the names changed calls it.
     "connected": "Connected on LinkedIn",
 }
@@ -685,7 +702,7 @@ def read_update(
     if not lists["highlights"]:
         raise UpdateUnusable("the writer's update has no highlights")
     if len(lists["lowlights"]) > 1 and len(lists["highlights"]) < 6:
-        notes.append("two lowlights with fewer than six highlights: keep one before approving")
+        notes.append("two lowlights with fewer than six highlights: one would do")
     if not lists["work_done"]:
         notes.append("no work done listed: the thread reply is left out")
     rows, lead_notes = lead_rows(leads or [], raw.get("leads"), people_url=people_url)
@@ -818,8 +835,9 @@ def notes_document(
     out = [
         f"# Notes on {update['header']}",
         "",
-        "Never posted. update.md is the message and chart.png the image; change either in this "
-        "folder before approving and Tin posts them as they are then. Changing chart.json "
+        "Never posted. update.md is the message and chart.png the image. When the update waits "
+        "for approval, change either in this folder first: Tin posts them as they are then. "
+        "Changing chart.json "
         "makes Tin draw chart.png again from it at approval.",
         "",
     ]

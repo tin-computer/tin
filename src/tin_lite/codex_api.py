@@ -169,8 +169,37 @@ REJECTION_STATUS_REASONS = {
 
 # Plain causes for rejections a founder should read as such; others name the code.
 REJECTION_MESSAGES = {
+    "model_unanswered": "The model provider left too many of this run's requests unanswered.",
     "rate_limited": "OpenAI rate-limited this run's model calls.",
     "upstream_failed": "OpenAI failed one of this run's model requests.",
+}
+
+
+# Why a run's controller says it failed (sandbox: boundary.RunFailed, common.sh's fail), in the
+# founder's words. Only a code leaves the sandbox; one missing here is not recorded.
+FAILURE_CAUSES = {
+    "agent_idle": "The agent stopped responding.",
+    "agent_stopped": "The agent stopped before it finished.",
+    "baseline_changed": "The agent rewrote the repository's history, so its change can't be used.",
+    "diagram_rejected": "The diagram still failed its visual checks after its repairs.",
+    "files_deleted": "The agent deleted or renamed repository files, which Tin doesn't deliver.",
+    "incomplete_result": "The agent's work was still incomplete after three corrections.",
+    "missing_output": "The agent didn't write the file this workflow delivers.",
+    "model_limit": "The model provider refused the request because a usage limit was reached.",
+    "model_turn_failed": "The model provider ended the agent's turn with an error.",
+    "model_unauthorized": "The model provider refused Tin's credential.",
+    "no_changes": "The agent finished without changing any files.",
+    "output_leak": "The result held a test password or card, so Tin didn't save it.",
+    "output_too_large": "The result was larger than this workflow allows.",
+    "protected_path": "The agent changed a file Tin never edits (GitHub workflows or submodules).",
+    "relay_refused": "Tin couldn't send the agent's next model request.",
+    "too_many_files": "The agent changed more files than this workflow allows.",
+    "unexpected_changes": "The agent said nothing needed changing, but had changed files.",
+    "unreadable_file": "One of the files the agent changed couldn't be read.",
+    "verification_failed": "The agent's work didn't pass this workflow's own check.",
+    "workspace_busy": "The agent's programs couldn't be stopped, so Tin couldn't save the work.",
+    "workspace_too_large": "The agent left too many files in the workspace for Tin to save.",
+    "workspace_unsafe": "The agent left files in the workspace that Tin can't save safely.",
 }
 
 
@@ -184,8 +213,9 @@ async def record_relay_rejection(
     """Name why the relay refused this attempt's request on its receipt, in Postgres.
 
     Additive: only the running attempt holding this grant is updated, and only Tin's own
-    code, HTTP statuses and the operation name are stored. The first rejection wins: the
-    controller does not retry, so later refusals are consequences, not the cause.
+    code, HTTP statuses and the operation name are stored. The first rejection wins: later
+    refusals are consequences, not the cause. A lost connection the run came back from is
+    dropped when its next request is admitted (codex_api_relay.RECOVERABLE).
     """
     if not is_rejection_reason(reason):
         reason = REJECTION_STATUS_REASONS.get(status, "rejected")
@@ -220,6 +250,8 @@ def attempt_failure(record):
             "timed_out": "Codex execution timed out.",
             "failed": "Codex execution failed before a completed result was recovered.",
         }.get(record.get("outcome"), "Codex execution ended without a confirmed result.")
+    if cause := FAILURE_CAUSES.get(record.get("failure_cause")):
+        reason += f" {cause}"
     rejection = record.get("relay_rejection")
     if isinstance(rejection, dict) and is_rejection_reason(rejection.get("reason")):
         # Allowlisted code and HTTP status only, so the run's failure names its cause.
@@ -234,7 +266,7 @@ def attempt_failure(record):
     return CodexAttemptStopped(reason + " The paid attempt will not be repeated automatically.")
 
 
-async def record_attempt_failure(conn, key, exc=None, *, stop_reason=None):
+async def record_attempt_failure(conn, key, exc=None, *, stop_reason=None, cause=None):
     # A previously running attempt without a surviving controller is unconfirmed.
     outcome = (
         "unconfirmed"
@@ -246,6 +278,8 @@ async def record_attempt_failure(conn, key, exc=None, *, stop_reason=None):
         # Keep the established attempt outcome/type contract for task turns too.
         # Exception bodies can contain provider payloads and are never stored here.
         facts["failure_type"] = type(exc).__name__
+    if cause in FAILURE_CAUSES:
+        facts["failure_cause"] = cause
     # A relay stop recorded first stays authoritative; only fill a missing reason.
     await conn.execute(
         """UPDATE effect_receipts
@@ -635,10 +669,19 @@ async def _run_attempt(
         if value.get("limit_reached") is True:
             controller_stop["reason"] = "token_limit"
 
+    def controller_cause(code):
+        controller_stop["cause"] = code
+
     async def failed(exc):
         # Revoke admission before salvage/cleanup. Merge in SQL so a relay's
         # independently recorded budget stop cannot be overwritten here.
-        await record_attempt_failure(locked, key, exc, stop_reason=controller_stop.get("reason"))
+        await record_attempt_failure(
+            locked,
+            key,
+            exc,
+            stop_reason=controller_stop.get("reason"),
+            cause=controller_stop.get("cause"),
+        )
 
     if is_agent_contract(contract) and getattr(run_input, "api_url", None):
         # The run's model requests go to its harness's provider route on the same relay.
@@ -674,6 +717,7 @@ async def _run_attempt(
                 api_grant=grant,
                 api_contract=contract,
                 usage_sink=controller_usage,
+                **({"cause_sink": controller_cause} if hasattr(run_input, "cause_sink") else {}),
                 **(
                     {"failure_sink": failed}
                     if turn_number is None and hasattr(run_input, "failure_sink")

@@ -37,7 +37,7 @@ as `customer` sets the mark. Their fit stays. Reopening them takes the mark away
 asked not to be contacted stays closed for that.
 
 An open lead has a stage, worked out when read (`leads.STAGES`): `lead` with a fit of 70 or more
-and an [intent](people-records.md#intent) of 30 or more, else `prospect`.
+and an [intent](people-records.md#intent) of 20 or more, else `prospect`.
 
 ## The Leads list
 
@@ -177,6 +177,40 @@ given more steps and given leads by hand. The one difference is where its people
 code enrolls its tag's open people, best fit first then by tier tag, instead of the model
 placing leads in it.
 
+### Campaigns that take a rule
+
+A campaign can carry a rule that says which leads its sender's daily run puts in it by itself
+(`campaigns.checked_rule`, migration 130):
+
+| Part | Means | Default |
+|---|---|---|
+| `sources` | `profile_view`: viewed the sender's LinkedIn profile. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Either or both | none; required |
+| `fit_min` | The lowest ICP fit | the fit Tin calls good (`people_icp.FIT_SHOWN`), read each run, so a rule that names none follows the scale fit is on |
+| `daily` | How many people a run takes, 1 to 25 | 5 |
+
+Each run takes the day's people first (`campaign_run.rule_people`): open leads on LinkedIn at
+or over the fit who did what a source names, best fit first, then whoever did it last. The same
+people are left out as for a tag: anyone in a campaign, anyone who was in this one, anyone a
+member took out of a campaign, customers, and anyone the sender can't ask.
+
+- **Not behind the other campaigns.** A rule's people don't wait for the room the sender's
+  other campaigns left (`enroll_room`), which a long list keeps at none for weeks. The run takes
+  `daily` less the people already in the campaign whose request is still to go
+  (`rule_room`), so they don't pile up either.
+- **Asked first.** The day's requests are queued with a rule's ahead of the rest
+  (`rule_first`), so someone who looked yesterday is asked today. `daily` is therefore about how
+  many requests the campaign sends a day, out of the sender's own daily limit, never on top of
+  it: on a day the sender's line has no room (a limit, a pause, a slow week), nothing is queued
+  and the campaign takes nobody more until its waiting people are asked.
+
+With one connection request and no note as its sequence, this is the campaign that asks the
+people who looked: "Takes profile viewers and site visitors with a fit of 70 or more, 5 a day",
+as its page says. It is set with `rule` on `create_campaign` and `update_campaign` (`{}` takes it
+away; the people in it stay), and there is no editor for it in the dashboard yet. A campaign
+that takes a tag can't take a rule. Like a tag campaign it never finishes on its own, since
+someone new can match any day. A visitor alert's own request
+([RB2B](rb2b-webhook.md)) still goes at once; whoever was asked that way isn't asked again.
+
 ## Over MCP
 
 Every tool calls the service the two screens use (`leads.Leads`), as the signed-in member, so
@@ -278,7 +312,7 @@ What a lead is due is derived each run (`campaigns.next_step`) from their reques
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It
 counts messages, not step positions, so saving a sequence again never sends anyone a step
 twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
-or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
+or who declined, or whose request was withdrawn after three weeks, leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open. The send itself first reads the thread with the lead again, from when the run
 began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
@@ -290,10 +324,13 @@ be read sends nothing and the message waits to be tried again
 the model's to set, once a week and again after LinkedIn limits or warns the account
 (`campaign_run.target_of`). It reads the ceiling, last week's target, what went out, what is
 unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
-holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
-warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
-while more than 300 requests sit unanswered or under 15% of last month's were accepted. Each
-day queues that share of the day's room. Limits, warnings, pauses, cap and target changes are
+holds the ceiling: the member's weekly cap, and half of it for a week after a warning. A limit
+[holds sending](linkedin-requests.md#linkedins-own-weekly-limit) for seven days, so its half-pace
+week starts when the hold ends, or when the member resumes sooner. With no model, or an answer code can't use, code's own rule stands in: half the cap
+while too many requests sit unanswered (over 300, or over three weekly caps when that is more,
+which is what stays open before Tin [withdraws](linkedin-requests.md#withdrawn-after-three-weeks)
+them) or under 15% of last month's were accepted. Each day queues a seventh of the target,
+weekends included. Limits, warnings, pauses, cap and target changes are
 kept in `linkedin_sending_events`.
 
 **Finished.** A campaign that had people, has nobody due or waiting for anything, saw nothing

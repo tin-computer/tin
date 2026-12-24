@@ -266,8 +266,8 @@ async def test_a_member_rates_someone_and_can_give_tins_score_back(collection_db
         # Tin's score stays, so "Use Tin's score" can bring it back.
         assert fields["fit_score"]["previous"] == {"value": 0, "reason": "Headline says Designer"}
 
-        # 1 to 4 was the scale before: it isn't read as a fit out of 99.
-        for bad in ({"rating": 100}, {"rating": 4}, {"icp": "Software founders"}):
+        # 1 to 4 was the scale before: it isn't read as a fit out of 100.
+        for bad in ({"rating": 101}, {"rating": 4}, {"icp": "Software founders"}):
             assert (await http.patch(f"{path}/{one}", json={"fit": bad})).status_code == 422
         assert (
             await http.patch(f"{path}/{one}", json={"fit": {"rating": 45}, "y": 1})

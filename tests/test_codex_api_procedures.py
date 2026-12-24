@@ -163,32 +163,6 @@ async def test_unmarked_procedure_create_receipt_keeps_oauth(publication_db):
     create.assert_not_awaited()
 
 
-def test_every_verification_command_runs_isolated_before_freeze(monkeypatch):
-    # The root-owned technical verifiers left with organic.technical_fix: even their old
-    # command now runs only through the UID-dropping helper, never as a trusted process.
-    bridge = load_sandbox_module("procedure_app_server")
-    command = "/opt/tin-lite/metadata-venv/bin/python -I /opt/tin-lite/verify-technical-metadata.py"
-    context = {"workflow_key": "organic.technical_fix", "verification": {"commands": [command]}}
-    assert not hasattr(bridge, "trusted_verifier")
-    calls = []
-    monkeypatch.setattr(bridge, "ISOLATED", True)
-    monkeypatch.setattr(bridge, "execute", lambda: 0)
-    monkeypatch.setattr(bridge, "_decode_context", lambda: context)
-    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        bridge.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(wait=lambda **kw: None)
-    )
-    monkeypatch.setattr(
-        bridge.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs))
-    )
-    monkeypatch.setenv("TIN_CODEX_API_GRANT", "private-grant")
-    monkeypatch.setenv("TIN_PROCEDURE_CONTEXT_PATH", "/home/user/.tin-lite/context.json")
-    assert bridge.main() == 0
-    assert calls[-2][0] == [*bridge.ISOLATION_HELPER, "verify", command]
-    assert calls[-1][0][-1] == "freeze"
-    assert all(args[: len(bridge.ISOLATION_HELPER)] == bridge.ISOLATION_HELPER for args, _ in calls)
-
-
 @pytest.mark.parametrize("contract", [CONTRACT, PROCEDURE_CONTRACT_V2, PROCEDURE_CONTRACT])
 @pytest.mark.parametrize("additional", [False, True])
 def test_namespaced_local_tools_preserve_pinned_limits(contract, additional):
@@ -270,7 +244,7 @@ def test_search_followups_are_observed_without_charging_extra_searches():
 
 
 def test_draft_sources_reach_model_without_exposing_controller_context():
-    bridge = load_sandbox_module("procedure_app_server")
+    bridge = load_sandbox_module("procedure_brief")
     draft = {
         "frontmatter": {"program_id": "program", "brief_sha256": "a" * 64},
         "verification": ["Verify the documented channels"],
@@ -898,7 +872,7 @@ def test_a_reservation_refused_for_room_others_hold_does_not_stop_the_run():
 def test_the_controller_enables_subagents_only_under_a_parallel_contract():
     from tin_lite.codex_api import PARALLEL_PROCEDURE_CONTRACT
 
-    module = load_sandbox_module("procedure_app_server")
+    module = load_sandbox_module("harness_codex")
     api = {"TIN_CODEX_API_URL": "https://tin.test/internal/codex-api/r/v1"}
     assert module._subagent_policy(
         {**api, "TIN_CODEX_API_CONTRACT": json.dumps(PARALLEL_PROCEDURE_CONTRACT)}
@@ -921,9 +895,9 @@ def test_the_controller_enables_subagents_only_under_a_parallel_contract():
         == off
     )
     # Only the lead thread's messages and turn end count; subagents run on their own threads.
-    assert module._own_thread({"threadId": "lead"}, "lead")
-    assert not module._own_thread({"threadId": "sub"}, "lead")
-    assert module._own_thread({}, "lead")
+    assert module.own_thread({"threadId": "lead"}, "lead")
+    assert not module.own_thread({"threadId": "sub"}, "lead")
+    assert module.own_thread({}, "lead")
 
 
 async def test_requests_in_flight_cannot_carry_a_run_past_its_token_stop(

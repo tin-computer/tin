@@ -310,7 +310,7 @@ class People:
         fit: Any = UNCHANGED,
         customer: bool | None = None,
     ) -> dict[str, Any]:
-        """Correct a person. `fit` is {"rating": 0 to 99}, or None to use Tin's score
+        """Correct a person. `fit` is {"rating": 0 to 100}, or None to use Tin's score
         again; `customer` marks them a customer (closing them as a lead) or not."""
 
         project = await self._project(project_id, viewer)

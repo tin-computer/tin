@@ -93,7 +93,7 @@ FIELDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "location": ("text", "Location", None),
     "linkedin_relationship": ("choice", "On LinkedIn", RELATIONSHIPS),
     "icp": ("text", "ICP", None),
-    # How well they fit what the project sells, 0 to 99 (people_icp), and how much interest they
+    # How well they fit what the project sells, 0 to 100 (people_icp), and how much interest they
     # and their company show now, 0 to 99 (people_intent). A value's detail keeps the parts.
     "fit_score": ("number", "Fit", None),
     "intent_score": ("number", "Intent", None),

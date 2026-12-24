@@ -87,7 +87,7 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   Section 13, "What we told them looks promising", when it is there, lists the bets the team
   told the client look promising, one line each: the bet, the call's date and "Watch:" what
   shows it moving. It frames the highlights; it is not one highlight per bet.
-- `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were approved.
+- `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were posted.
   Read last week's, so this week doesn't repeat it and can say what moved since.
 - `social/linkedin/analytics/<account>/<Monday>.json`: LinkedIn weeks, where the client has
   them (`totals.week` and `totals.previous_week`: impressions, reactions, comments, followers
@@ -177,7 +177,8 @@ The example's client and numbers are made up; use none of them.
   own name.
   Tin adds the name, the link to People and the fit, and keeps its own order. `[]` when
   `top_leads` is empty.
-- `notes_for_reviewer`: anything the team should know before approving; never posted.
+- `notes_for_reviewer`: anything the team should know about this update; never posted, and often
+  read only after it is out.
 
 Write `**bold**` nowhere: Tin bolds the `bold` words itself. No links, no emoji, no Slack
-markup. Tin turns the JSON into the message the team reviews (`update.md`).
+markup. Tin turns the JSON into the message it posts (`update.md`).

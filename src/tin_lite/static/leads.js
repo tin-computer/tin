@@ -20,11 +20,11 @@ window.TinLeads = (() => {
     ["closed:lost", "Closed: lost"],
     ["closed:excluded_company", "Closed: excluded company"],
   ];
-  // Fit and intent both go from 0 to 99 (people_icp.py, people_intent.py). An open one with a
+  // Fit goes from 0 to 100 and intent to 99 (people_icp.py, people_intent.py). An open one with a
   // good fit and at least this much intent is a lead; every other open one is a prospect.
   const STRONG_FIT = 80;
   const GOOD_FIT = 70;
-  const LEAD_INTENT = 30;
+  const LEAD_INTENT = 20;
   const FIT_LINES = { [STRONG_FIT]: `Strong fit (${STRONG_FIT} and up)`, [GOOD_FIT]: `Good fit (${GOOD_FIT} and up)` };
   const STAGES = { lead: "Leads: good fit, showing interest", prospect: "Prospects: everyone else open" };
   // A closing note is one line.
@@ -468,7 +468,7 @@ window.TinLeads = (() => {
   // Fit as a short bar and its number (Paper frames 2, 4 and 5): the bar fills with the score
   // and darkens at a good and a strong fit, so those stand out down a long list. Leads, a
   // campaign's People and a lead's panel draw the same one.
-  const SCORE_MOST = 99;
+  const SCORE_MOST = 100;
   const FIT_WORDS = { strong: "Strong fit", good: "Good fit", weak: "Weak fit", out: "Not a fit" };
   const fitBand = (fit) => (fit >= STRONG_FIT ? "strong" : fit >= GOOD_FIT ? "good" : fit > 0 ? "weak" : "out");
   function fitBar(rating, title = "") {

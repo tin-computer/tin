@@ -1,4 +1,4 @@
-"""Fit from 0 to 99: the model picks levels, code adds them up."""
+"""Fit from 0 to 100: the model picks levels, code adds them up."""
 
 from __future__ import annotations
 
@@ -21,10 +21,11 @@ def kept(output):
 @pytest.mark.parametrize(
     ("parts", "fit"),
     [
-        ((5, 4, 3, 3, 3), 99),
+        ((5, 4, 3, 3, 4), 100),
         ((5, 4, 0, 0, 0), 90),
-        # Every small thing together never beats a better role or company.
+        # Every small thing together is worth one step of role or company, never more.
         ((4, 3, 3, 3, 3), 79),
+        ((4, 3, 3, 3, 4), 80),
         ((4, 4, 0, 0, 0), 80),
         ((3, 4, 0, 0, 0), 70),
         ((1, 1, 0, 0, 0), 20),
@@ -38,7 +39,7 @@ def test_role_and_company_decide_the_tens_and_the_rest_break_ties(parts, fit):
 
 
 def test_the_bands_and_the_numbers_a_person_can_give():
-    assert [people_icp.band(n) for n in (99, 80, 79, 70, 69, 1, 0, None)] == [
+    assert [people_icp.band(n) for n in (100, 80, 79, 70, 69, 1, 0, None)] == [
         "strong",
         "strong",
         "good",
@@ -49,9 +50,9 @@ def test_the_bands_and_the_numbers_a_person_can_give():
         None,
     ]
     assert people_icp.fit_text(87) == "87 · Strong fit" and people_icp.fit_text(None) == ""
-    assert all(people_icp.on_scale(n) for n in (*people_icp.BY_HAND, 5, 99))
-    # 1 to 4 was the scale before: nobody's 4 is taken for a 4 out of 99.
-    assert not any(people_icp.on_scale(n) for n in (1, 2, 3, 4, 100, -1, 87.0, "87", True, None))
+    assert all(people_icp.on_scale(n) for n in (*people_icp.BY_HAND, 5, 100))
+    # 1 to 4 was the scale before: nobody's 4 is taken for a 4 out of 100.
+    assert not any(people_icp.on_scale(n) for n in (1, 2, 3, 4, 101, -1, 87.0, "87", True, None))
 
 
 def test_an_answer_becomes_a_fit_with_its_parts():
@@ -102,9 +103,9 @@ def test_what_can_be_read_of_an_answer_counts():
     assert kept(out)["fit_score"].value == 0
     # Only the profiles the ICP has.
     assert kept({**good, "icp": "Dentists"})["icp"].value == "none"
-    # Signals past the third, and one named twice, don't add up.
-    named = {**good, "signals": ["PE-owned", "PE-owned", "New CFO", "Hiring", "Expanding"]}
-    assert kept(named)["fit_score"].detail["parts"]["signals"] == 3
+    # Signals past the fourth, and one named twice, don't add up.
+    named = {**good, "signals": ["PE-owned", "PE-owned", "New CFO", "Hiring", "Expanding", "Big"]}
+    assert kept(named)["fit_score"].detail["parts"]["signals"] == 4
     # With nothing to judge there is no number, and the reason says so.
     nothing = {
         **good,

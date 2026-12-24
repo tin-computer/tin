@@ -127,6 +127,13 @@ class Settings(BaseSettings):
     ops_slack_channel: str | None = Field(
         default=None, alias="TIN_LITE_OPS_SLACK_CHANNEL", pattern=r"^[A-Z0-9]{1,32}$"
     )
+    # Another channel for one of those alerts, a member's LinkedIn that dropped. Unset, it goes
+    # to the ops channel; without an ops channel nothing is posted, whatever this says.
+    linkedin_drops_slack_channel: str | None = Field(
+        default=None,
+        alias="TIN_LITE_LINKEDIN_DROPS_SLACK_CHANNEL",
+        pattern=r"^[A-Z0-9]{1,32}$",
+    )
     # Delegate (dlgt.io): the people-search services an RB2B company-only visit hires to find
     # someone to contact there. Unset, those visits are judged but nobody is looked up.
     delegate_api_key: SecretStr | None = Field(default=None, alias="DELEGATE_API_KEY")

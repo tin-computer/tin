@@ -41,7 +41,7 @@ window.TinRequests = (() => {
   }
 
   function limitsLine(sending) {
-    return `${sending.daily_cap} a day · ${sending.weekly_cap} a week · weekdays ${clock(sending.start_minute)}–${clock(sending.end_minute)} ${sending.timezone} · 15+ min apart`;
+    return `${sending.daily_cap} a day · ${sending.weekly_cap} a week · every day ${clock(sending.start_minute)}–${clock(sending.end_minute)} ${sending.timezone} · 15+ min apart`;
   }
 
   // The Sending row on the LinkedIn card.
@@ -67,7 +67,7 @@ window.TinRequests = (() => {
         ? `<p class="linkedin-part-needs" role="status">LinkedIn’s weekly limit for invitations was reached. Tin waits until ${escape(when(sending.paused_until, { at: true }).replace(/^around /, ""))}.</p>` : "";
       body = `${head(toggle(true), "Connection requests")}
         <span class="requests-line">${escape(limitsLine(sending))}</span>
-        <span class="requests-line">stops at LinkedIn’s first warning</span>
+        <span class="requests-line">stops at LinkedIn’s first warning · withdraws requests unanswered for three weeks</span>
         ${held}
         ${ui.editingLimits ? limitsForm(sending) : '<button class="requests-settings-link" type="button" data-requests-limits>Change limits</button>'}`;
     } else if (ui.consenting) {
@@ -102,19 +102,11 @@ window.TinRequests = (() => {
       .map((hour) => `<option value="${hour * 60}" ${hour * 60 === selected ? "selected" : ""}>${hour}:00</option>`).join("");
     return `<form class="requests-limits" data-requests-limits-form>
       <label>A day <input type="number" name="daily_cap" min="1" max="25" value="${sending.daily_cap}" /></label>
-      <label>A week <input type="number" name="weekly_cap" min="1" max="100" value="${sending.weekly_cap}" /></label>
+      <label>A week <input type="number" name="weekly_cap" min="1" max="140" value="${sending.weekly_cap}" /></label>
       <label>From <select name="start_minute">${hours(sending.start_minute, 6, 20)}</select></label>
       <label>Until <select name="end_minute">${hours(sending.end_minute, 7, 22)}</select></label>
       <div class="requests-actions"><button class="button" type="submit" ${ui.saving ? "disabled" : ""}>Save limits</button><button class="requests-quiet" type="button" data-requests-limits-cancel>Cancel</button></div>
     </form>`;
-  }
-
-  function summary(data) {
-    if (!data?.offered || !data.reading) return "";
-    const sending = data.sending;
-    if (sending.held) return "sending paused";
-    if (!sending.on) return "";
-    return `sending on · ${data.week?.sent || 0} sent this week · ${data.week?.accepted || 0} accepted`;
   }
 
   function needsYou(data) {
@@ -201,7 +193,7 @@ window.TinRequests = (() => {
     if (!sending.on) return { ready: false, line: offLine(data) };
     if (sending.held) return { ready: true, line: `Sending is paused: ${data.pause_text || "LinkedIn refused a request"}. They wait until you resume it.` };
     const where = zone(sending);
-    const window = `weekdays ${clock(sending.start_minute)}–${clock(sending.end_minute)}${where === "your time" ? "" : ` ${where}`}`;
+    const window = `every day ${clock(sending.start_minute)}–${clock(sending.end_minute)}${where === "your time" ? "" : ` ${where}`}`;
     const first = data.next_open ? ` · the first ${when(data.next_open, { at: true })}` : "";
     return { ready: true, line: `One at a time from your LinkedIn, ${window}${first}` };
   }
@@ -223,5 +215,5 @@ window.TinRequests = (() => {
     return `Tin sends it from your LinkedIn${at}, one at a time with your other requests. No note.`;
   }
 
-  return { sendingRow, summary, needsYou, bindSending, picked, queuedText, waitingText };
+  return { sendingRow, needsYou, bindSending, picked, queuedText, waitingText };
 })();

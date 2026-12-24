@@ -22,7 +22,7 @@ class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     daily_cap: int | None = Field(default=None, ge=1, le=25)
-    weekly_cap: int | None = Field(default=None, ge=1, le=100)
+    weekly_cap: int | None = Field(default=None, ge=1, le=140)
     start_minute: int | None = Field(default=None, ge=0, le=1439)
     end_minute: int | None = Field(default=None, ge=1, le=1440)
 

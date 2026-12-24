@@ -794,10 +794,12 @@ BUILTIN_WORKFLOWS = (
         "to the project's protected pages, opens a pull request for you to merge. Deleting a "
         "page stays with you.",
         executor=CODEX_PROCEDURE_EXECUTOR,
+        # 1.14.0: adds a self-referencing canonical to indexable pages that have none (the
+        # audit's indexation.canonical_missing, organic-audit-v17).
         # 1.13.0: Tin Analytics (`source: analytics`), proposed at Set up and held to its
         # pieces by website_change_analytics. 1.12.0: entity data from the audit writes only
         # the profiles and company someone confirmed (official_profiles).
-        version_label="1.13.0",
+        version_label="1.14.0",
         system=ORGANIC_TRAFFIC_SYSTEM,
         schedule_modes=("on_demand",),
         # Agents start it for an approved change; the catalog has no picker for change rows.
@@ -1655,7 +1657,7 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
             "them, keep each person in Leads with whether you're already connected, rate "
-            "the new ones 0 to 99 against strategy/ICP.md, and list them best fit first in "
+            "the new ones 0 to 100 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
             "in a campaign for that. Rating can be off, or take in everyone in Leads not rated "
             "yet. Reads with your saved LinkedIn session."
@@ -1693,7 +1695,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "0 to 99, with a web search, unless turned off",
+                    "0 to 100, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "accepted",
@@ -1735,7 +1737,7 @@ BUILTIN_WORKFLOWS = (
         title="People who viewed your LinkedIn profile",
         description=(
             "Read who viewed your LinkedIn profile, newest first, keep each person in Leads "
-            "with whether you're already connected, rate the new ones 0 to 99 against "
+            "with whether you're already connected, rate the new ones 0 to 100 against "
             "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
             "It asks nobody to connect: put the people who fit in a campaign for that. Rating "
             "can be off, or take in everyone in Leads not rated yet. Reads with your saved "
@@ -1768,7 +1770,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "0 to 99, with a web search, unless turned off",
+                    "0 to 100, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "ids",
@@ -1781,6 +1783,12 @@ BUILTIN_WORKFLOWS = (
                     "surface",
                     "Read who accepted",
                     "your connection requests, about once a day",
+                ),
+                DiagramNode(
+                    "withdraw",
+                    "surface",
+                    "Withdraw old requests",
+                    "unanswered for three weeks, a few at a time",
                 ),
                 DiagramNode(
                     "files",
@@ -1796,7 +1804,8 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("people", "score"),
                 DiagramEdge("score", "ids", label="on your own LinkedIn"),
                 DiagramEdge("ids", "accepted"),
-                DiagramEdge("accepted", "files"),
+                DiagramEdge("accepted", "withdraw"),
+                DiagramEdge("withdraw", "files"),
                 DiagramEdge("score", "files", label="on a teammate's, counting only"),
             ),
         ),
@@ -2027,7 +2036,7 @@ BUILTIN_WORKFLOWS = (
         title="Rate your people against your ICP",
         description=(
             "Rate everyone in Leads who visited your site or engaged with you on LinkedIn and "
-            "has no current rating: their fit from 0 to 99 against strategy/ICP.md, with a web "
+            "has no current rating: their fit from 0 to 100 against strategy/ICP.md, with a web "
             "search, the same rating each visitor gets. Use it once your earlier visitors are in "
             "Leads, or, with `again`, after you change the ICP file. Your own ratings are kept. It "
             "goes on until everyone is rated, then finds the phone numbers on file for each good "
@@ -2552,14 +2561,15 @@ BUILTIN_WORKFLOWS = (
         title="Send your connection requests",
         description=(
             "Send LinkedIn connection requests to the people in your campaigns and anyone you "
-            "choose, one at a time from your saved session: weekdays in your hours, at least 15 "
+            "choose, one at a time from your saved session: every day in your hours, at least 15 "
             "minutes apart, under a daily and weekly cap, each only after a fresh check that you "
             "aren't connected or already invited. It finishes once the last one is sent; your "
             "LinkedIn reads and campaign runs then see who accepted, about once a day for three "
-            "weeks. Tin starts it when a campaign, a visitor alert or your choice queues people."
+            "weeks, and withdraw the requests nobody answered by then. Tin starts it when a "
+            "campaign, a visitor alert or your choice queues people."
         ),
         executor=linkedin_requests.KEY,
-        version_label="1.4.0",
+        version_label="1.5.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2570,7 +2580,7 @@ BUILTIN_WORKFLOWS = (
                     "wait",
                     "wait",
                     "Wait for the next turn",
-                    "weekdays, in your hours, 15+ min apart",
+                    "every day, in your hours, 15+ min apart",
                 ),
                 DiagramNode(
                     "check",
@@ -2677,7 +2687,8 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Once a day, run every active campaign in Campaigns whose sender is one LinkedIn "
             "account: put open leads into the campaign that fits them or leave them out, queue "
-            "the connection requests due, read who accepted and who replied, hand over or close "
+            "the connection requests due, read who accepted and who replied, withdraw "
+            "requests nobody answered in three weeks, hand over or close "
             "the leads who replied, and send the messages and follow-ups due, each written from "
             "the step's saved words. Requests go out in your connection requests run and "
             "messages under your account's message pacing; the day's numbers are in "
@@ -2685,7 +2696,7 @@ BUILTIN_WORKFLOWS = (
             "pick as the account. One saved run per account covers all of its campaigns."
         ),
         executor=linkedin_campaign.KEY,
-        version_label="2.0.0",
+        version_label="2.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2703,7 +2714,7 @@ BUILTIN_WORKFLOWS = (
                     "read",
                     "surface",
                     "Read who accepted and replied",
-                    "only the campaigns' people",
+                    "and withdraw requests unanswered for 3 weeks",
                 ),
                 DiagramNode(
                     "replies",
@@ -3326,7 +3337,8 @@ BUILTIN_WORKFLOWS = (
         # Search Console searches, and no longer reads organic.prompt_panel.
         # 0.12.0: organic-audit-v16 adds the other address (www or bare), missing structured
         # data, complete link previews and links to a privacy policy and terms.
-        version_label="0.12.0",
+        # 0.13.0: organic-audit-v17 reports indexable pages that have no canonical tag.
+        version_label="0.13.0",
         model_route=ModelRoute(
             key="organic.audit.visibility.v1",
             provider=ProviderName.OPENAI,

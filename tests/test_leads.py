@@ -104,7 +104,7 @@ async def test_leads_list_best_fit_first_then_whoever_engaged_last(collection_db
         ]
         # 1 to 4 was the scale before: an old link says so instead of listing everyone.
         old = await http.get(base, params={"fit_min": 3})
-        assert old.status_code == 422 and "0 to 99" in old.text
+        assert old.status_code == 422 and "0 to 100" in old.text
         assert (
             names((await http.get(base, params={"engaged": "true", "sort": "engaged"})).json())[0]
             == "Person 3"
