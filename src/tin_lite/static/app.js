@@ -7867,15 +7867,20 @@ function linkedInPostingHealth(integration) {
 const LINKEDIN_READING = "network.linkedin";
 const LINKEDIN_POSTING = "social.linkedin";
 const LINKEDIN_PARTS = [LINKEDIN_READING, LINKEDIN_POSTING];
+// How long a setup may say Finishing; the team's alert (ops_watch) waits as long.
+const LINKEDIN_FINISH_MS = 10 * 60 * 1000;
 
 // available, connected, finishing (paired, cloud setup still running), unfinished (never chose
-// where Tin works) or dropped (it worked, and LinkedIn signed the saved session out).
+// where Tin works, or the cloud setup never got there) or dropped (it worked, and LinkedIn signed
+// the saved session out).
 function linkedInState(reading) {
   if (!reading?.connection_id) return "available";
   if (linkedInSetupReady(reading)) return "connected";
   const config = reading.configuration || {};
   if (!config.collection_permission) return "unfinished";
-  return ["reconnect", "available"].includes(config.session_state) ? "dropped" : "finishing";
+  if (["reconnect", "available"].includes(config.session_state)) return "dropped";
+  // The extension stops trying after some answers, so an old setup needs the person again.
+  return Date.now() - Date.parse(config.collection_permission.confirmed_at) < LINKEDIN_FINISH_MS ? "finishing" : "unfinished";
 }
 
 // The integrations as the page lists them: LinkedIn's own account first, then posting, where
@@ -8169,6 +8174,7 @@ function linkedInHealth(integration) {
   const setup = linkedInState(integration);
   if (setup === "dropped") return "signed out of LinkedIn";
   if (setup === "finishing") return "finishing setup";
+  if (setup === "unfinished") return "setup didn't finish";
   const does = state.linkedInRequests?.offered && state.linkedInRequests.sending?.on ? "reading and sending" : "reading";
   return `${does}${config.session_verified_at ? ` · checked ${timeLabel(config.session_verified_at)}` : ""}`;
 }
@@ -8225,7 +8231,7 @@ const LINKEDIN_RESUME_KEY = "tin-linkedin-setup";
 const LINKEDIN_RESUME_MS = 15 * 60 * 1000;
 const LINKEDIN_WAITING = new Set(["checking", "install", "update", "signin"]);
 const LINKEDIN_SIGNED_OUT = new Set(["open_linkedin_tab", "account_unavailable", "account_logged_out", "session_expired", "login_or_checkpoint"]);
-const LINKEDIN_STOPS = new Set(["session_expired", "challenge", "rate_limited", "access_denied", "unsupported_identity", "refresh_linkedin_context", "search_setup_unavailable", "ambiguous_search_contract", "login_or_checkpoint", "platform_limit", "invalid_session"]);
+const LINKEDIN_STOPS = new Set(["account_changed", "session_expired", "challenge", "rate_limited", "access_denied", "unsupported_identity", "refresh_linkedin_context", "search_setup_unavailable", "ambiguous_search_contract", "login_or_checkpoint", "platform_limit", "invalid_session"]);
 const LINKEDIN_MODES = {
   cloud_preferred: ["Cloud with browser backup", "Browser backup needs Chrome open and may open a LinkedIn tab."],
   cloud_only: ["Cloud only", ""],
@@ -8359,7 +8365,7 @@ async function chooseLinkedInConnection(context) {
     settings: setup === "connected",
     changing: setup === "connected",
     // Whoever was connected already agreed to this; the same person signing in is enough.
-    reconnect: ["dropped", "finishing"].includes(setup),
+    reconnect: setup !== "connected" && Boolean(existing?.configuration?.collection_permission),
     misses: 0,
   };
   state.linkedInChoice = choice;
@@ -8478,44 +8484,56 @@ async function confirmLinkedInConnection() {
     if (outcome === "almost") await finishLinkedInCloud(choice, current);
   } catch (error) {
     if (!current()) return;
-    if (error.message === "extension_unavailable") {
-      showLinkedInStep(choice, "stopped");
-      return;
-    }
-    choice.failed = true;
-    choice.recheck = ["account_changed", "pairing_expired", "session_expired", "challenge", "login_or_checkpoint", "open_linkedin_tab", "account_unavailable"].includes(error.message);
-    showLinkedInStep(choice, "account");
-    showIntegrationDialogError(linkedInSetupError(error.message));
+    if (error.message === "extension_unavailable") showLinkedInStep(choice, "stopped");
+    else failLinkedInSetup(choice, error);
   }
+}
+
+function failLinkedInSetup(choice, error) {
+  choice.failed = true;
+  choice.recheck = ["account_changed", "pairing_expired", "session_expired", "challenge", "login_or_checkpoint", "open_linkedin_tab", "account_unavailable"].includes(error.message);
+  showLinkedInStep(choice, "account");
+  showIntegrationDialogError(linkedInSetupError(error.message));
+}
+
+// Whether Tin's own LinkedIn session works yet. Throws what LinkedIn or Tin refused.
+async function linkedInCloudReady(choice) {
+  const status = await linkedInMessage("DISCOVER", {}, 35000);
+  if (LINKEDIN_STOPS.has(status.reason)) throw new Error(status.reason);
+  if (status.project_id !== choice.context.projectId || (status.account && status.account.key !== choice.account.key)) throw new Error("account_changed");
+  choice.cloudMissing = status.cloud_available !== true;
+  return status.session_available === true || choice.cloudMissing;
 }
 
 // "done" once Tin's own LinkedIn session works, "almost" when LinkedIn is still slow to answer.
 async function waitForLinkedInCloud(choice, current, forMs) {
   const deadline = Date.now() + forMs;
   while (Date.now() < deadline && current()) {
-    const status = await linkedInMessage("DISCOVER", {}, 35000);
-    if (LINKEDIN_STOPS.has(status.reason)) throw new Error(status.reason);
-    if (status.project_id !== choice.context.projectId || (status.account && status.account.key !== choice.account.key)) throw new Error("account_changed");
-    choice.cloudMissing = status.cloud_available !== true;
-    if (status.session_available === true || choice.cloudMissing) return "done";
+    if (await linkedInCloudReady(choice)) return "done";
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   return "almost";
 }
 
-// The extension keeps retrying by itself; the open dialog says so when it gets there.
+// The extension keeps retrying a slow LinkedIn by itself; the open dialog says so when it gets
+// there. Some answers stop it until the person tries again: those are said too.
 async function finishLinkedInCloud(choice, current) {
   while (current()) {
     await new Promise((resolve) => setTimeout(resolve, 5000));
     if (!current()) return;
     try {
-      const status = await linkedInMessage("DISCOVER", {}, 35000);
-      if (current() && status.session_available === true) {
+      const ready = await linkedInCloudReady(choice);
+      if (!current()) return;
+      if (ready) {
         showLinkedInStep(choice, "done");
         return;
       }
-    } catch (_ignored) {
-      // The card shows how it ends.
+    } catch (error) {
+      if (!current()) return;
+      // One missed answer is not a stopped setup.
+      if (error.message === "extension_unavailable") continue;
+      failLinkedInSetup(choice, error);
+      return;
     }
   }
 }

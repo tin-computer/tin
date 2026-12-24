@@ -424,6 +424,67 @@ async def test_a_session_erased_because_the_member_left_is_not_a_drop(db):
     assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
 
 
+async def paired_without_a_session(db, *, minutes=30):
+    """The member pairs again and Chrome never saves the new session, `minutes` ago."""
+    f = await member_with_linkedin(db)
+    grant = await f.store.grant(f.project.id, USER, choice())
+    await f.store.pair(grant["grant"], token_hash(TOKEN + "2"), {**ACTOR, "name": "Avery Example"})
+    return f, await confirmed(f, minutes=minutes)
+
+
+async def confirmed(f, *, minutes):
+    at = datetime.now(UTC) - timedelta(minutes=minutes)
+    permission = document((await config(f))["configuration"])["collection_permission"]
+    await configure(f, collection_permission={**permission, "confirmed_at": at.isoformat()})
+    return at
+
+
+async def test_a_setup_that_never_got_a_session_is_told_once_a_day(db, monkeypatch):
+    f, at = await paired_without_a_session(db)
+    assert "session_state" not in document((await config(f))["configuration"])
+    [problem] = await ops_watch.linkedin_dropped(db, settings(f.project.id))
+    assert problem.title == "LinkedIn setup didn't finish: Avery Example, Example Co"
+    assert problem.detail.startswith(f"Connected {at:%b} {at.day}, {at:%H:%M} UTC, but Tin has no")
+    assert "Finish setup" in problem.fix
+
+    monkeypatch.setattr(x_web, "reader", lambda s: Reader())
+    slack, conf = Slack(), settings(f.project.id)
+
+    async def sweep():
+        outcomes = await ops_watch.sweep(
+            db, slack, conf, checks=(ops_watch.linkedin_dropped,), now=NOW
+        )
+        return list(outcomes.values())
+
+    assert await sweep() == ["sent"]
+    # They try again and it still doesn't work: the team already knows.
+    grant = await f.store.grant(f.project.id, USER, choice())
+    await f.store.pair(grant["grant"], token_hash(TOKEN + "3"), {**ACTOR, "name": "Avery Example"})
+    # Kept on the first try's day, so the test holds just after midnight too.
+    permission = document((await config(f))["configuration"])["collection_permission"]
+    await configure(f, collection_permission={**permission, "confirmed_at": at.isoformat()})
+    assert await sweep() == ["already"]
+    await f.connection.save_session(f.project.id, TOKEN + "3", f.upload)
+    assert await sweep() == []
+
+
+@pytest.mark.parametrize("case", ["just_now", "old", "local_only", "left", "revoked"])
+async def test_what_is_not_an_unfinished_setup_to_tell_the_team_about(db, case):
+    f, _ = await paired_without_a_session(db, minutes={"just_now": 2, "old": 25 * 60}.get(case, 30))
+    if case == "local_only":
+        await f.connection.preferences(
+            f.project.id,
+            USER,
+            {**choice("local_only"), "actor": {**ACTOR, "name": "Avery Example"}},
+        )
+        await confirmed(f, minutes=30)
+    elif case == "left":
+        await db.pool.execute("DELETE FROM project_memberships WHERE project_id=$1", f.project.id)
+    elif case == "revoked":
+        await db.pool.execute("UPDATE connection_extension_devices SET revoked_at=now()")
+    assert await ops_watch.linkedin_dropped(db, settings(f.project.id)) == []
+
+
 async def test_drops_can_have_their_own_channel(db):
     alias = Settings.model_fields["linkedin_drops_slack_channel"].alias
     assert alias == "TIN_LITE_LINKEDIN_DROPS_SLACK_CHANNEL"

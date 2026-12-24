@@ -37,8 +37,10 @@ few seconds while it waits:
 
 It ends on **LinkedIn is connected**, shown only once the cloud session is verified. After 45
 seconds it says **Almost connected** instead: the dialog can be closed, the extension keeps
-trying, and the card says Finishing until it is ready. A failure stays in the dialog with a
-retry action. When LinkedIn signs the saved session out, the card moves to Needs you with
+trying, and the card says Finishing until it is ready. The extension stops trying when LinkedIn
+asks for a check, limits it or signs the person out; the open dialog then says so with a retry
+action, as for any failure. A setup without a working session after ten minutes moves to Needs you
+with Finish setup, and the team hears of it. When LinkedIn signs the saved session out, the card moves to Needs you with
 Reconnect, and the same person signing in again reconnects without a second yes; the team hears
 of it from the `linkedin_dropped` [ops alert](ops-alerts.md). Connected accounts without a
 visible name show a connected-account label, not another account-selection prompt.

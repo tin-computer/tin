@@ -8,7 +8,7 @@ import {chromium} from "playwright";
 const STORE = /^https:\/\/chromewebstore\.google\.com\/detail\/tin-computer-for-linkedin\//;
 
 // A Tin tab with a synthetic Tin for Chrome behind it, driven through window.extension.
-async function setup({named = true, connected = false, session = "available", userAgent, extension = {}} = {}, run) {
+async function setup({named = true, connected = false, session = "available", confirmedAt = new Date().toISOString(), userAgent, extension = {}} = {}, run) {
   const assets=path.resolve("src/tin_lite/static");
   const project={id:"project-one",name:"Example project",workspace_id:"workspace",member_count:1};
   let configuration={};
@@ -16,7 +16,7 @@ async function setup({named = true, connected = false, session = "available", us
   const calls=[], errors=[];
   const account=named ? {key:"https://www.linkedin.com/in/fixture-owner",profile_url:"https://www.linkedin.com/in/fixture-owner",name:"Avery Example"} : {key:"avatar:/dms/image/v2/FIXTURE",profile_url:null,name:""};
   const later=()=>new Date(Date.now()+86400000).toISOString();
-  if(connected)configuration={actor:account,collection_permission:{version:1,mode:"cloud_preferred"},session_state:session,session_expires_at:later()};
+  if(connected)configuration={actor:account,collection_permission:{version:1,mode:"cloud_preferred",confirmed_at:confirmedAt},session_state:session,session_expires_at:later()};
   const integration=()=>({key:"network.linkedin",name:"LinkedIn",badge:"in",description:"Collect visible connections.",unlocks:["Collect connections"],configured:true,connection_id:fixture.connected?"connection-one":null,status:fixture.connected?"connected":"available",configuration,external_account_label:fixture.connected?"":null});
   const server=http.createServer(async(req,res)=>{
     const url=new URL(req.url,"http://localhost");
@@ -28,7 +28,7 @@ async function setup({named = true, connected = false, session = "available", us
     if(["POST","PUT"].includes(req.method)){
       let raw="";for await(const c of req)raw+=c;const body=JSON.parse(raw);calls.push({path:url.pathname,body});
       assert.equal(body.consent_version,1);assert.deepEqual(body.actor,account);
-      configuration={actor:account,collection_permission:{version:1,mode:body.mode},...(body.mode!=="local_only"?{session_state:fixture.session||"available",session_expires_at:later()}: {})};fixture.connected=true;
+      configuration={actor:account,collection_permission:{version:1,mode:body.mode,confirmed_at:new Date().toISOString()},...(body.mode!=="local_only"?{session_state:fixture.session||"available",session_expires_at:later()}: {})};fixture.connected=true;
       return send(url.pathname.endsWith("/pairing")?{grant:"synthetic-one-use-grant",project_id:project.id}:{permission:configuration.collection_permission});
     }
     if(url.pathname==="/api/projects")return send([project]);
@@ -208,6 +208,31 @@ test("a slow LinkedIn can be left to finish: the card says so",{timeout:120000},
     await dialog.getByRole("button",{name:"Done"}).click();
     await card.locator(".integration-tag",{hasText:"Finishing…"}).waitFor();
     assert.equal(await page.locator(".integration-group").count(),0);
+  });
+});
+
+test("a slow setup that LinkedIn then stops says so, and can be tried again",{timeout:120000},async()=>{
+  await setup({extension:{installed:true,signedIn:true,wakes:false}},async({card,dialog,server,set})=>{
+    server.session="pending";
+    await connect(card).click();
+    await dialog.getByRole("button",{name:"Connect",exact:true}).click();
+    await dialog.getByRole("heading",{name:"Almost connected"}).waitFor({timeout:60000});
+    await set({reason:"rate_limited"});
+    await dialog.getByRole("button",{name:"Try again"}).waitFor({timeout:10000});
+    await set({reason:"",wakes:true});
+    await dialog.getByRole("button",{name:"Try again"}).click();
+    await dialog.getByRole("heading",{name:"LinkedIn is connected"}).waitFor({timeout:10000});
+  });
+});
+
+test("a setup that never got a session needs the person, and finishes without a second yes",{timeout:60000},async()=>{
+  await setup({connected:true,session:null,confirmedAt:new Date(Date.now()-11*60000).toISOString(),extension:{installed:true,signedIn:true,project:"project-one"}},async({page,card,dialog,calls})=>{
+    assert.equal(await card.locator(".integration-health").innerText(),"setup didn't finish");
+    assert.equal(await page.locator("[data-integration-filter]").nth(2).innerText(),"Needs you 1");
+    assert.equal(await page.locator(".integration-group").count(),1);
+    await card.getByRole("button",{name:"Finish setup"}).click();
+    await dialog.getByRole("heading",{name:"LinkedIn is connected"}).waitFor({timeout:12000});
+    assert.equal(calls.length,1);
   });
 });
 
