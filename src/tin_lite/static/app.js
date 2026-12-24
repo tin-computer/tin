@@ -7280,8 +7280,9 @@ function integrationConfigure(key, expanded, attribute = "expand") {
 // connected yet stays a card each, under the divider.
 function renderIntegrationList(items) {
   const inUse = (item) => item.status !== "finishing" && Boolean(item.connection_id || item.status === "needs_attention");
+  const needs = (item) => item.status === "needs_attention" || (RESOURCE_SCOPED_INTEGRATIONS.has(item.key) && !integrationSelection(item));
   const using = items.filter(inUse);
-  const top = [...using.filter((item) => item.status === "needs_attention"), ...using.filter((item) => item.status !== "needs_attention")];
+  const top = [...using.filter(needs), ...using.filter((item) => !needs(item))];
   const rest = items.filter((item) => !inUse(item));
   return `${top.length ? `<div class="integration-group">${top.map(renderIntegrationCard).join("")}</div>` : ""}
     ${top.length && rest.length ? '<hr class="integration-divider" />' : ""}
@@ -7344,7 +7345,7 @@ function renderIntegrationCard(integration) {
         <code class="integration-key">${escapeHtml(integration.key)}</code>
       </span>
       ${connected ? `<span class="integration-primary">${escapeHtml(primary)}</span>
-        <span class="integration-health">${escapeHtml(health)}</span>
+        <span class="integration-health" title="${escapeHtml(health)}">${escapeHtml(health)}</span>
         ${needsResource
           ? `<button class="integration-fix" type="button" data-integration-choose="${escapeHtml(integration.key)}" aria-haspopup="dialog">Set up</button>`
           : `${integrationConfigure(integration.key, expanded, RESOURCE_SCOPED_INTEGRATIONS.has(integration.key) ? "choose" : "expand")}
@@ -7902,7 +7903,7 @@ function linkedInCardShell({ key, name, kinds, unlocks, integration, primary, he
       </span>
       ${connected
         ? `<span class="integration-primary">${escapeHtml(primary)}</span>
-        <span class="integration-health">${escapeHtml(health)}</span>
+        <span class="integration-health" title="${escapeHtml(health)}">${escapeHtml(health)}</span>
         ${integrationConfigure(key, expanded)}${actions}`
         : `<span class="integration-unlocks">${unlocks}</span>
         <button class="integration-connect" type="button" data-integration-connect="${key}">Connect</button>`}

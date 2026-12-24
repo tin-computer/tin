@@ -7452,9 +7452,9 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
 
 .integration-identity {
   display: flex;
-  width: 280px;
+  width: 216px;
   min-width: 0;
-  flex: 0 0 280px;
+  flex: 0 0 216px;
   flex-direction: column;
 }
 
@@ -7491,8 +7491,8 @@ html[data-theme="dark"] .integration-badge.is-monochrome::before {
 }
 
 .integration-primary {
-  width: 240px;
-  flex: 0 0 240px;
+  width: 176px;
+  flex: 0 0 176px;
 }
 
 .integration-card.is-needs-setup .integration-primary,
