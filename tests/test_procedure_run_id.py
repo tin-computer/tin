@@ -111,12 +111,12 @@ async def test_the_sandbox_controller_receives_tin_run_id(monkeypatch):
 
 
 def test_isolated_commands_get_only_a_valid_run_id(monkeypatch):
-    bridge = load_sandbox_module("procedure_app_server")
-    assert bridge._run_id_policy(str(RUN_ID)) == (
+    codex = load_sandbox_module("harness_codex")
+    assert codex._run_id_policy(str(RUN_ID)) == (
         f'shell_environment_policy.set.TIN_RUN_ID="{RUN_ID}"',
     )
     for value in ("", "x", f'{RUN_ID}"\nmodel="other"'):
-        assert bridge._run_id_policy(value) == ()
+        assert codex._run_id_policy(value) == ()
 
     launched = {}
 
@@ -124,24 +124,16 @@ def test_isolated_commands_get_only_a_valid_run_id(monkeypatch):
         pass
 
     def popen(command, **kwargs):
+        if command == [*codex.boundary.GUARD, "serve"]:
+            return None
         launched["command"], launched["env"] = command, kwargs["env"]
         raise Stop
 
-    context = {
-        "workflow_key": "content.blog_index",
-        "prompt": "Build the blog index.",
-        "entry_skill": "blog-index",
-        "output": {"kind": "project.artifact", "path": "reports/content/BLOG_INDEX.md"},
-        "inputs": {},
-    }
-    monkeypatch.setattr(bridge, "ISOLATED", True)
-    monkeypatch.setattr(bridge, "_decode_context", lambda: context)
-    monkeypatch.setattr(bridge, "_install_skills", lambda _context: None)
-    monkeypatch.setattr(bridge, "_project_skill_names", lambda _context: [])
-    monkeypatch.setattr(bridge.subprocess, "Popen", popen)
+    harness = codex.CodexHarness({}, {})
+    monkeypatch.setattr(codex.subprocess, "Popen", popen)
     monkeypatch.setenv("TIN_RUN_ID", str(RUN_ID))
     with pytest.raises(Stop):
-        bridge.execute()
+        harness.start("Build the blog index.")
     command = launched["command"]
     override = f'shell_environment_policy.set.TIN_RUN_ID="{RUN_ID}"'
     assert command[command.index(override) - 1] == "-c"

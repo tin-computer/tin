@@ -259,9 +259,10 @@ def controller():
     if os.geteuid() != 0 or sys.version_info[:3] != (3, 12, 8):
         raise RuntimeError("code runtime version or identity mismatch")
     # The existing image's protected helper owns UID separation and whole-UID cleanup.
-    loader = importlib.machinery.SourceFileLoader(
-        "tin_isolation", "/opt/tin-lite/isolated-procedure"
-    )
+    guard = Path("/opt/tin-lite/sandbox_guard.py")
+    if not guard.exists():
+        guard = Path("/opt/tin-lite/isolated-procedure")  # Images built before 2026-12-24.
+    loader = importlib.machinery.SourceFileLoader("tin_isolation", str(guard))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     isolation = importlib.util.module_from_spec(spec)
     loader.exec_module(isolation)
