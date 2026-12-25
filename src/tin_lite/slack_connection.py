@@ -121,6 +121,24 @@ def _fit(lines: list[str], *, head: str, tail: str) -> str:
     return head + "\n".join(kept) + tail if kept else ""
 
 
+def table_text(columns: list[str], rows: list[list[str]]) -> str:
+    """A table as aligned monospace text: whole rows, as many as one block holds."""
+    # Backticks in a cell would close the code block early.
+    cells = [[cell.replace("`", "'") for cell in row] for row in [columns, *rows]]
+    widths = [max(len(row[i]) for row in cells) for i in range(len(columns))]
+    lines = [
+        _escape(
+            "  ".join(
+                cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i])
+                for i, cell in enumerate(row)
+            ).rstrip()
+        )
+        for row in cells
+    ]
+    # The rows start on their own line: Slack trims spaces right after the opening fence.
+    return _fit(lines, head="```\n", tail="\n```")
+
+
 def message(summary: dict[str, Any], *, title: str, link: str | None) -> dict[str, Any]:
     """A run summary (run_summaries.parse) as Slack's `text` and Block Kit `blocks`."""
     blocks: list[dict[str, Any]] = [
@@ -129,22 +147,7 @@ def message(summary: dict[str, Any], *, title: str, link: str | None) -> dict[st
     ]
     table = summary.get("table")
     if table:
-        # Backticks in a cell would close the code block early.
-        rows = [
-            [cell.replace("`", "'") for cell in row] for row in [table["columns"], *table["rows"]]
-        ]
-        widths = [max(len(row[i]) for row in rows) for i in range(len(table["columns"]))]
-        lines = [
-            _escape(
-                "  ".join(
-                    cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i])
-                    for i, cell in enumerate(row)
-                ).rstrip()
-            )
-            for row in rows
-        ]
-        # The rows start on their own line: Slack trims spaces right after the opening fence.
-        text = _fit(lines, head="```\n", tail="\n```")
+        text = table_text(table["columns"], table["rows"])
         if text:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
     for section in summary.get("sections") or []:

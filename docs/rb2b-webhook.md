@@ -258,7 +258,8 @@ that count, all optional:
   "recently added" order) every four hours from 9:00 to 17:00 in the founder's time zone and
   accepts every request to someone on it. The daily read still settles the rest. The read is
   paid and observed as the member's sending run's.
-- **Everyone else, at 18:00 in the project's time zone.** One digest of the visitors since the
+- **Everyone else, at 18:00 in the project's time zone** (in the
+  [daily post](slack-client-messages.md) instead, where it is on). One digest of the visitors since the
   previous one: a heading ("🌙 9 more visitors today"), then a line per group that has anyone,
   each a list of names linked to LinkedIn: good fits whose visit read no page that counts, weak
   fits, not a fit, not rated, and last the companies without a post of their own. A group too

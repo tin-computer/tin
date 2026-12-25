@@ -69,6 +69,10 @@ inputs, so a change affects later runs only.
 - MCP: `list_slack_channels`, then `set_summary_destinations`. The saved workflow's view says
   `summary_supported` and lists `summary_destinations`.
 
+A LinkedIn campaigns run posts nothing of its own while its project's
+[daily post](slack-client-messages.md) is on, whatever channels are saved: that post carries the
+same content.
+
 Saving checks the saved workflow's pinned definition writes a summary and that each channel is a
 channel Tin's app can post to in the connected workspace. Clearing never needs Slack.
 

@@ -31,6 +31,9 @@ Campaign: Hiring leads · asked Dec 16
   can't read it the post says "the connection request".
 - **Buttons:** Open chat (LinkedIn's compose link, else their profile) and Open in Tin (the lead).
 
+With the project's [daily post](slack-client-messages.md) on, accepts get no post of their own: the
+daily post lists them, with the same line about what comes next.
+
 ## Where and when
 
 - **Channel:** the project's notifications channel in Tin's own Slack workspace
