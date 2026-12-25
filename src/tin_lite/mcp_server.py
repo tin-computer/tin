@@ -2093,7 +2093,10 @@ def create_mcp_app(
         from `senders`), `status` (active, paused or finished; archived campaigns are deleted
         and never listed) or `query` (part of the name). `tag` is set on a campaign that
         also takes everyone with that tag, best fit first, on its own.
-        `senders` are the teammates a new campaign can send from."""
+        `senders` are the teammates a new campaign can send from: the members who connected
+        their LinkedIn here, each with the `linkedin` account they connected. A row's
+        `daily_run` is its sender's saved daily campaigns run; null means nothing goes out, and
+        so does `sending_off`: the sender turned their LinkedIn sending off."""
         parsed, viewer, service = await leads_service(project_id, "list_campaigns")
         return jsonable_encoder(
             await people_result(
