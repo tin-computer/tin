@@ -110,7 +110,8 @@ The built-in fields are:
   See [Customers](#customers);
 - `web_tier` (`lead`, `new_user` or `user`: what they were on the site when visitor journeys last
   read them, with where they stopped as the reason) and `web_summary` (that run's one-line
-  summary). A visitor journeys run sets `name` only when no other source has.
+  summary). `lead` here says nothing about fit, so a person's page shows it as Visitor. A visitor
+  journeys run sets `name` only when no other source has.
 - `web_source` (`ad`, `organic`, `ai`, `social`, `referral` or `direct`): how their last visit
   arrived, from its UTM tags, ad click IDs and referrer, with the source as the reason
   ("Google Ads, keyword “epic data warehouse”").

@@ -175,7 +175,9 @@ declare the validator, because publishing it writes People.
 After publication, `visitor_people.py` writes each named person to [People](people-records.md):
 
 - a record recognized by their `email` (lowercase), created or reused;
-- `web_tier` (lead, new user or user, with where they stopped as the reason) and `web_summary`;
+- `web_tier` (`lead`, `new_user` or `user`, with where they stopped as the reason) and
+  `web_summary`. `lead` here only means they showed buying interest, whatever their fit: reports say
+  that, and a person's page says Visitor;
 - their `name`, only when no other source set one;
 - their `headline` ("Founder at Fieldnotes") from a new person's work, likewise only when unset.
   Their LinkedIn profile is never added as an identifier, so a namesake found by search cannot
