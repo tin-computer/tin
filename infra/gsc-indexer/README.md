@@ -40,9 +40,10 @@ refuses sign-in in automated browsers.
    gcloud compute ssh <vm> --project <project> --zone <zone> -- -N -L 6081:127.0.0.1:6081
    # then http://localhost:6081/vnc.html
    ```
-3. They sign in to Google in that Chrome, check that Search Console lists their properties,
-   and close the Chrome window. If Chrome offers to move a work account into a separate profile,
-   decline and stay in this profile.
+3. They sign in to Google in that Chrome. If Chrome offers to move a work account into a
+   separate profile, decline and stay in this profile. The window closes by itself about ten
+   seconds after Search Console's Overview page opens. If it stays open (an account without
+   properties lands on another page), they close it: the worker is stopped until then.
 4. The script checks the sign-in, prints the account and starts the worker again.
 
 ## Checking on it

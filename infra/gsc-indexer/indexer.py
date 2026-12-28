@@ -14,7 +14,8 @@ and never sends Google's cookies anywhere.
 
     uv run infra/gsc-indexer/indexer.py run       # the loop
     uv run infra/gsc-indexer/indexer.py signin    # a plain Chrome on the profile, for a person
-                                                  # to sign in; returns when it is closed
+                                                  # to sign in; closes it once Search Console
+                                                  # opens, or returns when they close it
     uv run infra/gsc-indexer/indexer.py check     # is the browser signed in, as whom
     uv run infra/gsc-indexer/indexer.py try sc-domain:example.com https://example.com/page
                                                   # one request (skipped if already on Google),
@@ -49,6 +50,10 @@ INSPECT_TIMEOUT_MS = 120_000
 LIVE_TEST_SECONDS = 240
 # Between two requests, like a person working down a list rather than a script.
 PAUSE_SECONDS = 8
+# How the sign-in window is watched: a person's Chrome can't be driven, but its title can be
+# read. "Overview" is the page Search Console opens only for a signed-in account.
+SIGNED_IN_WINDOW = '"Overview - Google Chrome"'
+WINDOW_POLL_SECONDS = 5
 NO_ACCESS = ("don't have access", "do not have access", "don't have permission")
 # Search Console's transient refusal of a request; Tin's row ends failed with these words and
 # the page can be asked for again.
@@ -302,9 +307,28 @@ def _profile() -> Path:
     return Path(os.environ.get("CHROME_PROFILE", default))
 
 
+async def _window_titles() -> str:
+    """The titles on the worker's display, or nothing when they can't be read."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "xwininfo",
+            "-root",
+            "-tree",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return ""
+    out, _ = await process.communicate()
+    return out.decode(errors="replace")
+
+
 async def signin() -> int:
     """A plain Chrome (no automation, no debugging port) on the worker's profile: Google lets
-    a person sign in there. The worker must be stopped first; Chrome locks its profile."""
+    a person sign in there. The worker must be stopped first; Chrome locks its profile.
+
+    The worker stays stopped while this window is open, so it closes itself once Search Console
+    opens signed in. If that is never seen, it waits for the person to close it."""
     process = await asyncio.create_subprocess_exec(
         os.environ.get("CHROME", "google-chrome"),
         f"--user-data-dir={_profile()}",
@@ -312,7 +336,18 @@ async def signin() -> int:
         "--no-default-browser-check",
         f"{GSC}?hl=en",
     )
-    return await process.wait()
+    seen = 0
+    while True:
+        try:
+            return await asyncio.wait_for(process.wait(), WINDOW_POLL_SECONDS)
+        except TimeoutError:
+            pass
+        seen = seen + 1 if SIGNED_IN_WINDOW in await _window_titles() else 0
+        # Twice in a row: the page has settled, not just passed by during the sign-in.
+        if seen == 2:
+            log.info("Search Console opened signed in; closing the window")
+            # SIGTERM lets Chrome save its cookies before it exits.
+            process.terminate()
 
 
 async def main(argv: list[str]) -> int:
