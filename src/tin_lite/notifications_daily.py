@@ -33,6 +33,7 @@ import re
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from tin_lite import (
@@ -55,6 +56,9 @@ LISTED = 12
 # Visitors with at least this fit are named; the rest are counted.
 NAMED_FIT = 50
 REPLY = 160
+# A company's page on LinkedIn, or its site: the only links a company gets, since RB2B names them.
+COMPANY_PAGE = re.compile(r"https://www\.linkedin\.com/company/([^\s<>|/?#]{1,200})/?")
+SITE = re.compile(r"(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24}")
 # A campaign's name in the table, which wraps.
 CAMPAIGN = 200
 # A reply Tin first read now but written longer ago than this is history: a first read of an
@@ -163,6 +167,45 @@ def _blog_line(item: dict) -> str:
     return _link(item.get("url") or "", title)
 
 
+def _contact(person: dict) -> str:
+    """'Jane Doe, CFO (fit 84)', for someone Tin found at a company its line names."""
+
+    said = rb2b_slack._name(rb2b_slack.alert_person(person))
+    if title := rb2b_slack._title(person):
+        said += f", {rb2b_slack._escape(rb2b_slack._cut(title, 80))}"
+    return f"{said} ({_fit(rb2b_slack._fit(person))})"
+
+
+def _company_lines(companies: list[dict]) -> tuple[list[str], int]:
+    """(a line per company worth chasing, best first, and per one Tin didn't rate; how many other
+    companies visited). A company that came twice is one, with the last thing Tin knew."""
+
+    named: dict[str, dict] = {}
+    for company in companies:
+        name = rb2b_slack._cut(company.get("name") or "A company", 80)
+        known = {key: value for key, value in company.items() if value not in (None, "", [])}
+        named[name] = named.get(name, {}) | known | {"name": name}
+    # Neither rated nor worth chasing is a verdict still missing, not a bad one.
+    shown = [c for c in named.values() if c.get("worth") or not c.get("judged")]
+    shown.sort(key=lambda c: (not c.get("worth"), -(c.get("level") or 0)))
+    lines = []
+    for company in shown:
+        page, site = company.get("linkedin_page") or "", company.get("site") or ""
+        if on_linkedin := COMPANY_PAGE.fullmatch(page):
+            page = f"https://www.linkedin.com/company/{quote(on_linkedin[1], safe='%')}"
+        else:
+            page = f"https://{site}" if SITE.fullmatch(site) else ""
+        level = company.get("level")
+        rated = f"company fit {level} of 4" if type(level) is int else "company not rated"
+        read = _read([company["page"]] if company.get("page") else [])
+        line = f"Someone at {_link(page, rb2b_slack._escape(company['name']))} · {rated}"
+        line += f" · {rb2b_slack._escape(read)}" if read else ""
+        if contacts := company.get("contacts"):
+            line += "\n    To contact: " + ", ".join(_contact(person) for person in contacts)
+        lines.append(line)
+    return lines, len(named) - len(shown)
+
+
 def _link(url: str, text: str) -> str:
     return f"<{url}|{text}>" if url.startswith("https://") else text
 
@@ -243,7 +286,8 @@ def message(
     """The daily post, or None when nothing happened on its day. `counts` is
     outreach_numbers.period; `replied` are {person (a People record), sender, campaign, body,
     became, url}; `accepted` are linkedin_accepts.facts; `visitors` are {person, did} and
-    `companies` RB2B company visits {name, page}; `blog` are {title, url};
+    `companies` RB2B company visits (rb2b_visits.company) with `contacts`, the People records
+    of who Tin found there; `blog` are {title, url};
     `campaigns` are campaign_run.table_rows and `sending` its remarks. Those last two say how
     things stand, so on their own they are no reason to post. `open_url` is the Leads page and
     `campaigns_url` the Campaigns page."""
@@ -265,23 +309,19 @@ def message(
         + (f" · {rb2b_slack._escape(visitor['did'])}" if visitor.get("did") else "")
         for visitor in ranked
     ]
-    named: dict[str, str] = {}
-    for company in companies:
-        name = rb2b_slack._cut(company.get("name") or "A company", 80)
-        read = _read([company["page"]] if company.get("page") else [])
-        named[name] = named.get(name) or read
-    seen += [
-        f"Someone at {rb2b_slack._escape(name)}"
-        + (f" · {rb2b_slack._escape(read)}" if read else "")
-        for name, read in named.items()
-    ]
-    if seen or visitors:
+    chased, passed = _company_lines(companies)
+    seen += chased
+    if seen or visitors or passed:
         lines += ["*On the site*", *_listed(seen, open_url)]
     if rest := len(visitors) - len(fitting):
         who = f"{rest} other{'s' if rest != 1 else ''}"
         if not seen:
             who = f"{rest} {'people' if rest != 1 else 'person'}"
         lines.append(f"• {_link(open_url, who)} visited (fit under {NAMED_FIT} or not scored)")
+    if passed:
+        other = "other " if chased else ""
+        who = f"{passed} {other}{'companies' if passed != 1 else 'company'}"
+        lines.append(f"• {who} visited (not worth chasing)")
     if blog:
         lines += ["*Live on the blog*", *_listed([_blog_line(item) for item in blog])]
     blocks = _blocks(lines)
@@ -486,6 +526,29 @@ async def _visitors(conn, project_id: UUID, prefixes, start, end) -> list[dict]:
     ]
 
 
+async def _companies(conn, project_id: UUID, start, end) -> list[dict]:
+    """The companies RB2B matched to a visit without naming anyone, each with whom Tin found
+    there (rb2b_company): the open leads whose fit is good enough to name, best first."""
+
+    companies = await rb2b_slack.digest_companies(conn, project_id, start, end)
+    for company in companies:
+        found = {}
+        for person in company.get("people") or []:
+            record = await records.current(conn, project_id, UUID(person))
+            if record and (kept := await records.people(conn, project_id, only=record)):
+                found[record] = kept[0]
+        company["contacts"] = sorted(
+            (
+                person
+                for person in found.values()
+                if person["lead"]["status"] == "open"
+                and (rb2b_slack._fit(person) or 0) >= NAMED_FIT
+            ),
+            key=lambda person: -rb2b_slack._fit(person),
+        )
+    return companies
+
+
 async def post_daily(
     runtime: Any,
     settings: Any,
@@ -552,7 +615,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
             ),
             accepted=await _accepted(conn, settings, project_id, start, end, now, profiles),
             visitors=await _visitors(conn, project_id, alerts.pages, start, end),
-            companies=await rb2b_slack.digest_companies(conn, project_id, start, end),
+            companies=await _companies(conn, project_id, start, end),
             blog=[
                 dict(row)
                 for row in await conn.fetch(

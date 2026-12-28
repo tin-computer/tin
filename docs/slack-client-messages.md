@@ -27,7 +27,9 @@ Accepted
 • Sam: ✍️ No message in this campaign: Maya writes to them
 On the site
 • Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
-• Someone at Umbrella · read /demo
+• Someone at Umbrella · company fit 4 of 4 · read /demo
+    To contact: Kim Park, CFO (fit 84), Lee Chan, VP Data (fit 76)
+• 3 other companies visited (not worth chasing)
 • 14 others visited (fit under 50 or not scored)
 Live on the blog
 • Hiring in 2027, by the numbers
@@ -48,8 +50,11 @@ Sending
   several, `[first name]` marks what each gets their own of. Those lines go by first name, or the
   full name where two people or a sender share one.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
-  when they read one. Best fit first, then companies. Only people with a fit of 50 or more are
-  named; the rest, unscored ones too, are counted with a link to Leads.
+  when they read one. Best fit first, then companies: a visit RB2B matched only to a company
+  names it when Tin found it [worth chasing](rb2b-webhook.md#a-company-only-visit), linked to its
+  LinkedIn page or site, with its level and the open leads Tin found there who fit 50 or more.
+  One Tin didn't rate is named too; the others are counted. Only people with a fit of 50 or more
+  are named; the rest, unscored ones too, are counted with a link to Leads.
 - **Live on the blog:** each merged post, linked to its live page (the address the merge recorded,
   else no link).
 - **Campaigns and Sending:** what the campaigns run's own summary said. The table is
