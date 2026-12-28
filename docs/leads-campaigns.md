@@ -113,6 +113,9 @@ hasn't happened shows the day it is planned for where Tin can tell (`leads._step
 `campaigns.next_step` and the steps' delays); one waiting on something else, such as a
 request nobody answered yet, shows none.
 
+A step's wait counts calendar days in the project's time zone (`projects.timezone`): "1 day after
+accept" goes with the first run of the next day, whatever hour Tin saw the accept.
+
 ## Campaigns
 
 | Table | Holds |

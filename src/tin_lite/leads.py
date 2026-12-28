@@ -777,7 +777,7 @@ class Leads:
                     messages.append(
                         {
                             "by": sender,
-                            "at": due.get("until"),
+                            "at": due.get("until") and _on_day(due["until"]),
                             "body": body,
                             "ours": True,
                             "planned": True,
@@ -1591,6 +1591,13 @@ def _steps(
     ]
 
 
+def _on_day(until: datetime) -> datetime:
+    """Midday of the day a step may go, which starts at midnight in the project's time zone, so
+    the pane names the same day to a viewer some hours behind."""
+
+    return until + timedelta(hours=12)
+
+
 def _planned(
     enrolled: dict[str, Any], saved: list[dict[str, Any]], now: datetime
 ) -> dict[str, datetime]:
@@ -1605,7 +1612,7 @@ def _planned(
         return {}
     messages = [step for step in saved if step["kind"] != "connection_request"]
     had = len(enrolled.get("message_times") or [])
-    at = max(due["until"], now)
+    at = _on_day(due["until"]) if due["until"] > now else now
     planned: dict[str, datetime] = {}
     if dates["sent"] is None:
         planned["sent"] = at

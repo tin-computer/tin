@@ -12,6 +12,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_connection_collection import USER
@@ -225,9 +226,34 @@ def row(**more):
 # ---- what a lead is due ------------------------------------------------------------------------
 
 
+def test_a_wait_counts_calendar_days_in_the_project_s_zone():
+    steps = [REQUEST, {**AFTER, "delay_days": 1}, {**FOLLOW, "delay_days": 3}]
+    zone = {"request_status": "accepted", "zone": "America/Chicago"}
+
+    def action(lead, *at):
+        now = datetime(*at, tzinfo=ZoneInfo("America/Chicago"))
+        return campaigns.next_step(steps, lead, now)["action"]
+
+    # Tuesday's 8:00 run saw the accept 33 seconds in: Wednesday's run sends, not Thursday's.
+    seen = datetime(2026, 12, 22, 8, 0, 33, tzinfo=ZoneInfo("America/Chicago"))
+    accepted = row(**zone, settled_at=seen)
+    assert action(accepted, 2026, 12, 22, 20) == "wait"
+    assert action(accepted, 2026, 12, 23, 8) == "message"
+    # The same for a follow-up, whose message went two minutes into its run.
+    had_one = {**accepted, "message_times": [datetime(2026, 12, 23, 14, 2, tzinfo=UTC)]}
+    assert action(had_one, 2026, 12, 25, 8) == "wait"
+    assert action(had_one, 2026, 12, 26, 8) == "message"
+    # Tuesday evening in Chicago is Wednesday in UTC: the day is the project's.
+    late = row(**zone, settled_at=datetime(2026, 12, 23, 3, tzinfo=UTC))
+    assert action(late, 2026, 12, 23, 8) == "message"
+    # A step with no wait goes at once.
+    at_once = [REQUEST, {**AFTER, "delay_days": 0}]
+    assert campaigns.next_step(at_once, accepted, seen)["action"] == "message"
+
+
 async def test_a_lead_is_due_the_request_then_each_message_on_its_day():
     steps = [REQUEST, {**AFTER, "delay_days": 1}, FOLLOW]
-    now = datetime(2026, 12, 10, tzinfo=UTC)
+    now = datetime(2026, 12, 10, 8, tzinfo=UTC)
     day = timedelta(days=1)
     assert campaigns.next_step(steps, row(), now) == {"action": "request", "note": REQUEST["body"]}
     assert campaigns.next_step(steps, row(request_status="sent"), now)["why"] == "request"
@@ -238,9 +264,9 @@ async def test_a_lead_is_due_the_request_then_each_message_on_its_day():
     assert campaigns.next_step(steps, row(request_status="not_pending"), now)["why"] == (
         "not_accepted"
     )
-    accepted = row(request_status="accepted", settled_at=now - day / 2)
+    accepted = row(request_status="accepted", settled_at=now - day / 6)
     waiting = campaigns.next_step(steps, accepted, now)
-    assert waiting["action"] == "wait" and waiting["until"] == now + day / 2
+    assert waiting["action"] == "wait" and waiting["until"] == datetime(2026, 12, 11, tzinfo=UTC)
     due = campaigns.next_step(steps, {**accepted, "settled_at": now - 2 * day}, now)
     assert (due["action"], due["step"], due["kind"]) == ("message", 1, "message_after_accept")
     # A connection skips the request.
