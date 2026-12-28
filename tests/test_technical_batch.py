@@ -715,3 +715,15 @@ async def test_the_preview_sorts_a_real_audit_and_takes_decisions():
     answered = await source.service.batch(**args, decisions=[f"{decision['id']}=allow"])
     assert "robots_allow_ai_search" in {r["kind"] for r in answered["plan"]["repairs"]}
     assert answered["decisions_needed"] == []
+
+
+def test_a_no_change_result_without_its_reason_is_still_no_change():
+    # Prod 2026-12-11: the agent found the repository held no site, changed nothing, and wrote
+    # "reason: no_safe_patch" into its message instead of the reason field.
+    binding = {"repository": "acme/site", "default_branch": "main", "head_sha": "a" * 40}
+    prepared = {"repository_binding": binding}
+    manifest = {**binding, "files": [], "outcome": "no_change", "message": "reason: no_safe_patch"}
+    technical_fix.validate_manifest(manifest, prepared)
+    assert manifest["reason"] == "no_safe_patch"
+    with pytest.raises(ValueError, match="No-change results"):
+        technical_fix.validate_manifest({**manifest, "files": [{"path": "index.html"}]}, prepared)
