@@ -42,15 +42,18 @@ Sending
 - **Replied:** everyone who wrote back for the first time, whatever their fit, with what became of
   it. Only a run's note is said; a teammate's own note stays in Tin.
 - **Accepted:** grouped by sender, then what follows for them, in the accepted post's own words
-  (`linkedin_accepts.facts`).
+  (`linkedin_accepts.facts`). Those lines go by first name, or the full name where two people or a
+  sender share one.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
-  when they read one.
+  when they read one. Best fit first, then companies, so whoever the list has no room for fits
+  least.
 - **Live on the blog:** each merged post, linked to its live page (the address the merge recorded,
   else no link), with its LinkedIn draft when the run wrote one.
 - **Campaigns and Sending:** what the campaigns run's own summary said. The table is
   `campaign_run.table_rows` over every sender's requests, as a Slack table so it doesn't wrap on a
   phone. A campaign that has reached nobody yet isn't listed; with more than one sender, a campaign
-  says whose it is unless its name already does. Sending is read from the summary each run kept. Neither is a reason to post on
+  says whose it is unless its name already does. Sending is read from the summary each run kept; a slow week is said
+  once, then again only when its words change. Neither is a reason to post on
   its own, since they say how things stand, not what happened.
 
 Replies and accepts are listed by when Tin read them, so one Tin read late is in the next post
@@ -79,8 +82,9 @@ since it asks for a merge. Edits to earlier posts go on.
 ### Tin's first message waits for the post
 
 The post that names an accept is the sender's chance to write first. So where the daily post is
-on, the first message after an accepted request waits until 9:00 on the first weekday after that
-post (`daily_clock.hold_until`, read by `campaigns.next_step`). Someone who accepts on Friday
+on, the first message after an accepted request waits until the first weekday after that post
+(`daily_clock.hold_until`, read by `campaigns.next_step`). It may go from the start of that day, so
+a campaign that runs before 9:00 doesn't lose another one. Someone who accepts on Friday
 afternoon is named on Saturday, and Tin's message goes on Monday at the earliest. A longer delay
 of the step's own still wins, and later messages are unchanged.
 

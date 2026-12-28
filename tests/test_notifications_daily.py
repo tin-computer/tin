@@ -81,15 +81,15 @@ def test_the_window_is_cut_at_nine_in_the_project_s_own_zone():
     ("accept", "reported", "held"),
     [
         # Tuesday afternoon: Wednesday's post names them, Tin waits until Thursday.
-        (at(12, 15, 14), at(12, 16, 9), at(12, 17, 9)),
+        (at(12, 15, 14), at(12, 16, 9), at(12, 17, 0)),
         # Friday afternoon: Saturday's post, Tin waits until Monday.
-        (at(12, 18, 14), at(12, 19, 9), at(12, 21, 9)),
+        (at(12, 18, 14), at(12, 19, 9), at(12, 21, 0)),
         # Thursday after the post: Friday's post, Tin waits until Monday.
-        (at(12, 17, 10), at(12, 18, 9), at(12, 21, 9)),
+        (at(12, 17, 10), at(12, 18, 9), at(12, 21, 0)),
         # Monday before the post: that morning's post.
-        (at(12, 21, 8), at(12, 21, 9), at(12, 22, 9)),
+        (at(12, 21, 8), at(12, 21, 9), at(12, 22, 0)),
         # Exactly at nine belongs to the next day's post.
-        (at(12, 21, 9), at(12, 22, 9), at(12, 23, 9)),
+        (at(12, 21, 9), at(12, 22, 9), at(12, 23, 0)),
     ],
 )
 def test_tin_waits_for_the_weekday_after_the_post_that_names_the_accept(accept, reported, held):
@@ -118,15 +118,16 @@ def person_row(**changes) -> dict:
 
 def test_the_first_message_waits_for_the_daily_post_only_where_there_is_one():
     steps = [REQUEST, AFTER | {"delay_days": 1}]
-    accept = {"settled_at": at(12, 21, 8, 30)}
-    tuesday = at(12, 22, 8, 45)
-    # No daily post: the step's own day has passed on Tuesday at 8:30.
+    accept = {"settled_at": at(12, 21, 10)}
+    tuesday = at(12, 22, 10)
+    # No daily post: the step's own day has passed on Tuesday at 10:00.
     plain = campaigns.next_step(steps, person_row(**accept), tuesday)
     held = campaigns.next_step(steps, person_row(**accept, daily_zone="UTC"), tuesday)
     assert plain["action"] == "message"
-    # Monday's post named them, so Tin waits for Tuesday 9:00.
-    assert held == {"action": "wait", "why": "delay", "until": at(12, 22, 9)}
-    later = campaigns.next_step(steps, person_row(**accept, daily_zone="UTC"), at(12, 22, 9))
+    # Tuesday's post names them, so Tin waits for Wednesday.
+    assert held == {"action": "wait", "why": "delay", "until": at(12, 23, 0)}
+    # A campaign that runs at 8:00, before the post's hour, sends that same Wednesday.
+    later = campaigns.next_step(steps, person_row(**accept, daily_zone="UTC"), at(12, 23, 8))
     assert later["action"] == "message"
     # A longer delay of the step's own still wins.
     long = [REQUEST, AFTER | {"delay_days": 7}]
@@ -247,7 +248,7 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
         "<https://www.linkedin.com/in/sam-lee|Sam Lee> (Initech, not scored)\n"
         "• Maya: <https://www.linkedin.com/in/dana-fox|Dana Fox> (Globex, fit 81), "
         "<https://www.linkedin.com/in/omar-reed|Omar Reed> (Hooli, fit 81)\n"
-        f"• 4 of them: {sends}\n"
+        f"• Jane, Ali, Dana, Omar: {sends}\n"
         f"• Sam: {writes}\n"
         "*On the site*\n"
         "• <https://www.linkedin.com/in/dana-reyes|Dana Reyes>, Head of Analytics "
@@ -296,6 +297,45 @@ def test_an_empty_day_has_no_post_and_a_quiet_one_no_counts():
     only_blog = day(blog=[{"title": "A post", "url": None}])
     body = notifications_daily.message(**only_blog)
     assert text_of(body) == "*Mon Dec 21*\n*Live on the blog*\n• A post"
+
+
+def test_what_follows_says_who_in_full_where_a_first_name_is_shared():
+    def follows(*people):
+        accepted = [fact(name, "Acme", sender, line) for name, sender, line in people]
+        lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
+        return [line for line in lines if line.endswith((" sends", " writes"))]
+
+    # Chris is also a sender, and there are two Janes.
+    assert follows(
+        ("Chris Park, CPA", "Jake", "Tin sends"),
+        ("Jane Doe", "Chris", "Tin sends"),
+        ("Jane Roe", "Chris", "Chris writes"),
+        ("Ali Kaya", "Chris", "Tin sends"),
+        ("Omar Reed", "Chris", "Tin sends"),
+    ) == ["• Chris Park, Jane Doe, Ali, Omar: Tin sends", "• Jane Roe: Chris writes"]
+    assert follows(("Jane Doe", "Jake", "Tin sends"), ("Ali Kaya", "Jake", "Tin sends")) == [
+        "• All 2: Tin sends"
+    ]
+    assert follows(("Jane Doe", "Jake", "Tin sends")) == ["• Jane: Tin sends"]
+
+
+def test_visitors_are_listed_best_fit_first():
+    fits = [0, None, 45, *[0] * 12, 75]
+    visitors = [
+        {"person": someone(f"Person {n}", "CEO", "Acme", fit), "did": ""}
+        for n, fit in enumerate(fits)
+    ]
+    body = notifications_daily.message(**day(visitors=visitors, companies=[{"name": "Umbrella"}]))
+    lines = text_of(body).split("\n")
+    assert "Person 15>" in lines[2] and "Person 2>" in lines[3]
+    assert lines[-1] == "• and 5 more in Tin"
+
+
+@pytest.mark.parametrize("why", ["LinkedIn limited the account", "LinkedIn limited the account."])
+def test_a_slow_week_ends_in_one_full_stop(why):
+    assert campaign_run.remarks({"slow": why}) == [
+        "Fewer requests this week: LinkedIn limited the account."
+    ]
 
 
 def test_a_long_day_is_never_cut_inside_a_line():
@@ -739,6 +779,59 @@ async def test_a_teammate_s_own_note_on_a_reply_never_reaches_the_channel(collec
     )
     async with f.db.pool.acquire() as conn:
         assert await campaign_run.outcomes(conn, [ray]) == {ray: "Handed over."}
+
+
+@pytest.mark.asyncio
+async def test_a_slow_week_is_said_once_until_its_words_change(collection_db):
+    f = await fixture(collection_db)
+    slow = "Fewer requests this week: LinkedIn limited the account."
+    cut = "Fewer requests this week: half the usual."
+
+    async def ran(day: int, *remarks: str) -> None:
+        run_id = await a_run(f)
+        kept = {"sections": [{"heading": "Sending", "items": [{"text": t} for t in remarks]}]}
+        await f.db.pool.execute(
+            """UPDATE workflow_runs SET status = 'succeeded', finished_at = $2,
+                   run_summary = $3::jsonb WHERE id = $1::uuid""",
+            run_id,
+            at(12, day, 17),
+            json.dumps(kept),
+        )
+
+    async def said(day: int, *, posted: bool = True) -> list[str]:
+        """The Sending lines of the post that goes on `day`, which then went or didn't."""
+        key = f"2026-12-{day}"
+        async with f.db.pool.acquire() as conn:
+            lines = await notifications_daily._sending(
+                conn, settings(), f.project.id, key, UTC, Names()
+            )
+        if posted:
+            await f.db.pool.execute(
+                """INSERT INTO rb2b_slack_posts (id, project_id, post_key, channel_id, status)
+                   VALUES ($1, $2, $3, $4, 'sent')""",
+                uuid4(),
+                f.project.id,
+                f"daily:{key}",
+                CHANNEL,
+            )
+        return lines
+
+    unread = campaign_run.INBOX_UNREAD
+    for day, remarks in ((14, [slow]), (15, [slow, unread]), (16, [slow, unread]), (18, [slow])):
+        await ran(day, *remarks)
+    # The first one had no post to be in, so the next still says it.
+    assert await said(15, posted=False) == [slow]
+    assert await said(16) == [slow, unread]
+    # An inbox Tin couldn't read is about that day's replies, so it is said each time.
+    assert await said(17) == [unread]
+    # Nothing ran and nothing went on the 18th; the last post covered the same words.
+    assert await said(18, posted=False) == []
+    assert await said(19) == []
+    await ran(19, cut)
+    assert await said(20) == [cut]
+    # Back to the first words after a different line: that is news again.
+    await ran(20, slow)
+    assert await said(21) == [slow]
 
 
 class Names:

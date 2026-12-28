@@ -34,7 +34,13 @@ def window(now: datetime, zone: ZoneInfo) -> tuple[str, datetime, datetime] | No
     today = local.date()
     if local.time() < POST_AT:
         return None
-    return today.isoformat(), _at(today - timedelta(days=1), zone), _at(today, zone)
+    return today.isoformat(), *covers(today, zone)
+
+
+def covers(day: date, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    """[start, end) of the post that goes on `day`."""
+
+    return _at(day - timedelta(days=1), zone), _at(day, zone)
 
 
 def reported_at(at: datetime, zone: ZoneInfo) -> datetime:
@@ -45,13 +51,14 @@ def reported_at(at: datetime, zone: ZoneInfo) -> datetime:
 
 
 def hold_until(at: datetime, zone: ZoneInfo) -> datetime:
-    """How long Tin's own message to someone who accepted at `at` waits: until 9:00 on the
-    first weekday after the daily post that names them, so the sender can write first."""
+    """How long Tin's own message to someone who accepted at `at` waits: until the first weekday
+    after the daily post that names them, so the sender can write first. From the start of that
+    day, not 9:00: a campaign that runs earlier in the morning would lose another day."""
 
     day = reported_at(at, zone).date() + timedelta(days=1)
     while day.weekday() >= SATURDAY:
         day += timedelta(days=1)
-    return _at(day, zone)
+    return datetime.combine(day, time(0), tzinfo=zone)
 
 
 def label(start: datetime) -> str:

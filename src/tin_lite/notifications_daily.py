@@ -29,7 +29,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,11 +49,11 @@ from tin_lite import people_records as records
 
 logger = logging.getLogger(__name__)
 
-# A group of accepted people this small is named; a larger one is counted.
-NAMED = 3
 # Lines of a section before "and N more in Tin".
 LISTED = 12
 REPLY = 160
+# A campaign's name in the table, which wraps.
+CAMPAIGN = 200
 # A reply Tin first read now but written longer ago than this is history: a first read of an
 # inbox lists nothing.
 FRESH = timedelta(days=7)
@@ -79,15 +80,26 @@ def _person(person: dict) -> str:
     return f"{said} · {_fit(rb2b_slack._fit(person))}"
 
 
-def _who(group: list[dict], everyone: int) -> str:
-    """Who a what-follows line is about: their first names, 'All 8' or '5 of them'."""
+def _who(group: list[dict], accepted: list[dict]) -> str:
+    """Who a what-follows line is about: 'All 8', or their first names, in full for a first name
+    another of them or a sender has too."""
 
-    if len(group) <= NAMED:
-        firsts = [(post["person"].get("name") or "Someone").split()[0] for post in group]
-        return ", ".join(rb2b_slack._escape(first) for first in firsts)
-    if len(group) == everyone:
-        return f"All {everyone}"
-    return f"{len(group)} of them"
+    if len(group) == len(accepted) > 1:
+        return f"All {len(accepted)}"
+
+    def name(post: dict) -> str:
+        # Without the letters after it, which would read as someone else in a list.
+        plain = (post["person"].get("name") or "").split(",")[0]
+        return " ".join(plain.split()) or "Someone"
+
+    firsts = Counter(name(post).split()[0].lower() for post in accepted)
+    firsts.update({(post.get("sender") or "").lower() for post in accepted})
+    said = []
+    for post in group:
+        full = name(post)
+        first = full.split()[0]
+        said.append(first if firsts[first.lower()] == 1 else rb2b_slack._cut(full, 60))
+    return ", ".join(rb2b_slack._escape(one) for one in said)
 
 
 def _accepted_lines(accepted: list[dict]) -> list[str]:
@@ -109,8 +121,7 @@ def _accepted_lines(accepted: list[dict]) -> list[str]:
         if post.get("next"):
             follows.setdefault(post["next"], []).append(post)
     lines += [
-        f"• {_who(group, len(accepted))}: {rb2b_slack._escape(line)}"
-        for line, group in follows.items()
+        f"• {_who(group, accepted)}: {rb2b_slack._escape(line)}" for line, group in follows.items()
     ]
     return lines
 
@@ -224,10 +235,12 @@ def message(
         lines += ["*Replied*", *_listed([_reply_line(reply) for reply in replied])]
     if accepted:
         lines += ["*Accepted*", *_accepted_lines(accepted)]
+    # Best fit first, so whoever the list has no room for fits least.
+    ranked = sorted(visitors, key=lambda visitor: -(rb2b_slack._fit(visitor["person"]) or 0))
     seen = [
         _person(visitor["person"])
         + (f" · {rb2b_slack._escape(visitor['did'])}" if visitor.get("did") else "")
-        for visitor in visitors
+        for visitor in ranked
     ]
     named: dict[str, str] = {}
     for company in companies:
@@ -350,7 +363,7 @@ async def _campaigns(conn, settings, listed, reached, now, profiles) -> list[lis
     if not reached:
         return []
     rows = campaign_run.table_rows(listed, reached, now)
-    return [[rb2b_slack._cut(cell, run_summaries.CELL) for cell in row] for row in rows]
+    return [[rb2b_slack._cut(cell, CAMPAIGN) for cell in row] for row in rows]
 
 
 def _whose(campaign: str, sender: str | None) -> str:
@@ -361,9 +374,39 @@ def _whose(campaign: str, sender: str | None) -> str:
     return f"{campaign} ({sender})"
 
 
-async def _sending(conn, settings, project_id: UUID, start, end, profiles) -> list[str]:
-    """What the day's campaigns runs had to say about the sending (a slow week, a refusal, an
-    inbox Tin couldn't read), from the summary each kept: the last run of each sender."""
+async def _sending(conn, settings, project_id: UUID, day: str, zone, profiles) -> list[str]:
+    """What the day's campaigns runs had to say about the sending: a slow week, a refusal, an
+    inbox Tin couldn't read. A slow week the last daily post already covered, in the same words,
+    isn't said again; the others are, since each is about that day."""
+
+    senders, said = await _remarks(
+        conn, project_id, *daily_clock.covers(date.fromisoformat(day), zone)
+    )
+    if any(text.startswith(campaign_run.SLOW) for _, text in said):
+        last = await conn.fetchval(
+            """SELECT max(post_key) FROM rb2b_slack_posts
+               WHERE project_id = $1 AND post_key LIKE 'daily:%' AND post_key < $2
+                 AND status IN ('sent', 'unknown')""",
+            project_id,
+            f"daily:{day}",
+        )
+        if last:
+            covered = daily_clock.covers(date.fromisoformat(last.removeprefix("daily:")), zone)
+            _, before = await _remarks(conn, project_id, *covered)
+            said = [
+                item
+                for item in said
+                if item not in before or not item[1].startswith(campaign_run.SLOW)
+            ]
+    if senders < 2:
+        return [text for _, text in said]
+    names = await _names(settings, profiles, {sender for sender, _ in said})
+    return [f"{names[who]}: {text}" if names.get(who) else text for who, text in said]
+
+
+async def _remarks(conn, project_id: UUID, start, end) -> tuple[int, list[tuple[str, str]]]:
+    """(how many senders' campaigns ran in [start, end), each remark as (sender, text)), from
+    the summary the last run of each sender kept."""
 
     rows = await conn.fetch(
         """SELECT DISTINCT ON (1) COALESCE(NULLIF(input->>'account', ''),
@@ -387,10 +430,7 @@ async def _sending(conn, settings, project_id: UUID, start, end, profiles) -> li
             if section["heading"] == campaign_run.SENDING
             for item in section["items"]
         ]
-    if len(rows) < 2:
-        return [text for _, text in said]
-    names = await _names(settings, profiles, {sender for sender, _ in said})
-    return [f"{names[who]}: {text}" if names.get(who) else text for who, text in said]
+    return len(rows), said
 
 
 async def _visitors(conn, project_id: UUID, prefixes, start, end) -> list[dict]:
@@ -451,7 +491,8 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
     from tin_lite.product_urls import dashboard_url
 
     db, project_id = runtime.database, project["project_id"]
-    window = daily_clock.window(now, daily_clock.zone(project["timezone"]))
+    zone = daily_clock.zone(project["timezone"])
+    window = daily_clock.window(now, zone)
     if window is None:
         return None
     day, start, end = window
@@ -499,7 +540,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
                 )
             ],
             campaigns=await _campaigns(conn, settings, listed, reached, now, profiles),
-            sending=await _sending(conn, settings, project_id, start, end, profiles),
+            sending=await _sending(conn, settings, project_id, day, zone, profiles),
             open_url=f"{dashboard_url(settings)}/leads?project={project_id}",
         )
     if body is None:

@@ -1451,7 +1451,8 @@ def remarks(notes: dict[str, Any]) -> list[str]:
 
     found = []
     if notes.get("slow"):
-        found.append(f"Fewer requests this week: {notes['slow']}.")
+        why = str(notes["slow"])
+        found.append(f"{SLOW}: {why}" + ("" if why.endswith((".", "!", "?", "…")) else "."))
     if notes.get("refused"):
         found.append(str(notes["refused"]))
     if notes.get("inbox_unread"):
@@ -1463,6 +1464,8 @@ INBOX_UNREAD = (
     "Tin couldn't read the LinkedIn inbox, so replies are as of its last read and no "
     "follow-up went."
 )
+# How the remark about a slow week starts. The same one holds for days.
+SLOW = "Fewer requests this week"
 # The summary's section with those remarks, which the daily post repeats by this name.
 SENDING = "Sending"
 # The most days one report covers, when no run finished for longer.
