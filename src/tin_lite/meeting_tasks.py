@@ -11,10 +11,12 @@ next to what the team already knows about that client:
 - its streams with their steps and circles, and what each stream is for,
 - the team members who can own work there.
 
-A team call (filed under the team's own folder, `tin`) often settles client work too, so it also
-reads every other client's board, compactly, and each task or change names the board it belongs
-on: work for Cruvo said on the daily call goes on Cruvo's board, checked against what Cruvo's
-board already holds.
+A call can settle work for another board. A team call (filed under the team's own folder, `tin`)
+often settles client work, so it also reads every client's board, compactly, and each task or
+change names the board it belongs on: work for Cruvo said on the daily call goes on Cruvo's
+board, checked against what Cruvo's board already holds. A client's call also reads the team's
+own board, never another client's (its words are partly outsiders'), so the team's work is kept
+when it comes up there or when the invite list sent the team's own call to a client's folder.
 
 It answers with new tasks, changes to open ones, circles it thinks moved, and what it left out
 on purpose. Code then checks every answer before anything is written: each one must quote the
@@ -69,10 +71,15 @@ LOG_DAYS = 7
 LOG_CHARS = 16_000
 BRIEF_CHARS = 6_000
 CLOSED_DAYS = 30
-DETAIL_READ = 700
+# An open item's whole detail, on every board: its "Done when" comes last, and the model needs it
+# to tell whether the item covers what a call promised. A runaway guard, Work's own limit.
+DETAIL_READ = 4_000
+# An open item's newest notes, so a second call the same day doesn't repeat the first one's.
+NOTES_READ = 3
+NOTE_READ = 400
+CLOSED_DETAIL_READ = 700
 RESULT_READ = 300
-# Another client's board on a team call: enough to recognise the work, not to plan it.
-OTHER_DETAIL_READ = 250
+# Another board's closed items: enough to recognise the work.
 OTHER_RESULT_READ = 120
 ITEMS_PER_STEP = 20
 # What one call may file or change: runaway guards, far above a busy call.
@@ -121,17 +128,21 @@ def log_tail(text: str | None, day: date, days: int = LOG_DAYS) -> str:
     return joined if len(joined) <= LOG_CHARS else "…" + joined[-LOG_CHARS:]
 
 
-def board_view(items: list[dict], day: date) -> dict[str, list[dict]]:
-    """The client's Work items as the model reads them: every open one, and those closed in
-    the last CLOSED_DAYS (so it doesn't file finished work again)."""
+def board_view(
+    items: list[dict], day: date, notes: dict[str, list[str]] | None = None
+) -> dict[str, list[dict]]:
+    """The client's Work items as the model reads them: every open one in full with its newest
+    notes (`notes`, by item id), and those closed in the last CLOSED_DAYS (so it doesn't file
+    finished work again)."""
 
     open_items, closed = [], []
     since = (day - timedelta(days=CLOSED_DAYS)).isoformat()
     for item in sorted(items, key=lambda i: i.get("number") or 0):
+        is_open = item.get("state") in ("open", "doing", "waiting")
         row = {
             "number": item.get("number"),
             "title": item.get("title"),
-            "detail": _cut(item.get("detail"), DETAIL_READ),
+            "detail": _cut(item.get("detail"), DETAIL_READ if is_open else CLOSED_DETAIL_READ),
             "stream": item.get("stream"),
             "side": item.get("side"),
             "state": item.get("state"),
@@ -141,7 +152,10 @@ def board_view(items: list[dict], day: date) -> dict[str, list[dict]]:
             else item.get("assignee"),
             "from_call_on": item.get("meeting_on"),
         }
-        if item.get("state") in ("open", "doing", "waiting"):
+        if is_open:
+            row["newest_notes"] = [
+                _cut(note, NOTE_READ) for note in (notes or {}).get(str(item.get("id")), [])
+            ] or None
             open_items.append({k: v for k, v in row.items() if v not in (None, "")})
         else:
             changed = str(item.get("since") or item.get("updated_at") or "")[:10]
@@ -153,29 +167,16 @@ def board_view(items: list[dict], day: date) -> dict[str, list[dict]]:
 
 
 def other_board_view(board: dict[str, list[dict]]) -> dict[str, list[dict]]:
-    """Another client's board as a team call reads it (board_view's, shorter)."""
+    """Another board as a call reads it (board_view's): its open items whole, its closed ones
+    by title and a short result."""
 
-    def short(item: dict, keys: tuple[str, ...], limit: int, field: str) -> dict:
-        row = {k: item[k] for k in keys if item.get(k) not in (None, "")}
-        if item.get(field):
-            row[field] = _cut(item[field], limit)
-        return row
-
-    return {
-        "open": [
-            short(
-                i,
-                ("number", "title", "stream", "state", "waiting_on", "assignee"),
-                OTHER_DETAIL_READ,
-                "detail",
-            )
-            for i in board.get("open", [])
-        ],
-        "closed_recently": [
-            short(i, ("number", "title", "state"), OTHER_RESULT_READ, "result")
-            for i in board.get("closed_recently", [])
-        ],
-    }
+    closed = []
+    for item in board.get("closed_recently", []):
+        row = {k: item[k] for k in ("number", "title", "state") if item.get(k) not in (None, "")}
+        if item.get("result"):
+            row["result"] = _cut(item["result"], OTHER_RESULT_READ)
+        closed.append(row)
+    return {"open": list(board.get("open", [])), "closed_recently": closed}
 
 
 def streams_view(streams: dict | None) -> list[dict]:
@@ -231,10 +232,11 @@ def model_input(
     team: list[str],
     brief: str | None,
     others: list[dict] | None = None,
+    home: str | None = None,
 ) -> str:
     """Everything the model reads, as one message: the call last, after what it builds on.
-    `others`, on a team call: each other client's name, board (other_board_view), stream names
-    and team members."""
+    `others`: each other board's name, items (other_board_view), stream names and team members.
+    `home`, on a client's call: the name among them of the team's own board."""
 
     parts = [
         f"Client: {client}",
@@ -258,9 +260,20 @@ def model_input(
             }
             for other in others
         ]
+        if home:
+            said = (
+                f"This call was filed under {client} because of who was invited. Work for "
+                f"{client} goes on its own board (`board` null), and that is nearly all of it. "
+                f"The team's own work (its product, marketing, hiring or partners, or something "
+                f"for several clients at once) goes on {home}'s board; so does work for another "
+                "client, naming that client. Never name another client on "
+                f"{client}'s board. The invite can be wrong: when nobody from {client} speaks, "
+                "this is the team's own call."
+            )
+        else:
+            said = f"This is {client}'s own team call, so it can settle work for any client."
         parts.append(
-            f"## The other clients' Work boards\n\nThis is {client}'s own team call, so it "
-            "can settle work for any client. Their boards, in short:\n\n"
+            f"## The other Work boards\n\n{said} The other boards:\n\n"
             + json.dumps(listed, ensure_ascii=False, indent=1)
         )
     parts.append(f"## The call: {meeting_path}\n\n" + _cut(meeting, MEETING_CHARS))
@@ -282,20 +295,20 @@ because of this call. When two people recorded the call, the other recording's n
 items are in the file too ("Other recordings of this call"): the same call, seen by a second
 notetaker; read both.
 
-A call can be the team's own (the client is the team itself). Then you also get the other
-clients' boards, in short, and work for one of those clients goes on that client's board, not the
-team's: give its name as `board` on the task or update, and check that board, not the team's,
-for what it already holds. Work for no particular client, or for several, stays on the team's
-board (`board` null). Transcripts mishear client names ("Kruvo" for Cruvo, "Database" for
-Databasin).
+A call can be the team's own (the client is the team itself), and any call can settle work for
+another board, so you can also get the other boards. Work for one client goes on that client's
+board, and work for no particular client, or for several, on the team's: when that isn't the
+board of the call's own client, give its name as `board` on the task or update, and check that
+board for what it already holds. `board` null is the board of the call's own client. Transcripts
+mishear client names ("Kruvo" for Cruvo, "Database" for Databasin).
 
 Start from the notes' action items: they are usually right about what was agreed and who owes
 it. Check each against the transcript and the board, then file it, fold it into another task,
 or skip it with the reason. They can miss things said late in the call or put an item on the
 wrong person; the transcript decides then.
 
-A weekly call usually needs zero to six tasks, and a call that only catches up on work the
-board already holds needs none. Fewer, larger tasks beat many small ones. Never pad.
+File what the call agreed, however many tasks that is: a call that only catches up on work the
+board already holds needs none. One task per outcome beats several small ones. Never pad.
 
 Tasks (`tasks`): work the team now owes because of the call.
 - File only what was agreed, promised or asked for on the call: by the client, or by a team
@@ -307,6 +320,13 @@ Tasks (`tasks`): work the team now owes because of the call.
   waiting_on "<their name>: <what they owe>". Not as the client's own task.
 - Never file what the board already holds, open or closed in the last month: change that item
   instead (see updates), or leave it. Never file what was finished before or during the call.
+- An item holds the work only when it can't be finished without it. Ask: if this item were
+  closed today by its own "Done when", would the work promised on the call be done? Yes: it
+  holds it. No: file a new task and name the related item in its detail. The same client,
+  campaign or topic isn't enough: "launch the campaigns" doesn't hold "rewrite the messages by
+  hand", since the campaigns can launch with the old ones; "test the new article template"
+  doesn't hold "rewrite the client's old articles". Work that only a note on an item mentions
+  isn't held either: put the same question to the item's "Done when", not to its notes.
 - title: one line, under 80 characters, saying what gets done, starting with a verb ("Send
   Paloma the AEO report"). detail: two to four sentences: why, what was said and who asked,
   where things are, then "Done when ..." with the result that closes it. Plain words; no
@@ -321,7 +341,9 @@ Tasks (`tasks`): work the team now owes because of the call.
 Updates (`updates`): changes the call makes to the board's open items, by number (with `board`
 when the item is on another client's board).
 - "note": the call adds something someone picking the item up must know (a decision, a new
-  detail, a changed plan). Say it in one to three sentences.
+  detail, a changed plan). Say it in one to three sentences. A note is never the only record
+  that someone owes something: when the item closes, nobody looks at its notes again. Skip what
+  the item's detail or its newest notes already say.
 - "waiting": it is now blocked on someone; give waiting_on as for tasks.
 - "open": it was waiting and is now unblocked.
 - "done": the call says it is finished. A person confirms this; say what was said as the note.
@@ -332,8 +354,9 @@ call says it happened: green when it is done, yellow when work on it started, re
 blocked. Asking for access is not access given; a plan is not a result. Each circle once.
 
 Skipped (`skipped`): each action item in the notes you did not file, and anything else someone
-might expect a task for, with the reason (already #12 on the board, done on the call, the
-client's own work, floated not agreed).
+might expect a task for, with the reason (done on the call, the client's own work, floated not
+agreed). When the reason is that the board already holds it, name the item and the words of its
+"Done when" that cover the work; when no words do, file the task instead.
 
 Evidence: every task, update and circle quotes the call: a short phrase (five to twenty-five
 words) copied exactly from the notes or the transcript, the words as written there. It is how a
@@ -347,7 +370,7 @@ Judge who committed to what from what was said. Write every field in English.
 
 def schema(team: list[str], streams: list[str], boards: list[str] | None = None) -> dict[str, Any]:
     """The answer's shape. Owners and streams are limited to the real ones. With `boards` (the
-    other clients' names, on a team call), each task and update names its board."""
+    other boards' names), each task and update names its board."""
 
     def nullable(inner: dict) -> dict:
         return {"anyOf": [inner, {"type": "null"}]}

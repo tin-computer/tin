@@ -379,10 +379,10 @@ def test_the_schema_and_input_name_the_other_boards_on_a_team_call():
         others=[DATABASIN, CRUVO],
     )
     assert (
-        "## The other clients' Work boards" in sent
+        "## The other Work boards" in sent
         and "Launch Cruvo's FTE email sequence in Instantly" in sent
     )
-    assert sent.index("## The other clients' Work boards") < sent.index("## The call:")
+    assert sent.index("## The other Work boards") < sent.index("## The call:")
 
 
 def test_the_report_lists_other_clients_tasks_under_their_names():
@@ -405,15 +405,30 @@ def test_the_report_lists_other_clients_tasks_under_their_names():
     assert "- Databasin #21 Review: note added" in text
 
 
-def test_a_long_other_board_is_cut_short_for_the_model():
-    view = meeting_tasks.other_board_view(
-        {
-            "open": [{"number": 1, "title": "A", "detail": "x" * 2000, "state": "open"}],
-            "closed_recently": [{"number": 2, "title": "B", "state": "done", "result": "y" * 900}],
-        }
-    )
-    assert len(view["open"][0]["detail"]) < meeting_tasks.OTHER_DETAIL_READ + 20
-    assert len(view["closed_recently"][0]["result"]) < meeting_tasks.OTHER_RESULT_READ + 20
+def test_open_items_reach_the_model_whole_with_their_newest_notes_on_every_board():
+    # "Done when" ends a long detail, and says whether the item covers what a call promised.
+    detail = "x" * 2000 + " Done when the campaigns are sending."
+    items = [
+        {"id": "a", "number": 1, "title": "A", "detail": detail, "state": "open"},
+        {"id": "b", "number": 2, "title": "B", "detail": detail, "state": "done"},
+        {"id": "c", "number": 3, "title": "C", "state": "done", "result": "y" * 900},
+    ]
+    view = meeting_tasks.board_view(items, DAY, {"a": ["2026-12-08: " + "n" * 900]})
+    (item,) = view["open"]
+    assert item["detail"] == detail
+    assert len(item["newest_notes"][0]) < meeting_tasks.NOTE_READ + 20
+    assert "Done when" not in view["closed_recently"][0]["detail"]
+    other = meeting_tasks.other_board_view(view)
+    assert other["open"] == view["open"]
+    assert "detail" not in other["closed_recently"][0]
+    assert len(other["closed_recently"][1]["result"]) < meeting_tasks.OTHER_RESULT_READ + 20
+
+
+def test_a_note_is_only_for_an_item_that_covers_the_work():
+    # Wrapped prompt text, read as one line.
+    said = " ".join(meeting_tasks.INSTRUCTIONS.split())
+    assert "An item holds the work only when it can't be finished without it" in said
+    assert "zero to six" not in said
 
 
 def test_unknown_owners_and_streams_are_dropped_not_guessed_and_waiting_needs_whom():
@@ -804,7 +819,7 @@ async def test_a_team_call_run_writes_on_the_clients_board_and_its_own(collectio
     assert (await steps.propose(run_id))["add"] == 2
     request = router.requests[0]
     sent = request.messages[0].content
-    assert "## The other clients' Work boards" in sent and "Get Search Console access" in sent
+    assert "## The other Work boards" in sent and "Get Search Console access" in sent
     assert "Hidden" not in sent
     assert request.output_schema["properties"]["tasks"]["items"]["properties"]["board"]
     assert await steps.file(run_id) == {"filed": 2, "changed": 1, "failed": 0}
@@ -823,6 +838,75 @@ async def test_a_team_call_run_writes_on_the_clients_board_and_its_own(collectio
     report = b.storage.repo.trees[b.storage.repo.head][meeting_tasks.report_path(team_path)][1]
     text = report.decode()
     assert "## New tasks on Cruvo's board" in text and "- Cruvo #2 Get Search Console" in text
+
+
+async def test_a_clients_call_can_file_the_teams_own_work_on_the_teams_board(collection_db):
+    b = await board(collection_db)
+    await collection_db.pool.execute(
+        "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, 'tin', 'Tin')", b.team.id
+    )
+    # Another client's board stays out of a client's call, even one the member can open.
+    another = await collection_db.create_project(
+        name="Quanta", state_repo_id="projects/" + uuid4().hex
+    )
+    await collection_db.grant_project_membership(project_id=another.id, clerk_user_id=EGE)
+    await collection_db.pool.execute(
+        "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, 'quanta', 'Quanta')",
+        another.id,
+    )
+    await b.work.add(another.id, EGE, via="mcp", title="Confidential launch")
+    held = await b.work.add(b.team.id, EGE, via="mcp", title="Rework client messages in Slack")
+    await b.work.update(UUID(held["item"]["id"]), EGE, via="mcp", note="Waits for the review.")
+    quote = "I'll send the AI visibility panel for last week by Thursday"
+    output = {
+        "tasks": [
+            team_task(
+                "Write a panel guide for all clients", quote, board="Tin", assignee="Alp Atamer"
+            ),
+            team_task("Send Dana last week's numbers", quote, assignee="Ege Demir"),
+        ],
+        "updates": [],
+        "circles": [],
+        "skipped": [],
+    }
+    router = Router(output)
+    steps = activities(b, router)
+    run_id = await tasks_run(b)
+    assert (await steps.propose(run_id))["add"] == 2
+    sent = router.requests[0].messages[0].content
+    assert "This call was filed under Cruvo because of who was invited" in sent
+    assert "goes on Tin's board" in sent
+    assert "Quanta" not in sent and "Confidential launch" not in sent
+    assert "Rework client messages in Slack" in sent and "Waits for the review." in sent
+    assert await steps.file(run_id) == {"filed": 2, "changed": 0, "failed": 0}
+    own = (await b.work.list(EGE, project_id=b.team.id, state="all", assignee="anyone"))["items"]
+    filed = next(i for i in own if i["title"] == "Write a panel guide for all clients")
+    assert filed["assignee"]["name"] == "Alp Atamer"
+    theirs = (await b.work.list(EGE, project_id=b.client.id, assignee="anyone"))["items"]
+    assert "Send Dana last week's numbers" in {i["title"] for i in theirs}
+
+
+async def test_a_call_filed_again_files_its_new_tasks_beside_the_first_ones(collection_db):
+    b = await board(collection_db)
+    first = await tasks_run(b)
+    steps = activities(b, Router(on_the_board()))
+    await steps.propose(first)
+    await steps.file(first)
+    await collection_db.pool.execute(
+        "UPDATE circleback_meetings SET refiled_at = now() WHERE id = $1", b.meeting
+    )
+    # The whole call's first task, at the place the fragment's first task had.
+    task = dict(answer()["tasks"][0], title="Send Dana last week's numbers")
+    again = await tasks_run(b)
+    steps = activities(b, Router(answer(tasks=[task], updates=[], circles=[])))
+    await steps.propose(again)
+    assert (await steps.file(again))["filed"] == 1
+    items = (await b.work.list(EGE, project_id=b.client.id, assignee="anyone"))["items"]
+    titles = {i["title"] for i in items}
+    assert {
+        "Send Dana last week's numbers",
+        "Publish the question pages after Selin's review",
+    } <= titles
 
 
 # Starting the run when a call is filed.
@@ -851,6 +935,16 @@ async def test_each_filed_call_starts_one_tasks_run_and_failures_give_up_by_name
     assert started[0]["input_payload"] == {"meeting": str(b.meeting)}
     assert started[0]["start_idempotency_key"] == f"meeting-tasks:{b.meeting}"
     assert await circleback.start_tasks(runtime, settings) == 0
+
+    # Filed again from a longer recording: a run of its own, however old the first filing.
+    await collection_db.pool.execute(
+        """UPDATE circleback_meetings SET tasks_run_id = NULL, refiled_at = now(),
+               filed_at = now() - interval '5 days' WHERE id = $1""",
+        b.meeting,
+    )
+    assert await circleback.start_tasks(runtime, settings) == 1
+    again = started[1]["start_idempotency_key"]
+    assert again.startswith(f"meeting-tasks:{b.meeting}:") and started[1] != started[0]
 
     # A call filed before this existed, an old one, and one whose starts keep failing.
     old = uuid4()
