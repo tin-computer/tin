@@ -41,13 +41,15 @@ Tin project connected to the same account may share them; an admin can uninstall
 crm: hubspot
 owners:
   default: sam@client.com             # website visitors and everyone else
-  linkedin:                            # the LinkedIn account's name in Integrations
+  linkedin:                            # the LinkedIn account's name in Integrations, or its id
     Alex Doe: alex@client.com
 linkedin_property: hs_linkedin_url     # optional; the contact property holding the profile
 different_people: []                   # optional; ids of leads checked not to be a namesake
 ```
 
-Every email must be a user in that HubSpot account; otherwise the run stops before writing. The
+Every email must be a user in that HubSpot account, and every LinkedIn name one connected in
+the project; otherwise the run stops before writing. Integrations doesn't always know what a LinkedIn
+account is called; then use its `account` id from `list_integrations` (network.linkedin). The
 LinkedIn account a lead came through decides the owner: the campaign's sender, else the teammate
 whose post or profile they last engaged with, else the one teammate connected to them.
 

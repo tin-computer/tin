@@ -136,6 +136,22 @@ def test_the_linkedin_a_lead_came_through_decides_the_owner():
     assert owner(last={"member": None}, visits=3) == "sam"
 
 
+async def test_a_teammate_whose_linkedin_has_no_name_is_named_by_id():
+    by_id = RULES.replace("Alex Doe", "user_Alex")
+    rules = handover.load_rules(by_id)
+    accounts = {"user_Alex": "", "user_Sam": ""}
+    assert handover.owner_of(_lead(sender="user_Alex"), rules, accounts) == "alex@client.example"
+    assert handover.owner_of(_lead(sender="user_Sam"), rules, accounts) == "sam@client.example"
+    handover.check_accounts(rules, {})
+
+
+async def test_a_linkedin_nobody_connected_stops_the_run_before_any_write():
+    client = FakeHubSpot()
+    with pytest.raises(WorkflowInputError, match="alex d"):
+        await _run(client, [_lead()], rules=RULES.replace("Alex Doe", "Alex D"))
+    assert client.contacts == {}
+
+
 async def test_a_new_lead_gets_a_contact_a_note_and_a_task():
     lead = _lead(sender="user_alex")
     thread = [
@@ -320,7 +336,9 @@ async def test_the_activity_previews_then_sends_and_marks_the_lead(collection_db
         database=db, storage=None, integrations=integrations
     )
     monkeypatch.setattr(activities, "dashboard_url", lambda _: "https://app.example")
-    monkeypatch.setattr(acts, "_rules", lambda _: value(handover.load_rules(RULES)))
+    monkeypatch.setattr(
+        acts, "_rules", lambda _: value(handover.load_rules(RULES.replace("Alex Doe", "user_alex")))
+    )
 
     preview = await _handover_run(db, project, "preview")
     counts = await acts.run(str(preview.id))
