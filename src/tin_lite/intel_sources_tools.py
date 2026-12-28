@@ -47,7 +47,7 @@ MAX_CONFIG_BYTES = intel_daily.CONFIG_MAX_BYTES
 # Sources one call reads live. A config of any size can be checked without reading.
 MAX_LIVE = 20
 # Feeds are read over 30 days; Hacker News and Reddit over 7, without their threads, because
-# a busy subreddit's month takes many minutes at Arctic Shift's pace.
+# a busy subreddit's month is many pages.
 FEED_DAYS = 30
 DISCUSSION_DAYS = 7
 SOURCE_SECONDS = 90
@@ -229,13 +229,13 @@ def _summary(src: dict, items: list[dict], status: dict, now: datetime, titles: 
     return found
 
 
-def _check_settings(name: str, config: dict, now: datetime) -> dict:
+def _check_settings(name: str, config: dict, now: datetime, keys: dict) -> dict:
     return {
         **intel_daily.group_settings(name, config),
+        **keys,
         "fetched_at": now.isoformat(),
         "hn_trees": {},
         "reddit_trees": {},
-        "reddit_posts": {},
         # Counting, not reading: no threads, no publisher pages.
         "skip_threads": True,
         "enrich_text_below_chars": 0,
@@ -245,7 +245,9 @@ def _check_settings(name: str, config: dict, now: datetime) -> dict:
     }
 
 
-async def _read(sources: list[dict], config: dict, now: datetime, reader_factory) -> list:
+async def _read(
+    sources: list[dict], config: dict, now: datetime, reader_factory, keys: dict
+) -> list:
     """Read each source live with the fetchers intel.daily runs, grouped as it groups them.
     Returns (source, its own items, status) in the sources' order; a source the call's deadline
     cut off is failed with a reason, never dropped."""
@@ -271,7 +273,7 @@ async def _read(sources: list[dict], config: dict, now: datetime, reader_factory
                 chosen,
                 Window(now - timedelta(days=days), now),
                 reader,
-                settings=_check_settings(name, config, now),
+                settings=_check_settings(name, config, now, keys),
                 on_done=keep,
             )
         finally:
@@ -353,6 +355,7 @@ async def check(
         combined,
         now,
         reader_factory or (lambda agent: PublicReader(user_agent=agent)),
+        intel_daily.reader_keys(settings),
     )
     found = sum(1 for _src, _items, status in results if blocked(status))
     if found:

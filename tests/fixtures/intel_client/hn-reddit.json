@@ -28,7 +28,6 @@
    ]
   },
   "reddit": {
-   "api_base": "https://arctic-shift.photon-reddit.com/api",
    "pace_seconds": 0,
    "thread_comments": {
     "max_comments": 10,
@@ -147,122 +146,31 @@
    }
   },
   {
-   "path": "/api/posts/search",
+   "path": "/v1/reddit/subreddit",
    "params": {
-    "subreddit": "healthIT"
+    "subreddit": "healthIT",
+    "sort": "new"
    },
    "body": {
-    "data": [
-     {
-      "id": "p1",
-      "subreddit": "healthIT",
-      "title": "How do you get Clarity data into the cloud?",
-      "selftext": "Our team copies tables by hand.",
-      "author": "hitguy",
-      "created_utc": 1795482000,
-      "score": 14,
-      "num_comments": 2,
-      "is_self": true,
-      "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/"
-     },
+    "success": true,
+    "credits_charged": 1,
+    "posts": [
      {
       "id": "p2",
+      "name": "t3_p2",
       "subreddit": "healthIT",
       "title": "Vendor announces something",
       "selftext": "[removed]",
-      "removed_by_category": "automod_filtered",
       "author": "x",
       "created_utc": 1795492800,
       "score": 1,
       "num_comments": 0,
-      "is_self": false,
-      "url": "https://vendor.example/news?utm_source=reddit&a=1",
-      "permalink": "/r/healthIT/comments/p2/vendor/"
-     }
-    ]
-   }
-  },
-  {
-   "path": "/api/comments/search",
-   "params": {
-    "subreddit": "healthIT",
-    "body": "Clarity"
-   },
-   "body": {
-    "data": [
-     {
-      "id": "c1",
-      "subreddit": "healthIT",
-      "link_id": "t3_p1",
-      "author": "dba",
-      "body": "We use Clarity extracts into a warehouse.",
-      "created_utc": 1795496400,
-      "score": 5
-     }
-    ]
-   }
-  },
-  {
-   "path": "/api/comments/tree",
-   "params": {
-    "link_id": "t3_p1"
-   },
-   "body": {
-    "data": [
-     {
-      "kind": "t1",
-      "data": {
-       "id": "c1",
-       "author": "dba",
-       "body": "We use Clarity extracts into a warehouse.",
-       "score": 5,
-       "replies": {
-        "data": {
-         "children": [
-          {
-           "kind": "t1",
-           "data": {
-            "id": "c3",
-            "author": "r1",
-            "body": "Which tool?",
-            "score": 2
-           }
-          }
-         ]
-        }
-       }
-      }
+      "permalink": "/r/healthIT/comments/p2/vendor/",
+      "url": "https://vendor.example/news?utm_source=reddit&a=1"
      },
-     {
-      "kind": "t1",
-      "data": {
-       "id": "c2",
-       "author": "AutoModerator",
-       "body": "Rules reminder.",
-       "score": 1
-      }
-     },
-     {
-      "kind": "t1",
-      "data": {
-       "id": "c4",
-       "author": "other",
-       "body": "We built our own pipeline.",
-       "score": 9
-      }
-     }
-    ]
-   }
-  },
-  {
-   "path": "/api/posts/ids",
-   "params": {
-    "ids": "p1"
-   },
-   "body": {
-    "data": [
      {
       "id": "p1",
+      "name": "t3_p1",
       "subreddit": "healthIT",
       "title": "How do you get Clarity data into the cloud?",
       "selftext": "Our team copies tables by hand.",
@@ -270,33 +178,39 @@
       "created_utc": 1795482000,
       "score": 14,
       "num_comments": 2,
-      "is_self": true,
-      "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/"
+      "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/",
+      "url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/"
+     },
+     {
+      "id": "p0",
+      "name": "t3_p0",
+      "subreddit": "healthIT",
+      "title": "Before the window",
+      "selftext": "Old.",
+      "author": "x",
+      "created_utc": 1795400000,
+      "score": 1,
+      "num_comments": 0,
+      "permalink": "/r/healthIT/comments/p0/old/",
+      "url": "https://www.reddit.com/r/healthIT/comments/p0/old/"
      }
-    ]
+    ],
+    "after": "t3_p0"
    }
   },
   {
-   "path": "/api/posts/search",
+   "path": "/v1/reddit/subreddit",
    "params": {
-    "subreddit": "dataengineering"
+    "subreddit": "dataengineering",
+    "sort": "new"
    },
    "body": {
-    "data": [
-     {
-      "id": "d1",
-      "subreddit": "dataengineering",
-      "title": "Fabric capacity costs",
-      "selftext": "Is Fabric worth it?",
-      "author": "de1",
-      "created_utc": 1795500000,
-      "score": 30,
-      "num_comments": 0,
-      "is_self": true,
-      "permalink": "/r/dataengineering/comments/d1/fabric/"
-     },
+    "success": true,
+    "credits_charged": 1,
+    "posts": [
      {
       "id": "d2",
+      "name": "t3_d2",
       "subreddit": "dataengineering",
       "title": "Fabricated benchmarks",
       "selftext": "Spark tuning.",
@@ -304,8 +218,137 @@
       "created_utc": 1795503600,
       "score": 3,
       "num_comments": 0,
-      "is_self": true,
-      "permalink": "/r/dataengineering/comments/d2/x/"
+      "permalink": "/r/dataengineering/comments/d2/x/",
+      "url": "https://www.reddit.com/r/dataengineering/comments/d2/x/"
+     },
+     {
+      "id": "d1",
+      "name": "t3_d1",
+      "subreddit": "dataengineering",
+      "title": "Fabric capacity costs",
+      "selftext": "Is Fabric worth it?",
+      "author": "de1",
+      "created_utc": 1795500000,
+      "score": 30,
+      "num_comments": 0,
+      "permalink": "/r/dataengineering/comments/d1/fabric/",
+      "url": "https://www.reddit.com/r/dataengineering/comments/d1/fabric/"
+     }
+    ],
+    "after": null
+   }
+  },
+  {
+   "path": "/v1/reddit/search",
+   "params": {
+    "query": "subreddit:healthIT \"Clarity\"",
+    "filter": "comments",
+    "sort": "new"
+   },
+   "body": {
+    "success": true,
+    "credits_charged": 1,
+    "comments": [
+     {
+      "id": "t1_c1",
+      "post_id": "t3_p1",
+      "author": "dba",
+      "body": "We use Clarity extracts into a warehouse.",
+      "votes": 5,
+      "created_at_iso": "2026-11-24T05:00:00.000Z",
+      "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/c1/",
+      "post": {
+       "id": "t3_p1",
+       "title": "How do you get Clarity data into the cloud?",
+       "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/",
+       "num_comments": 2
+      },
+      "subreddit": {
+       "name": "healthIT"
+      }
+     }
+    ],
+    "after": null
+   }
+  },
+  {
+   "path": "/v1/reddit/post/comments",
+   "params": {
+    "url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/"
+   },
+   "body": {
+    "success": true,
+    "credits_charged": 1,
+    "post": {
+     "id": "p1",
+     "name": "t3_p1",
+     "subreddit": "healthIT",
+     "title": "How do you get Clarity data into the cloud?",
+     "selftext": "Our team copies tables by hand.",
+     "author": "hitguy",
+     "created_utc": 1795482000,
+     "score": 14,
+     "num_comments": 2,
+     "permalink": "/r/healthIT/comments/p1/how_do_you_get_clarity/",
+     "url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/"
+    },
+    "comments": [
+     {
+      "id": "c1",
+      "name": "t1_c1",
+      "author": "dba",
+      "body": "We use Clarity extracts into a warehouse.",
+      "score": 5,
+      "replies": {
+       "items": [
+        {
+         "id": "c3",
+         "name": "t1_c3",
+         "author": "r1",
+         "body": "Which tool?",
+         "score": 2,
+         "replies": {
+          "items": [],
+          "more": {
+           "has_more": false,
+           "cursor": null
+          }
+         }
+        }
+       ],
+       "more": {
+        "has_more": false,
+        "cursor": null
+       }
+      }
+     },
+     {
+      "id": "c2",
+      "name": "t1_c2",
+      "author": "AutoModerator",
+      "body": "Rules reminder.",
+      "score": 1,
+      "replies": {
+       "items": [],
+       "more": {
+        "has_more": false,
+        "cursor": null
+       }
+      }
+     },
+     {
+      "id": "c4",
+      "name": "t1_c4",
+      "author": "other",
+      "body": "We built our own pipeline.",
+      "score": 9,
+      "replies": {
+       "items": [],
+       "more": {
+        "has_more": false,
+        "cursor": null
+       }
+      }
      }
     ]
    }

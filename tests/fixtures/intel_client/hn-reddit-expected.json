@@ -37,7 +37,7 @@
  {
   "source_type": "reddit",
   "source": "r/healthIT",
-  "source_url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=healthIT",
+  "source_url": "https://www.reddit.com/r/healthIT/new/",
   "url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/",
   "discussion_url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/",
   "title": "How do you get Clarity data into the cloud?",
@@ -55,13 +55,13 @@
  {
   "source_type": "reddit",
   "source": "r/healthIT",
-  "source_url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=healthIT",
+  "source_url": "https://www.reddit.com/r/healthIT/new/",
   "url": "https://vendor.example/news?a=1",
   "discussion_url": "https://www.reddit.com/r/healthIT/comments/p2/vendor/",
   "title": "Vendor announces something",
   "author": "x",
   "published_at": "2026-11-24T04:00:00Z",
-  "text": "[title only: post body was [removed] when captured (automod_filtered); judge from the title and any comments]",
+  "text": "[title only: the post's body is [removed]; judge from the title and any comments]",
   "engagement": {
    "score": 1,
    "comments": 0
@@ -73,7 +73,7 @@
  {
   "source_type": "reddit",
   "source": "r/healthIT (comment)",
-  "source_url": "https://arctic-shift.photon-reddit.com/api/comments/search?subreddit=healthIT&body=Clarity",
+  "source_url": "https://www.reddit.com/r/healthIT/search/?q=%22Clarity%22&type=comments&sort=new",
   "url": "https://www.reddit.com/r/healthIT/comments/p1/comment/c1/",
   "discussion_url": "https://www.reddit.com/r/healthIT/comments/p1/how_do_you_get_clarity/",
   "title": "Comment on: How do you get Clarity data into the cloud?",
@@ -91,7 +91,7 @@
  {
   "source_type": "reddit",
   "source": "r/dataengineering",
-  "source_url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=dataengineering",
+  "source_url": "https://www.reddit.com/r/dataengineering/new/",
   "url": "https://www.reddit.com/r/dataengineering/comments/d1/fabric/",
   "discussion_url": "https://www.reddit.com/r/dataengineering/comments/d1/fabric/",
   "title": "Fabric capacity costs",

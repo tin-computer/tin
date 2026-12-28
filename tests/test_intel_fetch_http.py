@@ -167,7 +167,7 @@ async def test_paced_hosts_take_turns(monkeypatch):
 
 
 async def test_a_callers_retries_are_honoured_on_a_paced_host(monkeypatch):
-    """One retry policy: a caller that handles a host's refusals itself (Arctic Shift) passes
+    """One retry policy: a caller that handles a host's refusals itself (Reddit's) passes
     retries=0 and sees the first 429, not four more waits of the reader's own."""
     monkeypatch.setitem(intel_http.HOST_GAP, "news.example", 0.0)
     intel_http._host_next.pop("news.example", None)
@@ -189,3 +189,27 @@ async def test_a_callers_retries_are_honoured_on_a_paced_host(monkeypatch):
         # Left unsaid, a paced host gets the reader's own patience.
         await r.get("https://news.example/api")
     assert len(calls) == intel_http.DEFAULT_PACED_RETRIES + 1
+
+
+async def test_a_key_is_never_sent_on_to_another_host():
+    asked = []
+
+    def handler(request):
+        host = request.headers["host"]
+        asked.append((host, request.headers.get("x-api-key"), request.headers.get("accept")))
+        if request.url.path == "/start":
+            return answer(302, headers={"location": "/same"})
+        if request.url.path == "/same":
+            return answer(302, headers={"location": "https://other.example/end"})
+        return answer(200, text="ok")
+
+    async with reader(handler) as r:
+        found = await r.get(
+            "https://news.example/start", headers={"x-api-key": "secret", "Accept": "a/b"}
+        )
+    assert found.status == 200
+    assert asked == [
+        ("news.example", "secret", "a/b"),
+        ("news.example", "secret", "a/b"),
+        ("other.example", None, "a/b"),
+    ]
