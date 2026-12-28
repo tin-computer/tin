@@ -219,7 +219,8 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
   const {page} = app;
   const writes = [];
   const row = (id, name, status, tag = null, sequence = {request: true, note: false, messages: 0}) => ({id, name, status, sender: "Jake", sender_id: "member", tag, sequence, daily_cap: 10, created_at: "2026-12-01T09:00:00Z", people: 3, sent: 2, accepted: 2, acceptance: {rate: 0.5, count: 1, of: 2}, replied: 1, reply: {rate: 0.5, count: 1, of: 2}});
-  let list = [row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), {...row(C3, "Tagged founders", "active", "founders"), acceptance: null}, {...row(C4, "Ege's 2nd degree", "paused"), people: 0, sent: 0, accepted: null, acceptance: null, replied: 0, reply: null}];
+  const running = {status: "active", scheduled: true, next_run_at: "2026-12-19T14:00:00Z"};
+  let list = [{...row(C1, "Mutual Intros", "active", null, {request: true, note: true, messages: 2}), daily_run: running}, {...row(C2, "Carlyle outreach", "finished", null, {request: false, note: false, messages: 1}), daily_run: null}, {...row(C3, "Tagged founders", "active", "founders"), acceptance: null, daily_run: running, sending_off: true}, {daily_run: null, ...row(C4, "Ege's 2nd degree", "paused"), people: 0, sent: 0, accepted: null, acceptance: null, replied: 0, reply: null}];
   const person = (id, name, more = {}) => ({id, name, company: "Paywise", title: "Founder", profile_url: `https://www.linkedin.com/in/${id}`, degree: null, via: "", degree_of: null, fit: 74, state: "queued", state_at: "2026-12-10T09:00:00Z", in_it: true, status: "open", close_reason: null, reply: null, replied_at: null, thread_url: null, ...more});
   const people = [
     person("p-sofia", "Sofia Marchetti", {degree: 2, via: "2nd · via Mark Metzgar and 2 others", state: "sent", state_at: "2026-12-12T09:00:00Z"}),
@@ -271,7 +272,10 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const sequences = await page.locator(".campaigns-table td.is-sequence").evaluateAll(cells => cells.map(cell => [cell.querySelector("[role=img]")?.getAttribute("aria-label") || "", cell.textContent.trim()]));
     assert.deepEqual(sequences, [["Connect with a note, then 2 messages", "+2"], ["A message", ""], ["Connect, no note", ""], ["Connect, no note", ""]]);
     // Requests a day: the sender's cap, for a sequence that sends requests.
-    assert.deepEqual(await page.locator(".campaigns-table td.is-daily").allTextContents(), ["10", "", "10", "10"]);
+    // An active campaign whose sender's sending is off says nothing goes out, and why on hover;
+    // a paused one with no daily run keeps the cap.
+    assert.deepEqual(await page.locator(".campaigns-table td.is-daily").allTextContents(), ["10", "", "Nothing goes out", "10"]);
+    assert.match(await page.locator(`tr[data-campaign="${C3}"] td.is-daily span`).getAttribute("title"), /^Nothing goes out: Jake’s LinkedIn sending is off\. Jake turns it on in Integrations/);
 
     // A campaign that takes a tag has the same menu; a finished one resumes.
     await page.locator(`[data-menu="campaign:${C3}"]`).click();
@@ -352,10 +356,14 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     const sizes = await box.evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
     assert.ok(sizes.scroll <= sizes.client + 1 && sizes.client > 80, `the box fits its text (${JSON.stringify(sizes)})`);
     const longSaved = page.waitForResponse(response => response.request().method() === "PATCH");
+    // Saving draws the page again. Wait for the new box before measuring it: the answer comes
+    // back before the render, and a box read across it is the old one, off the page (0 by 0).
+    await box.evaluate(node => { node.dataset.before = "1"; });
     await page.locator("h1").click();
     await longSaved;
     writes.pop();
-    const after = await page.locator("[data-description]").evaluate(node => ({scroll: node.scrollHeight, client: node.clientHeight}));
+    await page.waitForFunction(() => { const node = document.querySelector("[data-description]"); return node && !node.dataset.before; });
+    const after = await page.evaluate(() => { const node = document.querySelector("[data-description]"); return {scroll: node.scrollHeight, client: node.clientHeight}; });
     assert.ok(after.scroll <= after.client + 1 && after.client > 80, `the box fits its text after a render (${JSON.stringify(after)})`);
 
     await page.locator('[data-tab="replies"]').click();
@@ -383,6 +391,11 @@ test("Campaigns: a row's menu, sorted people and replies, real degrees and the s
     await page.locator("[data-preview-as]").selectOption("");
     await page.waitForFunction(() => !document.querySelector(".campaign-preview"));
     assert.equal(await page.locator("[data-preview-as]").inputValue(), "");
+    // The viewer whose account has no first name reads "You": the reason says "your", not "You’s".
+    list = list.map(item => ({...item, sender: "You"}));
+    await app.go();
+    await page.locator(`tr[data-campaign="${C3}"] td.is-daily span`).waitFor();
+    assert.match(await page.locator(`tr[data-campaign="${C3}"] td.is-daily span`).getAttribute("title"), /^Nothing goes out: your LinkedIn sending is off\. Turn it on in Integrations/);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.done();

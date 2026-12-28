@@ -256,7 +256,8 @@ window.TinCampaigns = (() => {
     });
     on("[data-status]", "click", (button) => {
       view.menu = null;
-      update(button.dataset.id, { status: button.dataset.status }, button.dataset.status === "active" ? "Campaign resumed." : "Campaign paused.");
+      // Resuming says so when nothing will go out anyway, and why.
+      update(button.dataset.id, { status: button.dataset.status }, button.dataset.status === "active" ? (campaign) => ["Campaign resumed.", heldText(campaign) && `${heldText(campaign).text}.`].filter(Boolean).join(" ") : "Campaign paused.");
     });
     on("[data-delete]", "click", (button) => {
       Object.assign(view, { menu: null, confirming: button.dataset.delete });
@@ -270,17 +271,32 @@ window.TinCampaigns = (() => {
     on("[data-delete-confirm]", "click", () => remove(view.confirming));
   }
 
+  // A sender by first name; with the LinkedIn account they connected when a teammate who can
+  // send has the same first name, so two of them never read alike.
+  function senderName(id, name) {
+    const mine = view.senders.find((sender) => sender.id === id);
+    const alike = view.senders.filter((sender) => sender.name === name).length > 1;
+    return mine?.linkedin && alike && mine.linkedin !== name ? `${name} · ${mine.linkedin}` : name;
+  }
+
   function createHtml() {
     const creating = view.creating;
     if (!creating) return "";
     return `<form class="campaign-create" data-create>
       <label><span>Name</span><input name="name" type="text" maxlength="80" required value="${escape(creating.name)}" placeholder="Post engager follow-up" /></label>
-      <label><span>Sends from</span><span class="leads-select"><select name="sender">${view.senders.map((sender) => `<option value="${escape(sender.id)}" ${sender.id === creating.sender ? "selected" : ""}>${escape(sender.name)}${sender.you ? " (you)" : ""}</option>`).join("")}</select>${CHEVRON}</span></label>
+      <label><span>Sends from</span><span class="leads-select"><select name="sender">${view.senders.map((sender) => `<option value="${escape(sender.id)}" ${sender.id === creating.sender ? "selected" : ""}>${escape(senderName(sender.id, sender.name))}${sender.you ? " (you)" : ""}</option>`).join("")}</select>${CHEVRON}</span></label>
       <span class="header-spacer"></span>
-      ${creating.error ? `<p class="leads-quiet">${escape(creating.error)}</p>` : ""}
+      ${creating.error || !view.senders.length ? `<p class="leads-quiet">${escape(creating.error || "Nobody has connected their LinkedIn to this project yet. Connect it in Integrations first.")}</p>` : ""}
       <button class="leads-text-button" type="button" data-create-cancel>Cancel</button>
-      <button class="campaign-primary" type="submit" ${creating.saving ? "disabled" : ""}>${creating.saving ? "Creating…" : "Create"}</button>
+      <button class="campaign-primary" type="submit" ${creating.saving || !view.senders.length ? "disabled" : ""}>${creating.saving ? "Creating…" : "Create"}</button>
     </form>`;
+  }
+
+  // Requests a day: the sender's cap, or for an active campaign that nothing goes out and why.
+  function dailyCell(item) {
+    const held = item.status === "active" ? heldText(item) : null;
+    if (held) return `<span class="leads-quiet-cell" title="${escape(`${held.text}. ${held.how}`)}">Nothing goes out</span>`;
+    return item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : "";
   }
 
   function renderList() {
@@ -300,7 +316,7 @@ window.TinCampaigns = (() => {
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
-          <td class="is-daily">${item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : ""}</td>
+          <td class="is-daily">${dailyCell(item)}</td>
           <td class="is-sent">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.min(100, Math.round((item.sent / item.people) * 100))}%"></span></span><code>${item.sent} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
           <td class="is-accepted"><code>${item.accepted ?? "–"}</code></td>
           <td class="is-rate">${rateHtml(item)}</td>
@@ -314,7 +330,7 @@ window.TinCampaigns = (() => {
       <header class="workspace-header system-header"><h1>Campaigns</h1></header>
       ${list?.length || view.creating ? `<div class="leads-bar">
         <label class="leads-search">${SEARCH}<input id="campaigns-search" type="search" aria-label="Search campaigns" placeholder="Search campaigns" value="${escape(view.query)}" /></label>
-        <span class="leads-select is-pill"><select data-sender aria-label="Sender"><option value="">Sender: all</option>${senders.map(([id, name]) => `<option value="${escape(id)}" ${id === view.sender ? "selected" : ""}>Sender: ${escape(name)}</option>`).join("")}</select>${CHEVRON}</span>
+        <span class="leads-select is-pill"><select data-sender aria-label="Sender"><option value="">Sender: all</option>${senders.map(([id, name]) => `<option value="${escape(id)}" ${id === view.sender ? "selected" : ""}>Sender: ${escape(senderName(id, name))}</option>`).join("")}</select>${CHEVRON}</span>
         <span class="header-spacer"></span>
         ${view.creating ? "" : '<button class="campaign-primary" type="button" data-new>New campaign</button>'}
       </div>` : ""}
@@ -400,11 +416,27 @@ window.TinCampaigns = (() => {
     return `<p class="campaign-numbers">${parts.map((part) => `<span>${part}</span>`).join("")}</p>`;
   }
 
+  // Why nothing goes out from the campaign whatever its own status, and how to change that;
+  // null while its sender's daily run and LinkedIn sending are on. Plain text: the caller escapes it.
+  function heldText(campaign) {
+    const run = campaign.daily_run;
+    const sender = campaign.sender;
+    // The viewer with no first name on their account reads "You": "your daily run", not "You’s".
+    const you = sender === "You";
+    const whose = you ? "your" : `${sender}’s`;
+    // An answer that doesn't say (an older server's list) isn't a campaign with no run.
+    if (run === undefined) return null;
+    if (!run) return { text: `Nothing goes out: ${you ? "you have" : `${sender} has`} no daily campaigns run`, how: `In System, add “Run your LinkedIn campaigns” with ${you ? "you" : sender} as the account and a daily schedule.` };
+    if (run.status !== "active" || !run.scheduled) return { text: `Nothing goes out: ${whose} daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`, how: `In System, open ${whose} “Run your LinkedIn campaigns” and ${run.status === "paused" ? "resume it" : "give it a daily schedule"}.` };
+    if (campaign.sending_off) return { text: `Nothing goes out: ${whose} LinkedIn sending is off`, how: `${you ? "Turn it on" : `${sender} turns it on`} in Integrations, on the LinkedIn card: “Send connection requests”.` };
+    return null;
+  }
+
   function sendingText(campaign) {
     const run = campaign.daily_run;
     const sender = escape(campaign.sender);
-    if (!run) return `<span title="In System, add “Run your LinkedIn campaigns” with ${sender} as the account and a daily schedule.">Nothing goes out: ${sender} has no daily campaigns run</span>`;
-    if (run.status !== "active" || !run.scheduled) return `Nothing goes out: ${sender}’s daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`;
+    const held = heldText(campaign);
+    if (held) return `<span title="${escape(held.how)}">${escape(held.text)}</span>`;
     if (campaign.status !== "active") return "";
     const pace = campaign.pace;
     if (!pace) return run.next_run_at ? `next run ${escape(leads().day(run.next_run_at))}` : "";
@@ -746,7 +778,7 @@ window.TinCampaigns = (() => {
         const row = (current.list || []).find((item) => item.id === id);
         if (row) Object.keys(row).forEach((key) => key in campaign && (row[key] = campaign[key]));
       }
-      if (done) current.toast?.(done);
+      if (done) current.toast?.(typeof done === "function" ? done(campaign) : done);
     } catch (error) {
       if (view !== current || current.id !== page) return;
       if (page) current.detailError = error.message;

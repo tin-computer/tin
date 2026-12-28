@@ -143,13 +143,23 @@ for more), its sender, requests a day (the sender's `daily_cap` from `linkedin_s
 a campaign that opens with a connection request), and Sent, Accepted, Acceptance rate and
 Replied, or "No people yet". The numbers are `outreach_numbers.of_campaigns`, the same on each
 campaign's own page, in the daily post and in the weekly update
-([outreach numbers](outreach-numbers.md)).
+([outreach numbers](outreach-numbers.md)). An active campaign whose sender's daily
+run isn't on shows "Nothing goes out" in place of the requests a day, with the reason on
+hover, and resuming a campaign says the same in its confirmation. So does one whose sender
+turned their LinkedIn sending off (`sending_off`): the run then queues and sends nothing.
+
+"Sends from" and `list_campaigns`' `senders` offer the members who connected their LinkedIn
+to the project (`linkedin_accounts`), the viewer first, each with the `linkedin` account they
+connected. Two senders with one first name show that account beside the name ("Ege · Ege
+Demir"). A member with no LinkedIn here isn't offered: a person with several Tin accounts on
+a project would otherwise read as the same name several times.
 
 A campaign's page has a description under its name, saved when the box loses focus
 (`PATCH …/campaigns/{id}` with `description`). The numbers line beside the name says the
 sending facts: "10 a day from Dec 19 · ends Apr 13" while the daily run is on (the end date
 is the queued people divided by the sender's daily cap), or why nothing goes out (no daily
-campaigns run, the run paused, not running or with no schedule). The People tab numbers the
+campaigns run, the run paused, not running or with no schedule, or the sender's LinkedIn
+sending off). The People tab numbers the
 queued people in the order they get a request (best fit first, then who joined first) and
 shows Lead, "Company, title", Fit and Status; the day sits in the status hover. A person
 leaves a campaign from their pane. "Preview as" sits beside Save under the sequence.

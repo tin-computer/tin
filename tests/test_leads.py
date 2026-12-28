@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -29,10 +29,12 @@ from tin_lite.people_records import Value
 pytestmark = pytest.mark.asyncio
 
 
-def client(f, user=USER):
+def client(f, user=USER, profiles=None):
     app = FastAPI()
     app.include_router(router)
     app.state.runtime = SimpleNamespace(database=f.db, storage=f.storage)
+    if profiles is not None:
+        app.state.auth = profiles
     app.dependency_overrides[require_user] = lambda: AuthContext(
         clerk_user_id=user,
         token_type="session_token",  # noqa: S106
@@ -397,6 +399,100 @@ async def test_a_teammate_reads_the_same_leads_and_an_outsider_none(collection_d
     async with client(f, "user_outsider") as http:
         assert (await http.get(f"{base}/leads")).status_code == 404
         assert (await http.get(f"{base}/campaigns")).status_code == 404
+
+
+async def test_senders_are_the_members_with_a_linkedin_here_told_apart(collection_db, monkeypatch):
+    """Work item 107: a person with several Tin accounts on a project read as the same first
+    name several times in "Sends from". Only an account that connected its LinkedIn can send,
+    and each says which LinkedIn that is."""
+
+    from tin_lite import people_service
+
+    monkeypatch.setattr(people_service, "_names", {})
+    f = await fixture(collection_db)
+    await add_teammate(f)
+    # A second Tin account of the same person, with no LinkedIn on this project.
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id="user_second")
+
+    class Profiles:
+        async def member_profile(self, member):
+            return {"display_name": "Ege Demir"}
+
+    base = f"/api/projects/{f.project.id}/campaigns"
+    async with client(f, TEAMMATE, Profiles()) as http:
+        senders = (await http.get(base)).json()["senders"]
+    assert [(s["id"], s["name"], s["you"]) for s in senders] == [
+        (TEAMMATE, "Ege", True),
+        (USER, "Ege", False),
+    ]
+    labels = [s["linkedin"] for s in senders]
+    assert all(labels) and len(set(labels)) == 2
+    # The account with no LinkedIn sees the same two, and none of them is its own.
+    async with client(f, "user_second", Profiles()) as http:
+        seen = (await http.get(base)).json()["senders"]
+    assert {s["id"] for s in seen} == {USER, TEAMMATE} and not any(s["you"] for s in seen)
+
+
+async def test_a_campaigns_row_and_page_say_whether_its_senders_daily_run_is_on(collection_db):
+    """The list's row carries the same `daily_run` as the campaign's page, so both can say
+    that nothing goes out, and so can the answer to resuming a campaign."""
+
+    from test_linkedin_campaign import campaign_run
+
+    f = await fixture(collection_db)
+    base = f"/api/projects/{f.project.id}/campaigns"
+    async with client(f) as http:
+        cid = (await http.post(base, json={"name": "Founders", "sender": USER})).json()["id"]
+        steps = [{"kind": "connection_request", "body": ""}]
+        assert (await http.put(f"{base}/{cid}/sequence", json={"steps": steps})).status_code == 200
+        answer = await http.patch(f"{base}/{cid}", json={"status": "active"})
+        assert answer.status_code == 200, answer.text
+        resumed = answer.json()
+        assert resumed["status"] == "active" and resumed["daily_run"] is None
+        assert (await http.get(base)).json()["campaigns"][0]["daily_run"] is None
+
+        run_id = await campaign_run(f, by=USER, tag=TAG, note=NOTE)
+        await f.db.pool.execute(
+            """INSERT INTO project_workflows
+               (id, project_id, workflow_id, definition_commit_sha, name, inputs, input_schema,
+                schedule, status, request_id, created_by_clerk_user_id)
+               SELECT $1, project_id, workflow_id, $2, 'Run your LinkedIn campaigns',
+                      $3::jsonb, '{}'::jsonb, NULL, 'paused', $4, $5
+               FROM workflow_runs WHERE id = $6""",
+            uuid4(),
+            "d" * 40,
+            json.dumps({"account": USER}),
+            uuid4(),
+            USER,
+            UUID(str(run_id)),
+        )
+        row = (await http.get(base)).json()["campaigns"][0]
+        page = (await http.get(f"{base}/{cid}")).json()
+        assert row["daily_run"] == page["daily_run"]
+        assert row["daily_run"]["status"] == "paused" and row["daily_run"]["scheduled"] is False
+
+
+async def test_a_campaign_says_when_its_sender_turned_linkedin_sending_off(collection_db):
+    """With the sender's sending off their run queues nothing, so the campaign says so. A
+    sender who never set it isn't off: sending turns on with their first requests."""
+
+    from tin_lite import linkedin_requests as requests
+
+    f = await fixture(collection_db)
+    base = f"/api/projects/{f.project.id}/campaigns"
+
+    async def said(http, cid):
+        row = (await http.get(base)).json()["campaigns"][0]
+        return row["sending_off"], (await http.get(f"{base}/{cid}")).json()["sending_off"]
+
+    async with client(f) as http:
+        cid = (await http.post(base, json={"name": "Founders", "sender": USER})).json()["id"]
+        assert await said(http, cid) == (False, False)
+        await sending_on(f)
+        assert await said(http, cid) == (False, False)
+        async with f.db.pool.acquire() as conn:
+            await requests.set_sending(conn, f.project.id, USER, enabled=False)
+        assert await said(http, cid) == (True, True)
 
 
 async def test_an_agent_runs_leads_and_campaigns_over_mcp(collection_db, monkeypatch):
