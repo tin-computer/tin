@@ -17,7 +17,7 @@ that run queued already point here (`adopt`).
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -509,6 +509,7 @@ _PEOPLE = f"""
         e.end_reason, e.reason, e.enrolled_by_kind,
         q.status AS request_status, q.queued_at, q.sent_at, q.settled_at, q.note,
         k.sender, k.name AS campaign_name, k.status AS campaign_status,
+        (SELECT p.timezone FROM projects p WHERE p.id = e.project_id) AS zone,
         msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
@@ -712,6 +713,19 @@ def connected(row: dict[str, Any]) -> bool:
     )
 
 
+def _after_days(since: datetime, days: int, zone: str | None) -> datetime:
+    """When a step that waits `days` after `since` may go: from the start of that calendar day in
+    the project's time zone. Tin's run often is what sees an accept, or sends the message before,
+    a little after it starts; counted in whole 24 hours, the run a day later would come seconds
+    too early and the step would wait one more day."""
+
+    if not days:
+        return since
+    local = daily_clock.zone(zone)
+    day = since.astimezone(local).date() + timedelta(days=days)
+    return datetime.combine(day, time(0), tzinfo=local)
+
+
 def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -> dict[str, Any]:
     """What a lead in a campaign is due, from its saved steps and what already went:
 
@@ -757,7 +771,7 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
     accepted = row.get("settled_at") if status in ("accepted", "connected") else None
     since = times[-1] if times else (accepted or row["enrolled_at"])
     # The sequence's first step goes when the lead joins; every other waits its days.
-    due = since + timedelta(days=step["delay_days"] or 0)
+    due = _after_days(since, step["delay_days"] or 0, row.get("zone"))
     zone = row.get("daily_zone")
     if not times and zone and status == "accepted" and accepted:
         due = max(due, daily_clock.hold_until(accepted, daily_clock.zone(zone)))

@@ -794,7 +794,9 @@ async def test_a_step_still_to_come_shows_the_day_it_is_planned_for():
         "settled_at": now - day,
         "relationship": "connected",
     }
-    assert read(_steps(accepted, asks, now))["followed_up"] == (False, True, now + day)
+    # Accepted yesterday with two days to wait: tomorrow, as a day rather than an hour.
+    tomorrow = datetime(2026, 12, 11, 12, tzinfo=UTC)
+    assert read(_steps(accepted, asks, now))["followed_up"] == (False, True, tomorrow)
     # Someone already connected gets the first message when they join: overdue reads today,
     # and the follow-up its days after that.
     known = {**asked, "request_status": None, "sent_at": None, "relationship": "connected"}
