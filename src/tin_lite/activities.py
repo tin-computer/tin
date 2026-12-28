@@ -4193,12 +4193,7 @@ class TinActivities:
 
         title = str(manifest.get("title") or result.get("summary") or "Today's blog post")
         if await notifications_daily.hold_blog_post(
-            self._db,
-            self._settings,
-            run_id=run_id,
-            project_id=run.project_id,
-            result=result,
-            title=title,
+            self._db, run_id=run_id, project_id=run.project_id, title=title
         ):
             # Already live: the project's next daily post lists it, in place of a note now.
             return {"outcome": "daily_post"}

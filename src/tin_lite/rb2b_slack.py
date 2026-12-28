@@ -330,13 +330,14 @@ def _digest_name(person: dict) -> tuple[str, str]:
     return (f"<{link}|{_escape(name)}>" if link else _escape(name)), name
 
 
-def _group_line(label: str, names: list[tuple[str, str]], budget: int) -> str:
+def _group_line(label: str, names: list[tuple[str, str]], budget: int, more_url: str = "") -> str:
     line, shown = f"{label}: ", 0
     for index, (text, _) in enumerate(names):
         more = len(names) - index
         piece = (", " if shown else "") + text
         if shown and len(line) + len(piece) + len(f", and {more} more in Tin") > budget:
-            return line + f", and {more} more in Tin"
+            rest = f"{more} more in Tin"
+            return f"{line}, and <{more_url}|{rest}>" if more_url else f"{line}, and {rest}"
         line += piece
         shown += 1
     return line

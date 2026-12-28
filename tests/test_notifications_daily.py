@@ -4,6 +4,7 @@ replaces while it is on, and the weekday Tin's first message waits for after it.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -164,6 +165,10 @@ def someone(name: str, title: str, company: str, fit: int | None = None) -> dict
     }
 
 
+LEADS = "https://app.tin.test/leads?project=p"
+CAMPAIGNS = "https://app.tin.test/campaigns?project=p"
+
+
 def day(**parts) -> dict:
     nothing = {
         "counts": {},
@@ -175,9 +180,8 @@ def day(**parts) -> dict:
         "campaigns": [],
         "sending": [],
     }
-    return {"label": "Mon Dec 21", "open_url": "https://app.tin.test/leads?project=p"} | (
-        nothing | parts
-    )
+    urls = {"open_url": LEADS, "campaigns_url": CAMPAIGNS}
+    return {"label": "Mon Dec 21"} | urls | nothing | parts
 
 
 def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page():
@@ -219,9 +223,8 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
                 {
                     "title": "Hiring in 2027",
                     "url": "https://acme.test/blog/hiring",
-                    "draft_url": "https://app.tin.test/document/r?project=p",
                 },
-                {"title": "Notes from the field", "url": None, "draft_url": None},
+                {"title": "Notes from the field", "url": None},
             ],
             campaigns=[
                 ["Ops <leads>", "120", "40", "33% (40 of 120)", "12 of 40"],
@@ -255,10 +258,9 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
         "(Northwind Health) · fit 78 · read /pricing\n"
         "• Someone at Umbrella · read /demo\n"
         "*Live on the blog*\n"
-        "• <https://acme.test/blog/hiring|Hiring in 2027> · "
-        "<https://app.tin.test/document/r?project=p|LinkedIn draft>\n"
+        "• <https://acme.test/blog/hiring|Hiring in 2027>\n"
         "• Notes from the field\n"
-        "*Campaigns*\n"
+        f"*<{CAMPAIGNS}|Campaigns>*\n"
         "*Sending*\n"
         "• Fewer requests this week: LinkedIn limited the account."
     )
@@ -319,16 +321,32 @@ def test_what_follows_says_who_in_full_where_a_first_name_is_shared():
     assert follows(("Jane Doe", "Jake", "Tin sends")) == ["• Jane: Tin sends"]
 
 
-def test_visitors_are_listed_best_fit_first():
-    fits = [0, None, 45, *[0] * 12, 75]
+def test_visitors_with_a_fit_of_50_are_named_best_first_and_the_rest_are_counted():
+    fits = [0, None, 50, 49, *[60] * 12, 75]
     visitors = [
         {"person": someone(f"Person {n}", "CEO", "Acme", fit), "did": ""}
         for n, fit in enumerate(fits)
     ]
     body = notifications_daily.message(**day(visitors=visitors, companies=[{"name": "Umbrella"}]))
     lines = text_of(body).split("\n")
-    assert "Person 15>" in lines[2] and "Person 2>" in lines[3]
-    assert lines[-1] == "• and 5 more in Tin"
+    assert "Person 16>" in lines[2] and "Person 4>" in lines[3]
+    assert lines[-2:] == [
+        f"• and <{LEADS}|3 more in Tin>",
+        f"• <{LEADS}|3 others> visited (fit under 50 or not scored)",
+    ]
+    # Nobody to name: the count stands on its own.
+    lines = text_of(notifications_daily.message(**day(visitors=visitors[:1]))).split("\n")
+    assert lines[1:] == [
+        "*On the site*",
+        f"• <{LEADS}|1 person> visited (fit under 50 or not scored)",
+    ]
+
+
+def test_a_sender_with_more_accepts_than_fit_links_the_rest():
+    accepted = [fact(f"Person {n}", "Acme " * 8, "Jake", "") for n in range(60)]
+    body = notifications_daily.message(**day(accepted=accepted))
+    line = text_of(body).split("\n")[2]
+    assert re.search(rf", and <{re.escape(LEADS)}\|\d+ more in Tin>$", line)
 
 
 @pytest.mark.parametrize("why", ["LinkedIn limited the account", "LinkedIn limited the account."])
@@ -355,7 +373,8 @@ def test_a_long_day_is_never_cut_inside_a_line():
     sections = [b["text"]["text"] for b in body["blocks"] if b["type"] == "section"]
     assert len(sections) > 1 and all(len(text) <= rb2b_slack.TEXT for text in sections)
     lines = "\n".join(sections).split("\n")
-    assert "• and 28 more in Tin" in lines and lines[-1] == "• and 3 more in Tin"
+    assert f"• and <{LEADS}|28 more in Tin>" in lines
+    assert lines[-1] == f"• and <{LEADS}|3 more in Tin>"
     assert not any("…" in line and not line.endswith("”") for line in lines)
 
 
@@ -422,11 +441,9 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     slack = Slack(f.db)
     person, _ = await accept_on_friday(f, slack)
     await f.db.pool.execute(
-        """INSERT INTO daily_post_items (project_id, item_key, kind, title, url, draft_url,
-               created_at)
-           VALUES ($1, 'blog:one', 'blog', 'Hiring in 2027', 'https://acme.test/blog/hiring',
-                   'https://app.tin.test/document/1', $2),
-                  ($1, 'blog:old', 'blog', 'Last week', NULL, NULL, $3)""",
+        """INSERT INTO daily_post_items (project_id, item_key, kind, title, url, created_at)
+           VALUES ($1, 'blog:one', 'blog', 'Hiring in 2027', 'https://acme.test/blog/hiring', $2),
+                  ($1, 'blog:old', 'blog', 'Last week', NULL, $3)""",
         f.project.id,
         FRIDAY_AFTERNOON,
         FRIDAY_AFTERNOON - timedelta(days=3),
@@ -465,8 +482,7 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     )
     assert lines[4:6] == [
         "*Live on the blog*",
-        "• <https://acme.test/blog/hiring|Hiring in 2027> · "
-        "<https://app.tin.test/document/1|LinkedIn draft>",
+        "• <https://acme.test/blog/hiring|Hiring in 2027>",
     ]
     assert buttons(body) == [("Open in Tin", f"https://app.tin.test/leads?project={f.project.id}")]
     async with f.db.pool.acquire() as conn:
@@ -577,28 +593,21 @@ async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_
         return page | {"status": "merged" if run_id == merged else "left_open"}
 
     monkeypatch.setattr(blog_publish, "merge_result", merge_result)
-    result = {
-        "summary": "Hiring in 2027",
-        "message": "Notes.\n\n## LinkedIn draft\n\nHiring is slow.\n",
-        "external_url": "https://github.com/acme/site/pull/7",
-    }
     hold = notifications_daily.hold_blog_post
-    kept = {"project_id": f.project.id, "result": result, "title": "Hiring in 2027, by the numbers"}
+    kept = {"project_id": f.project.id, "title": "Hiring in 2027, by the numbers"}
 
     # Without a daily post the note goes out as before.
-    assert not await hold(f.db, settings(), run_id=merged, **kept)
+    assert not await hold(f.db, run_id=merged, **kept)
     await daily(f)
-    assert not await hold(f.db, settings(), run_id=waiting, **kept)
+    assert not await hold(f.db, run_id=waiting, **kept)
     for _ in range(2):
-        assert await hold(f.db, settings(), run_id=merged, **kept)
-    # A run that wrote no LinkedIn draft links to none, and a merge that recorded no address links
-    # nowhere: the pull request isn't the live page.
-    plain = result | {"message": "Notes."}
+        assert await hold(f.db, run_id=merged, **kept)
+    # A merge that recorded no address links nowhere: the pull request isn't the live page.
     plain_run = uuid4()
     monkeypatch.setattr(blog_publish, "merge_result", _merged)
-    assert await hold(f.db, settings(), run_id=plain_run, **(kept | {"result": plain}))
+    assert await hold(f.db, run_id=plain_run, **kept)
     rows = await f.db.pool.fetch(
-        "SELECT item_key, title, url, draft_url FROM daily_post_items WHERE project_id = $1 "
+        "SELECT item_key, title, url FROM daily_post_items WHERE project_id = $1 "
         "ORDER BY created_at",
         f.project.id,
     )
@@ -607,13 +616,11 @@ async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_
             "item_key": f"blog:{merged}",
             "title": "Hiring in 2027, by the numbers",
             "url": "https://acme.test/blog/hiring",
-            "draft_url": f"https://app.tin.test/document/{merged}?project={f.project.id}",
         },
         {
             "item_key": f"blog:{plain_run}",
             "title": "Hiring in 2027, by the numbers",
             "url": None,
-            "draft_url": None,
         },
     ]
 
@@ -673,7 +680,7 @@ async def test_a_reply_is_listed_whatever_the_fit_on_the_day_tin_read_it(collect
     post = notifications_daily.post_daily
     assert await post(run, settings(), now=at(12, 18, 9, 30), profiles=Profiles()) == 0
     assert await post(run, settings(), now=SATURDAY, profiles=Profiles()) == 1
-    assert text_of(slack.bodies[0]).split("\n*Campaigns*")[0] == (
+    assert text_of(slack.bodies[0]).split("\n*<")[0] == (
         "*Fri Dec 18: 1 replied*\n"
         "*Replied*\n"
         "• <https://www.linkedin.com/in/person-1|Ray Moss>, COO (Initech) · fit 41 · to Jake: "
@@ -762,7 +769,8 @@ async def test_the_campaigns_summary_is_in_the_daily_post_and_no_longer_posted_b
         "Outside a campaign",
         "Total",
     ]
-    assert said[said.index("*Campaigns*") + 1 :] == [
+    heading = f"*<https://app.tin.test/campaigns?project={f.project.id}|Campaigns>*"
+    assert said[said.index(heading) + 1 :] == [
         "*Sending*",
         "• Fewer requests this week: LinkedIn limited the account.",
     ]

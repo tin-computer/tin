@@ -27,8 +27,9 @@ Accepted
 On the site
 • Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
 • Someone at Umbrella · read /demo
+• 14 others visited (fit under 50 or not scored)
 Live on the blog
-• Hiring in 2027, by the numbers · LinkedIn draft
+• Hiring in 2027, by the numbers
 Campaigns
   So far              Sent  Accepted  Acceptance rate   Replied
   Hiring leads         120        40  33% (40 of 120)  12 of 40
@@ -45,16 +46,17 @@ Sending
   (`linkedin_accepts.facts`). Those lines go by first name, or the full name where two people or a
   sender share one.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
-  when they read one. Best fit first, then companies, so whoever the list has no room for fits
-  least.
+  when they read one. Best fit first, then companies. Only people with a fit of 50 or more are
+  named; the rest, unscored ones too, are counted with a link to Leads.
 - **Live on the blog:** each merged post, linked to its live page (the address the merge recorded,
-  else no link), with its LinkedIn draft when the run wrote one.
+  else no link).
 - **Campaigns and Sending:** what the campaigns run's own summary said. The table is
   `campaign_run.table_rows` over every sender's requests, as a Slack table so it doesn't wrap on a
-  phone. A campaign that has reached nobody yet isn't listed; with more than one sender, a campaign
-  says whose it is unless its name already does. Sending is read from the summary each run kept; a slow week is said
-  once, then again only when its words change. Neither is a reason to post on
-  its own, since they say how things stand, not what happened.
+  phone, and its heading links to the Campaigns page. A campaign that has reached nobody yet isn't
+  listed; with more than one sender, a campaign says whose it is unless its name already does.
+  Sending is read from the summary each run kept; a slow week is said once, then again only when
+  its words change. Neither is a reason to post on its own, since they say how things stand, not
+  what happened.
 
 Replies and accepts are listed by when Tin read them, so one Tin read late is in the next post
 rather than in none. A reply read now but written more than seven days ago is history and isn't

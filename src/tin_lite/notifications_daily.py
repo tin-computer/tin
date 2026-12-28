@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 
 # Lines of a section before "and N more in Tin".
 LISTED = 12
+# Visitors with at least this fit are named; the rest are counted.
+NAMED_FIT = 50
 REPLY = 160
 # A campaign's name in the table, which wraps.
 CAMPAIGN = 200
@@ -102,7 +104,7 @@ def _who(group: list[dict], accepted: list[dict]) -> str:
     return ", ".join(rb2b_slack._escape(one) for one in said)
 
 
-def _accepted_lines(accepted: list[dict]) -> list[str]:
+def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
     """A bullet per sender with the people who accepted them, then a bullet per thing that
     follows, in the accepted post's own words (linkedin_accepts.facts)."""
 
@@ -113,7 +115,9 @@ def _accepted_lines(accepted: list[dict]) -> list[str]:
         name = f"{rb2b_slack._name(person)} ({', '.join(bit for bit in about if bit)})"
         senders.setdefault(post.get("sender") or "A teammate", []).append((name, name))
     lines = [
-        rb2b_slack._group_line(f"• {rb2b_slack._escape(sender)}", names, rb2b_slack.TEXT - 100)
+        rb2b_slack._group_line(
+            f"• {rb2b_slack._escape(sender)}", names, rb2b_slack.TEXT - 400, more_url=leads_url
+        )
         for sender, names in senders.items()
     ]
     follows: dict[str, list[dict]] = {}
@@ -142,15 +146,17 @@ def _reply_line(reply: dict) -> str:
 
 def _blog_line(item: dict) -> str:
     title = rb2b_slack._escape(rb2b_slack._cut(item.get("title") or "A blog post", 120))
-    url, draft = item.get("url") or "", item.get("draft_url") or ""
-    line = f"<{url}|{title}>" if url.startswith("https://") else title
-    return f"{line} · <{draft}|LinkedIn draft>" if draft.startswith("https://") else line
+    return _link(item.get("url") or "", title)
 
 
-def _listed(items: list[str]) -> list[str]:
+def _link(url: str, text: str) -> str:
+    return f"<{url}|{text}>" if url.startswith("https://") else text
+
+
+def _listed(items: list[str], more_url: str = "") -> list[str]:
     more = len(items) - LISTED
     lines = [f"• {item}" for item in items[:LISTED]]
-    return lines + ([f"• and {more} more in Tin"] if more > 0 else [])
+    return lines + ([f"• and {_link(more_url, f'{more} more in Tin')}"] if more > 0 else [])
 
 
 def _counts(counts: dict[str, int], accepted: int, replied: int) -> str:
@@ -218,13 +224,15 @@ def message(
     campaigns: list[list[str]],
     sending: list[str],
     open_url: str,
+    campaigns_url: str,
 ) -> dict | None:
     """The daily post, or None when nothing happened on its day. `counts` is
     outreach_numbers.period; `replied` are {person (a People record), sender, campaign, body,
     became, url}; `accepted` are linkedin_accepts.facts; `visitors` are {person, did} and
-    `companies` RB2B company visits {name, page}; `blog` are {title, url, draft_url};
+    `companies` RB2B company visits {name, page}; `blog` are {title, url};
     `campaigns` are campaign_run.table_rows and `sending` its remarks. Those last two say how
-    things stand, so on their own they are no reason to post."""
+    things stand, so on their own they are no reason to post. `open_url` is the Leads page and
+    `campaigns_url` the Campaigns page."""
 
     did = _counts(counts, len(accepted), len(replied))
     if not (did or visitors or companies or blog):
@@ -232,11 +240,12 @@ def message(
     said = f"{label}: {did}" if did else label
     lines = [f"*{said}*"]
     if replied:
-        lines += ["*Replied*", *_listed([_reply_line(reply) for reply in replied])]
+        lines += ["*Replied*", *_listed([_reply_line(reply) for reply in replied], open_url)]
     if accepted:
-        lines += ["*Accepted*", *_accepted_lines(accepted)]
+        lines += ["*Accepted*", *_accepted_lines(accepted, open_url)]
     # Best fit first, so whoever the list has no room for fits least.
-    ranked = sorted(visitors, key=lambda visitor: -(rb2b_slack._fit(visitor["person"]) or 0))
+    fitting = [v for v in visitors if (rb2b_slack._fit(v["person"]) or 0) >= NAMED_FIT]
+    ranked = sorted(fitting, key=lambda visitor: -rb2b_slack._fit(visitor["person"]))
     seen = [
         _person(visitor["person"])
         + (f" · {rb2b_slack._escape(visitor['did'])}" if visitor.get("did") else "")
@@ -252,13 +261,19 @@ def message(
         + (f" · {rb2b_slack._escape(read)}" if read else "")
         for name, read in named.items()
     ]
-    if seen:
-        lines += ["*On the site*", *_listed(seen)]
+    if seen or visitors:
+        lines += ["*On the site*", *_listed(seen, open_url)]
+    if rest := len(visitors) - len(fitting):
+        who = f"{rest} other{'s' if rest != 1 else ''}"
+        if not seen:
+            who = f"{rest} {'people' if rest != 1 else 'person'}"
+        lines.append(f"• {_link(open_url, who)} visited (fit under {NAMED_FIT} or not scored)")
     if blog:
         lines += ["*Live on the blog*", *_listed([_blog_line(item) for item in blog])]
     blocks = _blocks(lines)
     if campaigns:
-        blocks += [rb2b_slack._section("*Campaigns*"), _table(campaigns)]
+        heading = rb2b_slack._section(f"*{_link(campaigns_url, 'Campaigns')}*")
+        blocks += [heading, _table(campaigns)]
     if sending:
         remarks = [f"• {rb2b_slack._escape(rb2b_slack._cut(line, 400))}" for line in sending]
         blocks += _blocks(["*Sending*", *remarks])
@@ -530,7 +545,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
             blog=[
                 dict(row)
                 for row in await conn.fetch(
-                    """SELECT title, url, draft_url FROM daily_post_items
+                    """SELECT title, url FROM daily_post_items
                        WHERE project_id = $1 AND kind = 'blog'
                          AND created_at >= $2 AND created_at < $3
                        ORDER BY created_at, item_key""",
@@ -542,6 +557,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
             campaigns=await _campaigns(conn, settings, listed, reached, now, profiles),
             sending=await _sending(conn, settings, project_id, day, zone, profiles),
             open_url=f"{dashboard_url(settings)}/leads?project={project_id}",
+            campaigns_url=f"{dashboard_url(settings)}/campaigns?project={project_id}",
         )
     if body is None:
         _QUIET[project_id] = day
@@ -554,19 +570,15 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
 # Blog posts, kept for the next daily post.
 
 
-async def hold_blog_post(
-    db, settings: Any, *, run_id: UUID, project_id: UUID, result: dict, title: str
-) -> bool:
+async def hold_blog_post(db, *, run_id: UUID, project_id: UUID, title: str) -> bool:
     """Keep a merged blog post for the project's next daily post, in place of its own note.
     True when it was kept: the project has a daily post and the post is already live. A post
     that still waits for a merge is not kept, so its note asks for the merge as before.
 
     The title links to the live page, whose address the merge recorded; without one it is plain
-    text, never a link to the pull request. The LinkedIn draft is in the run's notes, which Tin
-    keeps as the run's document, so the daily post links there when the run wrote one."""
+    text, never a link to the pull request."""
 
-    from tin_lite import blog_announce, blog_publish
-    from tin_lite.product_urls import dashboard_url
+    from tin_lite import blog_publish
 
     if not await db.pool.fetchval(
         "SELECT 1 FROM notification_channels WHERE project_id = $1 AND daily_post", project_id
@@ -575,16 +587,13 @@ async def hold_blog_post(
     merge = await blog_publish.merge_result(db, run_id) or {}
     if merge.get("status") != "merged":
         return False
-    notes = result.get("message")
-    draft = f"{dashboard_url(settings)}/document/{run_id}?project={project_id}"
     await db.pool.execute(
-        """INSERT INTO daily_post_items (project_id, item_key, kind, title, url, draft_url)
-           VALUES ($1, $2, 'blog', $3, $4, $5) ON CONFLICT DO NOTHING""",
+        """INSERT INTO daily_post_items (project_id, item_key, kind, title, url)
+           VALUES ($1, $2, 'blog', $3, $4) ON CONFLICT DO NOTHING""",
         project_id,
         f"blog:{run_id}",
         " ".join(title.split())[:300] or "Today's blog post",
         _https(merge.get("post_url")),
-        _https(draft) if blog_announce.linkedin_draft(notes) else None,
     )
     return True
 
