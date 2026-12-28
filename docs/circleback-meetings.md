@@ -67,7 +67,14 @@ action items under "Other recordings of this call", before the transcript.
   couldn't be filed (files kept changing, the member left) is tried again, up to
   `MAX_ATTEMPTS`.
 - Every recording's payload stays in Postgres only until its call is filed, then it is cleared.
-  A recording that arrives after its call was filed keeps only its row.
+- A recorder's notes can also arrive after the call was filed. The sweep looks at those once
+  `SETTLE` has passed since the first late one (and the call's tasks run has ended). One that is
+  much longer than what was filed (by over 5 minutes and a quarter of its own length) means the
+  file holds only a piece of the call, so `refile` rewrites it at the same path from the longer
+  recording, with the earlier notes and action items under "Other recordings of this call". It
+  sets `refiled_at` and the call gets a second tasks run, which reads the board as the first run
+  left it. Any other late recording keeps only its row. A file someone moved is rewritten where
+  it is now; one someone deleted stays deleted.
 
 ## Tasks from a call
 
@@ -83,12 +90,19 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`). The team'
   project. It starts from Circleback's action items, which are usually right about what was
   agreed, and checks each against the transcript and the board. It answers in a fixed schema:
   tasks, changes to open items, circles, and what it left out and why.
+- Open items are read whole, with their three newest notes. The "Done when" usually ends the
+  detail, and it is the test for a note: work goes on an open item only when that item can't be
+  finished without it. Otherwise it is a task of its own, so nothing someone owes is recorded
+  only in a note.
 - A team call (its folder is the team project's own) often settles client work. So the model
-  also reads every other client's board the member can open, in short (open items with the
-  first 250 characters of their detail, titles of those closed in the last 30 days, the
-  client's streams and team). Each task and change names its `board`. Work for one client goes
-  on that client's board, checked against that board, its streams and its team; work for no
-  client or several stays on the team's. Circles are only proposed for the call's own board.
+  also reads every other client's board the member can open (open items whole, titles of those
+  closed in the last 30 days, the client's streams and team). Each task and change names its
+  `board`. Work for one client goes on that client's board, checked against that board, its
+  streams and its team; work for no client or several stays on the team's. Circles are only
+  proposed for the call's own board.
+- A client's call also reads the team's own board, if the member can open it, so the team's own
+  work lands there, including when the invite list sent a team call to a client's folder. It
+  reads that board without its notes, and never another client's board.
 - Code checks every answer before it reaches the board: each one quotes the call (most of its
   word triples are in the call's file: notes, action items or transcript), a task that matches
   the title of an open item, or one closed in the last 30 days, on its board is dropped as
@@ -103,11 +117,11 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`). The team'
   `<call>.tasks.md`, written next to the call with what was filed (under each board's name),
   changed and left out.
 - Each write has its receipt and each task an idempotency key from the meeting, so retries
-  file nothing twice; the model is bought once per run.
+  file nothing twice; the model is bought once per run. A refiled call has its own keys.
 - `tin-lite circleback tasks <project> on|off` switches it per address (on by default). Calls
   filed before migration 110 are marked as such and never get a run. A start that keeps
   failing gives up after `TASKS_ATTEMPTS` with its reason on the meeting row
   (`circleback status` shows it).
 
 Code: `circleback.py`, `meeting_tasks.py`, `meeting_tasks_activities.py`, the `circleback` CLI
-command, migrations 107 and 110.
+command, migrations 107, 110 and 136.

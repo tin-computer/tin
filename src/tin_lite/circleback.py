@@ -17,7 +17,9 @@ on the same day, or, for calls without an invite such as huddles, started within
 other and lasting about as long. A call is filed once SETTLE has passed since its first
 recording arrived, from its longest recording (one member may have joined late or left early),
 with the other recordings' notes and action items under it: two notetakers often catch
-different action items.
+different action items. When one recorder stops early, a call can be filed while it still goes on;
+a much longer recording that arrives later then takes the file's place, and the call's tasks are
+read again.
 
 Circleback signs each request: an HMAC-SHA256 of the body under the webhook step's secret, in
 `X-Signature`. Once the project's secret is stored (`tin-lite circleback secret`), Tin refuses
@@ -235,6 +237,12 @@ def folder_for(found: Meeting, rules: Routing) -> str:
     return max(counts, key=lambda folder: (counts[folder], -order.index(folder)))
 
 
+def much_longer(duration: int, filed: int) -> bool:
+    """Whether a recording holds a real part of the call the filed one doesn't."""
+
+    return duration - filed > max(SAME_CALL_SECONDS, SAME_CALL_SHARE * duration)
+
+
 def same_call(a: Meeting, started: datetime, duration: int, ical_uid: str | None) -> bool:
     """Whether a kept recording (started, duration, ical_uid) is the same call as `a`."""
 
@@ -290,9 +298,24 @@ def _action_items(items: tuple[dict[str, Any], ...]) -> list[str]:
     return out or ["None."]
 
 
-def render(found: Meeting, zone: ZoneInfo, others: tuple[Meeting, ...] = ()) -> str:
+def earlier_notes(text: str) -> str:
+    """The notes and action items of a call's file as it was first written, as another
+    recording's under the longer one that takes its place."""
+
+    title = text.split("\n", 1)[0].removeprefix("# ").strip() or "Untitled meeting"
+    body = text.split("\n## Transcript", 1)[0]
+    found = re.search(r"(?m)^## Summary$", body)
+    body = body[found.start() :] if found else ""
+    body = re.sub(r"(?m)^## (.+)$", r"\1:", body).strip()
+    return f"### {title} (filed first)\n\n{body or 'No notes from Circleback.'}"
+
+
+def render(
+    found: Meeting, zone: ZoneInfo, others: tuple[Meeting, ...] = (), earlier: str | None = None
+) -> str:
     """The call's file: `found`, its longest recording, in full; the notes and action items of
-    any other recordings of it (`others`) under it, before the transcript."""
+    any other recordings of it (`others`, and `earlier` from the file it replaces) under it,
+    before the transcript."""
 
     day = found.started_at.astimezone(zone).date().isoformat()
     minutes = (found.duration_seconds + 30) // 60
@@ -310,7 +333,7 @@ def render(found: Meeting, zone: ZoneInfo, others: tuple[Meeting, ...] = ()) -> 
         out.append(f"Attendees: {', '.join(people)}")
     out += ["", "## Summary", "", found.notes or "No notes from Circleback."]
     out += ["", "## Action items", "", *_action_items(found.action_items)]
-    if others:
+    if others or earlier:
         out += [
             "",
             "## Other recordings of this call",
@@ -324,6 +347,8 @@ def render(found: Meeting, zone: ZoneInfo, others: tuple[Meeting, ...] = ()) -> 
             out += ["", f"### {other.name} (from {began}, {minutes_other} min)", ""]
             out += [other.notes or "No notes from Circleback.", "", "Action items:", ""]
             out += _action_items(other.action_items)
+        if earlier:
+            out += ["", earlier]
     out += ["", "## Transcript", ""]
     if found.transcript:
         for part in found.transcript:
@@ -505,9 +530,8 @@ class Meetings:
                 None,
             )
             original = first["id"] if first else None
-            # A second recording is kept until the call is filed, which reads it too; one that
-            # comes after keeps only its row.
-            keep = first is None or first["filed_at"] is None
+            # A second recording is kept until the call is filed, which reads it too. One that
+            # comes after waits for the sweep, which files the call again if it is much longer.
             row_id = uuid4()
             await conn.execute(
                 """INSERT INTO circleback_meetings
@@ -521,7 +545,7 @@ class Meetings:
                 found.name,
                 found.started_at,
                 found.duration_seconds,
-                json.dumps(payload) if keep else None,
+                json.dumps(payload),
                 original,
             )
         return None if original else row_id
@@ -538,7 +562,7 @@ class Meetings:
         if row is None or row["filed_at"] is not None or row["payload"] is None:
             return None
         duplicates = await self.db.pool.fetch(
-            """SELECT payload FROM circleback_meetings
+            """SELECT id, payload FROM circleback_meetings
                WHERE duplicate_of = $1 AND payload IS NOT NULL ORDER BY received_at""",
             row_id,
         )
@@ -563,12 +587,69 @@ class Meetings:
                 folder,
                 path,
             )
-            await conn.execute(
-                "UPDATE circleback_meetings SET payload = NULL WHERE duplicate_of = $1", row_id
-            )
+            # Only those read: one that arrived meanwhile is looked at as a late one.
+            await self._let_go(conn, duplicates)
         return path
 
-    async def _write(self, row, duplicates: list = ()) -> tuple[str, str]:
+    async def _let_go(self, conn, recordings) -> None:
+        await conn.execute(
+            "UPDATE circleback_meetings SET payload = NULL WHERE id = ANY($1::uuid[])",
+            [r["id"] for r in recordings],
+        )
+
+    async def refile(self, row_id: UUID) -> str | None:
+        """Look at the recordings that arrived after their call was filed. When one is much
+        longer than what was filed, it takes the file's place and the call's tasks run again:
+        the file's path. Else None, and only their rows are kept."""
+
+        row = await self.db.pool.fetchrow(
+            """SELECT m.*, h.created_by,
+                      (SELECT max(r.duration_seconds) FROM circleback_meetings r
+                       WHERE r.id = m.id OR (r.duplicate_of = m.id AND r.payload IS NULL)
+                      ) AS filed_seconds
+               FROM circleback_meetings m
+               JOIN circleback_hooks h ON h.project_id = m.project_id
+               WHERE m.id = $1 AND m.filed_at IS NOT NULL""",
+            row_id,
+        )
+        if row is None:
+            return None
+        late = await self.db.pool.fetch(
+            """SELECT id, payload, duration_seconds FROM circleback_meetings
+               WHERE duplicate_of = $1 AND payload IS NOT NULL ORDER BY received_at""",
+            row_id,
+        )
+        path = None
+        if late and much_longer(max(r["duration_seconds"] for r in late), row["filed_seconds"]):
+            try:
+                path, folder = await self._write(row, [r["payload"] for r in late])
+            except Exception as error:  # noqa: BLE001 - kept on the rows; the sweep tries again
+                logger.warning("Circleback meeting not filed again: %s", type(error).__name__)
+                await self.db.pool.execute(
+                    """UPDATE circleback_meetings SET attempts = attempts + 1, file_error = $2
+                       WHERE id = ANY($1::uuid[])""",
+                    [r["id"] for r in late],
+                    str(error)[:500] or type(error).__name__,
+                )
+                return None
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            if path is not None:
+                await conn.execute(
+                    """UPDATE circleback_meetings SET refiled_at = now(), folder = $2, path = $3,
+                           tasks_run_id = NULL, tasks_error = NULL, tasks_attempts = 0
+                       WHERE id = $1""",
+                    row_id,
+                    folder,
+                    path,
+                )
+            await self._let_go(conn, late)
+        return path
+
+    async def _write(self, row, duplicates: list = ()) -> tuple[str | None, str | None]:
+        """Write the call's file from its recordings: its path and folder. A call filed before
+        (refile) keeps its place, wherever someone has moved it; (None, None) when they
+        deleted it, which stands."""
+
         from tin_lite.project_files import StaleProjectRevisionError
 
         if self.files is None:
@@ -583,6 +664,7 @@ class Meetings:
         recordings = [
             meeting(json.loads(raw) if isinstance(raw, str) else raw)
             for raw in [row["payload"], *duplicates]
+            if raw is not None
         ]
         # The longest recording is the call's; the first to arrive wins a tie.
         found = max(recordings, key=lambda r: r.duration_seconds)
@@ -594,9 +676,30 @@ class Meetings:
             zone = ZoneInfo(project.timezone or "UTC")
         except Exception:  # noqa: BLE001
             zone = ZoneInfo("UTC")
-        request_id = uuid5(NAMESPACE_URL, f"tin:circleback:{row['id']}")
+        again = row["filed_at"] is not None
+        request_id = uuid4() if again else uuid5(NAMESPACE_URL, f"tin:circleback:{row['id']}")
         for _ in range(3):
             paths, revision = await self.files.snapshot(project)
+            if again:
+                path = _still_at(row["path"], paths)
+                if path is None:
+                    return None, None
+                earlier = earlier_notes(await self.files.read(project, revision, path))
+                content = render(found, zone, others, earlier)
+                changes = [{"operation": "upsert", "path": path, "content": content}]
+                try:
+                    await self.files.commit(
+                        project,
+                        row["created_by"],
+                        request_id,
+                        revision,
+                        f"File the longer recording of {path}",
+                        changes,
+                    )
+                    return path, path.split("/")[1]
+                except StaleProjectRevisionError:
+                    request_id = uuid4()
+                    continue
             rules = routing(
                 await self.files.read(project, revision, ROUTING_PATH)
                 if ROUTING_PATH in paths
@@ -658,6 +761,33 @@ class Meetings:
         )
         return [row["id"] for row in rows]
 
+    async def late(self, limit: int = 20) -> list[UUID]:
+        """Filed calls with recordings that arrived after, SETTLE ago or more, and whose tasks
+        aren't being filed right now."""
+
+        rows = await self.db.pool.fetch(
+            """SELECT m.id FROM circleback_meetings m
+               JOIN circleback_meetings d ON d.duplicate_of = m.id
+               LEFT JOIN workflow_runs r ON r.id = m.tasks_run_id
+               WHERE m.filed_at IS NOT NULL AND d.payload IS NOT NULL AND d.attempts < $1
+                 AND (r.id IS NULL OR r.status NOT IN ('pending', 'running'))
+               GROUP BY m.id HAVING min(d.received_at) <= now() - $3::interval
+               ORDER BY min(d.received_at) LIMIT $2""",
+            MAX_ATTEMPTS,
+            limit,
+            SETTLE,
+        )
+        return [row["id"] for row in rows]
+
+
+def _still_at(path: str, paths: list[str]) -> str | None:
+    """Where a filed call's file is now: its own path, or the client folder someone moved it to."""
+
+    if path in paths:
+        return path
+    name = path.rsplit("/", 1)[1]
+    return next((p for p in paths if re.fullmatch(rf"meetings/[^/]+/{re.escape(name)}", p)), None)
+
 
 def _meetings(runtime) -> Meetings:
     cipher = getattr(getattr(runtime, "integrations", None), "_cipher", None)
@@ -705,8 +835,8 @@ async def circleback_webhook(token: str, request: Request) -> Response:
 
 
 async def waiting_meetings_loop(runtime, settings=None) -> None:
-    """File the calls whose recordings are all in (and those that failed to file before), then
-    start the tasks of each call filed since."""
+    """File the calls whose recordings are all in (and those that failed to file before), file
+    again those a much longer recording came for, then start the tasks of each."""
 
     while True:
         await asyncio.sleep(SWEEP_SECONDS)
@@ -714,6 +844,8 @@ async def waiting_meetings_loop(runtime, settings=None) -> None:
             service = _meetings(runtime)
             for row_id in await service.waiting():
                 await service.file(row_id)
+            for row_id in await service.late():
+                await service.refile(row_id)
             if settings is not None:
                 await start_tasks(runtime, settings)
         except asyncio.CancelledError:
@@ -742,12 +874,12 @@ async def start_tasks(runtime, settings, limit: int = 10) -> int:
         return 0
     # Only calls filed in the team's project: the Work board is the team's.
     rows = await db.pool.fetch(
-        """SELECT m.id, m.project_id, h.created_by FROM circleback_meetings m
+        """SELECT m.id, m.project_id, m.refiled_at, h.created_by FROM circleback_meetings m
            JOIN circleback_hooks h ON h.project_id = m.project_id
            WHERE h.tasks AND m.project_id = $3 AND m.filed_at IS NOT NULL
              AND m.duplicate_of IS NULL
              AND m.tasks_run_id IS NULL AND m.tasks_error IS NULL
-             AND m.filed_at > now() - $1::interval
+             AND coalesce(m.refiled_at, m.filed_at) > now() - $1::interval
            ORDER BY m.filed_at LIMIT $2""",
         TASKS_WITHIN,
         limit,
@@ -758,6 +890,8 @@ async def start_tasks(runtime, settings, limit: int = 10) -> int:
     workflow = await db.get_workflow(meeting_tasks.WORKFLOW_ID)
     started = 0
     for row in rows:
+        # A call filed again gets a run of its own, not the first filing's.
+        edition = f":{row['refiled_at'].isoformat()}" if row["refiled_at"] else ""
         try:
             if workflow is None:
                 raise RuntimeError("Filing a call's tasks isn't available here.")
@@ -771,7 +905,7 @@ async def start_tasks(runtime, settings, limit: int = 10) -> int:
                 workflow=workflow,
                 project_id=row["project_id"],
                 started_by_clerk_user_id=row["created_by"],
-                start_idempotency_key=f"meeting-tasks:{row['id']}",
+                start_idempotency_key=f"meeting-tasks:{row['id']}{edition}",
                 input_payload={"meeting": str(row["id"])},
                 trigger_source="api",
                 _meeting_tasks=True,
