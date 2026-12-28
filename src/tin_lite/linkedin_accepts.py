@@ -9,14 +9,15 @@ project's notifications channel gets one 🟡 post:
     🟡 Jane Doe accepted Jake's connection request
     Founder · Acme Software · Strong fit (87)
     Campaign: 2nd degree · Jake · asked Dec 16
-    ✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over first.
+    ✉️ Tin sends this message Sat Dec 20:
+    > Thanks for connecting, Jane. How do you hire at Acme?
     [Open chat] [Open in Tin]
 
 The last line says what comes next from Tin, read the way the campaigns run reads it
-(`campaigns.next_step`): the day the campaign's message goes, that the campaign has no message
-so the sender writes, that the campaign or its run is paused. The post is edited in place as
-that changes: they were scored, the message went, they replied, the lead was handed over or
-closed (`follow_posts`), for as long as FOLLOW lasts.
+(`campaigns.next_step`): the day the campaign's message goes and the message itself, that the
+campaign has no message so the sender writes, that the campaign or its run is paused. The post
+is edited in place as that changes: they were scored, the message went, they replied, the lead
+was handed over or closed (`follow_posts`), for as long as FOLLOW lasts.
 
 Nobody is mentioned: the posts name the sender by first name only. Where they go is
 rb2b_slack.destination: the project's notifications channel in Tin's own Slack (`tin-lite
@@ -37,7 +38,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from tin_lite import campaigns, people_icp, rb2b_slack
+from tin_lite import campaign_run, campaigns, people_icp, rb2b_slack, record_degrees
 from tin_lite import linkedin_requests as requests
 from tin_lite import people_records as records
 from tin_lite.domain import (
@@ -90,6 +91,12 @@ def _date(at: datetime | None, zone: ZoneInfo) -> str:
     return f"{local:%b} {local.day}"
 
 
+def quoted(words: str) -> str:
+    """A message's words as a Slack quote, its own line breaks kept."""
+
+    return "\n".join(f"> {rb2b_slack._escape(line)}".rstrip() for line in words.splitlines())
+
+
 def message(post: dict) -> dict:
     """The 🟡 post from what `facts` kept: who accepted whose request, who they are, why they
     were asked, what comes next, and the two buttons."""
@@ -105,6 +112,8 @@ def message(post: dict) -> dict:
         lines.append(rb2b_slack._escape(post["why"]))
     if post.get("next"):
         lines.append(rb2b_slack._escape(post["next"]))
+    if post.get("words"):
+        lines.append(quoted(post["words"]))
     blocks = [rb2b_slack._section("\n".join(lines))]
     buttons = []
     link = person.get("chat") or person.get("url") or ""
@@ -162,7 +171,7 @@ async def _sent_when(conn, project_id: UUID, sender: str, due: datetime, now: da
     return at
 
 
-async def next_line(
+async def what_next(
     conn,
     project_id: UUID,
     record_id: UUID,
@@ -170,9 +179,23 @@ async def next_line(
     sender: str,
     zone: ZoneInfo,
     now: datetime,
-) -> str:
-    """What comes next from Tin for someone who accepted, as one line."""
+) -> dict[str, str]:
+    """What comes next from Tin for someone who accepted: `next`, one line, and when that is the
+    campaign's first message, its `words` to them and the campaign's `saved` ones."""
 
+    found = await _follows(conn, project_id, record_id, campaign_id, sender, zone, now)
+    return {"words": "", "saved": ""} | (found if isinstance(found, dict) else {"next": found})
+
+
+async def _follows(
+    conn,
+    project_id: UUID,
+    record_id: UUID,
+    campaign_id: UUID | None,
+    sender: str,
+    zone: ZoneInfo,
+    now: datetime,
+) -> str | dict[str, str]:
     status = await conn.fetchrow(
         "SELECT lead_status, close_reason FROM records WHERE id = $1", record_id
     )
@@ -195,7 +218,8 @@ async def next_line(
         return f"Closed ({CLOSED.get(status['close_reason'], 'closed')}): Tin sends nothing more"
     if lead is None or lead["ended_at"] is not None:
         return f"✍️ No campaign message follows: {whom} writes to them"
-    steps = await campaigns.steps(conn, {"id": lead["campaign_id"], **await _campaign(conn, lead)})
+    campaign = await _campaign(conn, lead)
+    steps = await campaigns.steps(conn, {"id": lead["campaign_id"], **campaign})
     messages = [step for step in steps if step["kind"] != "connection_request"]
     times = list(lead.get("message_times") or [])
     went = ""
@@ -221,17 +245,23 @@ async def next_line(
         return f"{went}. {waits}" if went else f"⏸️ {waits}"
     if times:
         return f"{went}. A follow-up goes {_day(when, zone, now)} if they don't reply"
-    return (
-        f"✉️ Tin sends the campaign's message {_day(when, zone, now)}. "
-        "To write it yourself, hand them over in Tin first"
-    )
+    saved = messages[0]["body"]
+    mutual = await record_degrees.mutual_name(conn, project_id, record_id, lead["sender"])
+    words, missing = campaign_run.draft_for({**lead, "due": {"body": saved}}, mutual)
+    if missing:
+        # The run leaves them out for the same reason.
+        return f"✍️ Tin can't send the campaign's message ({missing}): {whom} writes to them"
+    adapted = ", adapted to them" if campaign["personalize"] else ""
+    line = f"✉️ Tin sends this message {_day(when, zone, now)}{adapted}:"
+    return {"next": line, "words": words, "saved": saved}
 
 
 async def _campaign(conn, lead: dict) -> dict:
     row = await conn.fetchrow(
-        "SELECT tag, sequence_version FROM campaigns WHERE id = $1", lead["campaign_id"]
+        "SELECT tag, sequence_version, personalize FROM campaigns WHERE id = $1",
+        lead["campaign_id"],
     )
-    return dict(row) if row else {"tag": None, "sequence_version": 0}
+    return dict(row) if row else {"tag": None, "sequence_version": 0, "personalize": False}
 
 
 async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: datetime) -> dict:
@@ -254,11 +284,11 @@ async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: da
         "fit": fit_words(fit),
         "score": fit,
         "why": await _why(conn, request, sender, zone),
-        "next": await next_line(
-            conn, project_id, record_id, request.get("campaign_id"), sender, zone, now
-        ),
         "lead_url": f"{app}/leads?project={project_id}&person={record_id}",
     }
+    post |= await what_next(
+        conn, project_id, record_id, request.get("campaign_id"), sender, zone, now
+    )
     post["final"] = _final(post)
     return post
 
@@ -421,7 +451,7 @@ async def follow_posts(
         async with db.pool.acquire() as conn:
             zone = _zone(await requests.founder_timezone(conn, row["project_id"]))
             campaign = UUID(post["campaign_id"]) if post.get("campaign_id") else None
-            line = await next_line(
+            follows = await what_next(
                 conn,
                 row["project_id"],
                 UUID(post["record_id"]),
@@ -438,9 +468,9 @@ async def follow_posts(
             )
         # Nobody rated again yet: the post keeps the fit it was written with.
         fit = fit_words(fit) if fit is not None else post.get("fit") or NOT_SCORED
-        if (line, fit) == (post.get("next"), post.get("fit")):
+        if all(post.get(key) == value for key, value in (follows | {"fit": fit}).items()):
             continue
-        post.update(next=line, fit=fit)
+        post.update(follows, fit=fit)
         post["final"] = _final(post)
         body = message(post)
         try:

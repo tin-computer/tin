@@ -415,6 +415,30 @@ async def accept_on_friday(f, slack, *, index=1, name="Jane Doe"):
     return person, request
 
 
+def test_people_getting_one_message_share_a_line_with_its_words():
+    sends = "✉️ Tin sends this message Wed Dec 23:"
+
+    def gets(name: str, saved: str) -> dict:
+        words = saved.replace("{first_name}", name.split()[0])
+        return fact(name, "Acme", "Jake", sends) | {"words": words, "saved": saved}
+
+    named, same = "Hi {first_name}, coffee?\nJake", "Thanks for connecting."
+    accepted = [
+        gets("Jane Doe", named),
+        gets("Ali Kaya", named),
+        gets("Dana Fox", same),
+        gets("Omar Reed", same),
+    ]
+    lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
+    assert lines[3:] == [
+        f"• Jane, Ali: {sends}",
+        "> Hi [first name], coffee?",
+        "> Jake",
+        f"• Dana, Omar: {sends}",
+        "> Thanks for connecting.",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_off_by_default_nothing_changes(collection_db):
     f = await fixture(collection_db)
@@ -475,11 +499,11 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     ]
     # Tin's message waits for Monday, the weekday after this post, and the line says so in the
     # accepted post's own words.
-    assert lines[3] == (
-        "• Jane: ✉️ Tin sends the campaign's message Mon Dec 21. "
-        "To write it yourself, hand them over in Tin first"
-    )
-    assert lines[4:6] == [
+    assert lines[3:5] == [
+        "• Jane: ✉️ Tin sends this message Mon Dec 21, adapted to them:",
+        "> Thanks Jane.",
+    ]
+    assert lines[5:7] == [
         "*Live on the blog*",
         "• <https://acme.test/blog/hiring|Hiring in 2027>",
     ]
