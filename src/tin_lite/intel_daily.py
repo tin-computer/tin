@@ -166,6 +166,13 @@ def group_settings(group: str, config: dict) -> dict:
     return {}
 
 
+def reader_keys(settings: Any) -> dict[str, str | None]:
+    """The keys Tin holds for the fetchers, for a fetch's own settings: never for a config, a
+    status or an item."""
+    key = getattr(settings, "scrapecreators_api_key", None)
+    return {"reddit_key": key.get_secret_value() if key else None}
+
+
 def report_paths(day: str) -> dict[str, str]:
     folder = REPORT_DIR.format(day=day)
     return {name: f"{folder}/{name}" for name in REPORT_NAMES}
