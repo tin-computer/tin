@@ -116,7 +116,17 @@ async def test_push_matches_by_linkedin_adds_once_and_keeps_going_after_a_refusa
 async def test_mark_hands_the_lead_over_as_the_run(collection_db):
     db = collection_db
     project = await _project(db)
-    run_id = uuid4()
+    workflow_id = uuid4()
+    await db.pool.execute(
+        """INSERT INTO workflows (id, key, title, executor, definition_repo_id,
+               definition_path, current_commit_sha, version_label, definition)
+           VALUES ($1, 'people.crm_sync', 'Attio', 'people.crm_sync', 'registry/workflows',
+                   'crm.json', $2, '1', '{}')""",
+        workflow_id,
+        "a" * 40,
+    )
+    run, _ = await db.create_run(project_id=project.id, workflow_id=workflow_id)
+    run_id = run.id
     async with db.pool.acquire() as conn:
         await records.ensure_fields(conn, project.id)
         found = await records.add_person(
