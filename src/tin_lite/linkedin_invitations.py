@@ -52,6 +52,10 @@ WITHDRAWAL_SECONDS = 20
 # LinkedIn refusing this many in a row means it no longer takes the call: stop asking.
 REFUSALS_IN_A_ROW = 3
 INVITATION = re.compile(r"urn:li:fsd_invitation:[0-9A-Za-z_-]{1,80}")
+# LinkedIn's own name for an error, such as CANT_RESEND_YET.
+ERROR_CODE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+# What names a person or an account in an error's text: URNs, addresses and long IDs.
+_NAMES = re.compile(r"urn:li:\S+|\S+@\S+|https?://\S+|[A-Za-z0-9_-]{24,}")
 _RANDOM = secrets.SystemRandom()
 
 State = Literal["connected", "invited", "none", "unknown"]
@@ -92,10 +96,21 @@ class RelationshipsResult(ClosedModel):
     people: list[Relationship] = Field(max_length=RELATIONSHIPS_PER_READ)
 
 
+class Refusal(ClosedModel):
+    """What LinkedIn answered a request it didn't take: its status, its name for the error and
+    its text, without anything that names a person."""
+
+    status: int = Field(ge=100, le=999)
+    code: str | None = Field(default=None, max_length=80)
+    message: str | None = Field(default=None, max_length=300)
+
+
 class InviteResult(ClosedModel):
     member: str
     outcome: Outcome
     invitation: str | None = Field(default=None, max_length=120)
+    # For a refused request, and one LinkedIn's limit stopped.
+    error: Refusal | None = None
 
     @field_validator("member")
     @classmethod
@@ -236,17 +251,46 @@ def invitation_id(headers, body) -> str | None:
     return None
 
 
+def refusal(status: int, text: str) -> dict:
+    """LinkedIn's answer to a request it didn't take, small enough to keep (`Refusal`). When it
+    gives neither a code nor a message, the start of the answer stands in, so there is always
+    something to read."""
+
+    try:
+        parsed = json.loads(text) if text else {}
+    except ValueError:
+        parsed = {}
+    said = [
+        (key.lower(), str(value))
+        for item in _walk(parsed)
+        for key, value in item.items()
+        if value and (isinstance(value, str) or type(value) is int)
+    ]
+    # A field named for a code first (LinkedIn's `serviceErrorCode` is a number), else any value
+    # that reads as one.
+    codes = [value for key, value in said if "code" in key and re.fullmatch(r"[\w.-]{1,80}", value)]
+    codes += [value for _key, value in said if ERROR_CODE.fullmatch(value) and len(value) <= 80]
+    code = next(iter(codes), None)
+    message = next((value for key, value in said if "message" in key), "")
+    if not code and not message:
+        message = text[:2000]
+    message = " ".join(_NAMES.sub("…", message).split())[:300]
+    return {"status": status, "code": code, "message": message or None}
+
+
 async def _post_invite(client, session, member: str, note: str | None = None) -> dict:
     """The one POST: a connection request to this member, with LinkedIn's custom message
     when there is a note.
 
     Signed out, a checkpoint and a block stop sending, as for reads. A refusal LinkedIn gives
-    with a 4xx means nothing went out. Anything else, including no answer, is uncertain.
+    with a 4xx means nothing went out, and says why (`refusal`). Anything else, including no
+    answer, is uncertain.
     """
 
     body: dict = {"invitee": {"inviteeUnion": {"memberProfile": f"urn:li:fsd_profile:{member}"}}}
     if note is not None:
         body["customMessage"] = note
+    status = None
     try:
         async with client.stream(
             "POST",
@@ -267,14 +311,14 @@ async def _post_invite(client, session, member: str, note: str | None = None) ->
                 raise CollectionError("session_expired")
             if status in {403, 999}:
                 raise CollectionError("access_denied")
-            if status == 429:
-                return {"member": member, "outcome": "limit"}
             raw = bytearray()
             async for chunk in response.aiter_bytes():
                 raw.extend(chunk)
                 if len(raw) > 200_000:
                     break
             text = bytes(raw[:200_000]).decode("utf-8", "replace")
+            if status == 429:
+                return {"member": member, "outcome": "limit", "error": refusal(status, text)}
             if status in {200, 201}:
                 try:
                     parsed = json.loads(text) if text else {}
@@ -286,13 +330,14 @@ async def _post_invite(client, session, member: str, note: str | None = None) ->
                 lowered = text.lower()
                 # LinkedIn's weekly invitation limit answers with a 4xx naming it.
                 if any(word in lowered for word in ("limit", "fuse", "quota")):
-                    return {"member": member, "outcome": "limit"}
-                return {"member": member, "outcome": "refused"}
+                    return {"member": member, "outcome": "limit", "error": refusal(status, text)}
+                return {"member": member, "outcome": "refused", "error": refusal(status, text)}
             return {"member": member, "outcome": "uncertain"}
     except CollectionError:
         raise
     except Exception:
-        return {"member": member, "outcome": "uncertain"}
+        # "Slow down" is an answer even when its body never arrived.
+        return {"member": member, "outcome": "limit" if status == 429 else "uncertain"}
 
 
 async def send_invitation(

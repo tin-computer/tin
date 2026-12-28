@@ -158,6 +158,8 @@ async def test_a_request_goes_only_to_someone_neither_connected_nor_invited(
         )
     assert result["outcome"] == outcome
     assert len(posts) == posted
+    # What LinkedIn said comes back with every request it didn't take.
+    assert ("error" in result) == (outcome in ("refused", "limit"))
     if posted:
         # No note: the request names the person and nothing else.
         assert posts[0] == {
@@ -166,6 +168,34 @@ async def test_a_request_goes_only_to_someone_neither_connected_nor_invited(
     if outcome == "sent":
         assert result["invitation"] == "urn:li:fsd_invitation:7"
     invitations.InviteResult.model_validate(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "message"),
+    [
+        ('{"data": {"status": 400, "code": "CANT_RESEND_YET"}}', "CANT_RESEND_YET", None),
+        (
+            '{"status": 422, "message": "No invite from urn:li:fsd_profile:ACoAAB1 to a@b.co"}',
+            None,
+            "No invite from … to …",
+        ),
+        ('{"errorDetails": {"reason": "EMAIL_REQUIRED"}}', "EMAIL_REQUIRED", None),
+        ('{"serviceErrorCode": 65604, "message": "No"}', "65604", "No"),
+        # No name for the error: what came back is kept as it reads.
+        ("<html>Request denied</html>", None, "<html>Request denied</html>"),
+        ("", None, None),
+    ],
+)
+def test_a_refusal_keeps_linkedin_s_error_and_nobody_s_name(text, code, message):
+    said = invitations.refusal(400, text)
+    assert said == {"status": 400, "code": code, "message": message}
+    invitations.Refusal.model_validate(said)
+
+
+def test_a_long_refusal_is_cut_to_fit():
+    said = invitations.refusal(400, json.dumps({"code": "A" * 500, "message": "no " * 500}))
+    assert said["code"] is None and len(said["message"]) <= 300
+    invitations.Refusal.model_validate(said)
 
 
 @pytest.mark.asyncio

@@ -48,7 +48,8 @@ SENT = ("sent", "accepted", "not_pending")
 COUNTED = ("replied", "handed_over", "closed")
 STATES = ("queued", "sent", "followed_up", "replied")
 PEOPLE_PAGE = 200
-# A request that reached nobody and never will: the lead can't get the campaign's first step.
+# A request that reached nobody: the lead can't get the campaign's first step. One LinkedIn
+# refused is asked once more on its `ask_again_at`, when it has one.
 DEAD_REQUEST = ("unknown_person", "refused")
 # Messages LinkedIn wouldn't deliver to a lead before the campaign lets them go.
 FAILED_MESSAGES = 2
@@ -508,6 +509,7 @@ _PEOPLE = f"""
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, e.reason, e.enrolled_by_kind,
         q.status AS request_status, q.queued_at, q.sent_at, q.settled_at, q.note,
+        q.ask_again_at,
         k.sender, k.name AS campaign_name, k.status AS campaign_status,
         (SELECT p.timezone FROM projects p WHERE p.id = e.project_id) AS zone,
         msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
@@ -537,7 +539,7 @@ _PEOPLE = f"""
     JOIN campaigns k ON k.id = e.campaign_id
     JOIN records r ON r.id = e.record_id
     LEFT JOIN LATERAL (
-        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note, q.ask_again_at
         FROM linkedin_requests q
         JOIN linkedin_request_batches b ON b.id = q.batch_id
         JOIN records m ON m.id = q.record_id
@@ -626,7 +628,7 @@ _THREADS = """
 _LISTED = f"""{_THREADS}
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, q.status AS request_status, q.queued_at, q.sent_at, q.settled_at,
-        msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
+        q.ask_again_at, msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
         r.lead_status, r.close_reason,
@@ -642,7 +644,7 @@ _LISTED = f"""{_THREADS}
     JOIN campaigns k ON k.id = e.campaign_id
     JOIN records r ON r.id = e.record_id
     LEFT JOIN LATERAL (
-        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note, q.ask_again_at
         FROM linkedin_requests q
         JOIN linkedin_request_batches b ON b.id = q.batch_id
         JOIN records m ON m.id = q.record_id
@@ -732,7 +734,8 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
     - {"action": "request"}: the connection request, with the first step's note;
     - {"action": "message", "step": n, "kind", "body"}: their nth message, n from 1;
     - {"action": "wait", "why", "until"}: nothing yet (a request waits for its answer, a step
-      for its day, a message is on its way);
+      for its day, a message is on its way, a request LinkedIn refused for the day it is asked
+      again: `refused`);
     - {"action": "none", "why"}: nothing more (they replied, the sender wrote them by hand:
       `by_hand`, the sequence is done, or LinkedIn won't take the step: `undeliverable`).
 
@@ -756,6 +759,11 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
         if not asks:
             return {"action": "none", "why": "not_connected"}
         if status in (None, "lapsed", "not_sent"):
+            return {"action": "request", "note": steps[0]["body"]}
+        again = row.get("ask_again_at") if status == "refused" else None
+        if again is not None:
+            if now < again:
+                return {"action": "wait", "why": "refused", "until": again}
             return {"action": "request", "note": steps[0]["body"]}
         if status in DEAD_REQUEST:
             return {"action": "none", "why": "undeliverable"}

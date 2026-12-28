@@ -50,6 +50,16 @@ async def test_linkedin_s_weekly_limit_and_warnings_are_posted(collection_db):
     assert "verify their account" in warning.title and "Resume" in warning.fix
 
 
+async def test_refusals_say_what_linkedin_answered(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    async with f.db.pool.acquire() as conn:
+        await requests.pause(conn, USER, "refused", answer="HTTP 400 CANT_RESEND_YET")
+    [warning] = await slowed(f)
+    assert "keeps refusing requests" in warning.title
+    assert warning.detail.endswith("LinkedIn answered HTTP 400 CANT_RESEND_YET.")
+
+
 async def test_an_event_is_told_of_once_and_is_no_news_a_day_later(collection_db):
     f = await fixture(collection_db)
     await sending_on(f)

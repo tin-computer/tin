@@ -13,14 +13,15 @@ queued while a run still sends theirs joins it, behind what it already holds. A
 - only after a fresh read shows the person neither connected nor already invited. That check
   isn't a request: it counts toward neither cap nor the 15-minute gap, only a 2-minute wait.
 
-A request that may have gone out is never sent again. LinkedIn's warning, a signed-out session
-or a refusal pauses the member's sending until they resume; LinkedIn's weekly limit holds it
-until the next week. A queued request waits in the line, however long, until it is sent, the
-member cancels it, or the person can't be asked any more (connected, invited, a customer or
-forgotten); only a failed run lets go of what it held. The run finishes once nothing is left to
-send. Who accepted is read by the member's own LinkedIn reads (profile viewers, daily, and
-engagers) and their campaign runs: about once a day, for three weeks after each request went
-out. One nobody answered by then is withdrawn (linkedin_withdrawals).
+A request that may have gone out is never sent again. LinkedIn's warning or a signed-out session
+pauses the member's sending until they resume; LinkedIn's weekly limit holds it until the next
+week. LinkedIn refusing one request is about that person: the rest go on, and they are asked once
+more REASK_DAYS later. Only REFUSALS_IN_A_ROW pause sending. A queued request waits in the line,
+however long, until it is sent, the member cancels it, or the person can't be asked any more
+(connected, invited, a customer or forgotten); only a failed run lets go of what it held. The run
+finishes once nothing is left to send. Who accepted is read by the member's own LinkedIn reads
+(profile viewers, daily, and engagers) and their campaign runs: about once a day, for three weeks
+after each request went out. One nobody answered by then is withdrawn (linkedin_withdrawals).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from tin_lite import people_records as records
+from tin_lite.linkedin_invitations import REFUSALS_IN_A_ROW
 from tin_lite.schedules import supported_timezone
 
 KEY = "social.linkedin_requests"
@@ -53,7 +55,8 @@ CONSENT_VERSION = 1
 MAX_PICKED = 1000
 CHECK_DAYS = 21
 # LinkedIn won't take a new request to someone for up to three weeks after the member withdrew
-# one: nobody on the project asks them until then, with a day to spare.
+# one: nobody on the project asks them until then, with a day to spare. Someone LinkedIn refused
+# a request to waits as long, since a request the member withdrew by hand is the likeliest reason.
 REASK_DAYS = 22
 # How long LinkedIn's weekly limit holds sending. LinkedIn says only that it "typically lasts
 # one week"; nothing says it ends on a Monday.
@@ -86,7 +89,7 @@ PAUSES = {
     "account_changed": "a different LinkedIn account is signed in to Chrome",
     "access_denied": "LinkedIn refused a request",
     "rate_limited": "LinkedIn asked Tin to slow down",
-    "refused": "LinkedIn refused a request",
+    "refused": f"LinkedIn refused {REFUSALS_IN_A_ROW} requests in a row",
 }
 
 
@@ -240,8 +243,11 @@ async def sending_events(conn, member: str, since: datetime) -> list[dict[str, A
     return [dict(row) for row in rows]
 
 
-async def pause(conn, member: str, reason: str, *, until: datetime | None = None) -> None:
-    """Hold the member's sending on every project: until they resume, or until `until`."""
+async def pause(
+    conn, member: str, reason: str, *, until: datetime | None = None, answer: str | None = None
+) -> None:
+    """Hold the member's sending on every project: until they resume, or until `until`.
+    `answer` is what LinkedIn said, for Tin's team."""
 
     # LinkedIn's weekly limit holds sending until a time; its warnings (a checkpoint, a refusal,
     # "slow down") until the member resumes; a signed-out session is neither.
@@ -252,7 +258,8 @@ async def pause(conn, member: str, reason: str, *, until: datetime | None = None
         if reason in ("challenge", "access_denied", "rate_limited", "refused")
         else "paused"
     )
-    await sending_event(conn, member, kind, detail={"reason": reason[:60]})
+    said = {"answer": answer[:120]} if answer else {}
+    await sending_event(conn, member, kind, detail={"reason": reason[:60], **said})
     await conn.execute(
         """UPDATE linkedin_sending SET paused_reason = $2, paused_at = now(), paused_until = $3,
                updated_at = now()
@@ -261,6 +268,23 @@ async def pause(conn, member: str, reason: str, *, until: datetime | None = None
         reason[:60],
         until,
     )
+
+
+async def keeps_refusing(conn, member: str) -> bool:
+    """Whether LinkedIn refused the member's last REFUSALS_IN_A_ROW requests, on any project,
+    since they last resumed: then it is the account or the call, not one person."""
+
+    last = await conn.fetch(
+        """SELECT status FROM linkedin_requests
+           WHERE member = $1 AND status IN ('sent', 'accepted', 'not_pending', 'refused')
+             AND attempted_at > COALESCE(
+                 (SELECT max(at) FROM linkedin_sending_events
+                  WHERE member = $1 AND kind = 'resumed'), '-infinity')
+           ORDER BY attempted_at DESC LIMIT $2""",
+        member,
+        REFUSALS_IN_A_ROW,
+    )
+    return len(last) == REFUSALS_IN_A_ROW and all(row["status"] == "refused" for row in last)
 
 
 async def resume(conn, project_id: UUID, member: str) -> dict[str, Any]:
@@ -409,9 +433,11 @@ async def last_check(conn, member: str) -> datetime | None:
 # Who gets asked. Nobody on a project hears from two of its members.
 
 # A request (q) that keeps everyone on the project from asking its person: one that waits or
-# went out, except one Tin withdrew long enough ago that LinkedIn takes a new one.
+# went out, except one Tin withdrew long enough ago that LinkedIn takes a new one, or one
+# LinkedIn refused once and long enough ago.
 _ASKED = f"""q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent')
-    AND (q.withdrawn_at IS NULL OR q.withdrawn_at > now() - interval '{REASK_DAYS} days')"""
+    AND (q.withdrawn_at IS NULL OR q.withdrawn_at > now() - interval '{REASK_DAYS} days')
+    AND (q.ask_again_at IS NULL OR q.ask_again_at > now())"""
 
 
 async def _asks_lock(conn, project_id: UUID) -> None:
@@ -430,8 +456,8 @@ async def pickable(
     profile ID (`target`), else their profile link's slug, whose ID the sending run looks up
     right before it sends. Someone Tin can name on LinkedIn, not a customer, not the member's
     connection or invitee as far as Tin knows, and not asked by anyone on the project before.
-    A request lapsed, declined or never sent doesn't count, nor one Tin withdrew more than
-    REASK_DAYS ago."""
+    A request lapsed, declined or never sent doesn't count, nor one Tin withdrew, or LinkedIn
+    refused for the first time, more than REASK_DAYS ago."""
 
     rows = await conn.fetch(
         f"""SELECT r.id,
@@ -524,6 +550,33 @@ async def ask(
         if not chosen:
             return None
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
+
+
+async def refused_due(conn, project_id: UUID, member: str) -> list[UUID]:
+    """The people LinkedIn refused the member's request to whose time to be asked again has come,
+    oldest first. Only requests a member chose or a visitor alert queued: a campaign asks its own
+    leads again (`campaigns.next_step`). Nobody closed or handed over since."""
+
+    rows = await conn.fetch(
+        """SELECT COALESCE(m.merged_into, m.id) AS person, min(q.ask_again_at) AS due
+           FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           JOIN records m ON m.id = q.record_id
+           JOIN records r ON r.id = COALESCE(m.merged_into, m.id)
+           WHERE q.project_id = $1 AND q.member = $2 AND q.status = 'refused'
+             AND q.ask_again_at <= now() AND b.campaign_id IS NULL
+             AND COALESCE(r.lead_status, 'open') = 'open'
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+                             WHERE e.record_id = r.id AND e.ended_at IS NULL)
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests later JOIN records x ON x.id = later.record_id
+                 WHERE later.project_id = $1 AND later.member = $2
+                   AND COALESCE(x.merged_into, x.id) = r.id AND later.created_at > q.created_at)
+           GROUP BY 1 ORDER BY 2, 1""",
+        project_id,
+        member,
+    )
+    return [row["person"] for row in rows]
 
 
 async def _campaign_people(
@@ -1145,10 +1198,26 @@ async def drop_waiting(conn, project_id: UUID, person_id: UUID) -> int:
     return int(result.split()[-1])
 
 
+def refusal_line(error: Any) -> str | None:
+    """LinkedIn's answer to a request it refused (linkedin_invitations.Refusal), in a few words:
+    "HTTP 400 CANT_RESEND_YET"."""
+
+    return " ".join(filter(None, (f"HTTP {error.status}", error.code)))[:120] if error else None
+
+
 async def settle(
-    conn, request_id: UUID, outcome: str, *, run_id: UUID, invitation: str | None = None
+    conn,
+    request_id: UUID,
+    outcome: str,
+    *,
+    run_id: UUID,
+    invitation: str | None = None,
+    refusal: str | None = None,
 ) -> str:
-    """Record what one send came to on the request and on the person. Returns its status."""
+    """Record what one send came to on the request and on the person. Returns its status.
+
+    Someone LinkedIn refuses the first time can be asked again REASK_DAYS later; a second
+    refusal is final."""
 
     request = await conn.fetchrow("SELECT * FROM linkedin_requests WHERE id = $1", request_id)
     status = {
@@ -1181,6 +1250,23 @@ async def settle(
         invitation,
         now,
     )
+    if status == "refused":
+        await conn.execute(
+            """UPDATE linkedin_requests q SET refusal = $2,
+                   ask_again_at = CASE WHEN NOT EXISTS (
+                       SELECT 1 FROM linkedin_requests o
+                       JOIN records mine ON mine.id = q.record_id
+                       JOIN records theirs ON theirs.id = o.record_id
+                       WHERE o.id <> q.id AND o.project_id = q.project_id
+                         AND o.member = q.member AND o.status = 'refused'
+                         AND COALESCE(theirs.merged_into, theirs.id)
+                             = COALESCE(mine.merged_into, mine.id))
+                   THEN $3::timestamptz END
+               WHERE q.id = $1""",
+            request_id,
+            refusal,
+            now + timedelta(days=REASK_DAYS),
+        )
     relationship = {"sent": "pending", "invited": "pending", "connected": "connected"}.get(status)
     if relationship:
         # LinkedIn said they were connected already: nothing was accepted.

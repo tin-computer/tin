@@ -1608,6 +1608,9 @@ def _planned(
     dates = campaigns.step_dates(enrolled)
     # Asked from the far past, next_step answers with the day the next message is due.
     due = campaigns.next_step(saved, enrolled, datetime.min.replace(tzinfo=UTC))
+    if due["action"] == "wait" and due["why"] == "refused":
+        # LinkedIn refused their request: it goes again that day.
+        return {"sent": max(due["until"], now)}
     if due["action"] != "wait" or due.get("why") != "delay" or due.get("until") is None:
         return {}
     messages = [step for step in saved if step["kind"] != "connection_request"]
@@ -1623,11 +1626,22 @@ def _planned(
     return planned
 
 
+def _to_ask(person: dict[str, Any]) -> bool:
+    """Whether the person's connection request is still to go. One LinkedIn refused waits weeks
+    for its second try, so it isn't next in any order."""
+
+    return (
+        person["ended_at"] is None
+        and person["state"] == "queued"
+        and person.get("request_status") != "refused"
+    )
+
+
 def _send_order(people: list[dict[str, Any]]) -> dict[Any, int]:
     """Each person still waiting in a campaign, numbered from 1 in the order its sender's
     daily run takes them (`campaign_run.enrolled`: best fit first, then who joined first)."""
 
-    waiting = [p for p in people if p["ended_at"] is None and p["state"] == "queued"]
+    waiting = [p for p in people if _to_ask(p)]
     waiting.sort(
         key=lambda p: (
             p["fit"] is None,
@@ -1663,9 +1677,7 @@ def _pace(
         or cap < 1
     ):
         return None
-    waiting = sum(
-        1 for person in people if person["ended_at"] is None and person["state"] == "queued"
-    )
+    waiting = sum(1 for person in people if _to_ask(person))
     start = daily["next_run_at"]
     days = -(-waiting // cap)
     return {

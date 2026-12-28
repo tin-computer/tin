@@ -40,6 +40,7 @@ from tin_lite import (
     notifications_daily,
     rb2b_slack,
 )
+from tin_lite import people_records as records
 
 NEW_YORK = ZoneInfo("America/New_York")
 # Half an hour after the post is due in UTC, on a Monday and the Saturday before it.
@@ -255,7 +256,7 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
         "*On the site*\n"
         "• <https://www.linkedin.com/in/dana-reyes|Dana Reyes>, Head of Analytics "
         "(Northwind Health) · fit 78 · read /pricing\n"
-        "• Someone at Umbrella · read /demo\n"
+        "• Someone at Umbrella · company not rated · read /demo\n"
         "*Live on the blog*\n"
         "• <https://acme.test/blog/hiring|Hiring in 2027>\n"
         "• Notes from the field\n"
@@ -341,6 +342,36 @@ def test_visitors_with_a_fit_of_50_are_named_best_first_and_the_rest_are_counted
     ]
 
 
+def test_a_company_worth_chasing_is_named_with_who_to_contact_and_the_rest_are_counted():
+    chased = {"judged": True, "worth": True}
+    page = "https://www.linkedin.com/company"
+    linkedin = f"{page}/northwind"
+    companies = [
+        {"name": "Globex", "level": 3, "site": "globex.test", "page": "/"} | chased,
+        {"name": "Ox & Co", "level": 2, "linkedin_page": f"{page}/ox-&-co"} | chased,
+        {"name": "Northwind Health", "level": 4, "linkedin_page": linkedin, "page": "/pricing"}
+        | chased
+        | {"contacts": [someone("Jane Doe", "CFO", "Northwind Health", 84)]},
+        # The same company again, before Tin had rated that visit.
+        {"name": "Northwind Health"},
+        {"name": "<Evil>", "linkedin_page": "https://evil.test/company/x|y", "site": "a b"},
+        {"name": "Initech", "level": 1, "judged": True, "worth": False},
+        {"name": "Hooli", "level": 0, "judged": True, "worth": False},
+    ]
+    lines = text_of(notifications_daily.message(**day(companies=companies))).split("\n")
+    assert lines[1:] == [
+        "*On the site*",
+        f"• Someone at <{linkedin}|Northwind Health> · company fit 4 of 4 · read /pricing",
+        "    To contact: <https://www.linkedin.com/in/jane-doe|Jane Doe>, CFO (fit 84)",
+        "• Someone at <https://globex.test|Globex> · company fit 3 of 4 · read the homepage",
+        f"• Someone at <{page}/ox-%26-co|Ox &amp; Co> · company fit 2 of 4",
+        "• Someone at &lt;Evil&gt; · company not rated",
+        "• 2 other companies visited (not worth chasing)",
+    ]
+    lines = text_of(notifications_daily.message(**day(companies=companies[-1:]))).split("\n")
+    assert lines[1:] == ["*On the site*", "• 1 company visited (not worth chasing)"]
+
+
 def test_a_sender_with_more_accepts_than_fit_links_the_rest():
     accepted = [fact(f"Person {n}", "Acme " * 8, "Jake", "") for n in range(60)]
     body = notifications_daily.message(**day(accepted=accepted))
@@ -415,6 +446,30 @@ async def accept_on_friday(f, slack, *, index=1, name="Jane Doe"):
     return person, request
 
 
+def test_people_getting_one_message_share_a_line_with_its_words():
+    sends = "✉️ Tin sends this message Wed Dec 23:"
+
+    def gets(name: str, saved: str) -> dict:
+        words = saved.replace("{first_name}", name.split()[0])
+        return fact(name, "Acme", "Jake", sends) | {"words": words, "saved": saved}
+
+    named, same = "Hi {first_name}, coffee?\nJake", "Thanks for connecting."
+    accepted = [
+        gets("Jane Doe", named),
+        gets("Ali Kaya", named),
+        gets("Dana Fox", same),
+        gets("Omar Reed", same),
+    ]
+    lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
+    assert lines[3:] == [
+        f"• Jane, Ali: {sends}",
+        "> Hi [first name], coffee?",
+        "> Jake",
+        f"• Dana, Omar: {sends}",
+        "> Thanks for connecting.",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_off_by_default_nothing_changes(collection_db):
     f = await fixture(collection_db)
@@ -475,11 +530,11 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     ]
     # Tin's message waits for Monday, the weekday after this post, and the line says so in the
     # accepted post's own words.
-    assert lines[3] == (
-        "• Jane: ✉️ Tin sends the campaign's message Mon Dec 21. "
-        "To write it yourself, hand them over in Tin first"
-    )
-    assert lines[4:6] == [
+    assert lines[3:5] == [
+        "• Jane: ✉️ Tin sends this message Mon Dec 21, adapted to them:",
+        "> Thanks Jane.",
+    ]
+    assert lines[5:7] == [
         "*Live on the blog*",
         "• <https://acme.test/blog/hiring|Hiring in 2027>",
     ]
@@ -496,6 +551,52 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
         == 0
     )
     assert len(slack.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_company_visit_names_the_open_leads_found_there_who_fit(collection_db):
+    f = await fixture(collection_db)
+    await channel(f)
+    await daily(f)
+    slack = Slack(f.db)
+    fits = await lead(f, 1, fit=76, name="Ali Kaya", company="Acme", position="VP Data")
+    best = await lead(f, 2, fit=84, name="Jane Doe", company="Acme", position="CFO")
+    weak = await lead(f, 3, fit=20, name="Sam Lee", company="Acme", position="Intern")
+    closed = await lead(f, 4, fit=90, name="Omar Reed", company="Acme", position="COO")
+    async with f.db.pool.acquire() as conn:
+        await records.set_lead_status(
+            conn,
+            f.project.id,
+            closed,
+            "closed",
+            close_reason="dont_contact",
+            set_by_kind="member",
+            set_by=USER,
+        )
+    company = {
+        "name": "Acme",
+        "level": 4,
+        "judged": True,
+        "worth": True,
+        "page": "/pricing",
+        "people": [str(person) for person in (fits, best, weak, closed)],
+    }
+    await f.db.pool.execute(
+        """INSERT INTO rb2b_visits (id, project_id, dedupe_key, kind, payload, company, received_at)
+           VALUES ($1, $2, $3, 'company', '{}'::jsonb, $4::jsonb, $5)""",
+        uuid4(),
+        f.project.id,
+        "a" * 64,
+        json.dumps(company),
+        FRIDAY_AFTERNOON,
+    )
+    run = runtime(f, slack)
+    await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
+    assert text_of(slack.bodies[0]).split("\n")[2:] == [
+        "• Someone at Acme · company fit 4 of 4 · read /pricing",
+        "    To contact: <https://www.linkedin.com/in/person-2|Jane Doe>, CFO (fit 84), "
+        "<https://www.linkedin.com/in/person-1|Ali Kaya>, VP Data (fit 76)",
+    ]
 
 
 @pytest.mark.asyncio

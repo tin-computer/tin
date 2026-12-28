@@ -327,8 +327,10 @@ Each run, in order:
 What a lead is due is derived each run (`campaigns.next_step`) from their request, the
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It
 counts messages, not step positions, so saving a sequence again never sends anyone a step
-twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
-or who declined, or whose request was withdrawn after three weeks, leaves with `undeliverable`. Just before a message goes,
+twice. A lead the sender is already connected to skips the request. A lead whose request LinkedIn refuses stays and is
+[asked once more](linkedin-requests.md#when-linkedin-refuses-a-request) 22 days later. One it
+refuses twice or doesn't show, or who declined, or whose request was withdrawn after three weeks,
+leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open. The send itself first reads the thread with the lead again, from when the run
 began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the

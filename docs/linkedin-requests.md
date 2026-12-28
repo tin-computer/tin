@@ -120,7 +120,7 @@ migration 111) sends it as LinkedIn's `customMessage`; one without sends no note
 | sent | `sent`; the person reads "Invited", with an `invited` event | goes on |
 | already connected or invited | `connected` / `invited`, nothing sent | goes on |
 | LinkedIn didn't show the relationship | `unknown_person`, nothing sent | goes on |
-| refused by LinkedIn | `refused` | paused until the member resumes |
+| refused by LinkedIn | `refused`, [asked once more](#when-linkedin-refuses-a-request) 22 days later | goes on; paused after three in a row |
 | LinkedIn's weekly limit | queued again | held for seven days (`LIMIT_HOLD`) |
 | a checkpoint, signed out, blocked, slow down | queued again | paused until the member resumes |
 | may have gone out (no answer, a sandbox that started and stopped) | `uncertain`, never sent again | goes on |
@@ -134,6 +134,25 @@ When nothing is queued, the run writes `people/connection-requests.md` (who, and
 for every batch it held) and finishes with a one-line summary ("13 connection requests sent.").
 A run that fails lapses what it had queued, from every batch it held; those people can be
 chosen again.
+
+## When LinkedIn refuses a request
+
+A refusal is a 4xx that names no limit, checkpoint or block. It is nearly always about that one
+person: the member withdrew a request to them lately, or they only take requests from people who
+know their email. So the rest of the line goes on.
+
+- **What is kept:** LinkedIn's status, error code and message, up to 300 characters with URNs,
+  addresses and long IDs taken out, on the send's receipt (`answer.error`). The request keeps the
+  status and code (`linkedin_requests.refusal`, "HTTP 400 CANT_RESEND_YET"). A request LinkedIn's
+  limit stopped keeps its answer on the receipt too.
+- **Asked again:** once, `REASK_DAYS` (22) later (`ask_again_at`), past the three weeks LinkedIn
+  holds back a new request after a withdrawal. A lead in a campaign stays in it and their request
+  goes again that day. Someone chosen by hand or by a visitor alert is asked again by the
+  member's daily campaigns run (`requests.refused_due`); a member who runs no campaigns can choose
+  them again in People. A second refusal is final: the lead leaves with `undeliverable`.
+- **Three in a row** (`REFUSALS_IN_A_ROW`), with nothing sent between them since the member last
+  resumed, is the account or the call. Sending pauses until the member resumes, it counts as a
+  warning, and the ops channel hears it with LinkedIn's answer.
 
 ## Who accepted
 
@@ -232,6 +251,6 @@ pages), and Tin reads that refusal as the same limit.
   "Accepted your connection request" on the timeline ("A teammate sent a connection request"
   for someone else's).
 
-The sandbox image needs the new runner kinds: build a new `tin-linkedin-*` alias from
+The sandbox image holds the runner, so a change to `linkedin_invitations.py` needs a new one: build a `tin-linkedin-*` alias from
 `sandbox/linkedin/Dockerfile` and point `TIN_LITE_LINKEDIN_TEMPLATE` at it, staging first.
 Deleting a project removes its sending settings, batches, requests and relationships.
