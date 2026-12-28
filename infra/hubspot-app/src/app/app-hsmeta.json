@@ -1,0 +1,29 @@
+{
+  "uid": "tin_leads",
+  "type": "app",
+  "config": {
+    "name": "Tin",
+    "description": "Adds the leads Tin found to your HubSpot, each with an owner, a note on why they fit and a task with the next step. Existing contacts are never changed.",
+    "distribution": "private",
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": [
+        "https://app.tin.computer/integrations/callback/hubspot",
+        "https://app.staging.tin.computer/integrations/callback/hubspot",
+        "http://localhost:8765/integrations/callback/hubspot"
+      ],
+      "requiredScopes": [
+        "crm.objects.contacts.read",
+        "crm.objects.contacts.write",
+        "crm.objects.owners.read"
+      ],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "permittedUrls": {
+      "fetch": [],
+      "iframe": [],
+      "img": []
+    }
+  }
+}

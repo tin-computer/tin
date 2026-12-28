@@ -11,16 +11,14 @@ from temporalio.exceptions import ApplicationError
 
 from tin_lite import crm_handover, crm_sync
 from tin_lite.attio_connection import can_write
+from tin_lite.crm_report import publish_report
 from tin_lite.failures import failure_projection, split_failure_input
-from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.product_urls import dashboard_url
 from tin_lite.workflow_inputs import WorkflowInputError
 
 KEY = crm_sync.KEY
 STEPS = 3
 FALLBACK = "Tin couldn't finish reading your Attio lists. Starting it again picks them up."
-PATHS = {"sync.md": crm_sync.REPORT}
-LIMITS = {"sync.md": 64_000}
 
 
 def _heartbeat(detail) -> None:
@@ -107,59 +105,18 @@ class CrmSyncActivities:
 
         run = await self._active(control["run_id"])
         await self._progress(run, "publish", 3, "Writing the sync report")
-        project = await self.db.get_project(run.project_id)
         counts = control.get("counts") or {}
-        key = f"{run.id}:crm_sync:files"
-        report = crm_sync.report(counts, run_id=run.id).encode()
-        async with self.db.effect_lock(key, KEY) as (conn, receipt):
-            if receipt and receipt.status == "completed":
-                publication = receipt.result
-            else:
-                if receipt is None:
-                    await self.db.start_effect(conn, execution_key=key, operation=KEY)
-                async with self.db.project_state_lock(conn, project.id):
-
-                    async def save_intent(value):
-                        await self.db.save_publication_intent(conn, execution_key=key, intent=value)
-
-                    async def validate_active():
-                        await self._active(run.id, conn=conn)
-
-                    revision = await publish_artifacts(
-                        storage=self.storage,
-                        repo_id=project.state_repo_id,
-                        branch=project.canonical_branch,
-                        documents={crm_sync.REPORT: report},
-                        paths=PATHS,
-                        limits=LIMITS,
-                        message=f"{KEY} {run.id} [{key}]",
-                        intent=(receipt.result or {}).get("publication") if receipt else None,
-                        save_intent=save_intent,
-                        validate_active=validate_active,
-                        replaceable=frozenset(PATHS.values()),
-                    )
-                publication = {
-                    "canonical_commit_sha": revision,
-                    "summary": crm_sync.summary(counts),
-                    "at": datetime.now(UTC).isoformat(),
-                }
-                await self.db.complete_effect(conn, execution_key=key, result=publication)
-        projection = f"{run.id}:crm_sync:projection"
-        async with self.db.effect_lock(projection, KEY) as (conn, saved):
-            if saved and saved.status == "completed":
-                return
-            await self.db.start_effect(conn, execution_key=projection, operation=KEY)
-            sha = publication["canonical_commit_sha"]
-            await self.db._complete_readonly_report_projection(
-                conn,
-                execution_key=projection,
-                run_id=run.id,
-                canonical_commit_sha=sha,
-                artifact_path=crm_sync.REPORT,
-                artifact_ref=f"code.storage://{project.state_repo_id}@{sha}/{crm_sync.REPORT}",
-                summary=publication["summary"],
-                workflow_key=KEY,
-            )
+        await publish_report(
+            self.db,
+            self.storage,
+            run,
+            key=KEY,
+            prefix="crm_sync",
+            path=crm_sync.REPORT,
+            report=crm_sync.report(counts, run_id=run.id),
+            summary=crm_sync.summary(counts),
+            validate=self._active,
+        )
 
     @activity.defn(name="crm_sync_failure")
     async def failure(self, argument: str | dict) -> None:

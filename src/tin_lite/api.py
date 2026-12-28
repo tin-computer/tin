@@ -75,6 +75,7 @@ from tin_lite.integrations import (
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
     GSC_PROVIDER,
+    HUBSPOT_PROVIDER,
     LINKEDIN_POSTING_PROVIDER,
     POSTHOG_PROVIDER,
     SLACK_PROVIDER,
@@ -1712,6 +1713,7 @@ async def authentication_ui(request: Request) -> HTMLResponse:
 @router.get("/integrations/callback/x", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/slack", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/attio", response_class=HTMLResponse, include_in_schema=False)
+@router.get("/integrations/callback/hubspot", response_class=HTMLResponse, include_in_schema=False)
 @router.get("/integrations/callback/linkedin", response_class=HTMLResponse, include_in_schema=False)
 @router.get(
     "/integrations/callback/github-account", response_class=HTMLResponse, include_in_schema=False
@@ -2225,6 +2227,27 @@ async def complete_attio_integration(
     except IntegrationError as exc:
         raise _integration_http_error(exc) from None
     return _integration_view(service._definition(ATTIO_PROVIDER), connection, configured=True)
+
+
+@router.post("/api/integrations/hubspot/complete", response_model=IntegrationView)
+async def complete_hubspot_integration(
+    payload: GoogleIntegrationComplete,
+    request: Request,
+    user: AuthContext = AUTHENTICATED_USER,
+) -> IntegrationView:
+    """Finish adding Tin's HubSpot app after verifying the member and state."""
+    service = request.app.state.runtime.integrations
+    try:
+        project_id = await service.hubspot.pending_project(
+            state=payload.state, clerk_user_id=user.clerk_user_id
+        )
+        await _require_project_access(project_id, request, user)
+        connection = await service.hubspot.complete(
+            state=payload.state, code=payload.code, clerk_user_id=user.clerk_user_id
+        )
+    except IntegrationError as exc:
+        raise _integration_http_error(exc) from None
+    return _integration_view(service._definition(HUBSPOT_PROVIDER), connection, configured=True)
 
 
 @router.post("/api/integrations/slack/complete", response_model=IntegrationView)

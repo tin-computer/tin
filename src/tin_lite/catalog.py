@@ -22,6 +22,7 @@ from tin_lite import (
     growth_onboarding,
     growth_plan,
     growth_report,
+    hubspot_handover,
     intel_daily,
     intel_judge,
     intel_sources_seed,
@@ -94,6 +95,7 @@ from tin_lite.integrations import (
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
     GSC_PROVIDER,
+    HUBSPOT_PROVIDER,
     LINKEDIN_POSTING_PROVIDER,
     POSTHOG_PROVIDER,
     STRIPE_PROVIDER,
@@ -2232,6 +2234,49 @@ BUILTIN_WORKFLOWS = (
         input_schema=crm_sync.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(provider_key=ATTIO_PROVIDER, capabilities=("lists.read",)),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=hubspot_handover.WORKFLOW_ID,
+        key=hubspot_handover.KEY,
+        title="Hand your leads over to HubSpot",
+        description=(
+            "Add each open lead to your HubSpot as a contact with an owner, a note on why they "
+            "fit, what they did and what was written on LinkedIn, and a task with the next step. "
+            "Someone already in HubSpot, by LinkedIn profile or email, gets the note and task on "
+            "their contact, which is never changed; a contact who only shares the name is listed "
+            "for you to check. crm/handover.yaml says who owns which leads. A run previews "
+            "unless told to send; leads that went over are marked handed over in Tin. The list "
+            "goes to crm/handover.md."
+        ),
+        executor=hubspot_handover.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("rules", "store", "crm/handover.yaml", "who owns which leads"),
+                DiagramNode("leads", "store", "Leads", "every open lead"),
+                DiagramNode("match", "step", "Find each lead in HubSpot", "LinkedIn, email, name"),
+                DiagramNode(
+                    "add", "step", "Add to HubSpot", "contact, note and task, when sending"
+                ),
+                DiagramNode("mark", "step", "Mark handed over in Tin", "they leave their campaign"),
+                DiagramNode("files", "receipt", "The list, in Files", "crm/handover.md"),
+            ),
+            edges=(
+                DiagramEdge("rules", "match"),
+                DiagramEdge("leads", "match"),
+                DiagramEdge("match", "add"),
+                DiagramEdge("add", "mark"),
+                DiagramEdge("mark", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "07:00"},
+        system=OUTREACH_SYSTEM,
+        input_schema=hubspot_handover.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(provider_key=HUBSPOT_PROVIDER, capabilities=("leads.write",)),
         ),
     ),
     BuiltinWorkflow(

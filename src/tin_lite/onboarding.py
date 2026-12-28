@@ -32,6 +32,7 @@ from tin_lite.executor_gates import (
 from tin_lite.integrations import (
     AGENT_TRAFFIC_PROVIDER,
     ATTIO_PROVIDER,
+    HUBSPOT_PROVIDER,
     LINKEDIN_POSTING_PROVIDER,
     LINKEDIN_PROVIDER,
     SLACK_PROVIDER,
@@ -78,6 +79,7 @@ def tin_state(
             AGENT_TRAFFIC_PROVIDER,
             SLACK_PROVIDER,
             ATTIO_PROVIDER,
+            HUBSPOT_PROVIDER,
         }
     ]
     rows: list[dict[str, Any]] = []

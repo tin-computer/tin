@@ -288,6 +288,17 @@ class Settings(BaseSettings):
     attio_client_secret: SecretStr | None = Field(
         default=None, alias="TIN_LITE_ATTIO_CLIENT_SECRET"
     )
+    # Tin's HubSpot app: a client's admin connects their HubSpot so people.hubspot_handover can
+    # add Tin's leads there.
+    hubspot_oauth_enabled: bool = Field(default=False, alias="TIN_LITE_HUBSPOT_OAUTH_ENABLED")
+    hubspot_client_id: str | None = Field(
+        default=None,
+        alias="TIN_LITE_HUBSPOT_CLIENT_ID",
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    )
+    hubspot_client_secret: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_HUBSPOT_CLIENT_SECRET"
+    )
     # Bearer secret the tin repository's contributor gate sends; unset disables the check.
     contributor_check_token: SecretStr | None = Field(
         default=None, alias="TIN_LITE_CONTRIBUTOR_CHECK_TOKEN"
@@ -663,6 +674,16 @@ class Settings(BaseSettings):
             if self.integration_credential_key is None:
                 raise ValueError(
                     "TIN_LITE_INTEGRATION_CREDENTIAL_KEY is required when Attio OAuth is enabled"
+                )
+        if self.hubspot_oauth_enabled:
+            if self.hubspot_client_id is None or self.hubspot_client_secret is None:
+                raise ValueError(
+                    "TIN_LITE_HUBSPOT_CLIENT_ID and TIN_LITE_HUBSPOT_CLIENT_SECRET are required "
+                    "when HubSpot OAuth is enabled"
+                )
+            if self.integration_credential_key is None:
+                raise ValueError(
+                    "TIN_LITE_INTEGRATION_CREDENTIAL_KEY is required when HubSpot OAuth is enabled"
                 )
         slack_values = (self.slack_oauth_client_id, self.slack_oauth_client_secret)
         if any(value is not None for value in slack_values):

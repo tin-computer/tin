@@ -29,6 +29,7 @@ from tin_lite.domain import (
     CRM_SYNC_WORKFLOW_NAME,
     EMAIL_CAMPAIGN_WORKFLOW_NAME,
     GROWTH_REPORT_WORKFLOW_NAME,
+    HUBSPOT_HANDOVER_WORKFLOW_NAME,
     LINKEDIN_CAMPAIGN_WORKFLOW_NAME,
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
@@ -2781,6 +2782,42 @@ class CrmSyncWorkflow:
             raise
 
 
+@workflow.defn(name=HUBSPOT_HANDOVER_WORKFLOW_NAME)
+class HubSpotHandoverWorkflow:
+    """Match a project's open leads in its HubSpot and, when the run sends, add them. History
+    holds the run ID and counts; people stay in Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(
+            initial_interval=timedelta(seconds=30),
+            maximum_attempts=3,
+            non_retryable_error_types=["IntegrationAuthorizationError", "WorkflowInputError"],
+        )
+        try:
+            await workflow.execute_activity(
+                "hubspot_handover_run",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=30),
+                heartbeat_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+            await workflow.execute_activity(
+                "hubspot_handover_publish",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "hubspot_handover_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
 @workflow.defn(name=RB2B_VISITOR_WORKFLOW_NAME)
 class RB2BVisitorWorkflow:
     """One visitor RB2B posted: keep them in People, wait until PostHog has the visit, read it,
@@ -3292,6 +3329,7 @@ def registered_workflows() -> list[type]:
         GrowthReportWorkflow,
         AIVisibilityWorkflow,
         CrmSyncWorkflow,
+        HubSpotHandoverWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
         GrowthOnboardingPlanWorkflow,
@@ -3350,6 +3388,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         GROWTH_REPORT_WORKFLOW_NAME: GrowthReportWorkflow,
         AI_VISIBILITY_WORKFLOW_NAME: AIVisibilityWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
+        HUBSPOT_HANDOVER_WORKFLOW_NAME: HubSpotHandoverWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,
         "growth.onboarding_plan": GrowthOnboardingPlanWorkflow,

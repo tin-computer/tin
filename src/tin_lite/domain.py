@@ -47,6 +47,7 @@ MEETING_TASKS_WORKFLOW_NAME = "meetings.tasks"
 GROWTH_REPORT_WORKFLOW_NAME = "growth.channel_report"
 AI_VISIBILITY_WORKFLOW_NAME = "organic.ai_visibility"
 CRM_SYNC_WORKFLOW_NAME = "people.crm_sync"
+HUBSPOT_HANDOVER_WORKFLOW_NAME = "people.hubspot_handover"
 # A sending run's steps (send, wait, read who accepted): a runaway guard far above a batch
 # sent over days and read for three weeks.
 LINKEDIN_REQUESTS_STEPS = 1500
