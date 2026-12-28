@@ -66,7 +66,7 @@ def test_note_says_why_what_and_the_conversation():
     ]
     text = crm_handover.note(_lead("ada"), thread, link="https://app.example/leads?person=1")
     assert "**Why a good fit (85/100):** Runs hiring at a 50-person startup" in text
-    assert "- Us (17 Dec): Hi Ada" in text and "- Them (): Happy to chat" in text
+    assert "- Us (17 Dec): Hi Ada" in text and "- Them: Happy to chat" in text
     assert text.endswith("[Open in Tin](https://app.example/leads?person=1)")
     assert "conversation" not in crm_handover.note(_lead("ada"), [], link="x")
 
@@ -139,3 +139,32 @@ async def test_mark_hands_the_lead_over_as_the_run(collection_db):
             found["id"],
         )
     assert tuple(row) == ("handed_over", "Added to Attio", "run", str(run_id))
+
+
+def test_conversation_reads_as_the_pane_does():
+    at = datetime(2026, 12, 11, tzinfo=UTC)
+    later = datetime(2026, 12, 12, tzinfo=UTC)
+    said = crm_handover.conversation(
+        {"note": "Hi  Ada", "sent_at": at},
+        [
+            {"direction": "outbound", "body": "", "created_at": datetime(2026, 12, 6, tzinfo=UTC)},
+            # LinkedIn repeats an accepted request's note in the thread.
+            {"direction": "inbound", "body": "Hi Ada", "created_at": at},
+            {"direction": "inbound", "body": "Sure", "created_at": later},
+        ],
+        [{"body": "Sure", "at": later}, {"body": "Following up", "at": later}],
+    )
+    assert [(m["direction"], m["body"]) for m in said] == [
+        ("outbound", "Hi Ada"),
+        ("inbound", "Sure"),
+        ("outbound", "Following up"),
+    ]
+    assert crm_handover.conversation(None, [], []) == []
+
+
+def test_the_report_counts_one_lead_as_one():
+    assert crm_sync.handover_line({"handed": 1}) == "1 lead added to Attio."
+    assert crm_sync.handover_line({"handed": 2, "refused": 1}) == (
+        "2 leads added to Attio, 1 Attio didn't accept."
+    )
+    assert crm_sync.handover_line({"off": "no grant"}) == "No leads handed over: no grant."

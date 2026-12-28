@@ -352,7 +352,8 @@ def summary(counts: dict[str, Any]) -> str:
 def handover_line(handover: dict[str, Any]) -> str:
     if handover.get("off"):
         return f"No leads handed over: {handover['off']}."
-    line = f"{handover.get('handed', 0):,} leads added to Attio"
+    handed = handover.get("handed", 0)
+    line = f"{handed:,} {'lead' if handed == 1 else 'leads'} added to Attio"
     refused = handover.get("refused", 0)
     return line + (f", {refused:,} Attio didn't accept." if refused else ".")
 

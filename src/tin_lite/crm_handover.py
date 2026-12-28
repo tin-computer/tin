@@ -51,7 +51,9 @@ def note(lead: dict[str, Any], thread: list[dict[str, Any]], *, link: str) -> st
     if fit is not None:
         reason = " ".join(str(lead.get("fit_reason") or "").split())
         lines.append(f"**Why a good fit ({int(fit)}/100):** {reason or 'no reason recorded'}")
-    did = leads.engaged_text(lead.get("last"), lead.get("visits") or 0, None)
+    did = " ".join(str(lead.get("intent_reason") or "").split()) or leads.engaged_text(
+        lead.get("last"), lead.get("visits") or 0, None
+    )
     if did:
         lines.append(f"**What they did:** {did}")
     if lead.get("campaign"):
@@ -64,7 +66,7 @@ def note(lead: dict[str, Any], thread: list[dict[str, Any]], *, link: str) -> st
             at = message["created_at"].strftime("%d %b") if message.get("created_at") else ""
             body = " ".join(str(message.get("body") or "").split())[:room]
             room -= len(body)
-            lines.append(f"- {who} ({at}): {body}")
+            lines.append(f"- {who} ({at}): {body}" if at else f"- {who}: {body}")
             if room <= 0:
                 lines.append("- (earlier messages are in Tin)")
                 break
@@ -108,6 +110,33 @@ async def push(
     return done, refused
 
 
+def conversation(
+    enrolled: dict[str, Any] | None, thread: list[dict[str, Any]], sent: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """What was written, oldest first, as the lead's pane shows it: the request's note, the
+    thread without LinkedIn's repeat of that note or empty messages, and campaign messages the
+    inbox read hasn't caught up with."""
+
+    def flat(text: Any) -> str:
+        return " ".join(str(text or "").split())
+
+    messages: list[dict[str, Any]] = []
+    note = flat((enrolled or {}).get("note"))
+    if note and (enrolled or {}).get("sent_at"):
+        messages.append({"direction": "outbound", "body": note, "created_at": enrolled["sent_at"]})
+    seen = set()
+    for message in thread:
+        body = flat(message.get("body"))
+        seen.add(body)
+        if body and body != note:
+            messages.append({**message, "body": body})
+    for message in sent:
+        body = flat(message.get("body"))
+        if body and body not in seen and body != note:
+            messages.append({"direction": "outbound", "body": body, "created_at": message["at"]})
+    return sorted(messages, key=lambda m: (m.get("created_at") is None, m.get("created_at")))
+
+
 async def collect(conn, project_id: UUID, *, app_url: str) -> list[tuple[dict[str, Any], str]]:
     """Every open lead with its note, read before anything is written."""
 
@@ -115,8 +144,13 @@ async def collect(conn, project_id: UUID, *, app_url: str) -> list[tuple[dict[st
     items = []
     for lead in page["leads"]:
         thread: list[dict[str, Any]] = []
-        if lead.get("sender"):
-            thread = await campaigns.thread(conn, project_id, lead["sender"], lead["id"])
+        enrolled = await campaigns.of_lead(conn, project_id, lead["id"])
+        if enrolled and lead.get("sender"):
+            thread = conversation(
+                enrolled,
+                await campaigns.thread(conn, project_id, lead["sender"], lead["id"]),
+                await campaigns.sent_messages(conn, enrolled["enrollment_id"]),
+            )
         link = f"{app_url.rstrip('/')}/leads?project={project_id}&person={lead['id']}"
         items.append((lead, note(lead, thread, link=link)))
     return items
