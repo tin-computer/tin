@@ -132,9 +132,8 @@ def test_the_first_message_waits_for_the_daily_post_only_where_there_is_one():
     assert later["action"] == "message"
     # A longer delay of the step's own still wins.
     long = [REQUEST, AFTER | {"delay_days": 7}]
-    assert campaigns.next_step(long, person_row(daily_zone="UTC"), MONDAY)["until"] == (
-        FRIDAY_AFTERNOON + timedelta(days=7)
-    )
+    held = campaigns.next_step(long, person_row(daily_zone="UTC"), MONDAY)
+    assert held["until"] == at(12, 25, 0)
 
 
 # The words.
