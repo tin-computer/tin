@@ -854,7 +854,8 @@ async def test_an_automatic_update_tin_cannot_read_waits_and_the_team_hears(db):
     await write_and_publish(db, env, '```json\n{"header": "x", "highlights": []}\n```\n')
     assert (await db.get_run(env.run_id)).status.value == "needs_input"
     assert (await pending(db, env)).startswith("The writer's update couldn't be read")
-    [held] = await ops_checks.weekly_updates(db, None)
+    # The run is dated CREATED; the check only looks 14 days back, so read it as of that day.
+    [held] = await ops_checks.weekly_updates(db, None, now=CREATED + timedelta(hours=1))
     assert "waits in Decisions" in held.title and "couldn't be read" in held.detail
 
 
