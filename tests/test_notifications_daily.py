@@ -433,24 +433,6 @@ async def test_off_by_default_nothing_changes(collection_db):
 
 
 @pytest.mark.asyncio
-async def test_the_first_post_names_an_accept_that_had_its_own(collection_db):
-    f = await fixture(collection_db)
-    await channel(f)
-    slack = Slack(f.db)
-    await accept_on_friday(f, slack)
-    run = runtime(f, slack)
-    soon = FRIDAY_AFTERNOON + timedelta(minutes=5)
-    alone = await linkedin_accepts.post_accepted(run, settings(), now=soon, profiles=Profiles())
-    await daily(f)
-    first = await notifications_daily.post_daily(
-        run, settings(), now=SATURDAY, profiles=Profiles()
-    )
-    assert (alone, first) == (1, 1)
-    assert slack.posts[1]["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
-    assert "|Jane Doe> (Acme, fit 87)" in text_of(slack.bodies[1])
-
-
-@pytest.mark.asyncio
 async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_own(collection_db):
     f = await fixture(collection_db)
     await channel(f)
@@ -530,7 +512,7 @@ async def test_a_window_with_nothing_in_it_posts_nothing(collection_db):
 
 
 @pytest.mark.asyncio
-async def test_turning_it_on_or_off_never_says_an_accept_twice(collection_db):
+async def test_the_first_post_names_every_accept_and_turning_it_off_repeats_none(collection_db):
     f = await fixture(collection_db)
     await channel(f)
     slack = Slack(f.db)
@@ -538,15 +520,16 @@ async def test_turning_it_on_or_off_never_says_an_accept_twice(collection_db):
     run = runtime(f, slack)
     soon = FRIDAY_AFTERNOON + timedelta(minutes=5)
 
-    # Posted on its own while the daily post was off; turned on later that day.
+    # Posted on its own while the daily post was off; turned on later that day, the first one
+    # still says the whole day.
     assert await linkedin_accepts.post_accepted(run, settings(), now=soon, profiles=Profiles())
     await daily(f)
     assert (
         await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
         == 1
     )
-    assert "*Accepted*" not in text_of(slack.bodies[-1])
-    assert slack.posts[-1]["text"] == "Fri Dec 18: 1 request sent"
+    assert "|Jane Doe> (Acme, fit 87)" in text_of(slack.bodies[-1])
+    assert slack.posts[-1]["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
 
     # A second accept the daily post lists; then the daily post is turned off within the day.
     person = await lead(f, 2, name="Ali Kaya", company="Bolt")
