@@ -93,8 +93,11 @@ of the step's own still wins, and later messages are unchanged.
 ### Once only
 
 The post is recorded in `rb2b_slack_posts` as `daily:<local date>` before Slack is called; one that
-failed is retried for six hours. Turned on during a day, it leaves out an accept that already had
-a post of its own; turned off, an accept it listed gets none.
+failed is retried for six hours. The first one lists its whole day, with the accepts that already
+had a post of their own; turned off, an accept it listed gets none.
+
+Turn it on between midnight and 9:00 in the project's time zone. Turned on later in the day, it
+posts at once for the day before.
 
 ## The main channel
 

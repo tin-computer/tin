@@ -305,8 +305,8 @@ async def _names(settings, profiles, members: set[str]) -> dict[str, str]:
 
 
 async def _accepted(conn, settings, project_id: UUID, start, end, now, profiles) -> list[dict]:
-    """The requests Tin read as accepted in [start, end), as the accepted post's own facts. One
-    that got a post of its own before the daily post was turned on is left out."""
+    """The requests Tin read as accepted in [start, end), as the accepted post's own facts. The
+    first daily post names those that had a post of their own too: it says the whole day."""
 
     from tin_lite.product_urls import dashboard_url
 
@@ -314,9 +314,6 @@ async def _accepted(conn, settings, project_id: UUID, start, end, now, profiles)
         linkedin_accepts._ACCEPTED  # noqa: S608 - a constant of ours, no input in it
         + """ WHERE q.project_id = $1 AND q.status = 'accepted'
                 AND q.settled_at >= $2 AND q.settled_at < $3
-                AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts s
-                                WHERE s.project_id = q.project_id
-                                  AND s.post_key = 'accepted:' || q.id::text)
               ORDER BY q.settled_at, q.id""",
         project_id,
         start,
