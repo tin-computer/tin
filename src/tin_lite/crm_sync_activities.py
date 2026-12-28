@@ -1,4 +1,5 @@
-"""Activities for `people.crm_sync`: read the mapped Attio lists into People, then report counts."""
+"""Activities for `people.crm_sync`: read the mapped Attio lists into People, hand Tin's leads
+over to the list the project names, then report counts."""
 
 from __future__ import annotations
 
@@ -8,9 +9,11 @@ from uuid import UUID
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from tin_lite import crm_sync
+from tin_lite import crm_handover, crm_sync
+from tin_lite.attio_connection import can_write
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.organic_audit_publication import publish_artifacts
+from tin_lite.product_urls import dashboard_url
 from tin_lite.workflow_inputs import WorkflowInputError
 
 KEY = crm_sync.KEY
@@ -76,9 +79,27 @@ class CrmSyncActivities:
         # transaction keeps a retried activity from leaving half a sync's tags behind.
         async with self.db.pool.acquire() as conn, conn.transaction():
             counts = await crm_sync.apply(conn, run.project_id, member, plan, heartbeat=_heartbeat)
+        if mapping.handover:
+            counts["handover"] = await self._hand_over(run, mapping, plan, client, connection)
         # Fixed here, not at publication, so a retried publication writes the same report.
         counts["synced_at"] = datetime.now(UTC).isoformat()
         return counts
+
+    async def _hand_over(self, run, mapping, plan, client, connection) -> dict:
+        """Add open leads to the handover list. A missing grant is a recorded outcome, not a
+        failed sync: the read half already did its work."""
+
+        if not can_write(connection):
+            return {"off": crm_handover.NO_GRANT}
+        app_url = dashboard_url(self.integrations._settings)
+        async with self.db.pool.acquire() as conn:
+            items = await crm_handover.collect(conn, run.project_id, app_url=app_url)
+        done, refused = await crm_handover.push(
+            client, mapping.handover, plan, items, heartbeat=_heartbeat
+        )
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            handed = await crm_handover.mark(conn, run.project_id, run.id, done)
+        return {"handed": handed, "refused": refused}
 
     @activity.defn(name="crm_sync_publish")
     async def publish(self, control: dict) -> None:

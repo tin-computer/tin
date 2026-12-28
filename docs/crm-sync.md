@@ -2,9 +2,9 @@
 
 A project connects Attio in Integrations, and `people.crm_sync` brings the people on the
 Attio lists the project maps into People, each tagged with their universe. The sync runs on
-demand and daily (07:00 by default). Attio stays the source of truth: Tin only reads.
+demand and daily (07:00 by default). Attio stays the source of truth. Tin reads the mapped lists and, when the mapping names a handover list, adds its leads to that one list; it changes nothing else.
 
-Code: `attio_connection.py` (OAuth and the read-only client), `crm_sync.py` (mapping,
+Code: `attio_connection.py` (OAuth and the client), `crm_handover.py` (leads into the handover list), `crm_sync.py` (mapping,
 selection, People writes), `crm_sync_activities.py` and `CrmSyncWorkflow` in `workflows.py`.
 
 ## Connecting
@@ -77,3 +77,23 @@ counts, never rows or the token.
    Integrations, signed into their Attio.
 2. Commit `crm/universes.yaml` naming their lists and segments.
 3. Run the sync once from My system and read `crm/sync.md`; then save it daily.
+
+## Handing leads over
+
+Add the list Tin writes its leads to, by slug. Create the list in Attio first (on People); Tin
+never creates or changes a list.
+
+```yaml
+handover:
+  list: tin_leads
+```
+
+Each run, every open lead (a good fit who showed interest) goes onto that list: matched to the
+Attio person by LinkedIn profile, or added as a new person, with one note saying why they fit,
+what they did and what was written on LinkedIn. The lead is then marked handed over in Tin, so
+it leaves its campaign and the leads Tin reports equal the people it added. A person already on
+the list gets nothing more.
+
+Adding needs three more permissions on Tin's Attio app (`record_permission:read-write`,
+`list_entry:read-write`, `note:read-write`) and the workspace to connect Attio again. Until
+then the sync still reads, and crm/sync.md says no leads were handed over and why.

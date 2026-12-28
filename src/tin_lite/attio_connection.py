@@ -1,15 +1,18 @@
-"""Project-owned Attio connection: read the lists a project maps into People.
+"""Project-owned Attio connection: read the lists a project maps into People, and add leads.
 
 The founder adds Tin's Attio app to their workspace through OAuth (a workspace-level token, PKCE
 S256, the client secret on the token exchange). Attio tokens do not expire and have no refresh
-token, so there is no refresh lock or rotation. Tin asks only for read scopes, and its client
-sends GET or the read-only `query` endpoints: Tin never writes to Attio. The token is stored
-encrypted and never leaves the switchboard; `people.crm_sync` reads through `AttioClient`.
+token, so there is no refresh lock or rotation. Reading needs the read scopes; a grant that
+also holds `WRITE_SCOPES` lets Tin hand its leads over (crm_handover.py). The client sends GET,
+the read-only `query` endpoints and three writes: create a person, put a person on a list, add
+a note. Tin never changes or deletes what is already in Attio. The token is stored encrypted
+and never leaves the switchboard; `people.crm_sync` reads and writes through `AttioClient`.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -27,6 +30,11 @@ from tin_lite.integrations import (
 )
 from tin_lite.workflow_inputs import WorkflowInputError
 
+
+class AttioWriteRefused(Exception):
+    """Attio refused one write (a value it won't take). The rest of a handover goes on."""
+
+
 AUTHORIZE = "https://app.attio.com/authorize"
 EXCHANGE = "https://app.attio.com/oauth/token"
 REVOKE = "https://app.attio.com/oauth/revoke"
@@ -42,7 +50,19 @@ REQUIRED_SCOPES = frozenset(
         "list_configuration:read",
     }
 )
+# What handing leads over needs on top: create a person, put them on a list, add a note. A
+# grant without these still reads; Tin then skips the handover and says so.
+WRITE_SCOPES = frozenset(
+    {"record_permission:read-write", "list_entry:read-write", "note:read-write"}
+)
 CAPABILITIES = ("lists.read",)
+WRITE_CAPABILITY = "leads.write"
+# The only paths Tin writes to, by method.
+WRITES = (
+    ("POST", re.compile(r"^/objects/people/records$")),
+    ("PUT", re.compile(r"^/lists/[A-Za-z0-9_-]{1,100}/entries$")),
+    ("POST", re.compile(r"^/notes$")),
+)
 PAGE = 500
 # A runaway guard far above any list a client keeps (Cruvo's largest holds about 6,000).
 MAX_ROWS = 100_000
@@ -76,8 +96,24 @@ def _scopes(value: Any) -> set[str]:
     return {part for part in str(value or "").split() if part}
 
 
+def holds(granted: Any, needed: frozenset[str]) -> bool:
+    """Whether a grant covers `needed`. `x:read-write` covers `x:read`."""
+
+    have = set(granted or ())
+    return all(
+        scope in have or (scope.endswith(":read") and f"{scope}-write" in have) for scope in needed
+    )
+
+
+def can_write(connection: Any) -> bool:
+    """Whether this connection's grant lets Tin add leads to the workspace."""
+
+    return holds((connection.configuration or {}).get("granted_scopes"), WRITE_SCOPES)
+
+
 class AttioClient:
-    """Reads with one token. `on_unauthorized` runs once when Attio rejects the token."""
+    """Reads, and three writes, with one token. `on_unauthorized` runs once when Attio rejects
+    the token."""
 
     def __init__(
         self,
@@ -89,8 +125,13 @@ class AttioClient:
         self._http, self._token, self._on_unauthorized = http, token, on_unauthorized
 
     async def _call(self, method: str, path: str, body: dict | None = None) -> dict[str, Any]:
-        if method not in {"GET", "POST"} or (method == "POST" and not path.endswith("/query")):
-            raise ServiceCallRefused("Tin only reads from Attio", code="refused")
+        write = any(method == verb and pattern.match(path) for verb, pattern in WRITES)
+        read = method == "GET" or (method == "POST" and path.endswith("/query"))
+        if not (read or write):
+            raise ServiceCallRefused(
+                "Tin reads from Attio and only adds people, list entries and notes",
+                code="refused",
+            )
         headers = {
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/json",
@@ -113,16 +154,22 @@ class AttioClient:
                     )
                 if response.status_code == 404:
                     # A list or object crm/universes.yaml names that this workspace doesn't have.
+                    parts = path.split("/")
                     raise WorkflowInputError(
-                        f"This Attio workspace has no list or object `{path.split('/')[2]}`; "
+                        f"This Attio workspace has no list or object `{parts[2]}`; "
                         "check the slug in crm/universes.yaml"
+                        if len(parts) > 2
+                        else "Attio no longer has the person this note is for"
                     )
                 if response.status_code == 429:
                     raw = response.headers.get("retry-after", "")
                     raise IntegrationRateLimitedError(
-                        "Attio rate-limited the read",
+                        "Attio rate-limited Tin",
                         retry_after=min(int(raw), 3600) if raw.isdigit() else 30,
                     )
+                if write and response.status_code in {400, 409, 422}:
+                    # Attio's own text may name a person; keep only that it refused.
+                    raise AttioWriteRefused("Attio did not accept what Tin tried to add")
                 if response.status_code != 200:
                     raise IntegrationUpstreamError("Attio is temporarily unavailable")
                 payload = await read_bounded_json(response, maximum=MAX_BYTES, provider="Attio")
@@ -131,6 +178,47 @@ class AttioClient:
         if not isinstance(payload, dict):
             raise IntegrationUpstreamError("Attio returned an invalid response")
         return payload
+
+    async def create_person(self, values: dict[str, Any]) -> str:
+        """A new person record; returns its record id."""
+
+        data = (
+            await self._call("POST", "/objects/people/records", {"data": {"values": values}})
+        ).get("data")
+        record = ((data or {}).get("id") or {}).get("record_id") if isinstance(data, dict) else None
+        if not isinstance(record, str):
+            raise IntegrationUpstreamError("Attio returned an invalid response")
+        return record
+
+    async def put_on_list(self, list_slug: str, record_id: str) -> None:
+        """Put a person on a list, once: Attio keeps one entry per person for this call."""
+
+        await self._call(
+            "PUT",
+            f"/lists/{list_slug}/entries",
+            {
+                "data": {
+                    "parent_object": "people",
+                    "parent_record_id": record_id,
+                    "entry_values": {},
+                }
+            },
+        )
+
+    async def add_note(self, record_id: str, *, title: str, content: str) -> None:
+        await self._call(
+            "POST",
+            "/notes",
+            {
+                "data": {
+                    "parent_object": "people",
+                    "parent_record_id": record_id,
+                    "title": title,
+                    "format": "markdown",
+                    "content": content,
+                }
+            },
+        )
 
     async def identify(self) -> dict[str, Any]:
         return await self._call("GET", "/self")
@@ -247,7 +335,7 @@ class AttioConnection:
         if me.get("active") is not True or not isinstance(me.get("workspace_id"), str):
             raise IntegrationAuthorizationError("Attio did not confirm the workspace")
         scopes = _scopes(me.get("scope"))
-        if not REQUIRED_SCOPES <= scopes:
+        if not holds(scopes, REQUIRED_SCOPES):
             raise IntegrationAuthorizationError("Attio did not grant the read access Tin asks for")
         workspace = me["workspace_id"][:64]
         name = str(me.get("workspace_name") or me.get("workspace_slug") or workspace)[:100]
@@ -270,7 +358,10 @@ class AttioConnection:
                     "workspace_name": name,
                     "workspace_slug": str(me.get("workspace_slug") or "")[:100],
                     "granted_scopes": sorted(scopes),
-                    "granted_capabilities": list(CAPABILITIES),
+                    "granted_capabilities": [
+                        *CAPABILITIES,
+                        *([WRITE_CAPABILITY] if holds(scopes, WRITE_SCOPES) else []),
+                    ],
                     "oauth_client_id": self.integrations._settings.attio_client_id,
                     "auth_attempt": state_hash,
                 },
