@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -41,7 +42,6 @@ from tin_lite import (
     rb2b_alerts,
     rb2b_slack,
     run_summaries,
-    slack_connection,
     visit_engagement,
 )
 from tin_lite import people_records as records
@@ -175,6 +175,26 @@ def _blocks(lines: list[str]) -> list[dict]:
     return [*blocks, rb2b_slack._section("\n".join(held))]
 
 
+def _table(rows: list[list[str]]) -> dict:
+    """The campaigns as a Slack table, which keeps its columns on a phone, where monospace text
+    this wide wraps."""
+
+    def bold(text: str) -> dict:
+        element = {"type": "text", "text": text, "style": {"bold": True}}
+        section = {"type": "rich_text_section", "elements": [element]}
+        return {"type": "rich_text", "elements": [section]}
+
+    numbers = {"align": "right"}
+    return {
+        "type": "table",
+        "column_settings": [{"is_wrapped": True}, *[numbers] * (len(campaign_run.TABLE) - 1)],
+        "rows": [
+            [bold(cell) for cell in campaign_run.TABLE],
+            *([{"type": "raw_text", "text": cell} for cell in row] for row in rows),
+        ],
+    }
+
+
 def message(
     *,
     label: str,
@@ -224,8 +244,8 @@ def message(
     if blog:
         lines += ["*Live on the blog*", *_listed([_blog_line(item) for item in blog])]
     blocks = _blocks(lines)
-    if campaigns and (table := slack_connection.table_text(list(campaign_run.TABLE), campaigns)):
-        blocks.append(rb2b_slack._section(f"*Campaigns*\n{table}"))
+    if campaigns:
+        blocks += [rb2b_slack._section("*Campaigns*"), _table(campaigns)]
     if sending:
         remarks = [f"• {rb2b_slack._escape(rb2b_slack._cut(line, 400))}" for line in sending]
         blocks += _blocks(["*Sending*", *remarks])
@@ -317,22 +337,28 @@ async def _replied(
 
 
 async def _campaigns(conn, settings, listed, reached, now, profiles) -> list[list[str]]:
-    """Each campaign so far, in the campaigns run's own table over every sender's requests. With
-    more than one sender, a campaign says whose it is."""
+    """Each campaign that reached anyone so far, in the campaigns run's own table over every
+    sender's requests. With more than one sender, a campaign says whose it is, unless its name
+    already does."""
 
-    senders = {contact["sender"] for contact in reached} | {
-        c["sender"] for c in listed if c["status"] == "active"
-    }
+    used = {contact["campaign_id"] for contact in reached}
+    listed = [campaign for campaign in listed if campaign["id"] in used]
+    senders = {contact["sender"] for contact in reached}
     if len(senders) > 1:
         names = await _names(settings, profiles, senders)
-        listed = [
-            c | {"name": f"{c['name']} ({names[c['sender']]})"} if names.get(c["sender"]) else c
-            for c in listed
-        ]
-    if not listed and not reached:
+        listed = [c | {"name": _whose(c["name"], names.get(c["sender"]))} for c in listed]
+    if not reached:
         return []
     rows = campaign_run.table_rows(listed, reached, now)
     return [[rb2b_slack._cut(cell, run_summaries.CELL) for cell in row] for row in rows]
+
+
+def _whose(campaign: str, sender: str | None) -> str:
+    """'Heads of talent (Maya)', and 'Maya: talent leaders' as it is."""
+
+    if not sender or re.search(rf"\b{re.escape(sender)}\b", campaign, re.IGNORECASE):
+        return campaign
+    return f"{campaign} ({sender})"
 
 
 async def _sending(conn, settings, project_id: UUID, start, end, profiles) -> list[str]:
@@ -494,20 +520,21 @@ async def hold_blog_post(
     True when it was kept: the project has a daily post and the post is already live. A post
     that still waits for a merge is not kept, so its note asks for the merge as before.
 
-    The LinkedIn draft is in the run's notes, which Tin keeps as the run's document, so the
-    daily post links there when the run wrote one."""
+    The title links to the live page, whose address the merge recorded; without one it is plain
+    text, never a link to the pull request. The LinkedIn draft is in the run's notes, which Tin
+    keeps as the run's document, so the daily post links there when the run wrote one."""
 
-    from tin_lite import blog_announce, blog_publish, blog_share
+    from tin_lite import blog_announce, blog_publish
     from tin_lite.product_urls import dashboard_url
 
     if not await db.pool.fetchval(
         "SELECT 1 FROM notification_channels WHERE project_id = $1 AND daily_post", project_id
     ):
         return False
-    if (await blog_publish.merge_result(db, run_id) or {}).get("status") != "merged":
+    merge = await blog_publish.merge_result(db, run_id) or {}
+    if merge.get("status") != "merged":
         return False
     notes = result.get("message")
-    url = blog_share.post_url(notes) or result.get("external_url")
     draft = f"{dashboard_url(settings)}/document/{run_id}?project={project_id}"
     await db.pool.execute(
         """INSERT INTO daily_post_items (project_id, item_key, kind, title, url, draft_url)
@@ -515,7 +542,7 @@ async def hold_blog_post(
         project_id,
         f"blog:{run_id}",
         " ".join(title.split())[:300] or "Today's blog post",
-        _https(url),
+        _https(merge.get("post_url")),
         _https(draft) if blog_announce.linkedin_draft(notes) else None,
     )
     return True

@@ -258,15 +258,32 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
         "<https://app.tin.test/document/r?project=p|LinkedIn draft>\n"
         "• Notes from the field\n"
         "*Campaigns*\n"
-        "```\n"
-        "So far        Sent  Accepted     Acceptance rate    Replied\n"
-        "Ops &lt;leads&gt;    120        40     33% (40 of 120)   12 of 40\n"
-        "Total        1,120       340  30% (340 of 1,120)  82 of 340\n"
-        "```\n"
         "*Sending*\n"
         "• Fewer requests this week: LinkedIn limited the account."
     )
+    assert table_of(body) == [
+        list(campaign_run.TABLE),
+        ["Ops <leads>", "120", "40", "33% (40 of 120)", "12 of 40"],
+        ["Total", "1,120", "340", "30% (340 of 1,120)", "82 of 340"],
+    ]
+    # Under its heading, and before the remarks about the sending.
+    kinds = [block["type"] for block in body["blocks"]]
+    assert kinds == ["section", "section", "table", "section", "actions"]
+    table = body["blocks"][2]
+    assert len(table["column_settings"]) == len(campaign_run.TABLE)
     assert buttons(body) == [("Open in Tin", "https://app.tin.test/leads?project=p")]
+
+
+def table_of(body):
+    """The words of the message's one table, by row."""
+
+    def words(cell):
+        if cell["type"] == "raw_text":
+            return cell["text"]
+        return cell["elements"][0]["elements"][0]["text"]
+
+    (table,) = [block for block in body["blocks"] if block["type"] == "table"]
+    return [[words(cell) for cell in row] for row in table["rows"]]
 
 
 def test_an_empty_day_has_no_post_and_a_quiet_one_no_counts():
@@ -516,12 +533,13 @@ async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_
     merged, waiting = uuid4(), uuid4()
 
     async def merge_result(database, run_id):
-        return {"status": "merged"} if run_id == merged else {"status": "left_open"}
+        page = {"post_url": "https://acme.test/blog/hiring"}
+        return page | {"status": "merged" if run_id == merged else "left_open"}
 
     monkeypatch.setattr(blog_publish, "merge_result", merge_result)
     result = {
         "summary": "Hiring in 2027",
-        "message": "Post: https://acme.test/blog/hiring\n\n## LinkedIn draft\n\nHiring is slow.\n",
+        "message": "Notes.\n\n## LinkedIn draft\n\nHiring is slow.\n",
         "external_url": "https://github.com/acme/site/pull/7",
     }
     hold = notifications_daily.hold_blog_post
@@ -533,8 +551,9 @@ async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_
     assert not await hold(f.db, settings(), run_id=waiting, **kept)
     for _ in range(2):
         assert await hold(f.db, settings(), run_id=merged, **kept)
-    # A run that wrote no LinkedIn draft links to none.
-    plain = result | {"message": "Post: https://acme.test/blog/plain"}
+    # A run that wrote no LinkedIn draft links to none, and a merge that recorded no address links
+    # nowhere: the pull request isn't the live page.
+    plain = result | {"message": "Notes."}
     plain_run = uuid4()
     monkeypatch.setattr(blog_publish, "merge_result", _merged)
     assert await hold(f.db, settings(), run_id=plain_run, **(kept | {"result": plain}))
@@ -553,7 +572,7 @@ async def test_a_merged_blog_post_is_kept_for_the_daily_post_and_an_open_one_is_
         {
             "item_key": f"blog:{plain_run}",
             "title": "Hiring in 2027, by the numbers",
-            "url": "https://acme.test/blog/plain",
+            "url": None,
             "draft_url": None,
         },
     ]
@@ -697,14 +716,13 @@ async def test_the_campaigns_summary_is_in_the_daily_post_and_no_longer_posted_b
         " · to Jake · Hiring leads: “Tell me more” · Handed over. Wants a call. · "
         "<https://www.linkedin.com/messaging/thread/2-ray/|Thread>"
     )
-    table = said.index("*Campaigns*")
-    assert [line.split("  ")[0] for line in said[table + 2 : table + 6]] == [
+    assert [row[0] for row in table_of(slack.bodies[0])] == [
         "So far",
         "Hiring leads",
         "Outside a campaign",
         "Total",
     ]
-    assert said[table + 7 :] == [
+    assert said[said.index("*Campaigns*") + 1 :] == [
         "*Sending*",
         "• Fewer requests this week: LinkedIn limited the account.",
     ]
@@ -729,14 +747,41 @@ class Names:
 
 
 @pytest.mark.asyncio
-async def test_with_two_senders_a_campaign_says_whose_it_is(collection_db):
+async def test_the_table_says_whose_a_campaign_is_and_leaves_out_an_unused_one(collection_db):
     f = await fixture(collection_db)
+
+    def named(name, sender=USER):
+        return {"id": uuid4(), "name": name, "sender": sender, "status": "active"}
+
     listed = [
-        {"id": uuid4(), "name": "Ops", "sender": sender, "status": "active"}
-        for sender in (USER, "user_2")
+        named("Ops"),
+        named("Ops", "user_2"),
+        named("maya: talent leaders", "user_2"),
+        named("Nobody asked yet"),
     ]
-    rows = await notifications_daily._campaigns(f.db, settings(), listed, [], MONDAY, Names())
-    assert [row[0] for row in rows] == ["Ops (Jake)", "Ops (Maya)", "Total"]
+    reached = [
+        {
+            "how": "request",
+            "person": uuid4(),
+            "sender": c["sender"],
+            "campaign_id": c["id"],
+            "sent_at": MONDAY - timedelta(days=1),
+            "accepted_at": None,
+            "replied_at": None,
+        }
+        for c in listed[:3]
+    ]
+
+    async def names(reached):
+        rows = await notifications_daily._campaigns(
+            f.db, settings(), listed, reached, MONDAY, Names()
+        )
+        return [row[0] for row in rows]
+
+    assert await names(reached) == ["Ops (Jake)", "Ops (Maya)", "maya: talent leaders", "Total"]
+    # One sender: nobody needs telling apart, whoever else has a campaign that sent nothing.
+    assert await names(reached[:1]) == ["Ops"]
+    assert await names([]) == []
 
 
 @pytest.mark.asyncio

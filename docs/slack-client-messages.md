@@ -45,10 +45,12 @@ Sending
   (`linkedin_accepts.facts`).
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
   when they read one.
-- **Live on the blog:** each merged post, with its LinkedIn draft when the run wrote one.
+- **Live on the blog:** each merged post, linked to its live page (the address the merge recorded,
+  else no link), with its LinkedIn draft when the run wrote one.
 - **Campaigns and Sending:** what the campaigns run's own summary said. The table is
-  `campaign_run.table_rows` over every sender's requests; with more than one sender, a campaign
-  says whose it is. Sending is read from the summary each run kept. Neither is a reason to post on
+  `campaign_run.table_rows` over every sender's requests, as a Slack table so it doesn't wrap on a
+  phone. A campaign that has reached nobody yet isn't listed; with more than one sender, a campaign
+  says whose it is unless its name already does. Sending is read from the summary each run kept. Neither is a reason to post on
   its own, since they say how things stand, not what happened.
 
 Replies and accepts are listed by when Tin read them, so one Tin read late is in the next post
