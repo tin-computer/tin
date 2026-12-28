@@ -10,9 +10,9 @@ Every message is off until an operator names it:
     tin-lite main-channel <project> <channel> --name tin-acme --tag U0AAAAAAAAA \
         --posts new_lead,asked
 
-`--tag` is the Slack user a message is addressed to (the founder, as a rule). A message about
-a lead that came through one sender's connection request tags that sender when the visitor
-alerts know their Slack user (rb2b_hooks.alert_slack_user_id).
+A message about someone who came through a teammate's LinkedIn tags that teammate, whose Slack
+user an operator set once (`tin-lite slack-user <clerk user> U0AAAAAAAAA`). `--tag` is who the
+rest are addressed to (the founder, as a rule).
 
 Posts go through rb2b_slack.send, so each is recorded before Slack is called and never sent
 twice. Tin's Slack connection is the one RB2B posts use (settings.rb2b_slack_project_id);

@@ -177,13 +177,15 @@ def _url(settings: Any, project_id: UUID, person: dict | None) -> str:
 
 
 async def _tag(conn, project_id: UUID, sender: str | None, fallback: str | None):
-    """(Slack user, whether that is the sender): the sender's when the visitor alerts know it,
-    else the main channel's own tag."""
+    """(Slack user, whether that is the sender): the sender's own (`tin-lite slack-user`, or
+    the one the visitor alerts have), else the main channel's tag."""
 
     if sender:
         user = await conn.fetchval(
-            """SELECT alert_slack_user_id FROM rb2b_hooks
-               WHERE project_id = $1 AND alert_member = $2""",
+            """SELECT COALESCE(
+                   (SELECT slack_user FROM member_slack_users WHERE member = $2),
+                   (SELECT alert_slack_user_id FROM rb2b_hooks
+                    WHERE project_id = $1 AND alert_member = $2))""",
             project_id,
             sender,
         )
@@ -202,19 +204,32 @@ def day_words(at: datetime, zone: ZoneInfo, now: datetime) -> str:
 
 
 async def _sender(conn, project_id: UUID, record_id: UUID) -> str | None:
-    """Whose request or campaign the person came through, the newest first."""
+    """Whose LinkedIn the person came through: the newest request or campaign that reached
+    them, else whose profile they viewed last, else whose connection they are (the newest
+    read, where they are several teammates')."""
 
     return await conn.fetchval(
         """SELECT member FROM (
-               SELECT q.member, q.sent_at AS at FROM linkedin_requests q
+               SELECT 1 AS n, q.member, q.sent_at AS at FROM linkedin_requests q
                JOIN records r ON r.id = q.record_id
                WHERE q.project_id = $1 AND q.sent_at IS NOT NULL
                  AND COALESCE(r.merged_into, r.id) = $2
                UNION ALL
-               SELECT k.sender, e.enrolled_at FROM campaign_enrollments e
+               SELECT 1, k.sender, e.enrolled_at FROM campaign_enrollments e
                JOIN campaigns k ON k.id = e.campaign_id
-               WHERE e.project_id = $1 AND e.record_id = $2) came
-           ORDER BY at DESC LIMIT 1""",
+               WHERE e.project_id = $1 AND e.record_id = $2
+               UNION ALL
+               -- linkedin_profile_viewers.viewed_key names whose profile it was.
+               SELECT 2, split_part(e.event_key, ':', 3), COALESCE(e.occurred_at, e.recorded_at)
+               FROM record_events e
+               JOIN records r ON r.id = e.record_id
+               WHERE e.project_id = $1 AND e.kind = 'viewed'
+                 AND starts_with(e.event_key, 'linkedin:viewed:')
+                 AND COALESCE(r.merged_into, r.id) = $2
+               UNION ALL
+               SELECT 3, d.member, d.read_at FROM record_degrees d
+               WHERE d.project_id = $1 AND d.record_id = $2 AND d.degree = 1) came
+           ORDER BY n, at DESC, member LIMIT 1""",
         project_id,
         record_id,
     )

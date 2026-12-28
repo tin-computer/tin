@@ -118,7 +118,10 @@ What they did: accepted your request on Dec 18; visited on Dec 21, read /pricing
 [Open LinkedIn] [Open in Tin]
 ```
 
-- It tags the sender the person came through when the visitor alerts know their Slack user, else
+- It tags the teammate whose LinkedIn the person came through: whose request or campaign reached
+  them last, else whose profile they viewed, else whose connection they are. Set each
+  teammate's Slack user once, for every project: `tin-lite slack-user <clerk user> U0AAAAAAAAA`.
+  Someone who came through nobody's LinkedIn, or through a teammate with no Slack user, tags
   `--tag`.
 - A reply from someone who isn't a lead posts nothing here and tags nobody. The daily post lists it.
 - What they did is the same evidence the Leads page shows for their intent.
@@ -134,5 +137,6 @@ What they did: accepted your request on Dec 18; visited on Dec 21, read /pricing
 ## Code
 
 `notifications_daily.py` (the daily post), `daily_clock.py` (its clock), `main_channel.py` (the
-channel and its switches), `main_channel_leads.py` (its messages), migrations `134` and `135`. All
+channel and its switches), `main_channel_leads.py` (its messages), migrations `134`,
+`135` and `137`. All
 of it runs in the five-minute loop `rb2b_slack.digest_loop` and sends through `rb2b_slack.send`.

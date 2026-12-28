@@ -543,6 +543,43 @@ async def _main_channel(
         print("TIN_LITE_RB2B_SLACK_PROJECT_ID is unset here, so nothing posts until it is set")
 
 
+async def _slack_user(member: str, slack_user: str) -> None:
+    """Operator-only: a teammate's Slack user in Tin's own workspace, tagged on messages about
+    people who came through their LinkedIn, in every project; or `none` to forget it."""
+    import re
+
+    member, slack_user = member.strip(), slack_user.strip()
+    clear = slack_user.lower() == "none"
+    if not clear and not re.fullmatch(r"[UW][A-Z0-9]{1,31}", slack_user):
+        raise SystemExit(f"{slack_user} is not a Slack user ID (like U0AAAAAAAAA), or none")
+    database = Database(get_settings().runtime_dsn)
+    await database.connect()
+    try:
+        projects = await database.pool.fetch(
+            """SELECT p.name FROM project_memberships m JOIN projects p ON p.id = m.project_id
+               WHERE m.clerk_user_id = $1 ORDER BY 1""",
+            member,
+        )
+        if not projects and not clear:
+            raise SystemExit(f"{member} is not a member of any project")
+        if clear:
+            await database.pool.execute("DELETE FROM member_slack_users WHERE member = $1", member)
+        else:
+            await database.pool.execute(
+                """INSERT INTO member_slack_users (member, slack_user) VALUES ($1, $2)
+                   ON CONFLICT (member) DO UPDATE SET slack_user = EXCLUDED.slack_user,
+                       updated_at = now()""",
+                member,
+                slack_user,
+            )
+    finally:
+        await database.close()
+    if clear:
+        print(f"{member} has no Slack user; the main channel's own tag is used")
+        return
+    print(f"{member} is tagged as {slack_user}; they are in {len(projects)} project(s)")
+
+
 async def _circleback(args) -> None:
     """Operator-only: a project's Circleback webhook address, its signing secret, or how its
     meetings are filing (circleback.py)."""
@@ -1311,6 +1348,12 @@ def main() -> None:
         default=None,
         help="the messages to post, comma-separated: new_lead, asked; or none",
     )
+    slack_user = commands.add_parser(
+        "slack-user",
+        help="a teammate's Slack user in Tin's Slack, tagged on leads from their LinkedIn",
+    )
+    slack_user.add_argument("member", help="the teammate's Clerk user ID")
+    slack_user.add_argument("slack_user", help="the Slack user ID, or none to clear")
     rb2b_alerts = commands.add_parser(
         "rb2b-alerts",
         help="who sends a managed client's visitor alert requests, and which pages count",
@@ -1456,6 +1499,8 @@ def main() -> None:
         )
     elif args.command == "main-channel":
         asyncio.run(_main_channel(args.project_id, args.channel, args.name, args.tag, args.posts))
+    elif args.command == "slack-user":
+        asyncio.run(_slack_user(args.member, args.slack_user))
     elif args.command == "rb2b-alerts":
         asyncio.run(
             _rb2b_alerts(
