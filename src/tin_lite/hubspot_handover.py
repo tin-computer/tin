@@ -118,7 +118,8 @@ def owner_of(lead: dict[str, Any], rules: Rules, accounts: dict[str, str]) -> st
     """The owner's email. Whose LinkedIn the lead came through decides: the campaign's sender,
     else the teammate whose post or profile they last engaged with, else the one teammate
     connected to them. Everyone else, website visitors included, goes to the default owner.
-    `accounts` maps members to their LinkedIn account's name."""
+    `accounts` maps members to their LinkedIn account's name. The rules may name the member
+    instead: Tin doesn't always know what a LinkedIn account is called."""
 
     connected = lead.get("connected") or []
     member = (
@@ -126,8 +127,24 @@ def owner_of(lead: dict[str, Any], rules: Rules, accounts: dict[str, str]) -> st
         or (lead.get("last") or {}).get("member")
         or (connected[0] if len(connected) == 1 else None)
     )
-    name = _flat(accounts.get(member or "")).casefold()
-    return rules.by_linkedin.get(name, rules.default_owner)
+    keys = (_flat(member).casefold(), _flat(accounts.get(member or "")).casefold())
+    return next(
+        (rules.by_linkedin[key] for key in keys if key in rules.by_linkedin), rules.default_owner
+    )
+
+
+def check_accounts(rules: Rules, accounts: dict[str, str]) -> None:
+    """A LinkedIn in the rules that is nobody's here would quietly send its leads to the default
+    owner, so the run stops before it writes. An id still holds when that LinkedIn is
+    disconnected, so only names are checked."""
+
+    known = {_flat(name).casefold() for name in accounts.values()}
+    names = {key for key in rules.by_linkedin if not key.startswith("user_")}
+    if unknown := sorted(names - known):
+        raise WorkflowInputError(
+            f"{PATH}: no LinkedIn connected in this project is called {', '.join(unknown)[:200]}. "
+            "Use the name Integrations shows, or the account's id from list_integrations"
+        )
 
 
 def next_step(lead: dict[str, Any], thread: list[dict[str, Any]]) -> str:
@@ -275,6 +292,7 @@ async def hand_over(
     """Match each lead and, when sending, add it. Returns one row a lead for the report, with
     ids and links only. `done` marks a lead handed over in Tin as soon as it is in HubSpot."""
 
+    check_accounts(rules, accounts)
     owners = await client.owners()
     wanted = {rules.default_owner, *rules.by_linkedin.values()}
     missing = sorted(wanted - set(owners))
