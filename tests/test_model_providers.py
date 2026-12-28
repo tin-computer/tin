@@ -29,6 +29,7 @@ from tin_lite.model_providers import (
     WebSearchRequest,
     configured_model_router,
     model_failure_reason,
+    openai_one_shot_caching,
 )
 
 
@@ -89,6 +90,51 @@ async def test_openai_adapter_uses_responses_and_validates_json_schema() -> None
     assert result.usage.cached_input_tokens == 2
     assert client.responses.parameters["reasoning"] == {"effort": "high"}
     assert client.responses.parameters["text"]["format"]["strict"] is True
+
+
+@pytest.mark.parametrize(
+    ("model", "one_shot"),
+    [
+        ("gpt-6-luna", True),
+        ("gpt-6.1-sol", True),
+        ("gpt-5.6", True),
+        ("gpt-5.5-pro", False),
+        ("gpt-5", False),
+        ("gpt-4o", False),
+        ("a-self-hosted-model", False),
+    ],
+)
+def test_one_shot_prompts_skip_the_cache_write_where_openai_bills_it(model, one_shot) -> None:
+    expected = {"prompt_cache_options": {"mode": "explicit"}} if one_shot else {}
+    assert openai_one_shot_caching(model) == expected
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_writes_the_prompt_cache_only_when_a_later_call_can_read_it() -> None:
+    sent = []
+
+    class Responses:
+        async def create(self, **parameters):
+            sent.append(parameters)
+            return SimpleNamespace(output_text="answer", output=[])
+
+    client = _Closable()
+    client.responses = Responses()
+    provider = OpenAIModelProvider(api_key="test", client=client)  # noqa: S106
+    question = ModelMessage(role=MessageRole.USER, content="question")
+    answer = ModelMessage(role=MessageRole.ASSISTANT, content="answer")
+
+    await provider.generate(model="gpt-6-sol", request=ModelRequest((question,), system="rules"))
+    await provider.generate(model="gpt-6-sol", request=ModelRequest((question, answer, question)))
+    await provider.generate(model="gpt-6-sol", request=WebSearchRequest((question,)))
+
+    one_shot, conversation, search = sent
+    assert one_shot["prompt_cache_options"] == {"mode": "explicit"}
+    # The prompt itself is untouched.
+    assert one_shot["instructions"] == "rules"
+    assert one_shot["input"] == [{"role": "user", "content": "question"}]
+    assert "prompt_cache_options" not in conversation
+    assert "prompt_cache_options" not in search
 
 
 @pytest.mark.asyncio

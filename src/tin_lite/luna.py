@@ -12,6 +12,7 @@ import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from openai import APIError as OpenAIError
 
+from tin_lite.model_providers import openai_one_shot_caching
 from tin_lite.usage_capture import begin_observation, observe_failure, observe_response
 
 LUNA_INSTRUCTIONS = """\
@@ -137,6 +138,11 @@ class OpenAIResponsesClient:
             "model": self.model,
             "max_output_tokens": 16_384,
             "service_tier": "default",
+            **(
+                {}
+                if payload.get("tools") or payload.get("previous_response_id")
+                else openai_one_shot_caching(self.model)
+            ),
             **payload,
         }
         observation = await begin_observation("openai", "model", "responses", request=request)
