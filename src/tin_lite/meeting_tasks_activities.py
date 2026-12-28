@@ -140,9 +140,11 @@ class MeetingTasksActivities:
         """The other boards a call can settle work for, those the member can read: what the
         model reads (name, short board, streams, team) and what filing needs (project, team,
         item ids). The team's own call gets every client's. A client's call holds outsiders'
-        words, so it gets only the team's own board, never another client's."""
+        words, so it gets only the team's own board without its notes, never another
+        client's."""
 
         work = self._work()
+        team_id = UUID(str(self.team_project_id))
         async with self.db.pool.acquire() as conn:
             clients = await conn.fetch(
                 """SELECT c.project_id, c.name FROM work_clients c
@@ -151,7 +153,7 @@ class MeetingTasksActivities:
                      AND ($1 = $2 OR c.project_id = $2)
                    ORDER BY c.position, c.name""",
                 client_id,
-                UUID(str(self.team_project_id)),
+                team_id,
             )
             streams = await conn.fetch(
                 """SELECT project_id, stream, name FROM work_streams
@@ -170,7 +172,8 @@ class MeetingTasksActivities:
                 continue
             async with self.db.pool.acquire() as conn:
                 team = await self._team(conn, row["project_id"], items)
-            view = meeting_tasks.board_view(items, day, await self._notes(items))
+            notes = await self._notes(items) if client_id == team_id else None
+            view = meeting_tasks.board_view(items, day, notes)
             shown.append(
                 {
                     "name": row["name"],

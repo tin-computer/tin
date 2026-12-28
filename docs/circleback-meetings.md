@@ -102,7 +102,7 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`). The team'
   proposed for the call's own board.
 - A client's call also reads the team's own board, if the member can open it, so the team's own
   work lands there, including when the invite list sent a team call to a client's folder. It
-  never reads another client's board.
+  reads that board without its notes, and never another client's board.
 - Code checks every answer before it reaches the board: each one quotes the call (most of its
   word triples are in the call's file: notes, action items or transcript), a task that matches
   the title of an open item, or one closed in the last 30 days, on its board is dropped as

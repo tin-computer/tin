@@ -266,9 +266,10 @@ def model_input(
                 f"{client} goes on its own board (`board` null), and that is nearly all of it. "
                 f"The team's own work (its product, marketing, hiring or partners, or something "
                 f"for several clients at once) goes on {home}'s board; so does work for another "
-                "client, naming that client. Never name another client on "
-                f"{client}'s board. The invite can be wrong: when nobody from {client} speaks, "
-                "this is the team's own call."
+                f"client, naming that client. {client}'s people can come to read what goes on its "
+                f"board: never name another client there, or anything you know only from {home}'s "
+                f"board. The invite can be wrong: when nobody from {client} speaks, this is the "
+                "team's own call."
             )
         else:
             said = f"This is {client}'s own team call, so it can settle work for any client."

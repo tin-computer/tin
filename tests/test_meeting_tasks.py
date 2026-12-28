@@ -877,7 +877,8 @@ async def test_a_clients_call_can_file_the_teams_own_work_on_the_teams_board(col
     assert "This call was filed under Cruvo because of who was invited" in sent
     assert "goes on Tin's board" in sent
     assert "Quanta" not in sent and "Confidential launch" not in sent
-    assert "Rework client messages in Slack" in sent and "Waits for the review." in sent
+    # The team's items come without their notes: a client's call has no use for them.
+    assert "Rework client messages in Slack" in sent and "Waits for the review." not in sent
     assert await steps.file(run_id) == {"filed": 2, "changed": 0, "failed": 0}
     own = (await b.work.list(EGE, project_id=b.team.id, state="all", assignee="anyone"))["items"]
     filed = next(i for i in own if i["title"] == "Write a panel guide for all clients")
