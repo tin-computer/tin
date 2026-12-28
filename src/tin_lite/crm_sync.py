@@ -353,7 +353,7 @@ def handover_line(handover: dict[str, Any]) -> str:
     if handover.get("off"):
         return f"No leads handed over: {handover['off']}."
     handed = handover.get("handed", 0)
-    line = f"{handed:,} {'lead' if handed == 1 else 'leads'} added to Attio"
+    line = f"{handed:,} {'lead' if handed == 1 else 'leads'} handed over to Attio"
     refused = handover.get("refused", 0)
     return line + (f", {refused:,} Attio didn't accept." if refused else ".")
 

@@ -163,8 +163,8 @@ def test_conversation_reads_as_the_pane_does():
 
 
 def test_the_report_counts_one_lead_as_one():
-    assert crm_sync.handover_line({"handed": 1}) == "1 lead added to Attio."
+    assert crm_sync.handover_line({"handed": 1}) == "1 lead handed over to Attio."
     assert crm_sync.handover_line({"handed": 2, "refused": 1}) == (
-        "2 leads added to Attio, 1 Attio didn't accept."
+        "2 leads handed over to Attio, 1 Attio didn't accept."
     )
     assert crm_sync.handover_line({"off": "no grant"}) == "No leads handed over: no grant."
