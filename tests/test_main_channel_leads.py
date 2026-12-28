@@ -11,6 +11,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from test_campaign_rule import did as viewed
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_leads import lead
@@ -214,6 +215,52 @@ async def test_the_sender_is_tagged_when_their_slack_user_is_known(collection_db
     assert await post(f, slack) == 1
     said = text_of(slack.bodies[1])
     assert said.startswith(f"<@{JAKE}> *Dana Reyes") and "accepted your request" in said
+
+
+async def slack_user(f, member_id, user):
+    await f.db.pool.execute(
+        "INSERT INTO member_slack_users (member, slack_user) VALUES ($1, $2)", member_id, user
+    )
+
+
+async def came_through(f, person):
+    async with f.db.pool.acquire() as conn:
+        sender = await leads._sender(conn, f.project.id, person)
+        return (await leads._tag(conn, f.project.id, sender, FOUNDER))[0]
+
+
+async def test_each_teammate_is_tagged_for_who_came_through_their_linkedin(collection_db):
+    f = await fixture(collection_db)
+    await slack_user(f, USER, JAKE)
+    await slack_user(f, "user_chris", "U0ACHRIS")
+    # Someone from the site only, then a connection of a teammate who has no Slack user.
+    nobody, theirs = await dana(f), await dana(f, index=2)
+    chris, both = await dana(f, index=3), await dana(f, index=4)
+    async with f.db.pool.acquire() as conn:
+        for person, who, degree in (
+            (nobody, "user_chris", 2),
+            (theirs, "user_other", 1),
+            (chris, "user_chris", 1),
+            (both, "user_chris", 1),
+        ):
+            await conn.execute(
+                """INSERT INTO record_degrees (project_id, record_id, member, degree, source)
+                   VALUES ($1, $2, $3, $4, 'linkedin_connections')""",
+                f.project.id,
+                person,
+                who,
+                degree,
+            )
+    assert await came_through(f, nobody) == FOUNDER
+    assert await came_through(f, theirs) == FOUNDER
+    assert await came_through(f, chris) == "U0ACHRIS"
+    # Looking at Jake's profile says more than being Chris's connection.
+    await viewed(f, chris, "viewed", by=USER)
+    assert await came_through(f, chris) == JAKE
+    # A request from Jake says more than being Chris's connection.
+    assert await came_through(f, both) == "U0ACHRIS"
+    await accepted(f, both, 4)
+    assert await came_through(f, both) == JAKE
 
 
 async def test_a_lead_made_by_a_colleague_s_visits_says_whose_they_were(collection_db):
