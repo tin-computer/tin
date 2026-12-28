@@ -19,7 +19,8 @@ Replies and accepts are listed by when Tin read them, so one that Tin read late 
 post rather than in none. Nobody is tagged here.
 
 Tin's first message after an accept waits until the weekday after the post that names the
-person (campaigns.next_step reads the same clock), so the sender can write first.
+person (campaigns.next_step reads the same clock), so the sender can write first. The post
+quotes that message; one the sender writes to them by hand stops it.
 
 Sent through rb2b_slack.send, so it is recorded before Slack is called and never sent twice.
 """
@@ -120,14 +121,27 @@ def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
         )
         for sender, names in senders.items()
     ]
-    follows: dict[str, list[dict]] = {}
+    follows: dict[tuple[str, str], list[dict]] = {}
     for post in accepted:
         if post.get("next"):
-            follows.setdefault(post["next"], []).append(post)
-    lines += [
-        f"• {_who(group, accepted)}: {rb2b_slack._escape(line)}" for line, group in follows.items()
-    ]
+            follows.setdefault((post["next"], post.get("saved") or ""), []).append(post)
+    for (line, saved), group in follows.items():
+        said = f"• {_who(group, accepted)}: {rb2b_slack._escape(line)}"
+        if words := _words(group, saved):
+            said += f"\n{linkedin_accepts.quoted(words)}"
+        lines.append(said)
     return lines
+
+
+def _words(group: list[dict], saved: str) -> str:
+    """The message a group gets: as it goes to them when it reads the same for all, else as the
+    campaign has it, with '[first name]' where each gets their own."""
+
+    words = {post.get("words") or "" for post in group}
+    if len(words) == 1:
+        return words.pop()
+    shown = {name: f"[{name.replace('_', ' ')}]" for name in campaigns.VARIABLES}
+    return campaigns.fill(saved, shown)[0]
 
 
 def _reply_line(reply: dict) -> str:

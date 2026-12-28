@@ -22,7 +22,8 @@ Replied
 Accepted
 • Jake: Jane Doe (Acme, fit 81), Ali Kaya (Bolt, fit 64)
 • Maya: Sam Lee (Hooli, not scored)
-• Jane, Ali: ✉️ Tin sends the campaign's message Wed Dec 23. To write it yourself, hand them over in Tin first
+• Jane, Ali: ✉️ Tin sends this message Wed Dec 23:
+> Thanks for connecting, [first name]. How do you plan your hiring?
 • Sam: ✍️ No message in this campaign: Maya writes to them
 On the site
 • Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
@@ -43,8 +44,9 @@ Sending
 - **Replied:** everyone who wrote back for the first time, whatever their fit, with what became of
   it. Only a run's note is said; a teammate's own note stays in Tin.
 - **Accepted:** grouped by sender, then what follows for them, in the accepted post's own words
-  (`linkedin_accepts.facts`). Those lines go by first name, or the full name where two people or a
-  sender share one.
+  (`linkedin_accepts.facts`), with the message Tin will send. One person's is filled in; for
+  several, `[first name]` marks what each gets their own of. Those lines go by first name, or the
+  full name where two people or a sender share one.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
   when they read one. Best fit first, then companies. Only people with a fit of 50 or more are
   named; the rest, unscored ones too, are counted with a link to Leads.

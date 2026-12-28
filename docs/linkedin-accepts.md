@@ -10,7 +10,8 @@ member picked in People or an agent sent over MCP.
 🟡 Jane Doe accepted Jake's connection request
 Head of TA · Acme · Strong fit
 Campaign: Hiring leads · asked Dec 16
-✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over in Tin first
+✉️ Tin sends this message Sat Dec 20:
+> Thanks for connecting, Jane. How do you hire at Acme?
 [Open chat] [Open in Tin]
 ```
 
@@ -21,7 +22,10 @@ Campaign: Hiring leads · asked Dec 16
   posts" for those reads, "Asked by hand" for a member's pick, with the day it went out.
 - **What comes next,** read as the campaigns run reads it (`campaigns.next_step`):
   - the day the campaign's message goes: its first run of the sender's campaigns workflow on or
-    after the day the step is due;
+    after the day the step is due, and the message itself, filled in as they will get it. A
+    campaign that adapts its messages adds "adapted to them", since the words can still change a
+    little. When
+    Tin has nothing for a name in the message, it says so and that the sender writes;
   - "No message in this campaign: Jake writes to them", or "No campaign message follows" for a
     request outside a campaign;
   - the campaign or the sender's campaigns run is paused, so the message waits.
