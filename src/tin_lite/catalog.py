@@ -2201,8 +2201,10 @@ BUILTIN_WORKFLOWS = (
             "Read the Attio lists crm/universes.yaml maps and keep Leads in step with them: "
             "everyone selected is added or matched by LinkedIn profile or email and tagged with "
             "their universe, tier and signal. People who move universe or leave a list lose "
-            "those tags; nobody is deleted, and Tin never writes to Attio. A list the file "
-            "doesn't name is never read. Counts go to crm/sync.md."
+            "those tags; nobody is deleted. A list the file doesn't name is never read. When the "
+            "file names a handover list, Tin also adds its open leads to that list, each with a "
+            "note on why they fit and what they did, and marks them handed over; it changes "
+            "nothing else in Attio. Counts go to crm/sync.md."
         ),
         executor=crm_sync.KEY,
         version_label="1.0.0",
@@ -2213,13 +2215,15 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode("attio", "store", "Attio", "the mapped lists, read only"),
                 DiagramNode("select", "step", "Choose who goes where", "segment, tier, identifier"),
                 DiagramNode("people", "step", "Keep Leads in step", "add, match, move, untag"),
+                DiagramNode("handover", "step", "Hand leads over", "to the handover list in Attio"),
                 DiagramNode("files", "receipt", "Counts, in Files", "crm/sync.md"),
             ),
             edges=(
                 DiagramEdge("map", "select"),
                 DiagramEdge("attio", "select"),
                 DiagramEdge("select", "people"),
-                DiagramEdge("people", "files"),
+                DiagramEdge("people", "handover"),
+                DiagramEdge("handover", "files"),
             ),
         ),
         schedule_modes=("on_demand", "daily"),

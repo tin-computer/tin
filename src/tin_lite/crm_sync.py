@@ -4,8 +4,9 @@ A project's `crm/universes.yaml` names the CRM lists Tin may read and, for each,
 says a person's segment and which segments make up each universe (the groups the client sells to
 differently). Tin keeps People in step with those lists: everyone selected is added or matched
 (LinkedIn profile, then email) with managed tags, and a re-sync takes managed tags off people
-who moved universe or left a list. The CRM stays in charge; Tin never writes to it, and never
-deletes or forgets a person. A list the file does not name is never read.
+who moved universe or left a list. The CRM stays in charge, and Tin never deletes or forgets a
+person. A list the file does not name is never read. When the file also names a `handover` list,
+Tin adds its leads to that list (crm_handover.py); it changes nothing else in the CRM.
 
 Managed tags, by prefix: `universe: `, `tier `, `signal: `, `from: attio/`, `account: `. A
 member's own tags are never touched.
@@ -60,6 +61,8 @@ class Mapping:
     crm: str
     lists: tuple[ListRule, ...]
     accounts: tuple[AccountRule, ...]
+    # The list Tin adds its leads to; None when the project hands nothing over.
+    handover: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,9 @@ class Planned:
 class Plan:
     people: list[Planned] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
+    # Every person in the CRM by LinkedIn profile, and who is on the handover list already.
+    crm_people: dict[str, str] = field(default_factory=dict)
+    handed: set[str] = field(default_factory=set)
 
 
 def load_mapping(text: str) -> Mapping:
@@ -139,7 +145,14 @@ def load_mapping(text: str) -> Mapping:
         accounts.append(AccountRule(name, segment_field))
     if not lists:
         raise WorkflowInputError(f"{PATH} maps no lists")
-    return Mapping(crm, tuple(lists), tuple(accounts))
+    handover = data.get("handover")
+    if handover is not None:
+        handover = (handover or {}).get("list") if isinstance(handover, dict) else None
+        if not isinstance(handover, str) or not SLUG.match(handover):
+            raise WorkflowInputError(f"{PATH}: `handover` needs a valid `list` slug")
+        if handover in {rule.list for rule in lists}:
+            raise WorkflowInputError(f"{PATH}: `handover` can't be a list Tin also reads from")
+    return Mapping(crm, tuple(lists), tuple(accounts), handover)
 
 
 def company_from_fit(text: str | None) -> str | None:
@@ -295,6 +308,16 @@ async def plan_attio(mapping: Mapping, client: Any) -> Plan:
             account_index(await client.entries(rule.list), companies, rule.segment_field)
         )
     plan = Plan()
+    if mapping.handover:
+        for record_id, record in people.items():
+            link = profile_url(_text(record.get("values") or {}, "linkedin"))
+            if link:
+                plan.crm_people.setdefault(link.lower(), record_id)
+        plan.handed = {
+            entry["parent_record_id"]
+            for entry in await client.entries(mapping.handover)
+            if isinstance(entry.get("parent_record_id"), str)
+        }
     seen: set[str] = set()
     for rule in mapping.lists:
         rows = person_rows(await client.entries(rule.list), people, rule.segment_field, companies)
@@ -319,7 +342,19 @@ def summary(counts: dict[str, Any]) -> str:
         + f": {counts.get('added', 0):,} new, {counts.get('retagged', 0):,} moved or left a list."
     )
     skipped = sum((counts.get("skipped") or {}).values())
-    return line + (f" {skipped:,} entries left out." if skipped else "")
+    line += f" {skipped:,} entries left out." if skipped else ""
+    handover = counts.get("handover")
+    if handover:
+        line += " " + handover_line(handover)
+    return line
+
+
+def handover_line(handover: dict[str, Any]) -> str:
+    if handover.get("off"):
+        return f"No leads handed over: {handover['off']}."
+    line = f"{handover.get('handed', 0):,} leads added to Attio"
+    refused = handover.get("refused", 0)
+    return line + (f", {refused:,} Attio didn't accept." if refused else ".")
 
 
 async def apply(
@@ -409,4 +444,6 @@ def report(counts: dict[str, Any], *, run_id: UUID) -> str:
     if skipped:
         lines += ["", "Left out:", ""]
         lines += [f"- {reason}: {n:,}" for reason, n in sorted(skipped.items())]
+    if counts.get("handover"):
+        lines += ["", "## Leads handed over", "", handover_line(counts["handover"])]
     return "\n".join(lines) + "\n"
