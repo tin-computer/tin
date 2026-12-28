@@ -124,4 +124,4 @@ folder is a client on the [Work board](work.md) (`work_clients.slug`). The team'
   (`circleback status` shows it).
 
 Code: `circleback.py`, `meeting_tasks.py`, `meeting_tasks_activities.py`, the `circleback` CLI
-command, migrations 107, 110 and 134.
+command, migrations 107, 110 and 136.
