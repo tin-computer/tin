@@ -91,7 +91,7 @@ _ASKS = f"""{campaigns._THREADS},
 # that one isn't a reply. $5 campaigns or null.
 _CONTACTS = f"""{_ASKS},
     answers AS MATERIALIZED (
-        SELECT DISTINCT ON (c.n) c.n, msg.created_at, msg.body, t.url
+        SELECT DISTINCT ON (c.n) c.n, msg.created_at, msg.first_seen_at, msg.body, t.url
         FROM threads t
         JOIN linkedin_inbox_messages msg ON msg.project_id = $1
          AND msg.member = t.member AND msg.conversation_id = t.conversation_id
@@ -104,7 +104,8 @@ _CONTACTS = f"""{_ASKS},
                             AND later.n > c.n AND later.sent_at < msg.created_at)
         ORDER BY c.n, msg.created_at)
     SELECT c.how, c.person, c.sender, c.campaign_id, c.sent_at, c.accepted_at,
-        reply.created_at AS replied_at, reply.body AS reply, reply.url AS reply_url,
+        reply.created_at AS replied_at, reply.first_seen_at AS reply_read_at,
+        reply.body AS reply, reply.url AS reply_url,
         (SELECT value_text FROM record_values v WHERE v.record_id = c.person
             AND v.field = 'name') AS name
     FROM contacts c
@@ -174,7 +175,8 @@ async def contacts(
     campaign_ids: Iterable[UUID] | None = None,
 ) -> list[dict[str, Any]]:
     """Everyone Tin reached, oldest first: by one sender, or for some campaigns, or all. `how`
-    is 'request' or 'message'; `campaign_id` is none for a request no campaign made."""
+    is 'request' or 'message'; `campaign_id` is none for a request no campaign made.
+    `reply_read_at` is when Tin first read the reply, which can be a day after it was written."""
 
     rows = await conn.fetch(
         _CONTACTS,

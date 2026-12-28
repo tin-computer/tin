@@ -17,6 +17,9 @@ of the project's `alert_pages`; with none set every page counts. A company of th
 Everyone else waits for the evening digest (rb2b_slack). Nobody is posted twice in a project
 (`rb2b_alerts`).
 
+A project with both the daily post and `new_lead` on (main_channel.folds_visits) gets no post
+for a visit: the daily post lists it. The claim and the request happen all the same.
+
 The sender is per project, on the RB2B hook (`tin-lite rb2b-alerts`). With no sender nothing is
 queued and the 👋 post says nothing about a request.
 
@@ -42,8 +45,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from tin_lite import linkedin_requests as requests
+from tin_lite import main_channel, rb2b_slack
 from tin_lite import people_records as records
-from tin_lite import rb2b_slack
 from tin_lite.integrations import IntegrationError
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,8 @@ LINKEDIN_POSTS_PER_READ = 10
 # A LinkedIn signal older than this is history, not news: no post.
 LINKEDIN_FRESH = timedelta(days=7)
 SIGNALS = ("viewed", "reacted", "commented")
+# The keys of the posts about a visit; a LinkedIn signal's start with `linkedin:`.
+VISIT_KEYS = ("visitor:", "company:")
 # The quick read of who accepted: every four hours from 9:00 to 17:00, the founder's time.
 RECENT_FROM, RECENT_TO, RECENT_EVERY = 9, 17, 4
 # What sets a site's name off a page title: a bar, an en or em dash, or a hyphen.
@@ -245,10 +250,13 @@ async def post(
 ) -> str:
     """Post one alert: claim its people, ask the sender's requests (`ask`, which queues them),
     post 🟡 for anyone already connected to the sender and 👋 for the rest. Returns the 👋
-    post's outcome (`rb2b_slack.send`), or `already` when nobody is left to post. A company
-    alert with nobody in it is posted as it is."""
+    post's outcome (`rb2b_slack.send`), `already` when nobody is left to post, or `folded` for a
+    visit the daily post lists instead. A company alert with nobody in it is posted as it is."""
 
+    folded = key.startswith(VISIT_KEYS) and await main_channel.folds_visits(db.pool, project_id)
     if alert["kind"] == "company" and not alert["people"]:
+        if folded:
+            return "folded"
         body = rb2b_slack.hello_message(alert)
         return await rb2b_slack.send(
             db, slack, project_id=project_id, key=key, place=place, body=body
@@ -296,6 +304,8 @@ async def post(
                 )
                 if request["status"] in WENT_OUT:
                     sent.add(person["id"])
+    if folded:
+        return "folded"
     for person in people:
         if person["id"] in connected:
             body = rb2b_slack.follow_message(
@@ -467,6 +477,9 @@ async def follow_up(runtime: Any, settings: Any) -> dict[str, int]:
         """SELECT a.project_id, a.record_id, a.member, a.person
            FROM rb2b_alerts a JOIN linkedin_requests q ON q.id = a.request_id
            WHERE q.status = 'connected' AND a.created_at > $1
+             -- A visit the daily post listed instead has no post to follow.
+             AND EXISTS (SELECT 1 FROM rb2b_slack_posts v WHERE v.project_id = a.project_id
+                         AND v.post_key = a.post_key)
              AND NOT EXISTS (SELECT 1 FROM rb2b_slack_posts p WHERE p.project_id = a.project_id
                              AND p.post_key = 'connected:' || a.record_id::text)""",
         since,

@@ -388,15 +388,15 @@ def _company_visits(rows: list, buying: tuple[str, ...] | list[str]) -> dict[str
 
 async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
     """Each person's one-to-one LinkedIn messages with members, oldest first: {thread, member,
-    at, direction, body}. LinkedIn files the note on a member's request as the person's own
-    message once they accept. The note of a request Tin sent is left out, and what follows it in
-    the thread answers it (`answers`); one a member sent by hand is given back as theirs
-    (`_by_hand`)."""
+    at, read_at, direction, body}, `read_at` being when Tin first read it. LinkedIn files the
+    note on a member's request as the person's own message once they accept. The note of a
+    request Tin sent is left out, and what follows it in the thread answers it (`answers`); one
+    a member sent by hand is given back as theirs (`_by_hand`)."""
 
     rows = await conn.fetch(
         f"""{campaigns._THREADS}
             SELECT t.record_id, t.member, t.conversation_id, msg.created_at, msg.direction,
-                msg.body
+                msg.body, msg.first_seen_at
             FROM threads t
             JOIN linkedin_inbox_messages msg ON msg.project_id = $1 AND msg.member = t.member
              AND msg.conversation_id = t.conversation_id
@@ -446,6 +446,7 @@ async def inbox(conn, project_id: UUID, ids: list[UUID]) -> dict[UUID, list[dict
                 "thread": (row["member"], row["conversation_id"]),
                 "member": row["member"],
                 "at": row["created_at"],
+                "read_at": row["first_seen_at"],
                 "direction": "outbound" if by_hand else row["direction"],
                 "body": row["body"],
                 "answers": thread in noted,
@@ -463,9 +464,10 @@ def _by_hand(body: str, name: str | None) -> bool:
     return bool(called) and len(called[0]) > 1 and called[0] in opening[1:]
 
 
-def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
-    """When the person answered something a member wrote, whoever wrote first. What someone
-    sends before anyone here wrote to them is often a pitch and says nothing about buying."""
+def answers_in(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages in which the person answered something a member wrote, whoever wrote first.
+    What someone sends before anyone here wrote to them is often a pitch and says nothing about
+    buying."""
 
     written: set[Any] = set()
     found = []
@@ -473,8 +475,12 @@ def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
         if message["direction"] == "outbound":
             written.add(message["thread"])
         elif message["thread"] in written or message.get("answers"):
-            found.append(message["at"])
+            found.append(message)
     return found
+
+
+def replies_in(messages: list[dict[str, Any]]) -> list[datetime]:
+    return [message["at"] for message in answers_in(messages)]
 
 
 async def _evidence(

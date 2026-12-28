@@ -419,7 +419,7 @@ class PackReader:
             "SELECT slug FROM work_clients WHERE project_id = $1", self.project.id
         )
 
-    async def _not_leads(self, persons: set[UUID], listed: list[str]) -> dict[UUID, str]:
+    async def not_leads(self, persons: set[UUID], listed: list[str]) -> dict[UUID, str]:
         """Who is never a lead, with why: customers, people who already use the product,
         the team, the client's own team, other clients (on the team's own project), and the
         client's not_leads (domains, addresses or company names)."""
@@ -732,7 +732,7 @@ class PackReader:
                 until,
                 people_icp.FIT,
             )
-        left_out = await self._not_leads(
+        left_out = await self.not_leads(
             {lead["person"] for lead in everyone} | {event["person"] for event in events},
             not_leads,
         )

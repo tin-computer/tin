@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from tin_lite import daily_clock
 from tin_lite.linkedin_invitations import NOTE_LIMIT
 from tin_lite.linkedin_messages import MESSAGE_LIMIT
 
@@ -528,7 +529,9 @@ _PEOPLE = f"""
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
             AND i.kind = 'linkedin_member') AS linkedin_member,
         (SELECT x.state FROM record_relationships x WHERE x.record_id = r.id
-            AND x.member = k.sender) AS relationship
+            AND x.member = k.sender) AS relationship,
+        (SELECT p.timezone FROM notification_channels n JOIN projects p ON p.id = n.project_id
+            WHERE n.project_id = e.project_id AND n.daily_post) AS daily_zone
     FROM campaign_enrollments e
     JOIN campaigns k ON k.id = e.campaign_id
     JOIN records r ON r.id = e.record_id
@@ -720,7 +723,11 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
       `by_hand`, the sequence is done, or LinkedIn won't take the step: `undeliverable`).
 
     A lead the sender is already connected to skips the connection request. Messages count by
-    how many the lead has had, so a sequence saved again doesn't send anyone a step twice."""
+    how many the lead has had, so a sequence saved again doesn't send anyone a step twice.
+
+    Where the project has a daily post (`daily_zone`, notifications_daily.py), the first message
+    after an accepted request also waits until the weekday after the post that names the
+    person, so the sender can write first."""
 
     if row.get("replied_at") is not None:
         return {"action": "none", "why": "replied"}
@@ -751,6 +758,9 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
     since = times[-1] if times else (accepted or row["enrolled_at"])
     # The sequence's first step goes when the lead joins; every other waits its days.
     due = since + timedelta(days=step["delay_days"] or 0)
+    zone = row.get("daily_zone")
+    if not times and zone and status == "accepted" and accepted:
+        due = max(due, daily_clock.hold_until(accepted, daily_clock.zone(zone)))
     if now < due:
         return {"action": "wait", "why": "delay", "until": due}
     return {"action": "message", "step": len(times) + 1, "kind": step["kind"], "body": step["body"]}
