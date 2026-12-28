@@ -6,7 +6,8 @@ Source configs can come from project files, so every URL is treated as untrusted
 - Every host is resolved first and refused unless all of its addresses are public; the
   connection goes to the vetted address with the original name for TLS (no rebinding).
 - Redirects are followed by hand, at most five, each one vetted again.
-- No cookies and no credentials are sent; bodies are capped (5 MB, 10 MB for sitemaps) before
+- No cookies are sent, and no credentials but a key a caller passes for its own API's host, which
+  a redirect to another host never gets; bodies are capped (5 MB, 10 MB for sitemaps) before
   and after gzip or deflate.
 - Hosts that answer bursts with 429 are paced process-wide (`news.google.com`, one request per
   1.5 s), and a 429 pauses that host for every concurrent fetch, honouring Retry-After. The
@@ -40,14 +41,14 @@ CONCURRENCY = 10
 HOST_GAP = {
     "news.google.com": 1.5,
     "api.gdeltproject.org": 5.0,
-    "arctic-shift.photon-reddit.com": 1.2,
     "hn.algolia.com": 0.15,
 }
 # What a refused read keeps of its answer: a short body and the rate-limit headers, so a source's
-# status can say why (Arctic Shift reports a spent budget in its body, with x-ratelimit-reset).
+# status can say why.
 # Retries for a paced host when the caller doesn't say: its 429s are expected and waited out.
 DEFAULT_PACED_RETRIES = 4
 ERROR_BODY = 300
+SECRET_HEADERS = frozenset({"authorization", "x-api-key"})
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _host_next: dict[str, float] = {}
 
@@ -71,6 +72,11 @@ class Response:
 
 def _host(url: str) -> str:
     return (urllib.parse.urlsplit(url).hostname or "").lower()
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, parts.netloc.lower()
 
 
 async def pace(url: str) -> None:
@@ -278,16 +284,20 @@ class PublicReader:
             await pace(url)
             try:
                 async with self._gate, asyncio.timeout(seconds + 5):
-                    current = url
+                    current, sent = url, headers
                     for _hop in range(MAX_REDIRECTS + 1):
                         if not self.allowed(current):
                             raise FetchError("the address is not a public http(s) URL")
                         response = await self._once(
-                            current, data=data, headers=headers, limit=max_bytes
+                            current, data=data, headers=sent, limit=max_bytes
                         )
                         if response.status not in REDIRECTS:
                             break
                         current = urllib.parse.urljoin(current, response.headers["location"])
+                        if _origin(current) != _origin(url):
+                            sent = {
+                                k: v for k, v in sent.items() if k.lower() not in SECRET_HEADERS
+                            }
                         data = None if response.status in {301, 302, 303} else data
                     else:
                         raise FetchError("too many redirects")

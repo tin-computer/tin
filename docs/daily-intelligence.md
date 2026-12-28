@@ -247,7 +247,10 @@ workflow.
   - `intel/sources/hn-reddit.json`: `{"hn": {"queries": [{"q", "tags"}], "extra_params",
     "quote_multiword", "thread_comments"}, "reddit": {"subreddits": [{"name", "all_posts",
     "post_queries", "comment_queries"}], "thread_comments"}}`. Tin uses its own endpoints
-    (Algolia for HN, Arctic Shift for Reddit), whatever the file says.
+    (Algolia for HN, ScrapeCreators for Reddit), whatever the file says. Reddit needs
+    `TIN_LITE_SCRAPECREATORS_API_KEY`, a paid key: a listing page, a thread and a comment search
+    each cost one credit. Without the key or with no credits left, each Reddit source fails with
+    that reason and the rest of the brief goes on.
 - Optional: an X List on Tin's own X account, pinned for the client by an operator
   (`tin-lite intel-x-list`). It is read through Tin's X reader (`TIN_LITE_X_WEB_*`), never
   through an X connection of the client's.

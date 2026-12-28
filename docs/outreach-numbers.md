@@ -53,6 +53,7 @@ Posts say "sent", "accepted" and "replied". They don't say "warm lead", "reached
 | Campaigns page, `list_campaigns`, `get_campaign` | `of_campaigns` |
 | `connection_request_results` (by People tag) | `contacts`, `acceptance` |
 | Daily campaigns post ([campaigns](leads-campaigns.md)) | `period` for the whole days since the last run, `standing` for each campaign, `reads` for what wasn't measured |
+| Daily post ([client messages](slack-client-messages.md)) | `period` for what went out since 9:00 the day before, `standing` for each campaign, `contacts` for who accepted and replied, by when Tin read it |
 | Weekly update ([weekly client update](weekly-client-update.md)) | `leads`, `period`, `standing`, `reads` |
 
 ## What keeps it one count

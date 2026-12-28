@@ -185,6 +185,11 @@ class Settings(BaseSettings):
     pagespeed_api_key: SecretStr | None = Field(default=None, alias="TIN_LITE_PAGESPEED_API_KEY")
     # Optional Podscan API key for managed.podscan (podcast search for guest booking).
     podscan_api_key: SecretStr | None = Field(default=None, alias="TIN_LITE_PODSCAN_API_KEY")
+    # Optional ScrapeCreators API key: how intel.daily reads Reddit. Without it, Reddit sources fail
+    # with that reason and the rest of the brief goes on.
+    scrapecreators_api_key: SecretStr | None = Field(
+        default=None, alias="TIN_LITE_SCRAPECREATORS_API_KEY"
+    )
     github_lookup_token: SecretStr | None = Field(
         default=None, alias="TIN_LITE_GITHUB_LOOKUP_TOKEN"
     )
