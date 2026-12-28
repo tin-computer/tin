@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -261,6 +262,14 @@ async def test_a_lead_is_due_the_request_then_each_message_on_its_day():
         "action": "none",
         "why": "undeliverable",
     }
+    # The first refusal waits for its day, then the request goes again.
+    refused = row(request_status="refused", ask_again_at=now + day)
+    assert campaigns.next_step(steps, refused, now) == {
+        "action": "wait",
+        "why": "refused",
+        "until": now + day,
+    }
+    assert campaigns.next_step(steps, refused, now + day)["action"] == "request"
     assert campaigns.next_step(steps, row(request_status="not_pending"), now)["why"] == (
         "not_accepted"
     )
@@ -864,6 +873,80 @@ async def test_a_lead_linkedin_won_t_take_leaves_and_isn_t_placed_again(
     # They aren't offered to the model again.
     assert (await acts.campaigns_enroll(later))["enrolled"] == 0
     assert router.of("campaign_enrollment") == []
+
+
+async def test_a_lead_linkedin_refused_stays_and_is_asked_again(collection_db, no_temporal, clock):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one = await lead(f, 1, fit=87, company="Acme")
+    cid = await campaign(f, "Founders", [REQUEST, AFTER])
+    await join(f, cid, one)
+    acts = work(f, Cloud(f.db), Router())
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 1
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'refused', settled_at = now(), "
+        "ask_again_at = now() + interval '22 days' WHERE record_id = $1",
+        one,
+    )
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 0
+    assert (await enrollment(f, one))["end_reason"] is None
+    # Their day has come, by the run's clock and by Postgres's.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET ask_again_at = $1", min(clock.now, datetime.now(UTC))
+    )
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 1
+    # Refused again, with no other day: they leave.
+    await f.db.pool.execute(
+        "UPDATE linkedin_requests SET status = 'refused', settled_at = now() "
+        "WHERE status = 'queued'"
+    )
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 0
+    assert (await enrollment(f, one))["end_reason"] == "undeliverable"
+
+
+async def test_leads_refused_before_the_change_return_to_their_campaign(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one, two = await lead(f, 1, fit=87), await lead(f, 2, fit=87)
+    cid = await campaign(f, "Founders", [REQUEST, AFTER])
+    await join(f, cid, one, two)
+    acts = work(f, Cloud(f.db), Router())
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 2
+    for person, status in ((one, "refused"), (two, "unknown_person")):
+        await f.db.pool.execute(
+            "UPDATE linkedin_requests SET status = $2, settled_at = now() WHERE record_id = $1",
+            person,
+            status,
+        )
+    await acts.campaigns_top_up(await a_run(f))
+    assert (await enrollment(f, one))["end_reason"] == "undeliverable"
+    path = Path(__file__).parents[1] / "migrations/139_linkedin_refused_requests.sql"
+    await f.db.pool.execute(path.read_text())
+    assert (await enrollment(f, one))["ended_at"] is None
+    assert (await enrollment(f, two))["end_reason"] == "undeliverable"
+    waits = await f.db.pool.fetchval(
+        "SELECT ask_again_at - settled_at FROM linkedin_requests WHERE record_id = $1", one
+    )
+    assert waits == timedelta(days=requests.REASK_DAYS)
+
+
+async def test_someone_refused_outside_a_campaign_is_asked_again_by_the_daily_run(
+    collection_db, no_temporal, clock
+):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    one = await lead(f, 1, fit=87)
+    async with f.db.pool.acquire() as conn:
+        await requests.ask(conn, f.project.id, USER, [one], request_id=uuid4())
+        await conn.execute(
+            "UPDATE linkedin_requests SET status = 'refused', settled_at = now(), "
+            "ask_again_at = now() - interval '1 minute'"
+        )
+    acts = work(f, Cloud(f.db), Router())
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 1
+    assert (await acts.campaigns_top_up(await a_run(f)))["queued"] == 0
 
 
 async def test_requests_go_at_half_pace_after_linkedin_s_limit(collection_db, no_temporal, clock):
