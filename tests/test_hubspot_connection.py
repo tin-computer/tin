@@ -57,6 +57,9 @@ def mocked(seen, *, scopes=hubspot.SCOPES, expires=1800, refresh=200, api=None):
                 {"access_token": "access-1", "refresh_token": "refresh-1", "expires_in": expires},
             )
         if path == "/oauth/2026-09/token/introspect":
+            form = parse_qs(request.content.decode())
+            if not {"client_id", "client_secret", "token"} <= form.keys():
+                return reply(400, {"status": "error"})
             return reply(
                 200,
                 {

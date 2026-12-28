@@ -86,7 +86,7 @@ async def main() -> None:
         about = await form(
             f"{hubspot.TOKEN_URL}/introspect",
             token_type_hint="access_token",  # noqa: S106
-            access_token=tokens["access_token"],
+            token=tokens["access_token"],
         )
         print(f"Account: {about.get('hub_domain')} ({about.get('hub_id')}); token renewal works")
         missing = set(hubspot.SCOPES) - set(about.get("scopes") or [])

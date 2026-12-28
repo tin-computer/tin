@@ -374,7 +374,7 @@ class HubSpotConnection:
         )
         about = await self._token_request(
             f"{TOKEN_URL}/introspect",
-            {"token_type_hint": "access_token", "access_token": tokens["access_token"]},
+            {"token_type_hint": "access_token", "token": tokens["access_token"]},
         )
         portal = about.get("hub_id")
         if about.get("active") is not True or type(portal) is not int:
