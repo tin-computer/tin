@@ -355,6 +355,7 @@ async def withdrawals_stuck(db, settings, *, hours: int = 24) -> list[Problem]:
 WARNED = {
     "challenge": "LinkedIn asked {who} to verify their account",
     "rate_limited": "LinkedIn asked {who} to slow down",
+    "refused": "LinkedIn keeps refusing requests from {who}",
 }
 WARNED_DEFAULT = "LinkedIn refused a request from {who}"
 
@@ -371,7 +372,8 @@ async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
                FROM linkedin_sending_events e
                WHERE e.kind IN ('limit_hit', 'warning', 'target_changed'))
            SELECT e.id, e.member, e.kind, e.at, e.detail->>'reason' AS reason,
-                  e.detail->>'why' AS why, e.detail->>'target' AS target,
+                  e.detail->>'answer' AS answer, e.detail->>'why' AS why,
+                  e.detail->>'target' AS target,
                   e.detail->>'cap' AS cap, s.projects, s.held_until
            FROM events e
            LEFT JOIN LATERAL (
@@ -431,6 +433,8 @@ async def sending_slowed(db, settings, *, hours: int = 24) -> list[Problem]:
                 f"Campaigns ask {row['target']} people this week; the weekly cap is "
                 f"{row['cap']}. Reason: {row['why'] or 'none kept'}"
             )
+        if row["answer"]:
+            detail += f" LinkedIn answered {row['answer']}."
         problems.append(
             Problem(
                 "sending_slowed",

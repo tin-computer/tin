@@ -303,8 +303,8 @@ async def test_a_choice_starts_one_real_run_and_a_failed_start_queues_nothing(
 class InviteCloud:
     """The LinkedIn sandbox for sending: answers each request and relationship read as told."""
 
-    def __init__(self, db, *, outcomes=None, states=None):
-        self.db = db
+    def __init__(self, db, *, outcomes=None, states=None, error=None):
+        self.db, self.error = db, error
         self.outcomes, self.states = outcomes or {}, states or {}
         self.calls, self.cleaned = [], []
 
@@ -323,10 +323,12 @@ class InviteCloud:
         answer = self.outcomes.get(packet["member"], "sent")
         if isinstance(answer, Exception):
             raise answer
+        error = {"error": self.error} if self.error and answer == "refused" else {}
         return {
             "member": packet["member"],
             "outcome": answer,
             "invitation": "urn:li:fsd_invitation:9" if answer == "sent" else None,
+            **error,
         }
 
     async def cleanup(self, sandbox_id):
@@ -558,6 +560,86 @@ async def test_linkedin_s_warning_pauses_sending_until_you_resume(collection_db,
         assert (await http.post(f"{base}/sending/resume")).json()["sending"]["paused"] is False
     cloud.outcomes = {}
     assert (await acts.next(run_id))["action"] == "send"
+
+
+RESEND = {"status": 400, "code": "CANT_RESEND_YET", "message": "Not yet"}
+
+
+async def refuse(f, monkeypatch, numbers):
+    """Send to each of these people, LinkedIn refusing every one."""
+
+    batch, known = await read_and_queue(f, *numbers)
+    clock = Clock(MONDAY)
+    cloud = InviteCloud(f.db, outcomes={member(n): "refused" for n in numbers}, error=RESEND)
+    acts = sender(f, cloud)
+    run_id = await requests_run(f, batch)
+    await acts.prepare(run_id)
+    for turn in range(len(numbers)):
+        clock.now = MONDAY + timedelta(hours=turn)
+        monkeypatch.setattr(linkedin_requests_activities, "datetime", clock())
+        step = await acts.next(run_id)
+        assert step["action"] == "send", turn
+        await acts.send({"run_id": run_id, "request_id": step["request_id"]})
+    return acts, run_id, known
+
+
+async def test_one_refusal_keeps_what_linkedin_said_and_the_rest_go_on(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    _acts, _run, known = await refuse(f, monkeypatch, [1, 4])
+    rows = await f.db.pool.fetch("SELECT * FROM linkedin_requests")
+    assert {row["status"] for row in rows} == {"refused"}
+    assert {row["refusal"] for row in rows} == {"HTTP 400 CANT_RESEND_YET"}
+    for row in rows:
+        assert row["ask_again_at"] - row["settled_at"] == timedelta(days=requests.REASK_DAYS)
+    kept = await f.db.pool.fetchval(
+        "SELECT result FROM effect_receipts WHERE result->'answer'->>'outcome' = 'refused' LIMIT 1"
+    )
+    assert "CANT_RESEND_YET" in str(kept) and "Not yet" in str(kept)
+    async with f.db.pool.acquire() as conn:
+        assert (await requests.sending(conn, f.project.id, USER))["held"] is False
+        # No warning on record: the campaigns' week isn't halved.
+        assert not await conn.fetchval(
+            "SELECT count(*) FROM linkedin_sending_events WHERE kind = 'warning'"
+        )
+        assert known[member(1)] not in await requests.pickable(conn, f.project.id, USER)
+
+
+async def test_three_refusals_in_a_row_pause_sending(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    acts, run_id, _known = await refuse(f, monkeypatch, [1, 4, 5])
+    async with f.db.pool.acquire() as conn:
+        sending = await requests.sending(conn, f.project.id, USER)
+        assert sending["held"] is True and sending["paused_reason"] == "refused"
+        detail = await conn.fetchval(
+            "SELECT detail::text FROM linkedin_sending_events WHERE kind = 'warning'"
+        )
+        assert "HTTP 400 CANT_RESEND_YET" in detail
+        # Once the member resumes, the count starts over.
+        await requests.resume(conn, f.project.id, USER)
+        assert not await requests.keeps_refusing(conn, USER)
+
+
+async def test_someone_linkedin_refused_is_asked_once_more_weeks_later(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    _acts, _run, known = await refuse(f, monkeypatch, [1])
+    person_id = known[member(1)]
+    async with f.db.pool.acquire() as conn:
+        assert await requests.refused_due(conn, f.project.id, USER) == []
+        await conn.execute("UPDATE linkedin_requests SET ask_again_at = now() - interval '1 hour'")
+        assert await requests.refused_due(conn, f.project.id, USER) == [person_id]
+        again = await requests.ask(conn, f.project.id, USER, [person_id], request_id=uuid4())
+        assert again["queued"] == 1
+        # Asked again: they aren't due a third time, whatever comes of it.
+        assert await requests.refused_due(conn, f.project.id, USER) == []
+        second = await conn.fetchval("SELECT id FROM linkedin_requests WHERE status = 'queued'")
+        run_id = await conn.fetchval("SELECT id FROM workflow_runs LIMIT 1")
+        assert await requests.settle(conn, second, "refused", run_id=run_id) == "refused"
+        assert (
+            await conn.fetchval("SELECT ask_again_at FROM linkedin_requests WHERE id = $1", second)
+            is None
+        )
+        assert person_id not in await requests.pickable(conn, f.project.id, USER)
+        assert await requests.refused_due(conn, f.project.id, USER) == []
 
 
 async def test_linkedin_s_weekly_limit_holds_sending_for_seven_days(collection_db, monkeypatch):

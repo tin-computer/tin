@@ -100,10 +100,10 @@ class LinkedInRequestsActivities:
         async with self.db.pool.acquire() as conn:
             return await requests.next_step(conn, run.id, datetime.now(UTC))
 
-    async def _pause(self, member: str, code: str) -> None:
+    async def _pause(self, member: str, code: str, *, answer: str | None = None) -> None:
         until = datetime.now(UTC) + requests.LIMIT_HOLD if code == "limit" else None
         async with self.db.pool.acquire() as conn:
-            await requests.pause(conn, member, code, until=until)
+            await requests.pause(conn, member, code, until=until, answer=answer)
 
     @activity.defn(name="linkedin_requests_send")
     async def send(self, control: dict) -> dict:
@@ -159,19 +159,30 @@ class LinkedInRequestsActivities:
             outcome = code
         else:
             outcome = answer.outcome
+        said = requests.refusal_line(answer.error) if answer else None
         status = await self._settle(
-            run, request_id, outcome, invitation=answer.invitation if answer else None
+            run,
+            request_id,
+            outcome,
+            invitation=answer.invitation if answer else None,
+            refusal=said,
         )
-        if outcome == "limit":
-            await self._pause(request["member"], "limit")
-        elif outcome == "refused" or outcome in STOPPING:
-            await self._pause(request["member"], outcome)
+        if outcome == "limit" or outcome in STOPPING:
+            await self._pause(request["member"], outcome, answer=said)
+        elif outcome == "refused":
+            # One refusal is about that person; several in a row are about the account.
+            async with self.db.pool.acquire() as conn:
+                stop = await requests.keeps_refusing(conn, request["member"])
+            if stop:
+                await self._pause(request["member"], outcome, answer=said)
         return {"outcome": outcome, "status": status}
 
-    async def _settle(self, run, request_id: UUID, outcome: str, *, invitation=None) -> str:
+    async def _settle(
+        self, run, request_id: UUID, outcome: str, *, invitation=None, refusal=None
+    ) -> str:
         async with self.db.pool.acquire() as conn, conn.transaction():
             return await requests.settle(
-                conn, request_id, outcome, run_id=run.id, invitation=invitation
+                conn, request_id, outcome, run_id=run.id, invitation=invitation, refusal=refusal
             )
 
     async def _look_up(self, run, request, session, actor) -> tuple[str | None, str | None]:

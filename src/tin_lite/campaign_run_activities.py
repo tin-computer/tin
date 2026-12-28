@@ -339,6 +339,18 @@ class CampaignsActivities(LinkedInInboxActivities):
         )
         service = ConnectionRequests(runtime, self.settings)
         queued, refused = 0, None
+        # People asked outside a campaign whose request LinkedIn refused weeks ago.
+        async with self.db.pool.acquire() as conn:
+            again = await requests.refused_due(conn, run.project_id, sender)
+        if again[:room]:
+            answer = await service.ask(
+                run.project_id,
+                sender,
+                again[:room],
+                request_id=uuid5(NAMESPACE_URL, f"tin:campaigns:{run.id}:again"),
+            )
+            queued += answer["queued"]
+            refused = answer.get("refused")
         for campaign_id, items in chosen.items():
             answer = await service.sequence(
                 run.project_id,
