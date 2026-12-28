@@ -54,7 +54,7 @@ def wait_for_code(state: str) -> str:
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
             self.wfile.write(
-                b"Attio connected. You can close this tab." if ok else b"No code or wrong state."
+                b"Connected. You can close this tab." if ok else b"No code or wrong state."
             )
             if ok:
                 threading.Thread(target=server.shutdown, daemon=True).start()

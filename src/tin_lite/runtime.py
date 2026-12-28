@@ -559,6 +559,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     crm_sync_activities = CrmSyncActivities(
         database=database, storage=storage, integrations=integrations
     )
+    from tin_lite.hubspot_handover_activities import HubSpotHandoverActivities
+
+    hubspot_handover_activities = HubSpotHandoverActivities(
+        database=database, storage=storage, integrations=integrations
+    )
     # A client's daily market brief: code fetches, the analyst child judges, Tin publishes.
     intel_daily_activities = IntelDailyActivities(
         database=database, storage=storage, settings=settings, integrations=integrations
@@ -702,6 +707,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         crm_sync_activities.run,
         crm_sync_activities.publish,
         crm_sync_activities.failure,
+        hubspot_handover_activities.run,
+        hubspot_handover_activities.publish,
+        hubspot_handover_activities.failure,
         rb2b_activities.judge,
         rb2b_activities.find,
         rb2b_activities.rate_people,

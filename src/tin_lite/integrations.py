@@ -72,6 +72,8 @@ AGENT_TRAFFIC_PROVIDER = "analytics.agent_traffic"
 SLACK_PROVIDER = "messaging.slack"
 # Reading the CRM lists a project maps into People (attio_connection.py, crm_sync.py).
 ATTIO_PROVIDER = "crm.attio"
+# Adding Tin's leads to a client's HubSpot (hubspot_connection.py, hubspot_handover.py).
+HUBSPOT_PROVIDER = "crm.hubspot"
 PROVIDER_KEYS = frozenset(
     {
         LINKEDIN_PROVIDER,
@@ -87,6 +89,7 @@ PROVIDER_KEYS = frozenset(
         AGENT_TRAFFIC_PROVIDER,
         SLACK_PROVIDER,
         ATTIO_PROVIDER,
+        HUBSPOT_PROVIDER,
     }
 )
 # Read-only Stripe capabilities; each names the Stripe resources its operation reads.
@@ -654,6 +657,19 @@ def registered_integrations() -> tuple[IntegrationDefinition, ...]:
             unlocks=("CRM lists in Leads",),
         ),
         IntegrationDefinition(
+            key=HUBSPOT_PROVIDER,
+            name="HubSpot",
+            badge="HS",
+            description=(
+                "Hand your leads over to HubSpot, each with an owner, why they fit, what was "
+                "said and a next step. Tin adds contacts, notes and tasks and never changes "
+                "what is there. A HubSpot admin has to connect it."
+            ),
+            access_label="Reads contacts and owners · adds leads",
+            capabilities=("leads.write",),
+            unlocks=("Leads in HubSpot",),
+        ),
+        IntegrationDefinition(
             key=LINKEDIN_POSTING_PROVIDER,
             name="LinkedIn posting",
             badge="in",
@@ -886,6 +902,10 @@ class IntegrationService:
             from tin_lite.attio_connection import oauth_ready as attio_ready
 
             return self._cipher is not None and attio_ready(self._settings)
+        if provider_key == HUBSPOT_PROVIDER:
+            from tin_lite.hubspot_connection import oauth_ready as hubspot_ready
+
+            return self._cipher is not None and hubspot_ready(self._settings)
         if provider_key == SLACK_PROVIDER:
             from tin_lite.slack_connection import oauth_ready as slack_ready
 
@@ -957,6 +977,12 @@ class IntegrationService:
         from tin_lite.attio_connection import AttioConnection
 
         return AttioConnection(self)
+
+    @property
+    def hubspot(self):
+        from tin_lite.hubspot_connection import HubSpotConnection
+
+        return HubSpotConnection(self)
 
     @property
     def slack(self):
@@ -1280,6 +1306,15 @@ class IntegrationService:
                     state=state,
                     challenge=challenge,
                     redirect=self._callback_url(ATTIO_CALLBACK),
+                )
+            )
+        if provider_key == HUBSPOT_PROVIDER:
+            from tin_lite.hubspot_connection import CALLBACK as HUBSPOT_CALLBACK
+            from tin_lite.hubspot_connection import authorization_url as hubspot_authorization_url
+
+            return ConnectStart(
+                authorization_url=hubspot_authorization_url(
+                    self._settings, state=state, redirect=self._callback_url(HUBSPOT_CALLBACK)
                 )
             )
         if provider_key == SLACK_PROVIDER:
@@ -4965,6 +5000,8 @@ class IntegrationService:
                 # Not best effort: the site's data has to be deleted, so the removal is queued
                 # durably and retried until the service accepts it, after the project is gone.
                 await self.agent_traffic.stop(connection)
+        # HubSpot is not revoked upstream either: one refresh token can serve every Tin project
+        # connected to that HubSpot account. An admin can uninstall Tin's app in HubSpot.
         # Google (Search Console, Workspace) is not revoked upstream. Revoking any token ends
         # the founder's whole grant to Tin's app, which every other project they connected with
         # the same Google account shares. Deleting the stored credential below is the

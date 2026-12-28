@@ -85,6 +85,8 @@ your own accounts before use; ordinary contributor tests need no production cred
   and LinkedIn campaigns with a sequence, people and replies. Sending isn't built yet.
 - [CRM lists in Leads](crm-sync.md): the Attio connection and the daily sync that brings the
   lists `crm/universes.yaml` maps into People, each person tagged with their universe.
+- [Leads in HubSpot](hubspot-handover.md): the HubSpot connection and the run that adds open leads
+  there, each with an owner, a note and a next step.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a
   visitor in People, reads their visit in PostHog and rates them against the ICP.
 - [Circleback meetings](circleback-meetings.md): each project's Circleback webhook, and the

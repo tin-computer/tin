@@ -133,6 +133,9 @@ TRUSTED_ACTIVITIES = frozenset(
         "crm_sync_run",
         "crm_sync_publish",
         "crm_sync_failure",
+        "hubspot_handover_run",
+        "hubspot_handover_publish",
+        "hubspot_handover_failure",
         # Daily intelligence's world feed: long paced reads and the judge's bookkeeping.
         "intel_world_prepare",
         "intel_world_fetch",

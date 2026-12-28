@@ -94,6 +94,8 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "growth.channel_report": "tin-funded-growth-reports-v1",
     # Reading a project's own Attio lists into People buys no provider work and no model call.
     "people.crm_sync": "tin-connected-crm-sync-v1",
+    # Adding a project's own leads to its HubSpot is the same: no paid provider, no model call.
+    "people.hubspot_handover": "tin-connected-hubspot-handover-v1",
 }
 # Spending limits a new hosted project starts with, in nanodollars. Saved policies keep
 # their own limits: these apply only where a project has no policy yet.

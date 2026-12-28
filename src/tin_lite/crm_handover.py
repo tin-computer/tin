@@ -43,33 +43,47 @@ def person_values(lead: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
-def note(lead: dict[str, Any], thread: list[dict[str, Any]], *, link: str) -> str:
-    """The note on the person, in Markdown: why they fit, what they did, what was said."""
+def facts(lead: dict[str, Any]) -> list[tuple[str, str]]:
+    """What a CRM note says about the lead, as label and text: why they fit, what they did."""
 
-    lines = []
+    found = []
     fit = lead.get("fit")
     if fit is not None:
         reason = " ".join(str(lead.get("fit_reason") or "").split())
-        lines.append(f"**Why a good fit ({int(fit)}/100):** {reason or 'no reason recorded'}")
+        found.append((f"Why a good fit ({int(fit)}/100)", reason or "no reason recorded"))
     did = " ".join(str(lead.get("intent_reason") or "").split()) or leads.engaged_text(
         lead.get("last"), lead.get("visits") or 0, None
     )
     if did:
-        lines.append(f"**What they did:** {did}")
+        found.append(("What they did", did))
     if lead.get("campaign"):
-        lines.append(f"**Campaign:** {lead['campaign']}")
+        found.append(("Campaign", str(lead["campaign"])))
+    return found
+
+
+def said(thread: list[dict[str, Any]]) -> list[str]:
+    """The LinkedIn conversation, one line a message, within the note's room."""
+
+    lines = []
+    room = THREAD_LIMIT
+    for message in thread:
+        who = "Them" if message.get("direction") == "inbound" else "Us"
+        at = message["created_at"].strftime("%d %b") if message.get("created_at") else ""
+        body = " ".join(str(message.get("body") or "").split())[:room]
+        room -= len(body)
+        lines.append(f"{who} ({at}): {body}" if at else f"{who}: {body}")
+        if room <= 0:
+            lines.append("(earlier messages are in Tin)")
+            break
+    return lines
+
+
+def note(lead: dict[str, Any], thread: list[dict[str, Any]], *, link: str) -> str:
+    """The note on the person, in Markdown: why they fit, what they did, what was said."""
+
+    lines = [f"**{label}:** {text}" for label, text in facts(lead)]
     if thread:
-        lines += ["", "**LinkedIn conversation:**", ""]
-        room = THREAD_LIMIT
-        for message in thread:
-            who = "Them" if message.get("direction") == "inbound" else "Us"
-            at = message["created_at"].strftime("%d %b") if message.get("created_at") else ""
-            body = " ".join(str(message.get("body") or "").split())[:room]
-            room -= len(body)
-            lines.append(f"- {who} ({at}): {body}" if at else f"- {who}: {body}")
-            if room <= 0:
-                lines.append("- (earlier messages are in Tin)")
-                break
+        lines += ["", "**LinkedIn conversation:**", "", *(f"- {line}" for line in said(thread))]
     lines += ["", f"[Open in Tin]({link})"]
     return "\n".join(lines)
 
@@ -137,8 +151,11 @@ def conversation(
     return sorted(messages, key=lambda m: (m.get("created_at") is None, m.get("created_at")))
 
 
-async def collect(conn, project_id: UUID, *, app_url: str) -> list[tuple[dict[str, Any], str]]:
-    """Every open lead with its note, read before anything is written."""
+async def gather(
+    conn, project_id: UUID, *, app_url: str
+) -> list[tuple[dict[str, Any], list[dict[str, Any]], str]]:
+    """Every open lead with its conversation and its link in Tin, read before anything is
+    written."""
 
     page = await leads.page(conn, project_id, filters={"stage": "lead"}, limit=MAX_LEADS)
     items = []
@@ -152,11 +169,22 @@ async def collect(conn, project_id: UUID, *, app_url: str) -> list[tuple[dict[st
                 await campaigns.sent_messages(conn, enrolled["enrollment_id"]),
             )
         link = f"{app_url.rstrip('/')}/leads?project={project_id}&person={lead['id']}"
-        items.append((lead, note(lead, thread, link=link)))
+        items.append((lead, thread, link))
     return items
 
 
-async def mark(conn, project_id: UUID, run_id: UUID, done: list[UUID]) -> int:
+async def collect(conn, project_id: UUID, *, app_url: str) -> list[tuple[dict[str, Any], str]]:
+    """Every open lead with its note."""
+
+    return [
+        (lead, note(lead, thread, link=link))
+        for lead, thread, link in await gather(conn, project_id, app_url=app_url)
+    ]
+
+
+async def mark(
+    conn, project_id: UUID, run_id: UUID, done: list[UUID], *, crm: str = "Attio"
+) -> int:
     """Mark the leads handed over, as a member's own handover does: they leave their campaign."""
 
     marked = 0
@@ -169,7 +197,7 @@ async def mark(conn, project_id: UUID, run_id: UUID, done: list[UUID]) -> int:
                 "handed_over",
                 set_by_kind="run",
                 set_by=str(run_id),
-                note="Added to Attio",
+                note=f"Added to {crm}",
             )
             marked += 1
         except records.RecordError:

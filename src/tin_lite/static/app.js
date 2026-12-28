@@ -9110,7 +9110,7 @@ async function bootstrap(invitedProjectId = null, integrationReturn = null) {
 
 async function completeIntegrationCallback() {
   const path = window.location.pathname.replace(/\/$/, "");
-  if (!["/integrations/callback/google", "/integrations/callback/github", "/integrations/callback/posthog", "/integrations/callback/github-account", "/integrations/callback/x", "/integrations/callback/linkedin", "/integrations/callback/slack", "/integrations/callback/attio"].includes(path)) return null;
+  if (!["/integrations/callback/google", "/integrations/callback/github", "/integrations/callback/posthog", "/integrations/callback/github-account", "/integrations/callback/x", "/integrations/callback/linkedin", "/integrations/callback/slack", "/integrations/callback/attio", "/integrations/callback/hubspot"].includes(path)) return null;
   const values = new URL(window.location.href).searchParams;
   const provider = path.split("/").pop();
   const stateToken = values.get("state");
@@ -9124,10 +9124,10 @@ async function completeIntegrationCallback() {
       body: JSON.stringify({ state: stateToken }),
     });
     showToast(`${connected.name} connected.`);
-  } else if (provider === "google" || provider === "posthog" || provider === "github-account" || provider === "x" || provider === "slack" || provider === "attio") {
+  } else if (provider === "google" || provider === "posthog" || provider === "github-account" || provider === "x" || provider === "slack" || provider === "attio" || provider === "hubspot") {
     if (!stateToken) throw new Error("The integration connection did not return a valid state.");
     const code = values.get("code");
-    const label = { google: "Google", posthog: "PostHog", "github-account": "GitHub account", x: "X", slack: "Slack", attio: "Attio" }[provider];
+    const label = { google: "Google", posthog: "PostHog", "github-account": "GitHub account", x: "X", slack: "Slack", attio: "Attio", hubspot: "HubSpot" }[provider];
     if (!code) throw new Error(values.get("error_description") || `${label} connection was cancelled.`);
     connected = await api(`/api/integrations/${provider}/complete`, {
       method: "POST",
