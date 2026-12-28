@@ -41,8 +41,14 @@ CONTACTS = f"/crm/objects/{VERSION}/contacts"
 NOTES = f"/crm/objects/{VERSION}/notes"
 TASKS = f"/crm/objects/{VERSION}/tasks"
 OWNERS = f"/crm/owners/{VERSION}"
-# Notes and tasks on a contact come with the contact scopes; owners need their own.
-SCOPES = ("crm.objects.contacts.read", "crm.objects.contacts.write", "crm.objects.owners.read")
+# Notes and tasks on a contact come with the contact scopes; owners need their own. HubSpot adds
+# "oauth" to every app's required scopes, and the consent link must name every required one.
+SCOPES = (
+    "oauth",
+    "crm.objects.contacts.read",
+    "crm.objects.contacts.write",
+    "crm.objects.owners.read",
+)
 CAPABILITIES = ("leads.write",)
 # HubSpot's own association types: a note, and a task, on a contact.
 NOTE_TO_CONTACT, TASK_TO_CONTACT = 202, 204

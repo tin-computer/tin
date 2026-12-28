@@ -63,7 +63,7 @@ def mocked(seen, *, scopes=hubspot.SCOPES, expires=1800, refresh=200, api=None):
                     "active": True,
                     "hub_id": 123,
                     "hub_domain": "client.example",
-                    "scopes": ["oauth", *scopes],
+                    "scopes": [*scopes],
                 },
             )
         return api(request)
@@ -86,7 +86,7 @@ def _service(database, client):
     return IntegrationService(database=database, settings=hubspot_settings(), client=client)  # type: ignore[arg-type]
 
 
-async def test_connect_asks_for_three_scopes_and_seals_both_tokens():
+async def test_connect_asks_for_its_scopes_and_seals_both_tokens():
     database, seen = FakeIntegrationDatabase(), []
     async with httpx.AsyncClient(transport=mocked(seen)) as client:
         query, connection = await _connect(_service(database, client))

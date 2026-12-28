@@ -20,7 +20,7 @@ environment:
   HubSpot developer account
 - `TIN_LITE_INTEGRATION_CREDENTIAL_KEY`, which seals the tokens
 
-The app's definition is `infra/hubspot-app`: three scopes (`crm.objects.contacts.read`,
+The app's definition is `infra/hubspot-app`: four scopes (`oauth`, `crm.objects.contacts.read`,
 `crm.objects.contacts.write`, `crm.objects.owners.read`) and the redirect URLs of production,
 staging and `scripts/hubspot_local_check.py`. HubSpot takes it through its CLI, from that folder:
 `hs account auth` once, then `hs project upload`. The client ID and secret are on the app's Auth

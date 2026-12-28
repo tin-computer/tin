@@ -13,6 +13,7 @@
         "http://localhost:8765/integrations/callback/hubspot"
       ],
       "requiredScopes": [
+        "oauth",
         "crm.objects.contacts.read",
         "crm.objects.contacts.write",
         "crm.objects.owners.read"
