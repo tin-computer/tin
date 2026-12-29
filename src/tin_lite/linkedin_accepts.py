@@ -282,7 +282,7 @@ async def _follows(
     adapted = bool(campaign["personalize"])
     return _next(
         f"✉️ Tin sends this message {day}{', adapted to them' if adapted else ''}:",
-        f"automated message scheduled for {day}",
+        "automated message scheduled",
         words=words,
         saved=saved,
         adapted=adapted,

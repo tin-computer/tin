@@ -142,7 +142,7 @@ def test_the_first_message_waits_for_the_daily_post_only_where_there_is_one():
 def fact(name: str, company: str, sender: str, following: str, score: int | None = 81) -> dict:
     slug = name.lower().replace(" ", "-")
     return {
-        "person": {"name": name, "company": company, "url": f"https://www.linkedin.com/in/{slug}"},
+        "person": {"id": slug, "name": name, "company": company},
         "sender": sender,
         "score": score,
         "step": following,
@@ -157,7 +157,7 @@ def someone(name: str, title: str, company: str, fit: int | None = None) -> dict
         fields["fit_score"] = {"number": fit}
     slug = name.lower().replace(" ", "-")
     return {
-        "id": uuid4(),
+        "id": slug,
         "identifiers": {},
         "profile_url": f"https://www.linkedin.com/in/{slug}",
         "fields": fields,
@@ -239,23 +239,23 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
     assert text_of(body) == (
         f"*{said}*\n"
         "*Replied*\n"
-        "• <https://www.linkedin.com/in/ray-moss|Ray Moss>, COO (Initech) · fit 41 · to Maya "
+        f"• <{LEADS}&person=ray-moss|Ray Moss>, COO (Initech) · fit 41 · to Maya "
         "· Ops &lt;leads&gt;: “Not now, but try me in &lt;March&gt;.” "
         "· Closed. Asked to wait until March. "
         "· <https://www.linkedin.com/messaging/thread/2-ray/|Thread>\n"
         "*Accepted*\n"
         "Jake\n"
-        "• <https://www.linkedin.com/in/jane-doe|Jane Doe> (Acme, fit 81, automated message sent)\n"
-        "• <https://www.linkedin.com/in/ali-kaya|Ali Kaya> (Bolt, fit 64, automated message sent)\n"
-        "• <https://www.linkedin.com/in/sam-lee|Sam Lee> (Initech, not scored, no automated "
+        f"• <{LEADS}&person=jane-doe|Jane Doe> (Acme, fit 81, automated message sent)\n"
+        f"• <{LEADS}&person=ali-kaya|Ali Kaya> (Bolt, fit 64, automated message sent)\n"
+        f"• <{LEADS}&person=sam-lee|Sam Lee> (Initech, not scored, no automated "
         "message, Jake writes)\n"
         "Maya\n"
-        "• <https://www.linkedin.com/in/dana-fox|Dana Fox> (Globex, fit 81, automated message "
+        f"• <{LEADS}&person=dana-fox|Dana Fox> (Globex, fit 81, automated message "
         "sent)\n"
-        "• <https://www.linkedin.com/in/omar-reed|Omar Reed> (Hooli, fit 81, automated message "
+        f"• <{LEADS}&person=omar-reed|Omar Reed> (Hooli, fit 81, automated message "
         "sent)\n"
         "*On the site*\n"
-        "• <https://www.linkedin.com/in/dana-reyes|Dana Reyes>, Head of Analytics "
+        f"• <{LEADS}&person=dana-reyes|Dana Reyes>, Head of Analytics "
         "(Northwind Health) · fit 78 · read /pricing\n"
         "• Someone at Umbrella · company not rated · read /demo\n"
         "*Live on the blog*\n"
@@ -343,7 +343,7 @@ def test_a_company_worth_chasing_is_named_with_who_to_contact_and_the_rest_are_c
     assert lines[1:] == [
         "*On the site*",
         f"• Someone at <{linkedin}|Northwind Health> · company fit 4 of 4 · read /pricing",
-        "    To contact: <https://www.linkedin.com/in/jane-doe|Jane Doe>, CFO (fit 84)",
+        f"    To contact: <{LEADS}&person=jane-doe|Jane Doe>, CFO (fit 84)",
         "• Someone at <https://globex.test|Globex> · company fit 3 of 4 · read the homepage",
         f"• Someone at <{page}/ox-%26-co|Ox &amp; Co> · company fit 2 of 4",
         "• Someone at &lt;Evil&gt; · company not rated",
@@ -427,42 +427,57 @@ async def accept_on_friday(f, slack, *, index=1, name="Jane Doe"):
     return person, request
 
 
-def test_each_scheduled_message_is_quoted_once_and_says_writing_by_hand_stops_it():
-    step = "automated message scheduled for Wed Dec 23"
+def test_each_scheduled_message_is_quoted_once_with_when_it_goes():
+    step = "automated message scheduled"
+    wednesday, thursday = (1, "Wed Dec 23 from 9:00 AM"), (2, "Thu Dec 24 from 9:00 AM")
+    on_wednesday = "going out <!date^1^{date_short_pretty} from {time}|Wed Dec 23 from 9:00 AM>"
+    on_thursday = "going out <!date^2^{date_short_pretty} from {time}|Thu Dec 24 from 9:00 AM>"
 
-    def gets(name: str, saved: str, sender: str = "Jake", **more) -> dict:
+    def gets(name: str, saved: str, sender: str = "Jake", goes=wednesday, **more) -> dict:
         words = saved.replace("{first_name}", name.split()[0])
-        return fact(name, "Acme", sender, step) | {"words": words, "saved": saved} | more
+        return fact(name, "Acme", sender, step) | {
+            "words": words,
+            "saved": saved,
+            "goes": goes,
+            **more,
+        }
 
-    def after_the_people(accepted: list[dict]) -> list[str]:
-        lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
-        assert f"(Acme, fit 81, {step})" in lines[3]
+    def after_the_people(*accepted: dict) -> list[str]:
+        lines = text_of(notifications_daily.message(**day(accepted=list(accepted)))).split("\n")
+        assert lines[3].endswith(f"(Acme, fit 81, {step})")
         return lines[[line[:9] for line in lines].index("Scheduled") :]
 
     named, same = "Hi {first_name}, coffee?\nJake", "Thanks for connecting."
     # One message for everyone: each person's line already says they get it.
-    assert after_the_people([gets("Jane Doe", named), gets("Ali Kaya", named)]) == [
-        "Scheduled message:",
+    assert after_the_people(gets("Jane Doe", named), gets("Ali Kaya", named)) == [
+        f"Scheduled message, {on_wednesday}, one by one:",
         "> Hi [first name], coffee?",
         "> Jake",
         notifications_daily.BY_HAND,
     ]
-    # Two: each says whose it is, in full for a first name someone else or a sender has.
+    assert after_the_people(gets("Jane Doe", named))[:2] == [
+        f"Scheduled message, {on_wednesday}:",
+        "> Hi Jane, coffee?",
+    ]
+    # Two: each says whose it is, in full for a first name someone else or a sender has. The
+    # day's caps leave Omar for Thursday.
     assert after_the_people(
-        [
-            gets("Jane Doe", named),
-            gets("Chris Park, CPA", named),
-            gets("Jane Roe", same, "Chris", adapted=True),
-            gets("Omar Reed", same, "Chris", adapted=True),
-        ]
+        gets("Jane Doe", named),
+        gets("Chris Park, CPA", named),
+        gets("Omar Reed", same, "Chris", thursday, adapted=True),
+        gets("Jane Roe", same, "Chris", adapted=True),
     ) == [
-        "Scheduled message to Jane Doe, Chris Park:",
+        f"Scheduled message to Jane Doe, Chris Park, {on_wednesday}, one by one:",
         "> Hi [first name], coffee?",
         "> Jake",
-        "Scheduled message to Jane Roe, Omar, adapted to each person:",
+        f"Scheduled message to Jane Roe, adapted to each person, {on_wednesday}:",
         "> Thanks for connecting.",
+        f"The same message to Omar, {on_thursday}",
         notifications_daily.BY_HAND,
     ]
+    # Tin can't say when: no time, and no "before then".
+    lines = after_the_people(gets("Jane Doe", same, goes=None))
+    assert lines[0] == "Scheduled message:" and "Do it first and Tin" in lines[-1]
 
 
 @pytest.mark.asyncio
@@ -518,14 +533,16 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     assert post["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
     (body,) = slack.bodies
     lines = text_of(body).split("\n")
-    # Tin's message waits for Monday, the weekday after this post, and the line says so.
+    # Tin's message waits for Monday, the weekday after this post, and the post says when.
+    goes = int((MONDAY + timedelta(hours=3)).timestamp())
     assert lines[:7] == [
         "*Fri Dec 18: 1 request sent, 1 accepted*",
         "*Accepted*",
         "Jake",
-        "• <https://www.linkedin.com/in/person-1|Jane Doe> (Acme, fit 87, automated message "
-        "scheduled for Mon Dec 21)",
-        "Scheduled message, adapted to each person:",
+        f"• <https://app.tin.test/leads?project={f.project.id}&person={person}|Jane Doe> "
+        "(Acme, fit 87, automated message scheduled)",
+        "Scheduled message, adapted to each person, going out "
+        f"<!date^{goes}^{{date_short_pretty}} from {{time}}|Mon Dec 21 from 12:30 PM>:",
         "> Thanks Jane.",
         notifications_daily.BY_HAND,
     ]
@@ -546,6 +563,35 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
         == 0
     )
     assert len(slack.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_batch_starts_with_the_first_run_that_sends_and_the_caps_move_the_rest(
+    collection_db, monkeypatch
+):
+    f = await fixture(collection_db)
+    await channel(f)
+    await daily(f)
+    slack = Slack(f.db)
+    # One run at 16:30 and one at 8:00, before the sending hours: it waits for nine.
+    jane, _ = await accept_on_friday(f, slack)
+    await f.db.pool.execute("UPDATE project_workflows SET next_run_at = $1", at(12, 18, 16, 30))
+    await campaigns_run(f, at(12, 19, 8))
+    kim = await lead(f, 2, fit=71, name="Kim Fox", company="Acme")
+    cid = await f.db.pool.fetchval("SELECT id FROM campaigns")
+    await accepted(f, kim, 2, campaign_id=cid, settled=FRIDAY_AFTERNOON)
+
+    async def starts() -> dict:
+        async with f.db.pool.acquire() as conn:
+            return await campaign_run.message_starts(conn, f.project.id, USER, SATURDAY)
+
+    monday = at(12, 21, 9)
+    assert await starts() == {jane: monday, kim: monday}
+    # Room for one a day: the better fit goes first.
+    monkeypatch.setattr(campaign_run.messages, "DAILY_CAP", 1)
+    assert await starts() == {jane: monday, kim: at(12, 22, 9)}
+    await f.db.pool.execute("UPDATE project_workflows SET status = 'paused'")
+    assert await starts() == {}
 
 
 @pytest.mark.asyncio
@@ -587,10 +633,11 @@ async def test_a_company_visit_names_the_open_leads_found_there_who_fit(collecti
     )
     run = runtime(f, slack)
     await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
+    leads = f"https://app.tin.test/leads?project={f.project.id}"
     assert text_of(slack.bodies[0]).split("\n")[2:] == [
         "• Someone at Acme · company fit 4 of 4 · read /pricing",
-        "    To contact: <https://www.linkedin.com/in/person-2|Jane Doe>, CFO (fit 84), "
-        "<https://www.linkedin.com/in/person-1|Ali Kaya>, VP Data (fit 76)",
+        f"    To contact: <{leads}&person={best}|Jane Doe>, CFO (fit 84), "
+        f"<{leads}&person={fits}|Ali Kaya>, VP Data (fit 76)",
     ]
 
 
@@ -779,7 +826,8 @@ async def test_a_reply_is_listed_whatever_the_fit_on_the_day_tin_read_it(collect
     assert text_of(slack.bodies[0]).split("\n*<")[0] == (
         "*Fri Dec 18: 1 replied*\n"
         "*Replied*\n"
-        "• <https://www.linkedin.com/in/person-1|Ray Moss>, COO (Initech) · fit 41 · to Jake: "
+        f"• <https://app.tin.test/leads?project={f.project.id}&person={ray}|Ray Moss>, "
+        "COO (Initech) · fit 41 · to Jake: "
         "“Not now.” · Not handed over yet. · <https://x|Thread>"
     )
     assert "<@" not in text_of(slack.bodies[0])

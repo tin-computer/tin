@@ -244,8 +244,8 @@ def company_message(
     named = []
     for person in people[:NAMED]:
         name = _line(rb2b_slack._field(person, "name") or "Someone", 80)
-        if link := rb2b_slack._profile(person):
-            name = f"<{link}|{name}>"
+        # Theirs in Tin: the button can only open one person's LinkedIn.
+        name = f"<{url.split('&person=')[0]}&person={person['id']}|{name}>"
         role = _role(rb2b_slack._title(person)) if len(people) == 1 else ""
         named.append(name + (f", {_line(role, 100)}" if role else ""))
         named[-1] += f" ({rb2b_slack._fit(person)})"
