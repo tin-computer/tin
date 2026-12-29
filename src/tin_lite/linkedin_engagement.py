@@ -44,7 +44,9 @@ MAX_REACTIONS = 1000
 GAP_SECONDS = (3.0, 9.0)
 MEMBER_ID = re.compile(r"ACo[A-Za-z0-9_-]{20,80}")
 ACTIVITY = re.compile(r"urn:li:activity:(\d{15,22})")
-THREAD = re.compile(r"urn:li:(?:ugcPost|share):\d{15,22}")
+# What a post's reactions and comments hang off: its ugcPost or share, or the activity itself,
+# as for most posts of a company page.
+THREAD = re.compile(r"urn:li:(?:ugcPost|share|activity):\d{15,22}")
 DEGREE = re.compile(r"(1st|2nd|3rd)\+?")
 REACTION = re.compile(r"[A-Z][A-Z_]{1,30}")
 # A company page's name in its address (linkedin.com/company/<slug>), or its number there.

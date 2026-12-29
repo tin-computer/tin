@@ -128,16 +128,18 @@ def test_own_posts_leave_out_plain_reposts():
             update(NOW - timedelta(days=4), 3, author=OTHER),
             update(NOW - timedelta(days=5), 4, thread="share"),
             update(pinned, 5),
+            update(NOW - timedelta(days=6), 6, thread="activity"),
         ]
     )
     posts, cursor, seen = engagement.own_posts(page, OWNER)
-    assert cursor == "next-page" and seen == 5
+    assert cursor == "next-page" and seen == 6
     # A repost with the owner's words is theirs; a plain repost names its original author.
     assert [p["thread_urn"].split(":")[2] for p in posts] == [
         "ugcPost",
         "ugcPost",
         "share",
         "ugcPost",
+        "activity",
     ]
     first = posts[0]
     assert first["excerpt"] == "A post about A with spacing"
@@ -363,9 +365,10 @@ HARLA = "146920590"
 
 
 def company_update(when, n=0, *, company=HARLA, **more):
-    """A company page's post, whose actor names a miniCompany where a member's names a profile."""
+    """A company page's post, as a real page answered on 29 December 2026: its actor names a
+    miniCompany where a member's names a profile, and its thread is its activity."""
 
-    ref, rows = update(when, n, **more)
+    ref, rows = update(when, n, **{"thread": "activity", **more})
     rows[0]["actor"] = {
         "urn": f"urn:li:company:{company}",
         "name": {
@@ -423,6 +426,7 @@ async def test_reads_a_company_pages_own_posts_whatever_their_order():
         assert len(asked) == 3
     days = [(NOW - datetime.fromisoformat(p["published_at"])).days for p in result["posts"]]
     assert days == [2, 5] and result["complete"]
+    assert all(p["thread_urn"] == p["activity_urn"] for p in result["posts"])
     engagement.PostsResult.model_validate(result)
 
 
