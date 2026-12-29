@@ -604,3 +604,27 @@ def test_chat_sees_each_output_by_its_title():
         ]
     )
     assert state[0]["artifact_title"] == "Which tools work with coding agents?"
+
+
+@pytest.mark.asyncio
+async def test_the_responses_client_writes_the_prompt_cache_only_for_calls_that_reuse_it() -> None:
+    sent = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "resp_1", "object": "response", "output": []})
+
+    client = OpenAIResponsesClient(
+        api_key="test-key",  # noqa: S106
+        model="gpt-6-luna",
+        base_url="https://api.openai.test/v1",
+        timeout_seconds=1,
+        transport=httpx.MockTransport(answer),
+    )
+    await client.create({"input": "hello"})
+    await client.create({"input": "hello", "tools": [{"type": "web_search"}]})
+    await client.create({"input": "hello", "previous_response_id": "resp_0"})
+    await client.close()
+
+    options = [request.get("prompt_cache_options") for request in sent]
+    assert options == [{"mode": "explicit"}, None, None]

@@ -53,6 +53,12 @@ API stop reason, such as a token limit, instead of replacing it with a generic u
 - Receipt locks reuse the owning activity's database connection, so a busy worker cannot
   deadlock by holding every connection while requesting another for accounting.
 
+OpenAI bills GPT-5.6 and later 1.25 times the input rate for prompt tokens it writes to the
+prompt cache, and writes every prompt of 1,024 tokens or more unless told otherwise. A call
+with one message, no tools and no earlier response is never extended, so Tin sends it with
+`prompt_cache_options.mode` set to `explicit` and pays the plain input rate. Conversations and
+web searches keep the default. The prompt the model reads is the same either way.
+
 Anthropic's shared input total includes uncached input, cache writes and cache reads. Its
 cached-input field now means cache reads alone. Optional usage fields stay null when unknown;
 missing values are not substituted with zero. These are usage observations, not invoices or

@@ -269,6 +269,21 @@ _COMMON_CAPABILITIES = frozenset(
 )
 
 
+def openai_one_shot_caching(model: str) -> dict[str, Any]:
+    """Parameters for a request whose prompt no later request extends.
+
+    By default GPT-5.6 and later write every prompt of 1,024 tokens or more to the prompt
+    cache, billed at 1.25 times the input rate. Only a request that repeats or extends that
+    whole prompt reads it back. Explicit mode with no breakpoint writes nothing, so the prompt
+    costs the plain input rate. The model reads the same prompt either way. Earlier models
+    don't charge for writes or take this setting.
+    """
+    version = re.match(r"gpt-(\d+)(?:\.(\d+))?(?![\d.])", model)
+    if version is None or (int(version[1]), int(version[2] or 0)) < (5, 6):
+        return {}
+    return {"prompt_cache_options": {"mode": "explicit"}}
+
+
 class OpenAIModelProvider:
     name = ProviderName.OPENAI
     capabilities = _COMMON_CAPABILITIES | {ModelCapability.WEB_SEARCH}
@@ -325,6 +340,10 @@ class OpenAIModelProvider:
             parameters["tools"] = [tool]
             parameters["max_tool_calls"] = request.web_search_calls
             parameters["include"] = ["web_search_call.action.sources"]
+        elif len(request.messages) == 1:
+            # A search reads its own prompt again after each result, and a conversation
+            # extends the last one: both keep the default caching.
+            parameters.update(openai_one_shot_caching(model))
         try:
             client = (
                 self._client
