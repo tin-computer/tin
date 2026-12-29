@@ -103,7 +103,7 @@ class LiveSandbox:
         return [] if self.finished else [SimpleNamespace(pid=7)]
 
     async def run(self, cmd, **kwargs):
-        if cmd.endswith("isolated-procedure check"):
+        if cmd.endswith("$guard check"):
             return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
         if cmd.endswith("codex_api_config.py --check"):
             return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")

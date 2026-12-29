@@ -10,11 +10,12 @@ from uuid import UUID
 
 from tin_lite.connection_collection import (
     CollectionError,
+    canonical_json,
     cloud_ready,
     failure_transition,
     view_url,
 )
-from tin_lite.connection_collection_connection import permission
+from tin_lite.connection_collection_connection import SESSION_LOST, permission
 from tin_lite.connection_collection_store import document, record, token_hash
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,9 @@ async def _step(store, runtime, cipher, run_id):
         elif sealed.get("version") != 1 or sealed.get("run_id") != str(run_id):
             raise CollectionError("session_expired")
         job = await store.start_clock(conn, job)
+        geo = None
+        if not job["inputs"]["friends"] and str(job["friend_index"]) not in job["sources"]:
+            geo = await store.known_place(conn, job["inputs"].get("location", ""))
         row = await conn.fetchrow(
             """UPDATE connection_collection_jobs SET state='collecting',
             execution_mode='cloud',generation=generation+1,lease_hash=$2,lease_device_id=NULL,
@@ -88,7 +92,11 @@ async def _step(store, runtime, cipher, run_id):
             # The whole network: the first page resolves the location and pins the search.
             if job["cloud_transport"] != "http_v2":
                 raise CollectionError("cloud_permission_required")
-            source = {"actor": job["actor"], "location": job["inputs"].get("location", "")}
+            source = {
+                "actor": job["actor"],
+                "location": job["inputs"].get("location", ""),
+                **({"geo": geo} if geo else {}),
+            }
         else:
             source = {
                 "friend_url": job["inputs"]["friends"][job["friend_index"]],
@@ -178,10 +186,17 @@ async def step(store, runtime, cipher, run_id):
                         "friend_not_connected",
                         "filters_changed",
                         "location_not_found",
+                        "place_unavailable",
                     }
                     else "cloud_failed"
                 )
                 state = failure_transition(current["inputs"]["execution"], "cloud", reason)
+                if exc.code == "unsupported_search_contract" and not current["inputs"]["friends"]:
+                    # Chrome can't read the whole network and the same page would fail again:
+                    # nothing to wait for.
+                    state = "failed"
+                if state == "failed" and exc.code == "unsupported_search_contract":
+                    reason = exc.code
                 if reason == "browser_preparation_required":
                     state = "waiting_browser"
                 if reason in {
@@ -209,18 +224,37 @@ async def step(store, runtime, cipher, run_id):
                     "credential_generation"
                 ):
                     await conn.execute(
-                        "UPDATE integration_connections SET "
-                        "credential_ciphertext=NULL,credential_key_version=NULL,configuration=jsonb_set(configuration,'{session_state}','\"reconnect\"'::jsonb)"
-                        " WHERE id=$1 AND configuration->>'session_generation'=$2",
+                        """UPDATE integration_connections SET credential_ciphertext=NULL,
+                        credential_key_version=NULL,configuration=:session_lost
+                        WHERE id=$1 AND configuration->>'session_generation'=$2""".replace(
+                            ":session_lost", SESSION_LOST
+                        ),
                         current["connection_id"],
                         current["credential_generation"],
                     )
+            coverage = dict(current["coverage"])
+            if state == "failed":
+                # What stopped it and how far it had read, for the saved manifest.
+                people = await conn.fetchval(
+                    "SELECT count(DISTINCT person->>'profile_url') FROM "
+                    "connection_collection_pages, jsonb_array_elements(records) person "
+                    "WHERE run_id=$1 AND friend_index=$2",
+                    run_id,
+                    current["friend_index"],
+                )
+                coverage[str(current["friend_index"])] = {
+                    "reason": reason,
+                    "pages": current["next_page"] - 1,
+                    "people": people,
+                    **({"detail": exc.detail} if exc.detail else {}),
+                }
             await conn.execute(
-                """UPDATE connection_collection_jobs SET state=$2,reason=$3,
+                """UPDATE connection_collection_jobs SET state=$2,reason=$3,coverage=$4::jsonb,
                 cloud_cleanup_confirmed=CASE WHEN cloud_deadline IS NULL THEN true ELSE
                 cloud_cleanup_confirmed END,
                 generation=generation+1,lease_hash=NULL,lease_expires_at=NULL WHERE run_id=$1""",
                 run_id,
                 state,
                 reason,
+                canonical_json(coverage),
             )

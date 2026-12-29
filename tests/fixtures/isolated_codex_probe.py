@@ -1,14 +1,11 @@
 """Run only inside a disposable E2B VM. All credentials/provider responses are synthetic."""
 
 import base64
-import hashlib
 import importlib.machinery
-import io
 import json
 import os
 import subprocess
 import sys
-import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -83,14 +80,6 @@ if SCENARIO == "companion":
             "*** Begin Patch\n"
             "*** Add File: reports/private/RESULT.generation.md\n"
             "+internal generation notes\n*** End Patch",
-        )
-    )
-if SCENARIO == "technical_verifier":
-    calls.append(
-        (
-            "apply_patch",
-            "*** Begin Patch\n*** Add File: index.html\n"
-            "+<html><head><title>Example</title></head><body>Example</body></html>\n*** End Patch",
         )
     )
 
@@ -296,45 +285,6 @@ if SCENARIO == "companion":
     context["output"].update(
         companion_path="reports/private/RESULT.generation.md", companion_max_bytes=24000
     )
-if SCENARIO == "technical_verifier":
-    before = b"<html><head></head><body>Example</body></html>\n"
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-        entry = tarfile.TarInfo("index.html")
-        entry.size = len(before)
-        archive.addfile(entry, io.BytesIO(before))
-    archive_path = Path("/home/user/.tin-lite/procedure-workspace.tar.gz")
-    archive_path.write_bytes(stream.getvalue())
-    os.chown(archive_path, 1000, 1000)
-    archive_path.chmod(0o600)
-    snapshot = hashlib.sha256(
-        json.dumps(
-            [("index.html", hashlib.sha256(before).hexdigest())], separators=(",", ":")
-        ).encode()
-    ).hexdigest()
-    context.update(
-        workflow_key="organic.technical_fix",
-        workspace={
-            "technical_fix": {
-                "originals": {"index.html": before.decode()},
-                "selection": {"finding": {"check_id": "metadata.title_missing"}},
-                "verification_profile": {
-                    "kind": "static-html-v1",
-                    "snapshot_sha256": snapshot,
-                    "observations": [
-                        {
-                            "path": "index.html",
-                            "values": {},
-                            "sha256": hashlib.sha256(before).hexdigest(),
-                        }
-                    ],
-                },
-            }
-        },
-    )
-    context["verification"]["commands"] += [
-        "/opt/tin-lite/metadata-venv/bin/python -I /opt/tin-lite/verify-technical-metadata.py"
-    ]
 env = {
     **os.environ,
     "HTTP_PROXY": "http://127.0.0.1:1",
@@ -361,7 +311,7 @@ if SCENARIO in {"api_context", "session_context", "bounded_context"}:
         ),
     )
 result = subprocess.run(
-    ["/usr/sbin/runuser", "-u", "user", "--", "/opt/tin-lite/procedure-app-server"],
+    ["/usr/sbin/runuser", "-u", "user", "--", "/usr/bin/python3", "/opt/tin-lite/procedure.py"],
     env=env,
     capture_output=True,
     text=True,
@@ -383,7 +333,7 @@ tools = {
 sys.path.insert(0, "/opt/tin-lite")
 
 helper = importlib.machinery.SourceFileLoader(
-    "isolation", "/opt/tin-lite/isolated-procedure"
+    "isolation", "/opt/tin-lite/sandbox_guard.py"
 ).load_module()
 facts = {
     "source_survived_tool": any(

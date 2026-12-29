@@ -33,7 +33,7 @@ async def test_context_is_written_to_a_file_and_the_variable_only_when_small(
         written[path] = data if isinstance(data, bytes) else data.encode()
 
     async def command(cmd, **kwargs):
-        if cmd.endswith("isolated-procedure check"):
+        if cmd.endswith("$guard check"):
             return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
         if cmd.endswith("--check-companion"):
             seen["preflight"] = True

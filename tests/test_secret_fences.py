@@ -6,11 +6,13 @@ ROOT = Path(__file__).parents[1]
 
 
 def test_no_secret_bearing_git_remote_is_written_by_sandbox_script() -> None:
-    for name in ("run_task.sh", "run_procedure.sh"):
+    shared = (ROOT / "sandbox" / "common.sh").read_text()
+    assert "GIT_CONFIG_VALUE_0" in shared
+    assert 'remote add ephemeral "${TIN_EPHEMERAL_URL}"' in shared
+    for name in ("common.sh", "run_task.sh", "run_procedure.sh"):
         script = (ROOT / "sandbox" / name).read_text()
         assert "https://t:" not in script
-        assert "GIT_CONFIG_VALUE_0" in script
-        assert 'remote add ephemeral "${TIN_EPHEMERAL_URL}"' in script
+        assert name == "common.sh" or "AUTH_HEADER" not in script
         assert "X-Tin-Auth-Version" not in script
         assert "/internal/broker/auth" not in script
 
@@ -72,7 +74,6 @@ def test_rollout_sessions_survive_every_sandbox_runner() -> None:
             if "rm " in line:
                 assert ".codex/sessions" not in line, name
                 assert "rm -rf /home/user/.codex" not in line, name
-    for name in ("procedure_app_server.py", "task_app_server.py"):
-        bridge = (ROOT / "sandbox" / name).read_text()
-        assert '"ephemeral": False' in bridge, name
-        assert '"ephemeral": True' not in bridge, name
+    codex = (ROOT / "sandbox" / "harness_codex.py").read_text()
+    assert '"ephemeral": False' in codex
+    assert '"ephemeral": True' not in codex

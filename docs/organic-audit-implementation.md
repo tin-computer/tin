@@ -321,7 +321,7 @@ retry after a crash between them reads only what is missing. The checks:
   impressions missing from the sitemap, and a uniform `lastmod`.
 - Indexation: sign-in and account pages open to indexing, ad landing pages open to
   indexing, indexable pages whose canonical points elsewhere, noindexed pages that still
-  get search traffic, and more than one canonical tag.
+  get search traffic, more than one canonical tag, and (from v17) no canonical tag at all.
 - On-page: missing or multiple H1, missing `lang`, a `lang` that differs from the URL's
   language prefix (for example `lang="en"` under `/nl/`), language sections without
   hreflang, and HTML over 2 MB.
@@ -838,3 +838,25 @@ loads, and footer links to existing pages. `redirects.host_variant_chain` and
 writes the legal pages. The new keys are site-evidence settings, so an answer completion may
 cross v15 and v16. The audit's coverage gains `host_variant` and `share_images` rows, and
 the structured-data row says which pages missing data is reported for.
+
+## 0.13 — pages with no canonical tag (organic-audit-v17)
+
+The audit judged a canonical that points elsewhere, one that leads to a broken or redirecting
+page, and two on one page, but a page with none passed every check. A real site had no
+canonical on any of its 21 pages and the audit said nothing; the only trace was Search
+Console's "Duplicate without user-selected canonical" on its homepage. v16 is deployed, so
+this is a new pinned policy, `organic-audit-v17` (catalog organic.audit 0.13.0). Tests freeze
+v16's policy, instructions and schemas as main shipped them. Nothing new is read: every policy
+since v10 saves each page's `canonical_count`. The questions, answers and grading are
+unchanged.
+
+| Check | What it says |
+| --- | --- |
+| `indexation.canonical_missing` | Pages Tin read that are open to indexing (2xx, no noindex, open to Googlebot) and have no canonical link tag. Sign-in, account and ad landing pages are left out, since their finding is a noindex. Low; medium when one of the pages has search impressions. One finding for the site, naming every page |
+
+The repair plan fixes it through `website.change` (kind `html_add_canonical`, group Indexing
+directives, website.change 1.14.0): one canonical link in `<head>` whose href is the page's own
+address, and nothing else on the page changes. A served HTML page is checked from the diff, a
+framework's metadata on the live page after merge (`has_canonical`: one canonical that names
+the page itself). `canonical_missing` is a site-evidence setting, so an answer completion may
+cross v16 and v17.

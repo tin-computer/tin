@@ -29,6 +29,9 @@ the founder, approved or not.
   ([Copy fixes](#copy-fixes-from-public-feedback-source-feedback)).
 - 1.13.0 adds Tin Analytics' line and request reporter
   ([Tin Analytics](#tin-analytics-source-analytics)).
+- 1.14.0 adds a canonical tag to indexable pages that have none, from the audit's
+  `indexation.canonical_missing` (kind `html_add_canonical`): one link in `<head>` naming the
+  page's own address, with nothing else on the page changed.
 
 ## Decided (Emre, 10/1)
 

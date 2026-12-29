@@ -28,6 +28,8 @@ TOOL_TITLES = {
     "set_stream_owner": "Change a stream's owner",
     "log_work": "Log finished work",
     "read_log": "Read a project's log",
+    "list_ops_issues": "List Tin's open issues",
+    "snooze_ops_issue": "Snooze an issue",
     # Brand, authors and style
     "get_brand_guide": "Prepare a brand capture",
     "get_brand": "Read the brand guide",

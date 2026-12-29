@@ -10,17 +10,22 @@ member picked in People or an agent sent over MCP.
 🟡 Jane Doe accepted Jake's connection request
 Head of TA · Acme · Strong fit
 Campaign: Hiring leads · asked Dec 16
-✉️ Tin sends the campaign's message Sat Dec 20. To write it yourself, hand them over in Tin first
+✉️ Tin sends this message Sat Dec 20:
+> Thanks for connecting, Jane. How do you hire at Acme?
 [Open chat] [Open in Tin]
 ```
 
-- **Who:** their name linked to LinkedIn, title, company and fit (strong or good only).
+- **Who:** their name linked to LinkedIn, title, company and fit, whatever it is, or "Not scored yet".
+  The post is edited once they are scored, or scored again.
 - **Why they were asked:** the campaign's name; or "Asked after they read /pricing" for a visitor
   alert, "Asked after they viewed Jake's LinkedIn profile" or "engaged with Jake's LinkedIn
   posts" for those reads, "Asked by hand" for a member's pick, with the day it went out.
 - **What comes next,** read as the campaigns run reads it (`campaigns.next_step`):
   - the day the campaign's message goes: its first run of the sender's campaigns workflow on or
-    after the day the step is due;
+    after the day the step is due, and the message itself, filled in as they will get it. A
+    campaign that adapts its messages adds "adapted to them", since the words can still change a
+    little. When
+    Tin has nothing for a name in the message, it says so and that the sender writes;
   - "No message in this campaign: Jake writes to them", or "No campaign message follows" for a
     request outside a campaign;
   - the campaign or the sender's campaigns run is paused, so the message waits.
@@ -29,6 +34,9 @@ Campaign: Hiring leads · asked Dec 16
 - **Nobody is mentioned.** The sender is named by first name, from their Tin account; when Tin
   can't read it the post says "the connection request".
 - **Buttons:** Open chat (LinkedIn's compose link, else their profile) and Open in Tin (the lead).
+
+With the project's [daily post](slack-client-messages.md) on, accepts get no post of their own: the
+daily post lists them, with the same line about what comes next.
 
 ## Where and when
 

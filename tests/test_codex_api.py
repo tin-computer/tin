@@ -204,7 +204,7 @@ async def test_real_receipts_usage_projection_and_no_duplicate_purchase(publicat
 
 
 @pytest.mark.parametrize("mode", ["disconnect", "timeout", "rejected", "invalid", "redirect"])
-async def test_unknown_attempts_never_automatically_repurchase(publication_db, mode):
+async def test_an_unknown_attempt_is_never_sent_again_or_counted_as_free(publication_db, mode):
     async def handler(request):
         if mode == "timeout":
             raise httpx.ReadTimeout("do-not-expose-provider-secret", request=request)
@@ -218,12 +218,19 @@ async def test_unknown_attempts_never_automatically_repurchase(publication_db, m
     try:
         response = await post(client, run)
         assert "do-not-expose" not in response.text
-        retry = await post(client, run, {**BODY, "input": "different"})
-        assert retry.status_code == 409 and len(sent) == 1
+        assert (await post(client, run)).status_code == 409 and len(sent) == 1
         facts = await publication_db.pool.fetchrow(
             "SELECT status, result FROM effect_receipts WHERE operation=$1", USAGE
         )
-        assert facts["status"] == "started" and json.loads(facts["result"])["usage"] is None
+        result = json.loads(facts["result"])
+        assert result["usage"] is None and result["supplier_cost"] is None
+        # A lost request lets the run's next one through; anything else unexplained blocks it.
+        lost = mode != "redirect"
+        assert (facts["status"], result["outcome"]) == (
+            ("completed", "abandoned") if lost else ("started", "unconfirmed")
+        )
+        await post(client, run, {**BODY, "input": "different"})
+        assert len(sent) == (2 if lost else 1)
     finally:
         await client.aclose()
         await relay.close()

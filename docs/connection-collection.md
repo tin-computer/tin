@@ -23,14 +23,27 @@ publication. The account owner who paired the extension must start the collectio
 
 ## Connect once, then run from Tin
 
-Choose **Integrations → LinkedIn → Connect**. The setup screen gives
-three steps: install Tin for Chrome, sign in to LinkedIn in the same Chrome profile, and
-return to Tin. It detects the extension version and account before enabling confirmation.
-Users choose **Cloud with browser backup**, **Cloud only**, or **This browser only** once.
-New workflow setup uses that choice as its default; existing saved workflows keep their mode.
-Saving the choice does not report cloud setup complete until the session is verified. A
-failed preparation stays in the setup dialog with a retry action. Connected accounts without
-a visible name show a connected-account label, not another account-selection prompt.
+Choose **Integrations → LinkedIn → Connect** (LinkedIn posting is its own card). The dialog
+shows only the next missing step and moves on by itself, because it asks the extension every
+few seconds while it waits:
+- **Add Tin for Chrome.** When the page already knows the extension is missing, Connect opens
+  the Chrome Web Store at once and the dialog waits behind it. An extension added now reaches
+  the open Tin tab after a refresh, which reopens the setup where it was (for 15 minutes, in
+  that tab).
+- **Open LinkedIn**, signed in, in the same Chrome profile. Skipped when a tab is already open.
+- **Connect your LinkedIn** names the account and what Tin does with it. The mode is **Cloud with
+  browser backup** unless they press Change and pick **Cloud only** or **This browser only**. New
+  workflow setup uses that choice as its default; existing saved workflows keep their mode.
+
+It ends on **LinkedIn is connected**, shown only once the cloud session is verified. After 45
+seconds it says **Almost connected** instead: the dialog can be closed, the extension keeps
+trying, and the card says Finishing until it is ready. The extension stops trying when LinkedIn
+asks for a check, limits it or signs the person out; the open dialog then says so with a retry
+action, as for any failure. A setup without a working session after ten minutes moves to Needs you
+with Finish setup, and the team hears of it. When LinkedIn signs the saved session out, the card moves to Needs you with
+Reconnect, and the same person signing in again reconnects without a second yes; the team hears
+of it from the `linkedin_dropped` [ops alert](ops-alerts.md). Connected accounts without a
+visible name show a connected-account label, not another account-selection prompt.
 
 Each member of a project connects their own LinkedIn. A project keeps one LinkedIn reading
 connection per member (`integration_connections` allows one `network.linkedin` row per project
@@ -52,9 +65,9 @@ and member; every other integration stays one per project):
   Profile viewers' views, relationships, profile views count and any connection requests are
   the owner's too. Such a run only counts views and lists the viewers, with no lookups, requests
   or acceptance read, as `connection_requests: false` does on the owner's own run; requests
-  from a member's LinkedIn are theirs to start. Engagers and requests still read only their
-  starter's own LinkedIn: they write People and requests under the starter, which would have
-  to move first. Every new workflow that reads with a member's saved session takes `account` too
+  from a member's LinkedIn are theirs to start. Engagers follow the same rule: the posts,
+  relationships and reactions are the owner's, and nothing is posted or checked for them.
+  Requests still go only from their starter's own LinkedIn. Every new workflow that reads with a member's saved session takes `account` too
   (`ACCOUNT_EXECUTORS`); a test fails when one in `SESSION_EXECUTORS` doesn't.
 - Integrations, the LinkedIn card and MCP show each member their own connection, the saved
   choice fills their own new workflows, and disconnecting removes only their own.
@@ -278,6 +291,9 @@ Before wider rollout, verify full pagination, matching cloud and DOM page bounda
 correct identity, preserved normal-browser login through cleanup and later source checks,
 and recovery after worker/sandbox interruption. Missing page numbers, ambiguous continuation
 controls, hidden results and unsupported markup stop collection rather than imply completion.
+Results that fit on one page, a full page of ten too, come with no page control at all (seen
+29 December 2026). Tin then asks for the next page, and LinkedIn's "No results found" there ends
+the search; it never takes the missing controls themselves for the end.
 Rebuild this dedicated image and set `TIN_LITE_LINKEDIN_TEMPLATE` to its new template ID.
 Existing jobs retain their pinned image; create a new run to use the new adapter.
 
@@ -291,6 +307,18 @@ Execution policies are pinned for the run:
   cloud failure occurs, continue in Chrome if the saved permission allows browser backup.
   Accepted pages, filters and cumulative limits are preserved. Cleanup must be confirmed
   first. The extension resumes automatically when awake with the correct account.
+
+A page Tin can't read (`unsupported_search_contract`) fails the run, except where Chrome can take
+over a friend's search. The run's `error_detail`, the page's receipt and the manifest's coverage
+name the check it failed, such as `no_page_number` or `no_next_control` (`SEARCH_DETAILS`).
+
+A search in a place needs LinkedIn's ID for it. Tin sends the one an earlier search found by the
+same name. A new place is looked up signed out from the sandbox, whose shared address LinkedIn
+sometimes turns away for a few seconds: the lookup is asked three times, then the run fails at
+once with `place_unavailable`. That refusal says nothing about the member's account.
+
+A run paused by LinkedIn (`rate_limited`, `challenge` and so on) that runs out of time keeps that
+reason and its line says it.
 
 Challenges, rate limits, account changes and access denials pause rather than trigger a
 handoff. Uncertain cleanup also pauses. No cloud retry silently creates another paid attempt.
@@ -328,7 +356,8 @@ The same image sends connection requests (#450), in `linkedin_invitations.py`:
 - `linkedin_invite`: one request to one person, after `/me` and a fresh top-card read show
   neither a connection nor an invitation; the one POST, to a fixed path, without a note;
 - `linkedin_relationships`: up to 20 people's relationship (connected, invited or neither), for
-  who accepted.
+  who accepted. It only reads, so one whose answer was lost (a restart, a dropped database
+  connection) is read again once, under its own receipt.
 See [Connection requests](linkedin-requests.md).
 
 The same image reads who viewed the member's profile, in `linkedin_viewers.py`; see

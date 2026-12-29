@@ -25,7 +25,7 @@ class Writer:
             raise ApplicationError("Synthetic writer failure", non_retryable=True)
 
 
-def stubs(calls: list, *, writer_fails=False, slack_breaks=False, retry=False):
+def stubs(calls: list, *, writer_fails=False, slack_breaks=False, retry=False, automatic=None):
     def note(name, value):
         calls.append((name, value))
 
@@ -77,6 +77,8 @@ def stubs(calls: list, *, writer_fails=False, slack_breaks=False, retry=False):
     @activity.defn(name="weekly_update_request_review")
     async def request_review(run_id):
         note("request_review", run_id)
+        # None is what runs from before the `posting` input recorded.
+        return None if automatic is None else {"automatic": automatic}
 
     @activity.defn(name="weekly_update_expire")
     async def expire(run_id):
@@ -205,3 +207,21 @@ async def test_a_discarded_review_records_no_failure():
     await execute(str(uuid4()), stubs(calls), decide="discard", fails=True)
     names = [name for name, _ in calls]
     assert "post" not in names and "failure" not in names
+
+
+async def test_an_update_set_to_post_on_its_own_never_waits():
+    calls = []
+    await execute(str(uuid4()), stubs(calls, automatic=True), decide=None)
+    assert [name for name, _ in calls][-4:] == [
+        "request_review",
+        "record_approval",
+        "post",
+        "finish",
+    ]
+
+
+async def test_an_automatic_update_held_for_a_person_waits_like_any_other():
+    calls = []
+    await execute(str(uuid4()), stubs(calls, automatic=False), decide=None)
+    names = [name for name, _ in calls]
+    assert names[-1] == "expire" and "post" not in names

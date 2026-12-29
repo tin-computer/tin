@@ -97,7 +97,7 @@ The same as engagers:
 5. **Look up profile IDs** (`linkedin_profile_ids`): sending a request needs a profile ID, so
    a campaign can ask them without a lookup first. A run on another member's account skips
    steps 5 and 6.
-   - Who: viewers who fit (3 or more), aren't connected, aren't customers and are known only
+   - Who: viewers who fit (70 or more), aren't connected, aren't customers and are known only
      by their slug.
    - How: up to 20 per run, one read each of LinkedIn's profile for that slug, paced like the
      other reads.

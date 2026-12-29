@@ -81,11 +81,11 @@ def test_without_an_account_a_run_reads_its_starters_linkedin():
     assert account_of(run) == USER
     chosen = SimpleNamespace(executor=KEY, started_by_clerk_user_id=USER, input={"account": "x"})
     assert account_of(chosen) == "x"
-    # Workflows that write the starter's own People and requests never read another account.
-    engagers = SimpleNamespace(
-        executor="social.linkedin_engagers", started_by_clerk_user_id=USER, input={"account": "x"}
+    # Requests go only from the starter's own LinkedIn.
+    asking = SimpleNamespace(
+        executor="social.linkedin_requests", started_by_clerk_user_id=USER, input={"account": "x"}
     )
-    assert account_of(engagers) == USER
+    assert account_of(asking) == USER
 
 
 def test_saved_inputs_without_an_account_keep_their_shape():
@@ -302,7 +302,6 @@ async def test_a_feed_stops_when_the_chosen_member_has_left(collection_db):
 # ACCOUNT_EXECUTORS, or here with the reason.
 STARTERS_ONLY = frozenset(
     {
-        "social.linkedin_engagers",
         "social.linkedin_requests",
     }
 )

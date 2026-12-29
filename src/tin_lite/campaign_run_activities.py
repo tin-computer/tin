@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from types import SimpleNamespace
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -24,6 +24,7 @@ from tin_lite import campaign_run as cr
 from tin_lite import campaigns, model_logs, people_rating, run_summaries
 from tin_lite import linkedin_messages_store as messages
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 from tin_lite.connection_collection import account_of
 from tin_lite.linkedin_inbox import CONVERSATIONS_PER_BATCH
@@ -41,6 +42,7 @@ from tin_lite.organic_audit_publication import publish_artifacts
 
 logger = logging.getLogger(__name__)
 STEPS = 6
+# Where a lead who wrote back stands, before the note that says why.
 FALLBACK = "Tin couldn't finish today's run of your LinkedIn campaigns. Try again later."
 
 
@@ -143,8 +145,8 @@ class CampaignsActivities(LinkedInInboxActivities):
     @activity.defn(name="campaigns_enroll")
     async def campaigns_enroll(self, run_id: str) -> dict:
         """Put open leads no campaign has yet into the sender's campaigns, or leave them out,
-        each with a reason; a campaign that takes a People tag gets its tag's next people.
-        Returns counts."""
+        each with a reason; a campaign with a rule gets the day's people who match it, and
+        one that takes a People tag its tag's next people. Returns counts."""
 
         from tin_lite.leads import source_label
 
@@ -156,18 +158,46 @@ class CampaignsActivities(LinkedInInboxActivities):
             if not every:
                 return counts
             counts["campaigns"] = len(every)
-            room = await cr.enroll_room(
-                conn,
-                run.project_id,
-                sender,
-                every,
-                await cr.enrolled(conn, run.project_id, sender),
-                datetime.now(UTC),
-            )
+            now = datetime.now(UTC)
+            people_in = await cr.enrolled(conn, run.project_id, sender)
+            room = await cr.enroll_room(conn, run.project_id, sender, every, people_in, now)
+            # A campaign with a rule takes its day's people first, whatever room the other
+            # campaigns left: a few a day, queued ahead of the rest, so the people who just
+            # looked aren't kept waiting behind a long list.
+            ruled = [campaign for campaign in every if campaign["rule_sources"]]
+            for campaign in ruled:
+                people = await cr.rule_people(
+                    conn,
+                    run.project_id,
+                    sender,
+                    campaign,
+                    cr.rule_room(campaign, people_in, now),
+                )
+                if not people:
+                    continue
+                try:
+                    outcome = await campaigns.enroll(
+                        conn,
+                        run.project_id,
+                        campaign["id"],
+                        people,
+                        by_kind="run",
+                        by=str(run.id),
+                        reason=cr.rule_reason(campaign),
+                    )
+                except campaigns.CampaignError:
+                    continue
+                took = sum(1 for said in outcome.values() if said == "enrolled")
+                counts["enrolled"] += took
+                room = max(room - took, 0)
             # A campaign that takes a People tag gets its tag's next people, an even share
             # of the room each so one long tag doesn't keep the others waiting.
             tagged = [campaign for campaign in every if campaign["tag"]]
-            found = [campaign for campaign in every if not campaign["tag"]]
+            found = [
+                campaign
+                for campaign in every
+                if not campaign["tag"] and not campaign["rule_sources"]
+            ]
             share = -(-room // len(every)) if room > 0 else 0
             for campaign in tagged:
                 people = await cr.tag_people(
@@ -292,7 +322,7 @@ class CampaignsActivities(LinkedInInboxActivities):
             )
         chosen: dict[UUID, list[dict]] = {}
         notes: dict[UUID, str | None] = {}
-        for item in planned["requests"]:
+        for item in cr.rule_first(planned["requests"]):
             if sum(len(v) for v in chosen.values()) >= room:
                 break
             note, why = cr.note_for(item, mutual.get(item["record_id"]))
@@ -309,6 +339,18 @@ class CampaignsActivities(LinkedInInboxActivities):
         )
         service = ConnectionRequests(runtime, self.settings)
         queued, refused = 0, None
+        # People asked outside a campaign whose request LinkedIn refused weeks ago.
+        async with self.db.pool.acquire() as conn:
+            again = await requests.refused_due(conn, run.project_id, sender)
+        if again[:room]:
+            answer = await service.ask(
+                run.project_id,
+                sender,
+                again[:room],
+                request_id=uuid5(NAMESPACE_URL, f"tin:campaigns:{run.id}:again"),
+            )
+            queued += answer["queued"]
+            refused = answer.get("refused")
         for campaign_id, items in chosen.items():
             answer = await service.sequence(
                 run.project_id,
@@ -515,8 +557,47 @@ class CampaignsActivities(LinkedInInboxActivities):
                             raise
         return {key: sent[key] for key in ("outcome", "wait", "skip", "status") if key in sent}
 
-    async def _details(self, conn, run, sender: str) -> dict[str, list[dict]]:
-        """Who the run touched, by name, for the report."""
+    async def _report(self, conn, run, sender: str, notes: dict, now: datetime) -> dict:
+        """The run's report and its post, counted by outreach_numbers: the last whole days,
+        each campaign so far, and the names behind both."""
+
+        zone = ZoneInfo(await requests.founder_timezone(conn, run.project_id))
+        today = datetime.combine(now.astimezone(zone).date(), time(), zone)
+        last = await conn.fetchval(
+            """SELECT max(finished_at) FROM workflow_runs
+               WHERE project_id = $1 AND executor = $2 AND status = 'succeeded' AND id <> $3
+                 AND project_workflow_id IS NOT DISTINCT FROM $4 AND finished_at < $5
+                 AND COALESCE(NULLIF(input->>'account', ''), started_by_clerk_user_id) = $6""",
+            run.project_id,
+            self.key,
+            run.id,
+            run.project_workflow_id,
+            today,
+            sender,
+        )
+        first_day, last_day = cr.report_days(last, now, zone)
+        since = datetime.combine(first_day, time(), zone)
+        reached = await numbers.contacts(conn, run.project_id, sender=sender)
+        written = await numbers.messages(conn, run.project_id, since, today, sender=sender)
+        read = await numbers.reads(conn, run.project_id, sender)
+        counts: dict[str, int | None] = {**numbers.period(reached, written, since, today)}
+        counts["accepted"] = numbers.measured(counts["accepted"], read["accepts"], today)
+        counts["replied"] = numbers.measured(counts["replied"], read["inbox"], today)
+        listed = [c for c in await campaigns.listed(conn, run.project_id) if c["sender"] == sender]
+        listed.reverse()
+        rows = cr.table_rows(listed, reached, now) if listed or reached else []
+        line = cr.day_line(cr.days_words(first_day, last_day), counts) if reached else None
+        details = await self._details(conn, run, listed, reached, written, since, now)
+        return {
+            "document": cr.render(line, rows, notes, details, now=now, zone=zone),
+            "summary": cr.summary(line, rows, notes, details),
+        }
+
+    async def _details(
+        self, conn, run, listed, reached, written, since: datetime, now: datetime
+    ) -> dict[str, list[dict]]:
+        """Who is behind the report's numbers, by name, and who the run touched. Replies run up
+        to now, so a new one never waits a day."""
 
         def named(rows) -> list[dict]:
             return [dict(row) for row in rows]
@@ -524,6 +605,39 @@ class CampaignsActivities(LinkedInInboxActivities):
         name = (
             "(SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'name')"
         )
+        titles = {c["id"]: c["name"] for c in listed}
+        people = {c["person"]: c["name"] or "Someone" for c in reached}
+
+        def of(row: dict, reason: str = "", url: str | None = None) -> dict:
+            where = titles.get(row["campaign_id"], "another campaign")
+            return {
+                "name": people.get(row["person"], "Someone"),
+                "campaign": where if row["campaign_id"] else "outside a campaign",
+                "reason": reason,
+                "url": url,
+            }
+
+        today = datetime.combine(now.astimezone(since.tzinfo).date(), time(), since.tzinfo)
+        accepted = [
+            of(c) for c in reached if c["accepted_at"] and since <= c["accepted_at"] < today
+        ]
+        both = {"tin": "by Tin", "hand": "by hand"}
+        messaged = list(
+            {
+                (m["person"], m["by"]): of(m, both[m["by"]]) for m in written if m["at"] >= since
+            }.values()
+        )
+        answered = sorted(
+            (c for c in reached if c["replied_at"] and since <= c["replied_at"] <= now),
+            key=lambda c: c["replied_at"],
+        )
+        became = await cr.outcomes(conn, [c["person"] for c in answered])
+        replies = []
+        for c in answered:
+            words = became.get(c["person"], "")
+            if c["replied_at"] >= today:
+                words = f"Today. {words}"
+            replies.append(of(c, words.strip(), c["reply_url"]))
         enrolled = await conn.fetch(
             f"""SELECT COALESCE({name}, 'Someone') AS name, k.name AS campaign, e.reason
                 FROM campaign_enrollments e JOIN campaigns k ON k.id = e.campaign_id
@@ -539,19 +653,6 @@ class CampaignsActivities(LinkedInInboxActivities):
                 WHERE p.project_id = $1 AND p.run_id = $2 ORDER BY p.decided_at""",  # noqa: S608
             run.project_id,
             run.id,
-        )
-        replies = await conn.fetch(
-            f"""SELECT COALESCE({name}, 'Someone') AS name, k.name AS campaign,
-                    CASE WHEN r.lead_status = 'closed' THEN 'Closed. ' ELSE 'Handed over. ' END
-                        || r.status_note AS reason
-                FROM campaign_enrollments e JOIN campaigns k ON k.id = e.campaign_id
-                JOIN records r ON r.id = e.record_id
-                WHERE e.project_id = $1 AND k.sender = $3 AND e.end_reason = 'replied'
-                  AND r.status_set_by = $2
-                ORDER BY e.ended_at""",  # noqa: S608 - constant SQL
-            run.project_id,
-            str(run.id),
-            sender,
         )
         kept = [
             *await self._kept(run, "skipped:requests"),
@@ -572,9 +673,11 @@ class CampaignsActivities(LinkedInInboxActivities):
                 for item in kept
             ]
         return {
+            "accepted": accepted,
+            "replies": replies,
+            "messaged": messaged,
             "enrolled": named(enrolled),
             "passed": named(passed),
-            "replies": named(replies),
             "skipped": skipped,
         }
 
@@ -600,7 +703,6 @@ class CampaignsActivities(LinkedInInboxActivities):
                     if not isinstance(documents, dict):
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=self.key)
-                        zone = ZoneInfo(await requests.founder_timezone(conn, run.project_id))
                         # What a run that ended early left lined up is not sent later
                         # under old words: tomorrow's run writes it again.
                         await messages.lapse(conn, run.id)
@@ -609,15 +711,10 @@ class CampaignsActivities(LinkedInInboxActivities):
                             "WHERE run_id = $1 AND status = 'sent'",
                             run.id,
                         )
-                        rows = []
-                        for found in await cr.active(conn, run.project_id, sender):
-                            people = await campaigns.people(conn, run.project_id, found["id"])
-                            rows.append({"name": found["name"], **campaigns.numbers(people)})
-                        details = await self._details(conn, run, sender)
-                        now = datetime.now(UTC)
-                        documents = {path: cr.render(rows, notes, details, now=now, zone=zone)}
+                        report = await self._report(conn, run, sender, notes, datetime.now(UTC))
+                        documents = {path: report["document"]}
                         line = cr.sentence(notes)
-                        brief = run_summaries.parse(cr.summary(rows, notes, details))
+                        brief = run_summaries.parse(report["summary"])
                         await self.db.save_effect_progress(
                             conn,
                             execution_key=key,

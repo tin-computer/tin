@@ -15,9 +15,19 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
-from tin_lite import campaigns, people_icp, posthog_visits, record_degrees, visit_engagement
+from tin_lite import (
+    campaigns,
+    customers,
+    people_icp,
+    people_intent,
+    posthog_visits,
+    record_degrees,
+    visit_engagement,
+)
 from tin_lite import linkedin_requests as requests
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
+from tin_lite.connection_collection_connection import linkedin_accounts
 from tin_lite.people_service import PeopleError, first_names
 
 PAGE = 50
@@ -51,7 +61,14 @@ CLOSE_WORDS = {
     "dont_contact": "do not contact",
     "lost": "lost",
     "excluded_company": "excluded company",
+    "customer": "a customer",
 }
+# A lead has a good fit and shows interest now; everyone else still open is a prospect.
+STAGES = ("lead", "prospect")
+_LEAD = (
+    f"(r.lead_status = 'open' AND COALESCE(fit.value_number, 0) >= {people_icp.GOOD} "
+    f"AND COALESCE(intent.value_number, 0) >= {people_intent.LEAD})"
+)
 # Where a lead first came from, by the workflow that first wrote them.
 SOURCES = {
     "social.linkedin_engagers": "Post engagers",
@@ -73,6 +90,12 @@ SOURCE_LABEL = (
     + " ".join(f"WHEN '{key}' THEN '{label}'" for key, label in SOURCES.items())
     + " ELSE r.source END)"
 )
+# Why someone a campaign lists is no longer in it, when their own status doesn't say.
+LEFT = {
+    "moved": "In another campaign",
+    "removed_by_member": "Removed",
+    "undeliverable": "Not accepted",
+}
 # Archived campaigns are deleted ones: never listed.
 LISTED_STATUSES = ("active", "paused", "finished")
 # What a sort key orders by. Every order ends on the record's id, so pages never overlap.
@@ -90,7 +113,7 @@ SORTS = {
     "status": "array_position(ARRAY['open', 'handed_over', 'closed'], r.lead_status)",
     # The closest anyone on the team is to them.
     "degree": record_degrees.CLOSEST,
-    "engagement": "eng.value_number",
+    "intent": "intent.value_number",
     # A company's headcount, whether People keeps it as a number or as "51-200".
     "company_size": (
         "COALESCE(staff.value_number, "
@@ -118,9 +141,9 @@ _FROM = """
     LEFT JOIN record_values head ON head.record_id = r.id AND head.field = 'headline'
     LEFT JOIN record_values comp ON comp.record_id = r.id AND comp.field = 'company'
     LEFT JOIN record_values loc ON loc.record_id = r.id AND loc.field = 'location'
-    LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+    LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
     LEFT JOIN record_values icp ON icp.record_id = r.id AND icp.field = 'icp'
-    LEFT JOIN record_values eng ON eng.record_id = r.id AND eng.field = 'engagement'
+    LEFT JOIN record_values intent ON intent.record_id = r.id AND intent.field = 'intent_score'
     LEFT JOIN record_values staff ON staff.record_id = r.id AND staff.field = 'company_staff'
     LEFT JOIN record_values ind ON ind.record_id = r.id AND ind.field = 'industry'
     LEFT JOIN campaign_enrollments e ON e.record_id = r.id AND e.ended_at IS NULL
@@ -158,8 +181,11 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     if query:
         like = arg(_like(query))
         clauses.append(
-            f"(name.value_text ILIKE {like} OR comp.value_text ILIKE {like} "
-            f"OR pos.value_text ILIKE {like} OR head.value_text ILIKE {like})"
+            f"(name.value_text ILIKE {like} OR comp.value_text ILIKE {like} "  # noqa: S608
+            f"OR pos.value_text ILIKE {like} OR head.value_text ILIKE {like} "
+            "OR EXISTS (SELECT 1 FROM record_identifiers i "
+            "WHERE i.record_id = r.id "
+            f"AND i.kind = 'email' AND i.value ILIKE {like}))"
         )
     company = " ".join(str(filters.get("company") or "").split())[:200]
     if company:
@@ -176,8 +202,8 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             raise PeopleError(422, "That isn't a campaign.") from None
     fit_min = filters.get("fit_min")
     if fit_min is not None:
-        if type(fit_min) is not int or fit_min not in people_icp.RATINGS:
-            raise PeopleError(422, "Fit goes from 1 to 4.")
+        if not people_icp.on_scale(fit_min):
+            raise PeopleError(422, people_icp.SCALE)
         clauses.append(f"fit.value_number >= {arg(fit_min)}")
     source = filters.get("source")
     if source:
@@ -210,11 +236,16 @@ def _filters(filters: dict[str, Any]) -> tuple[str, list[Any]]:
             "AND COALESCE(m.merged_into, m.id) = r.id "
             f"AND COALESCE(v.occurred_at, v.recorded_at) >= {arg(day_start(visited_since))})"
         )
-    engagement_min = filters.get("engagement_min")
-    if engagement_min is not None:
-        if type(engagement_min) is not int or not 0 <= engagement_min <= 100:
-            raise PeopleError(422, "Engagement goes from 0 to 100.")
-        clauses.append(f"eng.value_number >= {arg(engagement_min)}")
+    intent_min = filters.get("intent_min")
+    if intent_min is not None:
+        if type(intent_min) is not int or not 0 <= intent_min <= people_intent.INTENT_MOST:
+            raise PeopleError(422, "Intent goes from 0 to 99.")
+        clauses.append(f"COALESCE(intent.value_number, 0) >= {arg(intent_min)}")
+    stage = filters.get("stage")
+    if stage:
+        if stage not in STAGES:
+            raise PeopleError(422, "Stage is lead or prospect.")
+        clauses.append(_LEAD if stage == "lead" else f"r.lead_status = 'open' AND NOT {_LEAD}")
     degree = filters.get("degree")
     if degree is not None:
         if type(degree) is not int or degree not in (1, 2, 3):
@@ -241,10 +272,15 @@ def day_start(value: Any) -> datetime:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
-def _order(sort: str | None, descending: bool | None, group: str | None) -> str:
-    """Best fit first, then whoever engaged last, unless a column is chosen."""
+def _order(
+    sort: str | None, descending: bool | None, group: str | None, stage: str | None = None
+) -> str:
+    """Best fit first, then whoever engaged last, unless a column is chosen. Among leads, who
+    all fit, the most interested come first."""
 
     default = "fit.value_number DESC NULLS LAST, r.last_engaged_at DESC NULLS LAST"
+    if stage == "lead":
+        default = f"intent.value_number DESC NULLS LAST, {default}"
     parts = []
     if group == "company":
         parts.append("lower(comp.value_text) ASC NULLS LAST")
@@ -290,13 +326,14 @@ async def page(
                 head.value_text AS headline, comp.value_text AS company,
                 loc.value_text AS location, fit.value_number AS fit, fit.reason AS fit_reason,
                 fit.set_by_kind AS fit_set_by_kind, icp.value_text AS icp,
-                eng.value_number AS engagement, eng.reason AS engagement_reason,
+                intent.value_number AS intent, intent.reason AS intent_reason,
+                {_LEAD} AS is_lead,
                 staff.value_text AS staff_text, staff.value_number AS staff_number,
                 ind.value_text AS industry,
                 e.campaign_id, k.name AS campaign, k.sender, k.tag AS campaign_tag,
                 count(*) OVER () AS total
             {_FROM}{where}
-            ORDER BY {_order(sort, descending, group)}
+            ORDER BY {_order(sort, descending, group, (filters or {}).get("stage"))}
             LIMIT ${len(args) + 2} OFFSET ${len(args) + 3}""",  # noqa: S608 - whitelisted parts
         project_id,
         *args,
@@ -367,6 +404,7 @@ async def _details(conn, project_id: UUID, leads: list[dict[str, Any]]) -> None:
                 "member": detail.get("member") or row["key_member"],
                 "run_id": row["run_id"],
                 "page": pages[-1]["path"] if pages else "",
+                "company_page": detail.get("company_page") is True,
             }
     runs = await records._run_writers(
         conn,
@@ -393,18 +431,32 @@ def engaged_text(last: dict[str, Any] | None, visits: int, who: str | None) -> s
         return ""
     whose = f"{who}’s" if who and who != "you" else "your" if who else "a"
     kind = last["kind"]
+    # A post of the company page is nobody's own.
+    post = "a company page post" if last.get("company_page") else f"{whose} post"
     if kind == "visited":
         count = f"{visits} visit{'' if visits == 1 else 's'}"
         return f"{count} · last: {last['page']}" if last.get("page") else count
     return {
-        "reacted": f"Reacted to {whose} post",
-        "commented": f"Commented on {whose} post",
+        "reacted": f"Reacted to {post}",
+        "commented": f"Commented on {post}",
         "viewed": f"Viewed {whose} profile",
         "accepted": f"Accepted {whose} connection request",
         "new_connection": f"Became {whose} new connection",
         "starred": "Starred on GitHub",
         "replied": f"Replied to {who}" if who else "Replied",
     }.get(kind, kind)
+
+
+async def _no_customer(conn, project_id: UUID, person_id: UUID, member: str) -> bool:
+    """Someone closed as a customer who is opened again isn't one; whether this opened them."""
+
+    closed_as_one = await conn.fetchval(
+        "SELECT close_reason = 'customer' FROM records WHERE id = $1",
+        await records.current(conn, project_id, person_id),
+    )
+    if closed_as_one:
+        await customers.mark(conn, project_id, [person_id], False, member=member)
+    return bool(closed_as_one)
 
 
 class Leads:
@@ -428,13 +480,23 @@ class Leads:
         return names
 
     async def _members(self, project_id: UUID, viewer: str) -> list[dict[str, Any]]:
-        """Who can send a campaign: the project's members, by first name."""
+        """Who can send a campaign: the project's members who connected their LinkedIn here,
+        the viewer first, by first name. `linkedin` is the account each connected, which tells
+        apart two teammates with one first name. A member with no LinkedIn here has nothing
+        to send from, so isn't offered."""
 
-        members = [m.clerk_user_id for m in await self.db.list_project_members(project_id)]
-        names = await self._names(viewer, set(members))
+        accounts = {
+            item["account"]: item for item in await linkedin_accounts(self.db, project_id, viewer)
+        }
+        names = await self._names(viewer, set(accounts))
         return [
-            {"id": member, "name": names.get(member, "A teammate"), "you": member == viewer}
-            for member in members
+            {
+                "id": member,
+                "name": names.get(member, "A teammate"),
+                "you": member == viewer,
+                "linkedin": account["linkedin"] or None,
+            }
+            for member, account in accounts.items()
         ]
 
     async def list(
@@ -497,7 +559,8 @@ class Leads:
             rows.append(
                 {
                     "id": lead["id"],
-                    "name": lead["name"] or "",
+                    # Someone the product knows only by email reads as that email.
+                    "name": lead["name"] or lead["email"] or "",
                     "title": lead["position"] or lead["headline"] or "",
                     "company": lead["company"] or "",
                     "location": lead["location"] or "",
@@ -515,12 +578,17 @@ class Leads:
                     # Which of the project's ICPs they match, as People's ICP column shows it;
                     # "none" when the rating found them outside every one.
                     "icp": lead["icp"] or "",
-                    # 0 to 100, from their site visits and what they did on LinkedIn; the
-                    # reason lists its parts.
-                    "engagement": (
-                        int(lead["engagement"]) if lead["engagement"] is not None else None
+                    # 0 to 99, from what they and others at their company did lately
+                    # (people_intent); the reason says what counted.
+                    "intent": int(lead["intent"] or 0),
+                    "intent_reason": lead["intent_reason"] or "",
+                    "stage": (
+                        None
+                        if lead["lead_status"] != "open"
+                        else "lead"
+                        if lead["is_lead"]
+                        else "prospect"
                     ),
-                    "engagement_reason": lead["engagement_reason"] or "",
                     "added_at": lead["created_at"],
                     "source": source_label(lead["source"]),
                     "engaged_at": lead["last_engaged_at"],
@@ -549,7 +617,7 @@ class Leads:
             "next": found["offset"] + len(rows)
             if found["offset"] + len(rows) < found["total"]
             else None,
-            "ratings": {str(n): label for n, label in people_icp.RATINGS.items()},
+            "ratings": {str(n): label for n, label in people_icp.BY_HAND.items()},
             "campaigns": [
                 {
                     "id": c["id"],
@@ -596,14 +664,14 @@ class Leads:
                     conn, project.id, target, campaign["sender"]
                 )
         members = {c["sender"] for c in listed} | {degree["member"] for degree in degrees}
-        engagement = None
+        measured = None
         if seen:
             buying = (
                 await posthog_visits.buying_pages(self.storage, project)
                 if self.storage is not None
                 else visit_engagement.BUYING_PAGES
             )
-            engagement = visit_engagement.engagement(seen, buying=buying)
+            measured = visit_engagement.measures(seen, buying=buying)["numbers"]
         if row["status_set_by_kind"] == "member":
             members.add(row["status_set_by"])
         names = await self._names(viewer, members)
@@ -626,18 +694,8 @@ class Leads:
             "source": source_label(row["source"]),
             # How each of their own visits arrived ("Google search"), by the visit's time.
             "visit_sources": _visit_sources(seen),
-            # Their attention as code counts it: the score, its parts, and the numbers behind
-            # it. None for someone Tin never saw do anything.
-            "engagement": (
-                {
-                    "score": engagement["score"],
-                    "reason": engagement["reason"],
-                    "parts": engagement["parts"],
-                    **engagement["numbers"],
-                }
-                if engagement
-                else None
-            ),
+            # Their visits in numbers. None for someone Tin never saw do anything.
+            "engagement": measured,
             # Each teammate's degree with them, closest first: "2nd · via Mark and 11 others".
             "degrees": [
                 {
@@ -722,7 +780,7 @@ class Leads:
                     messages.append(
                         {
                             "by": sender,
-                            "at": due.get("until"),
+                            "at": due.get("until") and _on_day(due["until"]),
                             "body": body,
                             "ours": True,
                             "planned": True,
@@ -759,11 +817,13 @@ class Leads:
     ) -> dict[str, Any]:
         """Change many leads at once: their status (closing asks for a reason; `open` reopens),
         their campaign (`"none"` takes them out, and Tin won't enroll them again on its own),
-        or whether they are a customer (People's own mark; a customer leaves their campaign
-        and no request of theirs still waiting goes out). Returns what happened to each in
-        `results`, and in `refused` only those a change was refused for, with why. When a
-        call changes several things, a lead's line is the last one: customer, then status,
-        then campaign."""
+        or whether they are a customer (People's own mark: it closes them as a customer, and
+        unmarking opens them again; closing one as "customer" and reopening one set it too. A
+        customer leaves their campaign and no request of theirs still waiting goes out, and
+        everyone else at their company is one too: `covered` counts who that added).
+        Returns what happened to each in `results`, and in `refused` only those a change was
+        refused for, with why. When a call changes several things, a lead's line is the last
+        one: customer, then status, then campaign."""
 
         project = await self._project(project_id, viewer)
         if not 0 < len(person_ids) <= CHANGE_LIMIT:
@@ -772,8 +832,11 @@ class Leads:
             raise PeopleError(422, "Name a status, a campaign or a customer mark to change.")
         if customer is not None and type(customer) is not bool:
             raise PeopleError(422, "customer is true or false.")
+        if status == "closed" and close_reason == "customer":
+            customer = True
         results: dict[str, str] = {}
         refused: dict[str, str] = {}
+        covered = 0
 
         def said(outcome: dict[str, str], done: tuple[str, ...] | None = None) -> None:
             """Keep each lead's line; one that isn't `done` (any but GONE by default) is
@@ -786,31 +849,13 @@ class Leads:
 
         async with self.db.pool.acquire() as conn:
             if customer is not None:
-                # The mark People's own panel sets: a member's value, which no run replaces.
-                marked = []
-                for person_id in person_ids:
-                    try:
-                        await records.set_by_member(
-                            conn,
-                            project.id,
-                            person_id,
-                            [records.Value("customer", "yes" if customer else "no")],
-                            member=viewer,
-                        )
-                    except records.RecordError:
-                        said({str(person_id): GONE})
-                        continue
-                    marked.append(person_id)
-                    if customer:
-                        await requests.drop_customer(
-                            conn,
-                            project.id,
-                            await records.current(conn, project.id, person_id) or person_id,
-                        )
-                    said({str(person_id): "a customer now" if customer else "not a customer now"})
-                if customer and marked:
-                    # A customer gets no campaign: `enroll` refuses one, so one leaves too.
-                    await campaigns.leave(conn, project.id, marked, "removed_by_member")
+                # The mark People's own panel sets: a member's value, which no run replaces, and
+                # everyone else at their company with them.
+                done = await customers.mark(conn, project.id, person_ids, customer, member=viewer)
+                covered = done["covered"]
+                said({str(person_id): GONE for person_id in done["gone"]})
+                words = "a customer now" if customer else "not a customer now"
+                said({str(person_id): words for person_id in done["marked"]})
             if status is not None:
                 if status not in records.LEAD_STATUSES:
                     raise PeopleError(422, "A lead's status is open, handed_over or closed.")
@@ -820,6 +865,11 @@ class Leads:
                     )
                 for person_id in person_ids:
                     try:
+                        opened = (
+                            status == "open"
+                            and customer is None
+                            and await _no_customer(conn, project.id, person_id, viewer)
+                        )
                         changed = await records.set_lead_status(
                             conn,
                             project.id,
@@ -833,7 +883,9 @@ class Leads:
                     except records.RecordError:
                         said({str(person_id): GONE})
                         continue
-                    said({str(person_id): STATUS_WORDS[status].lower() if changed else "unchanged"})
+                    if changed or opened or str(person_id) not in results:
+                        words = STATUS_WORDS[status].lower() if changed or opened else "unchanged"
+                        said({str(person_id): words})
                 if status != "open":
                     # Nothing more goes out to a lead someone took over or closed.
                     await campaigns.leave(conn, project.id, person_ids, status)
@@ -861,7 +913,7 @@ class Leads:
                             404 if error.code == "not_found" else 409, error.message
                         ) from None
                     raise PeopleError(422, "That isn't a campaign.") from None
-        return {"results": results, "refused": refused}
+        return {"results": results, "refused": refused, "covered": covered}
 
     # Campaigns.
 
@@ -883,19 +935,19 @@ class Leads:
                 for c in await campaigns.listed(conn, project.id)
                 if not status or c["status"] == status
             ]
-            # Every listed campaign's people in one query, counted as each campaign's page
-            # counts them.
-            everyone = await campaigns.people_of(conn, project.id, [c["id"] for c in listed])
+            counted = await numbers.of_campaigns(
+                conn, project.id, [c["id"] for c in listed], datetime.now(UTC)
+            )
             shapes = await campaigns.shapes(conn, listed)
             # The only cap on requests today is the sender's, shared by all their campaigns.
-            caps = {
-                member: (await requests.sending(conn, project.id, member))["daily_cap"]
+            sendings = {
+                member: await requests.sending(conn, project.id, member)
                 for member in {c["sender"] for c in listed}
             }
-        grouped: dict[UUID, list[dict[str, Any]]] = {c["id"]: [] for c in listed}
-        for person in everyone:
-            grouped[person["campaign_id"]].append(person)
-        counted = {key: campaigns.numbers(rows) for key, rows in grouped.items()}
+            runs = {
+                member: await campaigns.run_of(conn, project.id, member)
+                for member in {c["sender"] for c in listed}
+            }
         members = await self._members(project.id, viewer)
         names = {m["id"]: m["name"] for m in members}
         names.update(await self._names(viewer, {c["sender"] for c in listed} - set(names)))
@@ -904,7 +956,9 @@ class Leads:
             {
                 **self._campaign_row(c, names, counted[c["id"]]),
                 "sequence": shapes[c["id"]],
-                "daily_cap": caps[c["sender"]],
+                "daily_cap": sendings[c["sender"]]["daily_cap"],
+                "daily_run": _daily_run(runs[c["sender"]]),
+                "sending_off": _sending_off(sendings[c["sender"]]),
             }
             for c in listed
             if (not sender or c["sender"] == sender)
@@ -913,6 +967,7 @@ class Leads:
         return {"campaigns": rows, "senders": members}
 
     def _campaign_row(self, campaign: dict, names: dict[str, str], counts: dict) -> dict[str, Any]:
+        rule = campaigns.rule_of(campaign)
         return {
             "id": campaign["id"],
             "name": campaign["name"],
@@ -920,6 +975,8 @@ class Leads:
             "sender": names.get(campaign["sender"], "A teammate"),
             "sender_id": campaign["sender"],
             "tag": campaign["tag"],
+            "rule": rule,
+            "rule_words": campaigns.rule_words(rule) if rule else None,
             "created_at": campaign["created_at"],
             **counts,
         }
@@ -934,6 +991,7 @@ class Leads:
             if found is None:
                 raise PeopleError(404, "This campaign is no longer here.")
             people = await campaigns.people(conn, project.id, campaign_id)
+            counts = await numbers.of_campaigns(conn, project.id, [found["id"]], datetime.now(UTC))
             sequence = await campaigns.steps(conn, found)
             degrees = await record_degrees.for_records(
                 conn,
@@ -942,7 +1000,8 @@ class Leads:
                 senders={person["record_id"]: found["sender"] for person in people},
             )
             daily = await campaigns.run_of(conn, project.id, found["sender"])
-            cap = (await requests.sending(conn, project.id, found["sender"]))["daily_cap"]
+            sending = await requests.sending(conn, project.id, found["sender"])
+            cap = sending["daily_cap"]
         names = await self._names(
             viewer, {found["sender"]} | {degree["member"] for degree in degrees.values()}
         )
@@ -971,6 +1030,10 @@ class Leads:
                 "state": person["state"],
                 "state_at": person["state_at"],
                 "in_it": person["ended_at"] is None,
+                "left": None
+                if person["end_reason"] == "undeliverable"
+                and person["request_status"] == "accepted"
+                else LEFT.get(person["end_reason"]),
                 "status": person["lead_status"],
                 "close_reason": person["close_reason"],
                 "reply": person["reply_body"],
@@ -982,7 +1045,7 @@ class Leads:
         # Who is next first, in the order the daily run takes them; then everyone else.
         rows.sort(key=lambda row: (row["order"] is None, row["order"] or 0))
         return {
-            **self._campaign_row(found, names, campaigns.numbers(people)),
+            **self._campaign_row(found, names, counts[found["id"]]),
             "description": found["description"] or "",
             "pace": _pace(found, sequence, people, cap, daily),
             "sequence": campaigns.shape(sequence),
@@ -990,22 +1053,22 @@ class Leads:
             "steps": sequence,
             "personalize": bool(found["personalize"]),
             # The saved workflow that sends this campaign's steps each day, if there is one.
-            "daily_run": (
-                {
-                    "status": daily["status"],
-                    "scheduled": daily["scheduled"],
-                    "next_run_at": daily["next_run_at"],
-                }
-                if daily
-                else None
-            ),
+            "daily_run": _daily_run(daily),
+            "sending_off": _sending_off(sending),
             "variables": list(campaigns.VARIABLES),
             "leads": rows[: campaigns.PEOPLE_PAGE * 10],
             "replies": [row for row in rows if row["replied_at"]],
         }
 
     async def create_campaign(
-        self, project_id: UUID, viewer: str, *, name: Any, sender: Any, steps: Any = None
+        self,
+        project_id: UUID,
+        viewer: str,
+        *,
+        name: Any,
+        sender: Any,
+        steps: Any = None,
+        rule: Any = None,
     ) -> dict[str, Any]:
         project = await self._project(project_id, viewer)
         members = {m.clerk_user_id for m in await self.db.list_project_members(project.id)}
@@ -1018,6 +1081,8 @@ class Leads:
                 )
                 if steps:
                     await campaigns.save_steps(conn, project.id, campaign_id, steps, member=viewer)
+                if rule:
+                    await campaigns.set_rule(conn, project.id, campaign_id, rule)
         except campaigns.CampaignError as error:
             raise _refused(error) from None
         return await self.campaign(project.id, campaign_id, viewer)
@@ -1033,10 +1098,12 @@ class Leads:
         personalize: bool | None = None,
         sender: Any = None,
         description: Any = None,
+        rule: Any = None,
     ) -> dict[str, Any] | None:
         """Rename, pause, resume or archive (the screen's Delete), say whether Tin adapts
         each message to the person, change whose LinkedIn sends it (`change_sender`: only
-        a paused campaign nothing went out from yet), or write its description ("" clears
+        a paused campaign nothing went out from yet), write its description ("" clears
+        it), or set the `rule` that says which leads the daily run puts in it ({} clears
         it). Archived answers None."""
 
         project = await self._project(project_id, viewer)
@@ -1057,6 +1124,8 @@ class Leads:
                     await campaigns.set_personalize(conn, project.id, campaign_id, personalize)
                 if description is not None:
                     await campaigns.describe(conn, project.id, campaign_id, description)
+                if rule is not None:
+                    await campaigns.set_rule(conn, project.id, campaign_id, rule)
                 if status is not None:
                     await campaigns.set_status(conn, project.id, campaign_id, status)
         except campaigns.CampaignError as error:
@@ -1435,6 +1504,27 @@ def no_reply_rule(steps: Any) -> None:
             )
 
 
+def _daily_run(run: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The sender's daily campaigns run as a campaign's row and page say it, or none."""
+
+    if run is None:
+        return None
+    return {
+        "status": run["status"],
+        "scheduled": run["scheduled"],
+        "next_run_at": run["next_run_at"],
+    }
+
+
+def _sending_off(sending: dict[str, Any]) -> bool:
+    """Whether the sender turned their LinkedIn sending off on this project (or never agreed
+    to the terms it runs under now). Their daily run then queues no request and sends no
+    message (`ConnectionRequests._may_queue`, `linkedin_messages`), whatever the campaign
+    says. A sender who never set it isn't off: it turns on with their first requests."""
+
+    return bool(sending["set"] and not sending["on"])
+
+
 async def change_sender(conn, project_id: UUID, campaign_id: UUID, sender: str) -> None:
     """Hand a campaign to another teammate's LinkedIn. Only while it is paused and nothing of
     it went out or waits under the sender it has: a request or message already sent can't be
@@ -1504,6 +1594,13 @@ def _steps(
     ]
 
 
+def _on_day(until: datetime) -> datetime:
+    """Midday of the day a step may go, which starts at midnight in the project's time zone, so
+    the pane names the same day to a viewer some hours behind."""
+
+    return until + timedelta(hours=12)
+
+
 def _planned(
     enrolled: dict[str, Any], saved: list[dict[str, Any]], now: datetime
 ) -> dict[str, datetime]:
@@ -1514,11 +1611,14 @@ def _planned(
     dates = campaigns.step_dates(enrolled)
     # Asked from the far past, next_step answers with the day the next message is due.
     due = campaigns.next_step(saved, enrolled, datetime.min.replace(tzinfo=UTC))
+    if due["action"] == "wait" and due["why"] == "refused":
+        # LinkedIn refused their request: it goes again that day.
+        return {"sent": max(due["until"], now)}
     if due["action"] != "wait" or due.get("why") != "delay" or due.get("until") is None:
         return {}
     messages = [step for step in saved if step["kind"] != "connection_request"]
     had = len(enrolled.get("message_times") or [])
-    at = max(due["until"], now)
+    at = _on_day(due["until"]) if due["until"] > now else now
     planned: dict[str, datetime] = {}
     if dates["sent"] is None:
         planned["sent"] = at
@@ -1529,11 +1629,22 @@ def _planned(
     return planned
 
 
+def _to_ask(person: dict[str, Any]) -> bool:
+    """Whether the person's connection request is still to go. One LinkedIn refused waits weeks
+    for its second try, so it isn't next in any order."""
+
+    return (
+        person["ended_at"] is None
+        and person["state"] == "queued"
+        and person.get("request_status") != "refused"
+    )
+
+
 def _send_order(people: list[dict[str, Any]]) -> dict[Any, int]:
     """Each person still waiting in a campaign, numbered from 1 in the order its sender's
     daily run takes them (`campaign_run.enrolled`: best fit first, then who joined first)."""
 
-    waiting = [p for p in people if p["ended_at"] is None and p["state"] == "queued"]
+    waiting = [p for p in people if _to_ask(p)]
     waiting.sort(
         key=lambda p: (
             p["fit"] is None,
@@ -1569,9 +1680,7 @@ def _pace(
         or cap < 1
     ):
         return None
-    waiting = sum(
-        1 for person in people if person["ended_at"] is None and person["state"] == "queued"
-    )
+    waiting = sum(1 for person in people if _to_ask(person))
     start = daily["next_run_at"]
     days = -(-waiting // cap)
     return {

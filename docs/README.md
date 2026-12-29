@@ -19,8 +19,8 @@ remain authoritative; older contract versions are retained for compatibility.
 
 - [Engineering reference](engineering.md): configuration, local commands and service APIs.
 - [Staging](staging.md): deploying a change end to end before production, and what it shares.
-- [Alerts in Slack](ops-alerts.md): failures only an operator can fix, posted to Tin's Slack once
-  a day.
+- [Alerts in Slack](ops-alerts.md): what clients should have got and didn't, and what broke
+  at Tin: one issue and one Slack message per problem, and a morning digest.
 - [Optional billing](self-hosted-billing.md), [billing coverage](workflow-billing-coverage.md),
   [invoiced workspaces](invoiced-billing.md) and [model accounting](model-service-accounting.md).
 - [Authentication and integrations](auth-and-integrations.md),
@@ -79,10 +79,14 @@ your own accounts before use; ordinary contributor tests need no production cred
   and over MCP; tracker files live in the team project's client-work/ folder.
 - [People records](people-records.md): one lasting record per person, identifiers, values with
   lineage, the event timeline and forgetting.
+- [Outreach numbers](outreach-numbers.md): what sent, accepted, replied and lead mean, and the one
+  place every surface counts them.
 - [Leads and Campaigns](leads-campaigns.md): People as leads with a status, the list read in SQL,
   and LinkedIn campaigns with a sequence, people and replies. Sending isn't built yet.
 - [CRM lists in Leads](crm-sync.md): the Attio connection and the daily sync that brings the
   lists `crm/universes.yaml` maps into People, each person tagged with their universe.
+- [Leads in HubSpot](hubspot-handover.md): the HubSpot connection and the run that adds open leads
+  there, each with an owner, a note and a next step.
 - [RB2B visitors](rb2b-webhook.md): each project's own RB2B webhook, and the run that keeps a
   visitor in People, reads their visit in PostHog and rates them against the ICP.
 - [Circleback meetings](circleback-meetings.md): each project's Circleback webhook, and the
@@ -93,6 +97,8 @@ your own accounts before use; ordinary contributor tests need no production cred
 - [Connection requests](linkedin-requests.md): LinkedIn requests to the people who fit and the
   people a member chooses, sent one at a time from the member's session; the member's LinkedIn
   reads then read who accepted.
+- [Client messages in Slack](slack-client-messages.md): the daily post in a client's
+  notifications channel, and the new lead, reply and booked call posts in their main channel.
 - [Accepted requests in Slack](linkedin-accepts.md): a post in the client's notifications
   channel when someone accepts, with the campaign and what Tin sends next.
 - [People who engaged with your LinkedIn posts](linkedin-engagers.md): the founder's posts,

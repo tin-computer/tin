@@ -198,16 +198,10 @@ def test_a_markdown_document_declares_an_assets_folder():
 
 
 def test_the_agent_hears_which_files_its_document_may_carry(monkeypatch):
-    import importlib.util
-    import sys
-    from pathlib import Path
+    from test_codex_isolation import load_sandbox_module
 
     monkeypatch.setenv("TIN_PROCEDURE_STATE_DIR", "/home/user/project")
-    source = Path(__file__).parents[1] / "sandbox" / "procedure_app_server.py"
-    spec = importlib.util.spec_from_file_location("procedure_app_server_assets", source)
-    server = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, server)
-    spec.loader.exec_module(server)
+    server = load_sandbox_module("procedure_brief")
     folder = {"folder": "films/reminders.assets", "max_files": 6, "max_bytes": 40_000_000}
     # Article drafts keep the words their runs have always had.
     assert "figures and embeds" in server._assets_instruction({"assets": folder})
@@ -535,7 +529,7 @@ async def test_the_sandbox_gets_the_folder_and_an_old_image_refuses_it_early(mon
     class Commands:
         async def run(self, *args, **kwargs):
             command = args[0]
-            if command.endswith("isolated-procedure check"):
+            if command.endswith("$guard check"):
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if command.endswith("codex_api_config.py --check"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")

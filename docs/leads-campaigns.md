@@ -18,7 +18,7 @@ A lead is `open` until someone hands them over or closes them:
 |---|---|
 | `open` | Nobody on the team has taken the conversation; campaigns may write to them |
 | `handed_over` | A person took the conversation; nothing more goes out |
-| `closed` | With a `close_reason`: `not_a_fit`, `dont_contact`, `lost` or `excluded_company` |
+| `closed` | With a `close_reason`: `not_a_fit`, `dont_contact`, `lost`, `excluded_company` or `customer` |
 
 The status is kept on `records` (`lead_status`, `close_reason`, `status_note` and who set it),
 not as a People field: a field a member set is never replaced by a run, and a status must be
@@ -32,6 +32,14 @@ Handing over or closing a lead ends their campaign enrollment and takes any requ
 that hasn't gone out yet off the sender's line. A tag campaign never asks a lead who isn't
 open.
 
+Marking someone a customer, in People, here or over MCP, closes them as `customer`; closing them
+as `customer` sets the mark. Their fit stays. Reopening them takes the mark away. Someone who
+asked not to be contacted stays closed for that. Everyone else at the company counts as a
+customer too, now and later: see [Customers](people-records.md#customers).
+
+An open lead has a stage, worked out when read (`leads.STAGES`): `lead` with a fit of 70 or more
+and an [intent](people-records.md#intent) of 20 or more, else `prospect`.
+
 ## The Leads list
 
 `GET /api/projects/{id}/leads` filters, sorts and pages in SQL (`leads.page`), so a project
@@ -40,21 +48,27 @@ still loads everyone; Leads does not.
 
 - Filters: `status` (open by default, or `all`), `query` over name, title and company,
   `campaign` (an id, `none` or `any`), `fit_min`, `source`, `tag`, `engaged`, `visited`,
-  `degree` (1, 2 or 3), `engagement_min` (0 to 100), `company` (part of its name) and
+  `degree` (1, 2 or 3), `intent_min` (0 to 99), `stage` (`lead` or `prospect`), `company` (part of its name) and
   `visited_since` (a date: a visit by them or their company on or after it).
-- Order: best ICP fit first, then whoever engaged last; or `sort` with one of the list's
+- Order: best ICP fit first, then whoever engaged last (with `stage=lead`, highest intent
+  first); or `sort` with one of the list's
   columns. `group=company` keeps a company's people together, `group=source` each source's
   (by the name the list shows, so every kind of website visitor is one group), `group=icp` each ICP's
   (ICP 1, ICP 2, ..., then outside every ICP, then not yet rated), and `group=added` each day
   leads were added, newest day first ("Added Oct 15").
 - The toolbar is one row: "+ Filter" first, then the filters it set, Group by, Columns, and
-  search at the far right. It stays one row when a lead's panel opens; the search box gets
-  narrower first.
+  search and the green "Show strong leads" at the far right. It stays one row when a lead's
+  panel opens: search gets narrower, the labels shorten, the chips scroll in the room left, and last
+  search is an icon until it's used. The button always shows whole.
+- "Show strong leads" lists open leads with a fit of 80 or more. On, the button itself shows it,
+  with a ✕ that takes it off, so no chip repeats it.
 - Rows are 32px with 13px text, and each column's name has a small icon beside it. The row
   whose panel is open is grey.
 - ICP shows which of the project's ICPs a lead matches, as People's ICP column did: People's
   `icp` field, "None" when the rating found them outside every one.
-- Optional columns: Engagement, Location, Degree, Company size, Industry and Last visit.
+- Intent is a column of its own, on by default, with its parts on hover. Fit is a bar and the
+  number out of 99, darker from 70 and darkest from 80.
+- Optional columns: Location, Degree, Company size, Industry and Last visit.
   Company size and Industry read People's `company_staff` and `industry` fields; a project
   that keeps neither shows empty cells.
 - Pages by `limit` and `offset`; every order ends on the record's id, so pages don't overlap.
@@ -69,8 +83,9 @@ Each lead carries its `degree` and `via` ("2nd · via Mark Metzgar and 11 others
 [`record_degrees`](people-records.md): the campaign sender's when the lead is in a campaign and
 Tin read it, else the closest anyone on the team is. The card lists every teammate's.
 
-`engagement` is People's stored 0 to 100 score with its parts as the reason
-([People records](people-records.md#engagement)); the card adds the numbers behind it (active
+`fit` and `intent` are People's stored scores with their reasons
+([People records](people-records.md#fit)); the card adds each one's parts, and under
+`engagement` the numbers of their visits (active
 time, page open, buying pages, pages read to the end), worked out from the kept visits when
 the pane opens. A sender's daily campaigns run reads the project's open leads' visits in
 PostHog again before it places anyone (`people_engagement_refresh`, one try, never holding
@@ -90,13 +105,16 @@ A lead opens People's own panel, laid out as a lead (`TinPeople.openPanel` with
 status as the Leads table's circle left of the name (a click opens the statuses), their
 LinkedIn and degree right of it, title at company, the headline in two grey lines, the
 location, then one small line with each teammate's "via" and where they came from. Then, in
-order: Fit, the campaign with its steps, Messages, Notes, Timeline, Engagement score ("33 /
-100"; hovering it lists each part's points out of its most), Visits (each visit with its
+order: Fit, the campaign with its steps, Messages, Notes, Timeline, "Why these scores"
+(each part of fit and intent with its points and why), Visits (each visit with its
 day, how it arrived, its pages with the time on each, where and on what, time open and
 active, and its recording), and People's fields. A step that
 hasn't happened shows the day it is planned for where Tin can tell (`leads._steps`, from
 `campaigns.next_step` and the steps' delays); one waiting on something else, such as a
 request nobody answered yet, shows none.
+
+A step's wait counts calendar days in the project's time zone (`projects.timezone`): "1 day after
+accept" goes with the first run of the next day, whatever hour Tin saw the accept.
 
 ## Campaigns
 
@@ -125,15 +143,26 @@ place.
 
 The list shows each campaign's sequence as icons (connect, connect with a note, message, "+2"
 for more), its sender, requests a day (the sender's `daily_cap` from `linkedin_sending`, for
-a campaign that opens with a connection request), and Reached, Accepted and Replied, or "No
-people yet". `Leads.campaigns()` counts every campaign in one query (`campaigns.people_of`),
-with the same numbers each campaign's own page shows.
+a campaign that opens with a connection request), and Sent, Accepted, Acceptance rate and
+Replied, or "No people yet". The numbers are `outreach_numbers.of_campaigns`, the same on each
+campaign's own page, in the daily post and in the weekly update
+([outreach numbers](outreach-numbers.md)). An active campaign whose sender's daily
+run isn't on shows "Nothing goes out" in place of the requests a day, with the reason on
+hover, and resuming a campaign says the same in its confirmation. So does one whose sender
+turned their LinkedIn sending off (`sending_off`): the run then queues and sends nothing.
+
+"Sends from" and `list_campaigns`' `senders` offer the members who connected their LinkedIn
+to the project (`linkedin_accounts`), the viewer first, each with the `linkedin` account they
+connected. Two senders with one first name show that account beside the name ("Ege · Ege
+Demir"). A member with no LinkedIn here isn't offered: a person with several Tin accounts on
+a project would otherwise read as the same name several times.
 
 A campaign's page has a description under its name, saved when the box loses focus
 (`PATCH …/campaigns/{id}` with `description`). The numbers line beside the name says the
 sending facts: "10 a day from Dec 19 · ends Apr 13" while the daily run is on (the end date
 is the queued people divided by the sender's daily cap), or why nothing goes out (no daily
-campaigns run, the run paused, not running or with no schedule). The People tab numbers the
+campaigns run, the run paused, not running or with no schedule, or the sender's LinkedIn
+sending off). The People tab numbers the
 queued people in the order they get a request (best fit first, then who joined first) and
 shows Lead, "Company, title", Fit and Status; the day sits in the status hover. A person
 leaves a campaign from their pane. "Preview as" sits beside Save under the sequence.
@@ -147,8 +176,10 @@ or nobody, is picked.
 
 Where a lead stands (`queued`, `sent`, `replied`) is read, not stored: from the campaign's
 connection request to them and the first message they wrote the sender afterwards in the
-sender's stored inbox. A campaign's numbers count the people in it and those who left it by
-replying, being handed over or being closed.
+sender's stored inbox. A campaign lists everyone in it now, everyone it sent something to
+wherever they are since, and whoever was closed or handed over from it. Someone who left says
+why (Removed, In another campaign, Not accepted). Taking someone out never changes what was
+sent.
 
 ### Campaigns that take a People tag
 
@@ -161,6 +192,40 @@ given more steps and given leads by hand. The one difference is where its people
 code enrolls its tag's open people, best fit first then by tier tag, instead of the model
 placing leads in it.
 
+### Campaigns that take a rule
+
+A campaign can carry a rule that says which leads its sender's daily run puts in it by itself
+(`campaigns.checked_rule`, migrations 130 and 140):
+
+| Part | Means | Default |
+|---|---|---|
+| `sources` | `profile_view`: viewed the sender's LinkedIn profile. `post_reaction`: reacted to or commented on one of the sender's LinkedIn posts, or one of the company page's whoever's LinkedIn read it, as [the engagers read](linkedin-engagers.md) found. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Any of them | none; required |
+| `fit_min` | The lowest ICP fit | the fit Tin calls good (`people_icp.FIT_SHOWN`), read each run, so a rule that names none follows the scale fit is on |
+| `daily` | How many people a run takes, 1 to 25 | 5 |
+
+Each run takes the day's people first (`campaign_run.rule_people`): open leads on LinkedIn at
+or over the fit who did what a source names, best fit first, then whoever did it last. The same
+people are left out as for a tag: anyone in a campaign, anyone who was in this one, anyone a
+member took out of a campaign, customers, and anyone the sender can't ask.
+
+- **Not behind the other campaigns.** A rule's people don't wait for the room the sender's
+  other campaigns left (`enroll_room`), which a long list keeps at none for weeks. The run takes
+  `daily` less the people already in the campaign whose request is still to go
+  (`rule_room`), so they don't pile up either.
+- **Asked first.** The day's requests are queued with a rule's ahead of the rest
+  (`rule_first`), so someone who looked yesterday is asked today. `daily` is therefore about how
+  many requests the campaign sends a day, out of the sender's own daily limit, never on top of
+  it: on a day the sender's line has no room (a limit, a pause, a slow week), nothing is queued
+  and the campaign takes nobody more until its waiting people are asked.
+
+With one connection request and no note as its sequence, this is the campaign that asks the
+people who looked: "Takes profile viewers and site visitors with a fit of 70 or more, 5 a day",
+as its page says. It is set with `rule` on `create_campaign` and `update_campaign` (`{}` takes it
+away; the people in it stay), and there is no editor for it in the dashboard yet. A campaign
+that takes a tag can't take a rule. Like a tag campaign it never finishes on its own, since
+someone new can match any day. A visitor alert's own request
+([RB2B](rb2b-webhook.md)) still goes at once; whoever was asked that way isn't asked again.
+
 ## Over MCP
 
 Every tool calls the service the two screens use (`leads.Leads`), as the signed-in member, so
@@ -169,7 +234,7 @@ what an agent changes carries a member's lineage and no run undoes it.
 | Tool | Does |
 |---|---|
 | `list_leads` | The Leads list with its filters, `sort`, and `columns` to pick what each row carries (id and name always; an unknown column is refused) |
-| `get_lead` | The lead's pane: People's own person (fields with reasons, notes, timeline with visits) and under `lead` the status, engagement parts, degrees and the campaign with its steps and messages, newest first |
+| `get_lead` | The lead's pane: People's own person (fields with reasons, notes, timeline with visits) and under `lead` the status, stage, fit, intent, visit numbers, degrees and the campaign with its steps and messages, newest first |
 | `update_leads` | Status with `close_reason` and `reason_text` (kept as the status's note), `campaign` (an id or `none`), `customer` |
 | `add_to_campaign`, `remove_from_campaign` | Enroll leads in one campaign with a `reason`, or end their enrollments in that campaign only (`removed_by_member`) |
 | `import_leads` | `add_people`'s matching for a list or a CSV in the project's Files, with `tags`, and optionally a `campaign` to enroll them in |
@@ -182,7 +247,8 @@ what an agent changes carries a member's lineage and no run undoes it.
   1,000 leads and answer `results` (each lead's line), `done`, `refused` and `counts`. Past
   the answer budget (about 250 leads) `results` lists only the leads a change was refused
   for; `counts` is always whole.
-- **Customer.** `customer` writes People's own mark (`customer`, a member's value) and drops
+- **Customer.** `customer` writes People's own mark (`customer`, a member's value), closes the
+  lead as `customer` and drops
   their waiting requests as People does. From here it also takes them out of their campaign
   (`removed_by_member`), since `enroll` refuses a customer.
 - **Sender.** A campaign's sender changes only while it is paused and none of its requests or
@@ -214,7 +280,7 @@ Each run, in order:
 1. **Places leads.** A campaign that takes a People tag gets its tag's next people from code,
    an even share of the day's room each. The other open leads in no campaign, best fit
    first, are read by a model (`outreach.linkedin_campaign` route) with each campaign's name
-   and words and each lead's fit, engagement, degree with the sender and a mutual connection
+   and words and each lead's fit, intent, degree with the sender and a mutual connection
    where Tin knows one; it puts each in one campaign or none, with a one-line reason. A
    campaign whose words use `{mutual_name}` takes only leads with a mutual to name. A lead
    the run placed who has had nothing yet is read again after the sender's campaigns change,
@@ -249,14 +315,22 @@ Each run, in order:
    was read in the same run: until then Tin can't know they didn't reply or that the sender
    didn't write them. A lead Tin has no `{company}` (or other variable) for is skipped, with the reason in
    the report.
-6. **Writes the numbers** to `people/linkedin-campaigns/` in Files, with who joined, who was left out
-   and why, and who replied.
+6. **Reports** to `people/linkedin-campaigns/` in Files, with the names behind each number, and
+   posts the summary to the saved workflow's channels: one line for the whole days since the
+   last finished run ("Fri Dec 11 to Sun Dec 13: 10 connection requests sent (2 outside a
+   campaign), 3 accepted, ..."), a table of each campaign so far, and who wrote back with where
+   each stands. A run counts up to yesterday, since today isn't over; replies run up to now, so
+   a new one never waits a day. All counted by [outreach numbers](outreach-numbers.md); what
+   the run itself did goes in the report only. With the project's
+   [daily post](slack-client-messages.md) on, the summary isn't posted: the daily post carries it.
 
 What a lead is due is derived each run (`campaigns.next_step`) from their request, the
 messages they've had (`linkedin_messages.enrollment_id`) and the sender's stored inbox. It
 counts messages, not step positions, so saving a sequence again never sends anyone a step
-twice. A lead the sender is already connected to skips the request. A lead LinkedIn refuses,
-or whose request was withdrawn, leaves with `undeliverable`. Just before a message goes,
+twice. A lead the sender is already connected to skips the request. A lead whose request LinkedIn refuses stays and is
+[asked once more](linkedin-requests.md#when-linkedin-refuses-a-request) 22 days later. One it
+refuses twice or doesn't show, or who declined, or whose request was withdrawn after three weeks,
+leaves with `undeliverable`. Just before a message goes,
 `linkedin_messages_store.reserve` checks the enrollment is still open, the campaign active and
 the lead open. The send itself first reads the thread with the lead again, from when the run
 began: anyone's message there since (a reply, or the sender's own) and nothing goes, so the
@@ -268,10 +342,13 @@ be read sends nothing and the message waits to be tried again
 the model's to set, once a week and again after LinkedIn limits or warns the account
 (`campaign_run.target_of`). It reads the ceiling, last week's target, what went out, what is
 unanswered, how many were accepted and the limits and warnings of the last four weeks. Code
-holds the ceiling: the member's weekly cap, and half of it for a week after a limit or a
-warning. With no model, or an answer code can't use, code's own rule stands in: half the cap
-while more than 300 requests sit unanswered or under 15% of last month's were accepted. Each
-day queues that share of the day's room. Limits, warnings, pauses, cap and target changes are
+holds the ceiling: the member's weekly cap, and half of it for a week after a warning. A limit
+[holds sending](linkedin-requests.md#linkedins-own-weekly-limit) for seven days, so its half-pace
+week starts when the hold ends, or when the member resumes sooner. With no model, or an answer code can't use, code's own rule stands in: half the cap
+while too many requests sit unanswered (over 300, or over three weekly caps when that is more,
+which is what stays open before Tin [withdraws](linkedin-requests.md#withdrawn-after-three-weeks)
+them) or under 15% of last month's were accepted. Each day queues a seventh of the target,
+weekends included. Limits, warnings, pauses, cap and target changes are
 kept in `linkedin_sending_events`.
 
 **Finished.** A campaign that had people, has nobody due or waiting for anything, saw nothing

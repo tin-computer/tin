@@ -34,7 +34,9 @@ COLLECTION_ACTIVITIES = frozenset(
         "collection_failure",
         # Engagement reads use the same LinkedIn sandbox, so they share its bounded lane.
         "linkedin_engagers_posts",
+        "linkedin_engagers_company_posts",
         "linkedin_engagers_reactions",
+        "linkedin_engagers_comments",
         "linkedin_viewers_read",
         "linkedin_viewers_ids",
         "linkedin_connections_read",
@@ -43,11 +45,12 @@ COLLECTION_ACTIVITIES = frozenset(
         "linkedin_feed_details",
         "linkedin_inbox_conversations",
         "linkedin_inbox_messages",
-        # A connection request and the reads of who accepted use the same sandbox.
+        # A connection request, a withdrawal and the reads of who accepted use the same sandbox.
         "linkedin_engagers_accepted",
         "linkedin_viewers_accepted",
         "linkedin_requests_send",
         "linkedin_requests_check",
+        "linkedin_requests_withdraw",
         "linkedin_campaign_accepted",
         "linkedin_campaign_conversations",
         "linkedin_campaign_messages",
@@ -132,6 +135,9 @@ TRUSTED_ACTIVITIES = frozenset(
         "crm_sync_run",
         "crm_sync_publish",
         "crm_sync_failure",
+        "hubspot_handover_run",
+        "hubspot_handover_publish",
+        "hubspot_handover_failure",
         # Daily intelligence's world feed: long paced reads and the judge's bookkeeping.
         "intel_world_prepare",
         "intel_world_fetch",

@@ -37,7 +37,14 @@ MARKER = "<!-- tin-visitor-journal-v1 -->"
 # "incomplete" is only in reports from before 1.7.0; they read like complete ones.
 STATUSES = frozenset({"complete", "incomplete", "nothing to report", "invalid configuration"})
 NAMED_TIERS = frozenset({"lead", "new_user", "user"})
-TIER_WORDS = {"lead": "lead", "new_user": "new user", "user": "user"}
+# One and several of each. The "lead" tier is someone who looked at pricing, booking, checkout or a
+# demo, whatever their fit; Leads and the weekly update keep the word for a good fit who shows
+# interest (people_intent.is_lead), so no report calls this tier a lead.
+TIER_WORDS = {
+    "lead": ("showed buying interest", "showed buying interest"),
+    "new_user": ("new user", "new users"),
+    "user": ("user", "users"),
+}
 OUTCOMES = frozenset({"ok", "refused", "invalid"})
 FIELDS = frozenset(
     {
@@ -451,7 +458,7 @@ def summary(outcome: Outcome) -> str:
         return line
     tiers = {tier: sum(1 for p in outcome.people if p.tier == tier) for tier in TIER_WORDS}
     parts = [
-        f"{n} {TIER_WORDS[tier]}{'s' if n != 1 else ''}"
+        f"{n} {TIER_WORDS[tier][n != 1]}"
         for tier, n in (
             ("new_user", tiers["new_user"]),
             ("lead", tiers["lead"]),

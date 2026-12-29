@@ -70,7 +70,7 @@ class MeetingTasksActivities:
 
     async def _meeting(self, run) -> dict:
         row = await self.db.pool.fetchrow(
-            """SELECT m.id, m.folder, m.path, m.started_at, m.meeting_id, p.timezone
+            """SELECT m.id, m.folder, m.path, m.started_at, m.meeting_id, m.refiled_at, p.timezone
                FROM circleback_meetings m JOIN projects p ON p.id = m.project_id
                WHERE m.id = $1 AND m.project_id = $2 AND m.filed_at IS NOT NULL""",
             UUID(str(run.input["meeting"])),
@@ -117,17 +117,42 @@ class MeetingTasksActivities:
                 team[name] = member
         return team
 
-    async def _other_boards(self, member: str, team_id: UUID, day: date) -> tuple[list, dict]:
-        """On a team call, every other client's board the member can read: what the model reads
-        (name, short board, streams, team) and what filing needs (project, team, item ids)."""
+    async def _notes(self, items: list[dict]) -> dict[str, list[str]]:
+        """The newest notes on the open ones of these items, by item id, newest first."""
+
+        ids = [UUID(str(i["id"])) for i in items if i.get("state") in ("open", "doing", "waiting")]
+        rows = await self.db.pool.fetch(
+            """SELECT item_id, note, created_at FROM (
+                   SELECT id, item_id, note, created_at, row_number()
+                       OVER (PARTITION BY item_id ORDER BY id DESC) AS place
+                   FROM work_events WHERE item_id = ANY($1::uuid[]) AND note IS NOT NULL
+               ) newest WHERE place <= $2 ORDER BY item_id, place""",
+            ids,
+            meeting_tasks.NOTES_READ,
+        )
+        notes: dict[str, list[str]] = {}
+        for row in rows:
+            said = f"{row['created_at'].date().isoformat()}: {row['note']}"
+            notes.setdefault(str(row["item_id"]), []).append(said)
+        return notes
+
+    async def _other_boards(self, member: str, client_id: UUID, day: date) -> tuple[list, dict]:
+        """The other boards a call can settle work for, those the member can read: what the
+        model reads (name, short board, streams, team) and what filing needs (project, team,
+        item ids). The team's own call gets every client's. A client's call holds outsiders'
+        words, so it gets only the team's own board without its notes, never another
+        client's."""
 
         work = self._work()
+        team_id = UUID(str(self.team_project_id))
         async with self.db.pool.acquire() as conn:
             clients = await conn.fetch(
                 """SELECT c.project_id, c.name FROM work_clients c
                    JOIN projects p ON p.id = c.project_id
                    WHERE p.deleted_at IS NULL AND c.project_id <> $1
+                     AND ($1 = $2 OR c.project_id = $2)
                    ORDER BY c.position, c.name""",
+                client_id,
                 team_id,
             )
             streams = await conn.fetch(
@@ -147,10 +172,12 @@ class MeetingTasksActivities:
                 continue
             async with self.db.pool.acquire() as conn:
                 team = await self._team(conn, row["project_id"], items)
+            notes = await self._notes(items) if client_id == team_id else None
+            view = meeting_tasks.board_view(items, day, notes)
             shown.append(
                 {
                     "name": row["name"],
-                    "board": meeting_tasks.other_board_view(meeting_tasks.board_view(items, day)),
+                    "board": meeting_tasks.other_board_view(view),
                     "streams": [
                         {"name": s["name"], "id": s["stream"]}
                         for s in streams
@@ -193,6 +220,9 @@ class MeetingTasksActivities:
             "path": found["path"],
             "day": day.isoformat(),
             "client": client_row["name"] if client_row else found["folder"],
+            # Which filing of the call this run reads: a call filed again has new tasks, which
+            # mustn't resolve to the first filing's under the same idempotency key.
+            "edition": found["refiled_at"].isoformat() if found["refiled_at"] else None,
         }
         # Only the team's own calls reach a client's board: a call filed in any other project
         # never reads or writes a client's, whatever folder its routing named.
@@ -220,13 +250,13 @@ class MeetingTasksActivities:
         log = await self._read(client, "log.md")
         async with self.db.pool.acquire() as conn:
             team = await self._team(conn, client_id, board_rows)
-        board = meeting_tasks.board_view(board_rows, day)
+        board = meeting_tasks.board_view(board_rows, day, await self._notes(board_rows))
         streams = meeting_tasks.streams_view(streams_raw)
         names = [s["name"] for s in streams if s.get("name")]
-        # The team's own call can settle any client's work: it reads their boards too.
-        others, elsewhere = [], {}
-        if client_id == UUID(str(self.team_project_id)):
-            others, elsewhere = await self._other_boards(member, client_id, day)
+        # A team call can settle any client's work, and a client's call the team's own.
+        others, elsewhere = await self._other_boards(member, client_id, day)
+        team_id = str(self.team_project_id)
+        home = next((n for n, held in elsewhere.items() if held["project"] == team_id), None)
         owners = sorted(set(team).union(*(o["team"] for o in others)))
         labels = list(dict.fromkeys([*names, *(s["name"] for o in others for s in o["streams"])]))
         request = ModelRequest(
@@ -246,6 +276,7 @@ class MeetingTasksActivities:
                         team=sorted(team),
                         brief=brief,
                         others=others,
+                        home=home,
                     ),
                 ),
             ),
@@ -355,6 +386,7 @@ class MeetingTasksActivities:
             client_id = UUID(kept["client_project"])
             day = date.fromisoformat(kept["day"])
             boards = kept.get("boards") or {}
+            filing = ":".join(p for p in (kept["meeting"], kept.get("edition")) if p)
             for index, task in enumerate(planned.get("add", [])):
                 # A team call's task for another client goes on that client's board.
                 there = boards.get(task["board"]) if task.get("board") else None
@@ -381,7 +413,7 @@ class MeetingTasksActivities:
                         due_on=task.get("due_on"),
                         source="meeting",
                         source_ref=f"Tin Computer project: {kept['path']}"[:500],
-                        idempotency_key=f"meeting-tasks:{kept['meeting']}:{index}",
+                        idempotency_key=f"meeting-tasks:{filing}:{index}",
                         meeting_on=day,
                     ),
                 )

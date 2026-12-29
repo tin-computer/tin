@@ -686,6 +686,8 @@ def test_reviewed_public_catalog_coverage_and_explicit_exclusions():
         "organic.ai_visibility",
         # Reads a project's mapped CRM lists into People once Attio is connected.
         "people.crm_sync",
+        # Adds a project's open leads to its HubSpot once connected.
+        "people.hubspot_handover",
         "project.task",
         "growth.onboarding",
         "growth.onboarding_plan",

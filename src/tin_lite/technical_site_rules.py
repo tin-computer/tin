@@ -87,6 +87,8 @@ def page_needs(kind: str, html: str, url: str) -> bool:
         return bool(canonical_elsewhere(facts.get("canonical"), url, {urlsplit(url).hostname}))
     if kind == "html_one_canonical":
         return facts.get("canonical_count", 0) > 1
+    if kind == "html_add_canonical":
+        return facts.get("canonical_count", 0) == 0
     if kind == "html_lang":
         return not facts.get("lang")
     if kind == "html_h1":
@@ -236,11 +238,13 @@ def verify_html_change(before: str, after: str, kind: str, page_url: str) -> Non
         ):
             raise ValueError("Only the robots meta tag may change.")
         return
-    if kind in {"html_self_canonical", "html_one_canonical"}:
+    if kind in {"html_self_canonical", "html_one_canonical", "html_add_canonical"}:
         if len(new.canonicals) != 1 or not new.canonicals[0][3]:
             raise ValueError("The page needs exactly one canonical link inside <head>.")
         href = dict(new.canonicals[0][2]).get("href") or ""
-        if kind == "html_self_canonical":
+        if kind == "html_add_canonical" and old.canonicals:
+            raise ValueError("The page already names a canonical.")
+        if kind in {"html_self_canonical", "html_add_canonical"}:
             if (
                 url_key(urljoin(page_url, href)) != url_key(page_url)
                 or urlsplit(urljoin(page_url, href)).hostname != urlsplit(page_url).hostname

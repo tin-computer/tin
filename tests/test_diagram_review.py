@@ -35,15 +35,17 @@ def test_pinned_detached_checkout_can_push_its_new_ephemeral_branch(tmp_path):
     git("-C", workspace, "checkout", "--detach", "HEAD")
     git("-C", workspace, "commit", "--allow-empty", "-m", "reviewed diagram")
     git("-C", workspace, "remote", "add", "ephemeral", remote)
-    runner = (Path(__file__).parents[1] / "sandbox/run_procedure.sh").read_text()
+    sandbox = Path(__file__).parents[1] / "sandbox"
+    runner = (sandbox / "run_procedure.sh").read_text()
     command = next(line.strip() for line in runner.splitlines() if "push ephemeral" in line)
     subprocess.run(  # noqa: S603 — exact Tin-owned runner line, fixture environment
-        ["/bin/bash", "-c", command],
+        ["/bin/bash", "-c", f"source {sandbox}/common.sh; {command}"],
         check=True,
         env={
             **os.environ,
             "state_workspace": str(workspace),
             "TIN_EPHEMERAL_BRANCH": "procedures/test/1",
+            "TIN_EPHEMERAL_AUTH_HEADER": "Authorization: synthetic",
         },
     )
     assert git("--git-dir", remote, "rev-parse", "refs/heads/procedures/test/1") == git(

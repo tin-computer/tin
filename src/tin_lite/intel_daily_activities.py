@@ -284,11 +284,11 @@ class IntelDailyActivities(IntelActivities):
             return {"items": 0, "sources": 0}
         settings = {
             **intel_daily.group_settings(name, config),
+            **intel_daily.reader_keys(self.settings),
             "fetched_at": iso(datetime.now(UTC)),
             # Shared across the group's sources: one thread read once.
             "hn_trees": {},
             "reddit_trees": {},
-            "reddit_posts": {},
         }
 
         async def done_one(source: dict, items: list, status: dict) -> None:

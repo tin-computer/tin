@@ -174,9 +174,11 @@ async def record_messages(
 
     Returns (synced_conversations, failed_conversations, stored_messages).
     A conversation whose messages could not be read is still marked synced for this pass so
-    the run does not loop on it.
+    the run does not loop on it. New messages make the intent of whoever the conversation is
+    with due (people_intent).
     """
     synced = failed = stored = 0
+    news = []
     for item in conversations:
         conv_id = item["id"]
         unread = item.get("unread")
@@ -184,6 +186,7 @@ async def record_messages(
             failed += 1
         else:
             synced += 1
+            before = stored
             for msg in item.get("messages") or []:
                 status = await conn.execute(
                     """INSERT INTO linkedin_inbox_messages
@@ -205,6 +208,8 @@ async def record_messages(
                 )
                 if status == "INSERT 0 1":
                     stored += 1
+            if stored > before:
+                news.append(conv_id)
         await conn.execute(
             """UPDATE linkedin_inbox_conversations
                SET messages_read_at = GREATEST(now(), last_activity_at),
@@ -214,6 +219,22 @@ async def record_messages(
             member,
             conv_id,
             since,
+        )
+    if news:
+        await conn.execute(
+            """UPDATE records r SET intent_at = NULL
+               FROM linkedin_inbox_conversations c
+               CROSS JOIN LATERAL jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(c.participants) = 'array' THEN c.participants
+                        ELSE '[]'::jsonb END) p
+               JOIN record_identifiers i ON i.project_id = c.project_id
+                AND ((i.kind = 'linkedin_member' AND i.value = p.value->>'member')
+                  OR (i.kind = 'linkedin_slug' AND lower(i.value) = lower(p.value->>'slug')))
+               WHERE c.project_id = $1 AND c.member = $2 AND c.conversation_id = ANY($3::text[])
+                 AND NOT c.group_chat AND r.id = i.record_id""",
+            project_id,
+            member,
+            news,
         )
     return synced, failed, stored
 

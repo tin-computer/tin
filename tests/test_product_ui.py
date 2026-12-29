@@ -373,7 +373,7 @@ def test_product_ui_assets_are_packaged_beside_the_application() -> None:
     assert "`/api/projects/${encodeURIComponent(context.projectId)}/integrations/" in script
     assert "function promptForIntegrationResource(providerKey)" in script
     assert "OAuth is connected, but workflows cannot use" in script
-    assert 'needsResource ? "Set up" : "Configure"' in script
+    assert 'aria-haspopup="dialog">Set up</button>' in script
     assert (
         "if (connectedProvider) await promptForIntegrationResource(connectedProvider)" not in script
     )

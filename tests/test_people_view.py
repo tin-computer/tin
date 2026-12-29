@@ -65,8 +65,8 @@ async def test_the_list_shows_each_value_with_who_set_it_and_the_last_touch(coll
     item = await ran(f, [person(1, degree="1st"), person(2, headline="Designer")])
     async with client(f) as http:
         listed = (await http.get(f"/api/projects/{f.project.id}/people")).json()
-    assert listed["truncated"] is False and listed["fit_shown"] == 3
-    assert listed["ratings"]["4"] == "Strong fit"
+    assert listed["truncated"] is False and listed["fit_shown"] == 70
+    assert listed["ratings"]["85"] == "Strong fit"
     people = by_name(listed)
     assert set(people) == {"Person 1", "Person 2"}
     one = people["Person 1"]
@@ -74,10 +74,10 @@ async def test_the_list_shows_each_value_with_who_set_it_and_the_last_touch(coll
     assert one["profile_url"] == f"https://www.linkedin.com/in/{member(1)}"
     fields = one["fields"]
     assert fields["icp"]["value"] == "Software founders"
-    assert fields["icp_fit"]["value"] == 4
-    assert fields["icp_fit"]["reason"].startswith("Headline says")
-    assert fields["icp_fit"]["by"] == "engagers" and fields["icp_fit"]["stale"] is False
-    assert fields["icp_fit"]["definition"] == "strategy/ICP.md"
+    assert fields["fit_score"]["value"] == 92
+    assert fields["fit_score"]["reason"].startswith("Headline says")
+    assert fields["fit_score"]["by"] == "engagers" and fields["fit_score"]["stale"] is False
+    assert fields["fit_score"]["definition"] == "strategy/ICP.md"
     assert fields["linkedin_relationship"]["value"] == "connected"
     assert people["Person 2"]["fields"]["linkedin_relationship"]["value"] == "none"
     assert people["Person 2"]["fields"]["icp"]["value"] == "none"
@@ -92,7 +92,7 @@ async def test_the_list_shows_each_value_with_who_set_it_and_the_last_touch(coll
     f.storage.repo.edit({"strategy/ICP.md": changed.encode()}, message="ICP")
     async with client(f) as http:
         people = by_name((await http.get(f"/api/projects/{f.project.id}/people")).json())
-    assert people["Person 1"]["fields"]["icp_fit"]["stale"] is False
+    assert people["Person 1"]["fields"]["fit_score"]["stale"] is False
     assert people["Person 1"]["fields"]["icp"]["stale"] is False
     assert people["Person 1"]["fields"]["linkedin_relationship"]["stale"] is False
     icp = await people_icp.read_icp(f.storage, f.project)
@@ -112,10 +112,10 @@ async def test_a_change_in_how_tin_scores_marks_scores_old_until_a_run_rescores_
     path = f"/api/projects/{f.project.id}/people"
     async with client(f) as http:
         people = by_name((await http.get(path)).json())
-    assert people["Person 1"]["fields"]["icp_fit"]["stale"] is True
+    assert people["Person 1"]["fields"]["fit_score"]["stale"] is True
     assert people["Person 2"]["fields"]["icp"]["stale"] is True
     # The view still names only the file.
-    assert people["Person 1"]["fields"]["icp_fit"]["definition"] == "strategy/ICP.md"
+    assert people["Person 1"]["fields"]["fit_score"]["definition"] == "strategy/ICP.md"
 
     router = Router()
     item = post(1, 3)
@@ -123,12 +123,12 @@ async def test_a_change_in_how_tin_scores_marks_scores_old_until_a_run_rescores_
     await run_through(work(f, cloud, router), await engagers_run(f))
     assert len(router.requests) == 2
     kept = await records.people(f.db.pool, f.project.id)
-    assert {p["fields"]["icp_fit"]["definition"].rsplit(":", 1)[1] for p in kept} == {
+    assert {p["fields"]["fit_score"]["definition"].rsplit(":", 1)[1] for p in kept} == {
         f"v{people_icp.SCORER}"
     }
     async with client(f) as http:
         people = by_name((await http.get(path)).json())
-    assert not any(p["fields"]["icp_fit"]["stale"] for p in people.values())
+    assert not any(p["fields"]["fit_score"]["stale"] for p in people.values())
 
 
 async def test_a_person_shows_their_timeline_and_whose_post_it_was(collection_db):
@@ -225,7 +225,7 @@ async def test_a_person_forgotten_while_scored_is_skipped(collection_db):
     )
     left = await records.people(f.db.pool, f.project.id)
     assert [p["fields"]["name"]["text"] for p in left] == ["Person 1"]
-    assert left[0]["fields"]["icp_fit"]["number"] == 4
+    assert left[0]["fields"]["fit_score"]["number"] == 92
     status = await f.db.pool.fetchval("SELECT status FROM workflow_runs WHERE id=$1", UUID(run_id))
     assert status == "succeeded"
 
@@ -254,22 +254,23 @@ async def test_a_member_rates_someone_and_can_give_tins_score_back(collection_db
         someone = (await http.get(path)).json()
         assert someone["profiles"] == ["Software founders", "Service agencies"]
         one = someone["people"][0]["id"]
-        assert someone["people"][0]["fields"]["icp_fit"]["value"] == 1
+        assert someone["people"][0]["fields"]["fit_score"]["value"] == 0
 
-        picked = await http.patch(f"{path}/{one}", json={"fit": {"rating": 4}})
+        picked = await http.patch(f"{path}/{one}", json={"fit": {"rating": 85}})
         assert picked.status_code == 200, picked.text
         fields = picked.json()["fields"]
         # A member sets the rating; the profile stays Tin's.
         assert fields["icp"]["value"] == "none" and fields["icp"]["by"] == "engagers"
-        assert fields["icp_fit"]["value"] == 4 and fields["icp_fit"]["by"] == "you"
-        assert fields["icp_fit"]["stale"] is False
+        assert fields["fit_score"]["value"] == 85 and fields["fit_score"]["by"] == "you"
+        assert fields["fit_score"]["stale"] is False
         # Tin's score stays, so "Use Tin's score" can bring it back.
-        assert fields["icp_fit"]["previous"] == {"value": 1, "reason": "Headline says Designer"}
+        assert fields["fit_score"]["previous"] == {"value": 0, "reason": "Headline says Designer"}
 
-        for bad in ({"rating": 5}, {"rating": 0}, {"icp": "Software founders"}):
+        # 1 to 4 was the scale before: it isn't read as a fit out of 100.
+        for bad in ({"rating": 101}, {"rating": 4}, {"icp": "Software founders"}):
             assert (await http.patch(f"{path}/{one}", json={"fit": bad})).status_code == 422
         assert (
-            await http.patch(f"{path}/{one}", json={"fit": {"rating": 2}, "y": 1})
+            await http.patch(f"{path}/{one}", json={"fit": {"rating": 45}, "y": 1})
         ).status_code == 422
 
     # A run never scores a member's pick again, so it never pays for it.
@@ -282,18 +283,22 @@ async def test_a_member_rates_someone_and_can_give_tins_score_back(collection_db
     assert router.requests == []
     async with client(f) as http:
         fields = (await http.get(f"{path}/{one}")).json()["fields"]
-        assert fields["icp_fit"]["value"] == 4 and fields["icp_fit"]["by"] == "you"
+        assert fields["fit_score"]["value"] == 85 and fields["fit_score"]["by"] == "you"
 
         restored = (await http.patch(f"{path}/{one}", json={"fit": None})).json()["fields"]
         assert restored["icp"]["value"] == "none" and restored["icp"]["by"] == "engagers"
-        assert restored["icp_fit"]["value"] == 1 and restored["icp_fit"]["previous"] is None
+        assert restored["fit_score"]["value"] == 0 and restored["fit_score"]["previous"] is None
 
         customer = (await http.patch(f"{path}/{one}", json={"customer": True})).json()
         assert customer["fields"]["customer"]["value"] == "yes"
         assert customer["fields"]["customer"]["by"] == "you"
-        assert (await http.patch(f"{path}/{one}", json={"customer": False})).json()["fields"][
-            "customer"
-        ]["value"] == "no"
+        # Their fit stays, and they are no longer a lead.
+        assert customer["fields"]["fit_score"]["value"] == 0
+        assert customer["lead"]["status"] == "closed"
+        assert customer["lead"]["close_reason"] == "customer"
+        unmarked = (await http.patch(f"{path}/{one}", json={"customer": False})).json()
+        assert unmarked["fields"]["customer"]["value"] == "no"
+        assert unmarked["lead"]["status"] == "open"
     async with client(f, "user_outsider") as http:
         assert (await http.patch(f"{path}/{one}", json={"customer": True})).status_code == 404
 
@@ -311,8 +316,8 @@ async def test_a_note_marks_the_score_old_and_the_next_run_reads_it(collection_d
         assert added.status_code == 201, added.text
         found = added.json()
         assert [(n["body"], n["by"], n["mine"]) for n in found["notes"]] == [(note, "you", True)]
-        assert found["fields"]["icp_fit"]["stale"] is True
-        assert found["fields"]["icp_fit"]["stale_reason"] == "note"
+        assert found["fields"]["fit_score"]["stale"] is True
+        assert found["fields"]["fit_score"]["stale_reason"] == "note"
         listed = (await http.get(path)).json()["people"][0]
         assert listed["note"]["body"] == note and listed["note"]["count"] == 1
         assert "friend of the team" in listed["notes_text"]
@@ -325,10 +330,10 @@ async def test_a_note_marks_the_score_old_and_the_next_run_reads_it(collection_d
         work(f, Cloud([item], {item["thread_urn"]: [person(1)]}), router), await engagers_run(f)
     )
     sent = json.loads(router.requests[0].messages[0].content)["person"]
-    assert sent["team_notes"] == [note]
+    assert [n["note"] for n in sent["team_notes"]] == [note]
     async with client(f) as http:
         fields = (await http.get(f"{path}/{one}")).json()["fields"]
-        assert fields["icp_fit"]["stale"] is False
+        assert fields["fit_score"]["stale"] is False
     # Scored after the note, they aren't sent again.
     again = Router()
     await run_through(
@@ -347,7 +352,7 @@ async def test_a_note_marks_the_score_old_and_the_next_run_reads_it(collection_d
         edited = await http.patch(f"{path}/{one}/notes/{note_id}", json={"body": "Ex-intern."})
         assert edited.json()["notes"][0]["body"] == "Ex-intern."
         assert edited.json()["notes"][0]["edited"] is True
-        assert edited.json()["fields"]["icp_fit"]["stale"] is True
+        assert edited.json()["fields"]["fit_score"]["stale"] is True
         gone = (await http.delete(f"{path}/{one}/notes/{note_id}")).json()
         assert gone["notes"] == []
         assert (await http.delete(f"{path}/{one}/notes/{note_id}")).status_code == 404
@@ -400,7 +405,7 @@ async def test_mcp_reads_and_corrects_people_like_a_member(collection_db, monkey
     designer = listed["people"][1]["id"]
 
     fitting = structured(
-        await server.call_tool("list_people", {"project_id": project, "segment": "icp_fit"})
+        await server.call_tool("list_people", {"project_id": project, "segment": "good_fit"})
     )
     assert [p["name"] for p in fitting["people"]] == ["Person 1"]
     changed = structured(
@@ -409,13 +414,13 @@ async def test_mcp_reads_and_corrects_people_like_a_member(collection_db, monkey
             {
                 "project_id": project,
                 "person_id": designer,
-                "rating": 3,
+                "rating": 75,
                 "customer": True,
             },
         )
     )
-    assert changed["fields"]["icp_fit"]["value"] == 3
-    assert changed["fields"]["icp_fit"]["by"] == "you"
+    assert changed["fields"]["fit_score"]["value"] == 75
+    assert changed["fields"]["fit_score"]["by"] == "you"
     assert changed["fields"]["customer"]["value"] == "yes"
     noted = structured(
         await server.call_tool(

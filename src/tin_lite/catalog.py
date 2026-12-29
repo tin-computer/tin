@@ -22,6 +22,7 @@ from tin_lite import (
     growth_onboarding,
     growth_plan,
     growth_report,
+    hubspot_handover,
     intel_daily,
     intel_judge,
     intel_sources_seed,
@@ -94,6 +95,7 @@ from tin_lite.integrations import (
     GITHUB_USER_PROVIDER,
     GOOGLE_WORKSPACE_PROVIDER,
     GSC_PROVIDER,
+    HUBSPOT_PROVIDER,
     LINKEDIN_POSTING_PROVIDER,
     POSTHOG_PROVIDER,
     STRIPE_PROVIDER,
@@ -794,10 +796,12 @@ BUILTIN_WORKFLOWS = (
         "to the project's protected pages, opens a pull request for you to merge. Deleting a "
         "page stays with you.",
         executor=CODEX_PROCEDURE_EXECUTOR,
+        # 1.14.0: adds a self-referencing canonical to indexable pages that have none (the
+        # audit's indexation.canonical_missing, organic-audit-v17).
         # 1.13.0: Tin Analytics (`source: analytics`), proposed at Set up and held to its
         # pieces by website_change_analytics. 1.12.0: entity data from the audit writes only
         # the profiles and company someone confirmed (official_profiles).
-        version_label="1.13.0",
+        version_label="1.14.0",
         system=ORGANIC_TRAFFIC_SYSTEM,
         schedule_modes=("on_demand",),
         # Agents start it for an approved change; the catalog has no picker for change rows.
@@ -1653,15 +1657,16 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_engagers.KEY,
         title="People who engaged with your LinkedIn posts",
         description=(
-            "Read your own LinkedIn posts from the last 90 days and everyone who reacted to "
-            "them, keep each person in Leads with whether you're already connected, rate "
-            "the new ones 1 to 4 against strategy/ICP.md, and list them best fit first in "
+            "Read your own LinkedIn posts from the last 90 days, or fewer, and your company "
+            "page's, and everyone who reacted to or commented on them, keep each person in "
+            "Leads with whether you're already connected, "
+            "rate the new ones 0 to 100 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
             "in a campaign for that. Rating can be off, or take in everyone in Leads not rated "
-            "yet. Reads with your saved LinkedIn session."
+            "yet. Reads with your saved LinkedIn session, or a teammate's."
         ),
         executor=linkedin_engagers.KEY,
-        version_label="1.7.0",
+        version_label="1.10.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1675,12 +1680,12 @@ BUILTIN_WORKFLOWS = (
                     "posts",
                     "surface",
                     "Read your posts",
-                    "your own, from the last 90 days",
+                    "and your company page's, 90 days or fewer",
                 ),
                 DiagramNode(
                     "reactions",
                     "surface",
-                    "Read who reacted",
+                    "Read who reacted and commented",
                     "ten at a time, pausing between pages",
                 ),
                 DiagramNode(
@@ -1693,7 +1698,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "1 to 4, with a web search, unless turned off",
+                    "0 to 100, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "accepted",
@@ -1718,7 +1723,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("accepted", "files"),
             ),
         ),
-        schedule_modes=("on_demand",),
+        schedule_modes=("on_demand", "daily"),
         system=LINKEDIN_SYSTEM,
         input_schema=linkedin_engagers.INPUT_SCHEMA,
         model_route=people_icp.ROUTE,
@@ -1735,14 +1740,14 @@ BUILTIN_WORKFLOWS = (
         title="People who viewed your LinkedIn profile",
         description=(
             "Read who viewed your LinkedIn profile, newest first, keep each person in Leads "
-            "with whether you're already connected, rate the new ones 1 to 4 against "
+            "with whether you're already connected, rate the new ones 0 to 100 against "
             "strategy/ICP.md, and list them best fit first in people/linkedin-profile-viewers.csv. "
             "It asks nobody to connect: put the people who fit in a campaign for that. Rating "
             "can be off, or take in everyone in Leads not rated yet. Reads with your saved "
             "LinkedIn session, or a teammate's."
         ),
         executor=linkedin_profile_viewers.KEY,
-        version_label="1.6.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1768,7 +1773,7 @@ BUILTIN_WORKFLOWS = (
                     "score",
                     "step",
                     "Rate newcomers against your ICP",
-                    "1 to 4, with a web search, unless turned off",
+                    "0 to 100, with a web search, unless turned off",
                 ),
                 DiagramNode(
                     "ids",
@@ -1781,6 +1786,12 @@ BUILTIN_WORKFLOWS = (
                     "surface",
                     "Read who accepted",
                     "your connection requests, about once a day",
+                ),
+                DiagramNode(
+                    "withdraw",
+                    "surface",
+                    "Withdraw old requests",
+                    "unanswered for three weeks, a few at a time",
                 ),
                 DiagramNode(
                     "files",
@@ -1796,7 +1807,8 @@ BUILTIN_WORKFLOWS = (
                 DiagramEdge("people", "score"),
                 DiagramEdge("score", "ids", label="on your own LinkedIn"),
                 DiagramEdge("ids", "accepted"),
-                DiagramEdge("accepted", "files"),
+                DiagramEdge("accepted", "withdraw"),
+                DiagramEdge("withdraw", "files"),
                 DiagramEdge("score", "files", label="on a teammate's, counting only"),
             ),
         ),
@@ -2027,17 +2039,16 @@ BUILTIN_WORKFLOWS = (
         title="Rate your people against your ICP",
         description=(
             "Rate everyone in Leads who visited your site or engaged with you on LinkedIn and "
-            "has no rating under your current strategy/ICP.md: fit and intent, with a web "
+            "has no current rating: their fit from 0 to 100 against strategy/ICP.md, with a web "
             "search, the same rating each visitor gets. Use it once your earlier visitors are in "
-            "Leads, or after you change the ICP file. Your own ratings are kept. It goes on until "
-            "everyone is rated, then finds the phone numbers on file for each good or strong lead "
-            "with a LinkedIn profile (ContactOut, through Delegate), shown in their lead's panel. "
+            "Leads, or, with `again`, after you change the ICP file. Your own ratings are kept. It "
+            "goes on until everyone is rated. "
             "Or name a People tag to rate the people with it instead, such as second-degree "
-            "connections pulled for a campaign, with no phone numbers looked up. "
+            "connections pulled for a campaign. "
             "Lists whom it rated in people/ratings.md."
         ),
         executor=people_rate.KEY,
-        version_label="1.2.0",
+        version_label="1.4.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2048,22 +2059,13 @@ BUILTIN_WORKFLOWS = (
                     "visited, engaged or tagged, not yet rated",
                 ),
                 DiagramNode("icp", "store", "strategy/ICP.md", "the profiles to rate against"),
-                DiagramNode(
-                    "rate", "step", "Rate fit and intent", "each person, with a web search"
-                ),
-                DiagramNode(
-                    "phones",
-                    "step",
-                    "Find phone numbers",
-                    "good and strong leads, none for a tag",
-                ),
+                DiagramNode("rate", "step", "Rate their fit", "each person, with a web search"),
                 DiagramNode("files", "receipt", "Whom Tin rated, in Files", "people/ratings.md"),
             ),
             edges=(
                 DiagramEdge("people", "rate"),
                 DiagramEdge("icp", "rate"),
-                DiagramEdge("rate", "phones"),
-                DiagramEdge("phones", "files"),
+                DiagramEdge("rate", "files"),
             ),
         ),
         schedule_modes=("on_demand",),
@@ -2202,8 +2204,10 @@ BUILTIN_WORKFLOWS = (
             "Read the Attio lists crm/universes.yaml maps and keep Leads in step with them: "
             "everyone selected is added or matched by LinkedIn profile or email and tagged with "
             "their universe, tier and signal. People who move universe or leave a list lose "
-            "those tags; nobody is deleted, and Tin never writes to Attio. A list the file "
-            "doesn't name is never read. Counts go to crm/sync.md."
+            "those tags; nobody is deleted. A list the file doesn't name is never read. When the "
+            "file names a handover list, Tin also adds its open leads to that list, each with a "
+            "note on why they fit and what they did, and marks them handed over; it changes "
+            "nothing else in Attio. Counts go to crm/sync.md."
         ),
         executor=crm_sync.KEY,
         version_label="1.0.0",
@@ -2214,13 +2218,15 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode("attio", "store", "Attio", "the mapped lists, read only"),
                 DiagramNode("select", "step", "Choose who goes where", "segment, tier, identifier"),
                 DiagramNode("people", "step", "Keep Leads in step", "add, match, move, untag"),
+                DiagramNode("handover", "step", "Hand leads over", "to the handover list in Attio"),
                 DiagramNode("files", "receipt", "Counts, in Files", "crm/sync.md"),
             ),
             edges=(
                 DiagramEdge("map", "select"),
                 DiagramEdge("attio", "select"),
                 DiagramEdge("select", "people"),
-                DiagramEdge("people", "files"),
+                DiagramEdge("people", "handover"),
+                DiagramEdge("handover", "files"),
             ),
         ),
         schedule_modes=("on_demand", "daily"),
@@ -2229,6 +2235,49 @@ BUILTIN_WORKFLOWS = (
         input_schema=crm_sync.INPUT_SCHEMA,
         integration_requirements=(
             IntegrationRequirement(provider_key=ATTIO_PROVIDER, capabilities=("lists.read",)),
+        ),
+    ),
+    BuiltinWorkflow(
+        id=hubspot_handover.WORKFLOW_ID,
+        key=hubspot_handover.KEY,
+        title="Hand your leads over to HubSpot",
+        description=(
+            "Add each open lead to your HubSpot as a contact with an owner, a note on why they "
+            "fit, what they did and what was written on LinkedIn, and a task with the next step. "
+            "Someone already in HubSpot, by LinkedIn profile or email, gets the note and task on "
+            "their contact, which is never changed; a contact who only shares the name is listed "
+            "for you to check. crm/handover.yaml says who owns which leads. A run previews "
+            "unless told to send; leads that went over are marked handed over in Tin. The list "
+            "goes to crm/handover.md."
+        ),
+        executor=hubspot_handover.KEY,
+        version_label="1.0.0",
+        presentation=WorkflowDiagram(
+            direction="TD",
+            nodes=(
+                DiagramNode("rules", "store", "crm/handover.yaml", "who owns which leads"),
+                DiagramNode("leads", "store", "Leads", "every open lead"),
+                DiagramNode("match", "step", "Find each lead in HubSpot", "LinkedIn, email, name"),
+                DiagramNode(
+                    "add", "step", "Add to HubSpot", "contact, note and task, when sending"
+                ),
+                DiagramNode("mark", "step", "Mark handed over in Tin", "they leave their campaign"),
+                DiagramNode("files", "receipt", "The list, in Files", "crm/handover.md"),
+            ),
+            edges=(
+                DiagramEdge("rules", "match"),
+                DiagramEdge("leads", "match"),
+                DiagramEdge("match", "add"),
+                DiagramEdge("add", "mark"),
+                DiagramEdge("mark", "files"),
+            ),
+        ),
+        schedule_modes=("on_demand", "daily"),
+        default_schedule={"cadence": "daily", "local_time": "07:00"},
+        system=OUTREACH_SYSTEM,
+        input_schema=hubspot_handover.INPUT_SCHEMA,
+        integration_requirements=(
+            IntegrationRequirement(provider_key=HUBSPOT_PROVIDER, capabilities=("leads.write",)),
         ),
     ),
     BuiltinWorkflow(
@@ -2465,7 +2514,7 @@ BUILTIN_WORKFLOWS = (
         description=(
             "When RB2B names a visitor to your site, keep them in Leads, read their visit in "
             "your PostHog (pages, time, how they arrived, earlier visits and a replay), rate "
-            "their fit and intent against strategy/ICP.md with a web search, look for a warm "
+            "their fit against strategy/ICP.md with a web search, look for a warm "
             "path through your team's LinkedIn connections, post a good or "
             "strong fit to the project's Slack channel when one is set (the rest go in an "
             "evening digest), and list the latest visitors in people/rb2b-visitors.md. When "
@@ -2474,12 +2523,11 @@ BUILTIN_WORKFLOWS = (
             "find people there through Delegate (at the owner when it was bought), read their "
             "LinkedIn profiles, drop the same person listed twice and abandoned profiles, keep "
             "up to three and rate them together in Leads, and post a good or strong company "
-            "with them. A good or strong fit with a LinkedIn profile gets the phone "
-            "numbers on file for them (ContactOut, through Delegate), shown in Leads. Tin starts "
+            "with them. Tin starts "
             "it for each visit RB2B posts to your project's webhook, set up under Integrations."
         ),
         executor=rb2b.KEY,
-        version_label="1.5.0",
+        version_label="1.7.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2511,7 +2559,7 @@ BUILTIN_WORKFLOWS = (
                 DiagramNode(
                     "rate",
                     "step",
-                    "Rate fit and intent",
+                    "Rate their fit",
                     "against your ICP, with a web search",
                 ),
                 DiagramNode(
@@ -2552,14 +2600,15 @@ BUILTIN_WORKFLOWS = (
         title="Send your connection requests",
         description=(
             "Send LinkedIn connection requests to the people in your campaigns and anyone you "
-            "choose, one at a time from your saved session: weekdays in your hours, at least 15 "
+            "choose, one at a time from your saved session: every day in your hours, at least 15 "
             "minutes apart, under a daily and weekly cap, each only after a fresh check that you "
             "aren't connected or already invited. It finishes once the last one is sent; your "
             "LinkedIn reads and campaign runs then see who accepted, about once a day for three "
-            "weeks. Tin starts it when a campaign, a visitor alert or your choice queues people."
+            "weeks, and withdraw the requests nobody answered by then. Tin starts it when a "
+            "campaign, a visitor alert or your choice queues people."
         ),
         executor=linkedin_requests.KEY,
-        version_label="1.4.0",
+        version_label="1.5.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2570,7 +2619,7 @@ BUILTIN_WORKFLOWS = (
                     "wait",
                     "wait",
                     "Wait for the next turn",
-                    "weekdays, in your hours, 15+ min apart",
+                    "every day, in your hours, 15+ min apart",
                 ),
                 DiagramNode(
                     "check",
@@ -2677,7 +2726,8 @@ BUILTIN_WORKFLOWS = (
         description=(
             "Once a day, run every active campaign in Campaigns whose sender is one LinkedIn "
             "account: put open leads into the campaign that fits them or leave them out, queue "
-            "the connection requests due, read who accepted and who replied, hand over or close "
+            "the connection requests due, read who accepted and who replied, withdraw "
+            "requests nobody answered in three weeks, hand over or close "
             "the leads who replied, and send the messages and follow-ups due, each written from "
             "the step's saved words. Requests go out in your connection requests run and "
             "messages under your account's message pacing; the day's numbers are in "
@@ -2685,7 +2735,7 @@ BUILTIN_WORKFLOWS = (
             "pick as the account. One saved run per account covers all of its campaigns."
         ),
         executor=linkedin_campaign.KEY,
-        version_label="2.0.0",
+        version_label="2.1.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -2703,7 +2753,7 @@ BUILTIN_WORKFLOWS = (
                     "read",
                     "surface",
                     "Read who accepted and replied",
-                    "only the campaigns' people",
+                    "and withdraw requests unanswered for 3 weeks",
                 ),
                 DiagramNode(
                     "replies",
@@ -3326,7 +3376,8 @@ BUILTIN_WORKFLOWS = (
         # Search Console searches, and no longer reads organic.prompt_panel.
         # 0.12.0: organic-audit-v16 adds the other address (www or bare), missing structured
         # data, complete link previews and links to a privacy policy and terms.
-        version_label="0.12.0",
+        # 0.13.0: organic-audit-v17 reports indexable pages that have no canonical tag.
+        version_label="0.13.0",
         model_route=ModelRoute(
             key="organic.audit.visibility.v1",
             provider=ProviderName.OPENAI,

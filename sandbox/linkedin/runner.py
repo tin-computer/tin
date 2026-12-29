@@ -1,6 +1,7 @@
 """Trusted, fixed program. No agent or user-authored code runs in this image. It reads, and
 sends one connection request a member approved, with its note when it has one, or one message
-a member asked for to one of their connections, each to one fixed LinkedIn path."""
+a member asked for to one of their connections, or withdraws a few of the member's own old
+requests, each to one fixed LinkedIn path."""
 
 import asyncio
 import json
@@ -22,8 +23,13 @@ SECONDS = {
     "search": 90,
     "linkedin_posts": 300,
     "linkedin_reactions": 300,
+    # A company page's own posts, and who commented on one post.
+    "linkedin_company_posts": 300,
+    "linkedin_comments": 300,
     "linkedin_relationships": 300,
     "linkedin_invite": 120,
+    # Up to a dozen old requests withdrawn, each between two reads of the person's top card.
+    "linkedin_withdraw": 300,
     # One message to one connection, after a fresh read of their top card and, for a
     # campaign's message, of the thread with them since the run began.
     "linkedin_message": 270,
@@ -49,14 +55,18 @@ async def engagement(packet):
         read_connections,
         read_positions,
     )
-    from tin_lite.linkedin_engagement import read_posts, read_reactions
-    from tin_lite.linkedin_feed import read_details, read_feed
+    from tin_lite.linkedin_engagement import read_company_posts, read_posts, read_reactions
+    from tin_lite.linkedin_feed import read_comments, read_details, read_feed
     from tin_lite.linkedin_inbox import (
         CONVERSATIONS_PAGES_PER_READ,
         read_conversations,
         read_messages,
     )
-    from tin_lite.linkedin_invitations import read_relationships, send_invitation
+    from tin_lite.linkedin_invitations import (
+        read_relationships,
+        send_invitation,
+        withdraw_invitations,
+    )
     from tin_lite.linkedin_messages import send_message
     from tin_lite.linkedin_viewers import read_profile_ids, read_viewers
 
@@ -129,6 +139,14 @@ async def engagement(packet):
                 member=packet["member"],
                 note=packet.get("note"),
             )
+        if packet["kind"] == "linkedin_withdraw":
+            return await withdraw_invitations(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                requests=packet["requests"],
+                deadline=packet["deadline"],
+            )
         if packet["kind"] == "linkedin_message":
             return await send_message(
                 packet["session"],
@@ -149,6 +167,25 @@ async def engagement(packet):
                 now=datetime.now(UTC),
                 window_days=packet["window_days"],
                 limit=packet["limit"],
+            )
+        if packet["kind"] == "linkedin_company_posts":
+            return await read_company_posts(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                company=packet["company"],
+                now=datetime.now(UTC),
+                window_days=packet["window_days"],
+                limit=packet["limit"],
+            )
+        if packet["kind"] == "linkedin_comments":
+            return await read_comments(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                activity_urn=packet["activity_urn"],
+                thread_urn=packet["thread_urn"],
+                start=packet["start"],
             )
         if packet["kind"] != "linkedin_reactions":
             raise ValueError
@@ -178,7 +215,8 @@ try:
     # A paced engagement read is cut off well before its sandbox is.
     alarm = max(1, min(45, budget)) if kind == "search" else max(1, min(260, budget - 20))
     signal.alarm(alarm)
-    # A message's reads leave its POST (a pause and LinkedIn's answer) half a minute.
+    # A message's reads leave its POST (a pause and LinkedIn's answer) half a minute, and
+    # withdrawals stop in time to say which were done.
     packet["deadline"] = time.monotonic() + alarm - 30
     if kind == "search":
         result = asyncio.run(

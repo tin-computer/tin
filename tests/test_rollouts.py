@@ -248,7 +248,7 @@ class RecordingSandbox:
         self._stdout = stdout
 
     async def _run(self, *args, **kwargs):
-        if args and args[0].endswith("isolated-procedure check"):
+        if args and args[0].endswith("$guard check"):
             return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
         if args and args[0].endswith("run-task --check-api"):
             return SimpleNamespace(stdout="TIN_TASK_API_READY_V1")

@@ -27,16 +27,49 @@
   flex: 0 0 240px;
 }
 
-/* The Leads toolbar keeps one row when a lead's panel narrows the list: search gives up its
-   width first, so nothing below it jumps. Only a phone-width list wraps. */
+/* The Leads toolbar keeps one row when a lead's panel narrows the list, so nothing below it
+   jumps. Search gives up its width first, then the chips scroll in the room left to them; the
+   labels shorten, and last search is an icon until it's used. "+ Filter", the tools and the
+   green button always show whole. Only a phone-width list wraps. */
+.leads-short { display: none; }
 .leads-view:not(.campaigns-view) .leads-bar { flex-wrap: nowrap; }
-.leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex: 0 0 auto; flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-chips { min-width: 0; flex: 0 1 auto; flex-wrap: nowrap; }
+.leads-view:not(.campaigns-view) .leads-chips > .leads-menu-anchor { flex: 0 0 auto; }
+.leads-view:not(.campaigns-view) .leads-tools { flex: 0 0 auto; flex-wrap: nowrap; }
 .leads-view:not(.campaigns-view) .leads-bar .header-spacer { flex: 1 1 0; min-width: 0; }
-.leads-view:not(.campaigns-view) .leads-search { flex: 0 1 240px; min-width: 64px; }
+.leads-view:not(.campaigns-view) .leads-search { flex: 0 1000 240px; min-width: 120px; }
+
+.leads-chip-list {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.leads-chip-list .leads-chip { flex: 0 0 auto; }
+
+@container view (max-width: 860px) {
+  .leads-bar .leads-long { display: none; }
+  .leads-bar .leads-short { display: inline; }
+  .leads-bar .leads-strong { min-width: 128px; }
+}
+
+@container view (min-width: 521px) and (max-width: 680px) {
+  .leads-view:not(.campaigns-view) .leads-bar .header-spacer { display: none; }
+  .leads-view:not(.campaigns-view) .leads-chips { flex-grow: 1; }
+  .leads-view:not(.campaigns-view) .leads-tools .leads-chevron { display: none; }
+  .leads-view:not(.campaigns-view) .leads-search:not(:focus-within, :has(input:not(:placeholder-shown))) { min-width: 36px; flex: 0 0 36px; }
+  .leads-view:not(.campaigns-view) .leads-search:not(:focus-within) input:placeholder-shown { padding-right: 0; color: transparent; cursor: pointer; }
+  .leads-view:not(.campaigns-view) .leads-search:not(:focus-within) input::placeholder { color: transparent; }
+}
 
 @container view (max-width: 520px) {
   .leads-view:not(.campaigns-view) .leads-bar,
-  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-tools) { flex-wrap: wrap; }
+  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-chips, .leads-chip-list) { flex-wrap: wrap; }
+  /* Two rows on a phone: the filters with the green button, then the rest with search. */
+  .leads-view:not(.campaigns-view) .leads-bar :is(.leads-tools, .leads-search) { order: 1; }
+  .leads-view:not(.campaigns-view) .leads-bar .leads-search { flex: 1 1 120px; }
 }
 
 .leads-search svg {
@@ -49,6 +82,7 @@
   stroke: var(--ink-muted);
   stroke-linecap: round;
   stroke-width: 1.5px;
+  pointer-events: none;
 }
 
 .leads-search input {
@@ -150,6 +184,38 @@
 
 .leads-add-filter:hover,
 .leads-add-filter[aria-expanded="true"] { background: rgb(var(--ink-rgb) / 82%); }
+
+/* "Show strong leads" ends the toolbar, green so it stands out. It keeps its width when it turns
+   on, so nothing beside it moves; on, it is a light green chip with a ✕. */
+.leads-strong {
+  display: inline-flex;
+  min-width: 152px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 14px;
+  background: var(--accent-deep);
+  border: 1px solid var(--accent-deep);
+  border-radius: 999px;
+  color: var(--on-accent);
+  font: 700 13px/16px var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leads-strong > span::first-letter { text-transform: uppercase; }
+
+.leads-strong:hover { background: var(--accent-hover); }
+
+.leads-strong:active { background: var(--accent-pressed); }
+
+.leads-strong[aria-pressed="true"] { background: rgb(var(--accent-deep-rgb) / 14%); color: var(--accent-text); }
+
+.leads-strong[aria-pressed="true"]:hover { background: rgb(var(--accent-deep-rgb) / 22%); }
+
+.leads-strong i { font-size: 10px; font-style: normal; line-height: 1; }
 
 .leads-text-button { text-decoration: underline; text-underline-offset: 2px; }
 
@@ -458,7 +524,7 @@
 .leads-table th.is-fit { width: 72px; }
 .leads-table th.is-icp { width: 88px; }
 .leads-table th.is-via { width: 180px; }
-.leads-table th.is-engagement { width: 160px; }
+.leads-table th.is-intent { width: 84px; }
 .leads-table th.is-added { width: 76px; }
 .leads-table th.is-engaged { width: 112px; }
 .leads-table th.is-source { width: 12%; }
@@ -525,7 +591,8 @@
   white-space: nowrap;
 }
 
-/* Fit: a 40px bar filled by the rating out of 4, then the number (Paper frame 4). */
+/* Fit: a 40px bar filled by the score, darker from a good and a strong fit up, then the number
+   (Paper frame 4). */
 .lead-fit {
   display: inline-flex;
   align-items: center;
@@ -546,9 +613,11 @@
 }
 
 .lead-fit-bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent-deep); }
-.lead-fit.is-3 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
-.lead-fit.is-2 .lead-fit-bar i,
-.lead-fit.is-1 .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 32%, transparent); }
+.lead-fit.is-good .lead-fit-bar i { background: color-mix(in srgb, var(--accent-deep) 58%, transparent); }
+.lead-fit.is-weak .lead-fit-bar i,
+.lead-fit.is-out .lead-fit-bar i { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.lead-fit.is-weak,
+.lead-fit.is-out { color: var(--ink-muted); }
 
 .leads-table tbody tr.is-selected .lead-fit-bar { background: var(--paper-deep); }
 
@@ -636,17 +705,21 @@
   cursor: pointer;
 }
 
-.campaigns-table th.is-name { width: 34%; }
-.campaigns-table th.is-sequence { width: 96px; }
-.campaigns-table th.is-sender { width: 13%; }
-.campaigns-table th.is-daily { width: 144px; }
+/* Every column but the name has the room its heading and numbers need; the name takes the rest
+   and a narrower page scrolls. */
+.leads-table.campaigns-table { min-width: 1060px; }
+.campaigns-table th.is-sequence { width: 108px; }
+.campaigns-table th.is-sender { width: 108px; }
+.campaigns-table th.is-daily { width: 146px; }
+.campaigns-table th.is-sent { width: 180px; }
 
 .campaign-sequence-icons { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-secondary); }
 .campaign-sequence-icons svg { width: 17px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .campaign-sequence-icons svg .is-fill { fill: currentColor; stroke: none; }
 .campaign-sequence-icons b { color: var(--ink); font: 700 12.5px/16px var(--sans); }
-.campaigns-table th.is-accepted,
-.campaigns-table th.is-replied { width: 92px; }
+.campaigns-table th.is-accepted { width: 122px; }
+.campaigns-table th.is-rate { width: 166px; }
+.campaigns-table th.is-replied { width: 106px; }
 
 .campaigns-table code,
 .campaign-numbers code { font: 400 12.5px/16px var(--mono); }
@@ -1039,6 +1112,13 @@
   background: var(--ink-secondary);
 }
 
+/* Intent: enough of it to be a lead reads dark. */
+.lead-intent { white-space: nowrap; }
+.lead-intent .lead-meter { width: 32px; margin-right: 6px; }
+.lead-intent .lead-meter i { background: var(--ink-muted); }
+.lead-intent.is-lead .lead-meter i { background: var(--ink); }
+.lead-intent.is-lead .lead-mono { color: var(--ink); }
+
 /* The list's last cell: what Tin knows beyond the columns. */
 .leads-table th.is-detail { width: 74px; }
 .leads-table th.is-company_size { width: 112px; }
@@ -1153,7 +1233,13 @@
 
 .campaigns-table .campaign-rename input { width: auto; min-width: 0; flex: 1 1 120px; }
 
-@container view (max-width: 720px) {
+/* With no room for its bar, Sent keeps its counts and the name gets the space. */
+@container view (max-width: 1240px) {
+  .campaigns-table th.is-sent { width: 96px; }
+  .campaigns-table .campaign-bar { display: none; }
+}
+
+@container view (max-width: 1060px) {
   .campaigns-view .leads-grid.has-menu { overflow-x: auto; }
 }
 
@@ -1243,6 +1329,14 @@
 
 .person-panel.is-lead .lead-head-fit .person-menu { margin-top: 8px; }
 .person-panel.is-lead .lead-head-fit .person-field-notes { padding: 8px 0 0; }
+
+/* Why these scores: closed until asked, each part's points adding up to the score. */
+.lead-scores { padding: 12px 0; border-bottom: 1px solid rgb(var(--ink-rgb) / 10%); }
+.lead-scores summary { color: var(--ink-secondary); cursor: pointer; font: 400 13px/18px var(--sans); }
+.lead-scores summary:hover { color: var(--ink); }
+.lead-score { padding: 12px 0 0; }
+.lead-score h3 { margin: 0 0 4px; color: var(--ink); font: 700 13px/18px var(--sans); }
+.lead-score > p { margin: 0 0 8px; color: var(--ink-secondary); font: 400 13px/19px var(--sans); }
 
 .person-panel.is-lead > header p.lead-head-queued { color: var(--ink-secondary); font: 400 12.5px/17px var(--sans); }
 

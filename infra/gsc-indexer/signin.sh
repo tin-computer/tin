@@ -8,7 +8,8 @@
 # The person reaches it through their own SSH tunnel and the display's VNC password:
 #   gcloud compute ssh <vm> --project <project> --zone <zone> -- -N -L 6081:127.0.0.1:6081
 #   open http://localhost:6081/vnc.html
-# When they have signed in, they close the Chrome window; the worker starts again by itself.
+# Once Search Console opens signed in, the window closes and the worker starts again by itself.
+# If it stays open after the sign-in, closing it does the same.
 set -euo pipefail
 
 NAME=gsc-indexer
@@ -32,13 +33,17 @@ proxy=$!
 trap 'kill $proxy 2>/dev/null || true' EXIT
 
 echo "noVNC is on 127.0.0.1:$PORT (VNC password: sudo cat $HOME_DIR/vnc-password.txt)"
-echo "waiting for the Chrome window to be closed..."
+echo "waiting for the sign-in (the Chrome window closes by itself)..."
 sudo -u "$NAME" HOME="$HOME_DIR" DISPLAY=:98 XAUTHORITY="$HOME_DIR/.Xauthority" \
   CHROME_PROFILE="$HOME_DIR/chrome-profile" /usr/local/bin/uv run -q "$HOME_DIR/indexer.py" signin || true
 
 echo "checking the sign-in..."
-sudo -u "$NAME" HOME="$HOME_DIR" DISPLAY=:98 XAUTHORITY="$HOME_DIR/.Xauthority" \
-  CHROME_PROFILE="$HOME_DIR/chrome-profile" /usr/local/bin/uv run -q "$HOME_DIR/indexer.py" check
+account=$(sudo -u "$NAME" HOME="$HOME_DIR" DISPLAY=:98 XAUTHORITY="$HOME_DIR/.Xauthority" \
+  CHROME_PROFILE="$HOME_DIR/chrome-profile" /usr/local/bin/uv run -q "$HOME_DIR/indexer.py" check)
 
 systemctl start gsc-indexer-worker.service
-echo "the worker is running again"
+if [ "$account" = "signed out" ]; then
+  echo "the worker is running, but still signed out: run gsc-indexer-signin again"
+else
+  echo "the worker is running again, signed in as $account"
+fi

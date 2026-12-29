@@ -198,7 +198,7 @@ async def test_values_keep_lineage_and_a_members_edit(publication_db):
         write = [
             Value("name", "  Jane   Doe "),
             Value("icp", "Software founders", "Founder of a devtools startup"),
-            Value("icp_fit", 0.82, "Founder of a devtools startup"),
+            Value("fit_score", 0.82, "Founder of a devtools startup"),
             Value("linkedin_relationship", "none"),
         ]
         assert (
@@ -220,7 +220,7 @@ async def test_values_keep_lineage_and_a_members_edit(publication_db):
                 conn,
                 project_id,
                 person,
-                [Value("icp_fit", 0.82, "Founder of a devtools startup")],
+                [Value("fit_score", 0.82, "Founder of a devtools startup")],
                 set_by_kind="run",
                 set_by=RUN,
                 definition="icp-2",
@@ -247,9 +247,9 @@ async def test_values_keep_lineage_and_a_members_edit(publication_db):
         )
         for bad in (
             Value("linkedin_relationship", "friends"),
-            Value("icp_fit", "high"),
-            Value("icp_fit", float("nan")),
-            Value("icp_fit", True),
+            Value("fit_score", "high"),
+            Value("fit_score", float("nan")),
+            Value("fit_score", True),
             Value("favourite_colour", "blue"),
         ):
             with pytest.raises(RecordError):
@@ -267,17 +267,19 @@ async def test_values_keep_lineage_and_a_members_edit(publication_db):
         "reason": "",
         "set_by": RUN,
         "definition": "icp-1",
+        "detail": None,
     }
     assert fields["name"] == {
         "text": "Jane",
         "number": None,
         "reason": "",
         "definition": "",
+        "detail": None,
         "set_by_kind": "member",
         "set_by": "u1",
     }
-    assert fields["icp_fit"]["previous"] is None
-    assert fields["icp_fit"]["number"] == 0.82 and fields["icp_fit"]["definition"] == "icp-2"
+    assert fields["fit_score"]["previous"] is None
+    assert fields["fit_score"]["number"] == 0.82 and fields["fit_score"]["definition"] == "icp-2"
     assert fields["headline"]["text"] is None
     assert fields["headline"]["reason"] == "LinkedIn showed no headline"
 
@@ -394,6 +396,12 @@ async def test_old_fit_scores_become_ratings_and_go_stale(publication_db):
     project_id = await project(publication_db)
     sql = (Path(__file__).parents[1] / "migrations" / "086_icp_rating_scale.sql").read_text()
     async with publication_db.pool.acquire() as conn:
+        # The field of that scale: projects have it from before, and nothing writes it now.
+        await conn.execute(
+            "INSERT INTO record_fields (project_id, key, label, type) "
+            "VALUES ($1, 'icp_fit', 'ICP fit', 'number')",
+            project_id,
+        )
         scored = {}
         for score in (0.1, 0.3, 0.59, 0.6, 0.8, 1.0):
             person = await records.upsert_person(

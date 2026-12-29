@@ -91,7 +91,9 @@ book_cta_clicked". Then `m = check_map(m)`.
 
 Run `census` and `prior`, then `p = people(...)`. Every person has one tier:
 - **new_user**: signed up in the window.
-- **lead**: identified, and showed intent: pricing, booking, checkout or a demo request.
+- **lead**: identified, and showed intent: pricing, booking, checkout or a demo request. Only the
+  code calls this tier `lead`. In the report and in summaries write "showed buying interest",
+  never "lead": in Tin a lead is a good fit who shows interest, and this tier ignores fit.
 - **user**: identified, and signed up before.
 - **browser**: anonymous, with more than one page or a key event.
 - **passer_by**: anonymous, one page, nothing else. Count only.

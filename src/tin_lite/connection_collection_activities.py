@@ -271,6 +271,18 @@ SKIPPED = {
     ),
 }
 
+# What stopped a paused collection before its time ran out, for the run's line. Any other reason
+# reads as a plain partial collection.
+STOPPED = {
+    "rate_limited": "LinkedIn limited searches on this account. Start it again later.",
+    "challenge": "LinkedIn needs your attention. Open LinkedIn in Chrome, then start it again.",
+    "access_denied": "LinkedIn did not allow this collection.",
+    "session_expired": "Reconnect LinkedIn in Integrations, then start it again.",
+    "account_changed": (
+        "The LinkedIn account changed. Check it in Integrations, then start it again."
+    ),
+}
+
 FAILURE_FALLBACK = "Connection collection could not finish. Accepted pages were retained."
 # Founder wording for the finite codes a collection stops with. Any other code is Tin's own
 # state and reads as the fallback.
@@ -304,6 +316,23 @@ COLLECTION_REFUSALS = {
     ),
     "collection_stopped": Failure(
         "explained", "This collection is no longer active.", code="collection_stopped"
+    ),
+    "unsupported_search_contract": Failure(
+        "explained",
+        "Tin couldn't read LinkedIn's results page. Any people it had read are saved in Files.",
+        code="unsupported_search_contract",
+    ),
+    "place_unavailable": Failure(
+        "transient",
+        "LinkedIn's place search was busy, so Tin couldn't look up the location. Start the "
+        "collection again in a few minutes.",
+        code="place_unavailable",
+    ),
+    "cloud_failed": Failure(
+        "explained",
+        "Tin's LinkedIn read stopped before it finished. Any people it had read are saved in "
+        "Files. Start the collection again.",
+        code="cloud_failed",
     ),
     "collection_failed": Failure(
         "explained",
@@ -387,10 +416,13 @@ class CollectionActivities:
                 row = await conn.fetchrow(
                     """UPDATE connection_collection_jobs SET state='partial',
                     reason=CASE WHEN waiting_deadline IS NOT NULL AND collection_started_at IS NULL
-                    THEN 'browser_wait_expired' ELSE 'time_limit' END,
+                    THEN 'browser_wait_expired'
+                    WHEN state='paused' AND reason=ANY($2::text[]) THEN reason
+                    ELSE 'time_limit' END,
                     generation=generation+1,lease_hash=NULL,lease_expires_at=NULL
                     WHERE run_id=$1 RETURNING *""",
                     run.id,
+                    list(STOPPED),
                 )
                 job = record(row)
             if job["state"] in TERMINAL:
@@ -510,9 +542,15 @@ class CollectionActivities:
                 revision,
                 f"connections/{run.id}/manifest.json",
             )
-            failed = collection_failure("collection_failed")
+            reason = job["reason"] or "collection_failed"
+            failed = COLLECTION_REFUSALS.get(reason) or collection_failure("collection_failed")
+            # Operators read which check stopped it, the founder what it means for them.
+            missed = job["coverage"].get(str(job["friend_index"]), {}).get("detail")
             await self.db.project_failure(
-                run_id=run.id, error_message=failed.message, error_kind=failed.kind
+                run_id=run.id,
+                error_message=failed.message,
+                error_kind=failed.kind,
+                error_detail=f"LinkedIn collection: {reason}" + (f" ({missed})" if missed else ""),
             )
             await self.release(run.id)
             raise ApplicationError("collection_failed", failed.details(), non_retryable=True)
@@ -526,9 +564,8 @@ class CollectionActivities:
         reasons = [value["reason"] for value in job["coverage"].values()]
         skipped = {key: reasons.count(key) for key in SKIPPED if key in reasons}
         if job["state"] != "completed":
-            summary = (
-                f"Partial collection: {people_count} people saved. "
-                "Collection stopped before all results were read."
+            summary = f"Partial collection: {people_count} people saved. " + STOPPED.get(
+                job["reason"], "Collection stopped before all results were read."
             )
         if skipped and all(r == "visible_results_exhausted" or r in SKIPPED for r in reasons):
             # Every friend was read to the end or left out for a named reason: say which.
@@ -556,7 +593,7 @@ class CollectionActivities:
         await self.db.pool.execute(
             """UPDATE connection_collection_jobs SET state='failed',
             generation=generation+1,lease_hash=NULL,lease_expires_at=NULL,reason='collection_failed'
-            WHERE run_id=$1 AND state NOT IN ('completed','partial','stopped')""",
+            WHERE run_id=$1 AND state NOT IN ('completed','partial','stopped','failed')""",
             identifier,
         )
         await self.release(identifier)

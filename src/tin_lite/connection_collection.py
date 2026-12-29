@@ -54,13 +54,33 @@ PREPARATION_DETAILS = frozenset(
 )
 
 
+# Which check a results page failed, the same way: it says what LinkedIn's page looked like to
+# Tin, on the page's receipt, the job's coverage and the run's operator detail.
+SEARCH_DETAILS = frozenset(
+    {
+        "document_incomplete",
+        "document_too_large",
+        "document_language",
+        "stylesheet",
+        "visibility_unknown",
+        "too_many_people",
+        "empty_with_people",
+        "no_page_number",
+        "other_page_number",
+        "no_next_control",
+        "many_next_controls",
+        "no_people",
+    }
+)
+
+
 class CollectionError(ValueError):
     """Finite errors may be exposed without reflecting records or session material."""
 
     def __init__(self, code: str, detail: str | None = None):
         super().__init__(code)
         self.code = code
-        self.detail = detail if detail in PREPARATION_DETAILS else None
+        self.detail = detail if detail in PREPARATION_DETAILS | SEARCH_DETAILS else None
 
 
 def canonical_json(value) -> str:
@@ -466,13 +486,14 @@ SESSION_EXECUTORS = frozenset(
 
 # Personal workflows that can read another member's connected LinkedIn, by their `account`
 # input. The others read only their starter's, whose People and requests they also write.
-# Profile viewers write their views, relationships and requests under the account they read.
+# Engagers and profile viewers write relationships and events under the account they read.
 # A LinkedIn campaign queues requests on the account it names (linkedin_campaign), and
 # LinkedIn messages go from the account they name (linkedin_messages_store).
 ACCOUNT_EXECUTORS = frozenset(
     {
         KEY,
         "social.linkedin_connections",
+        "social.linkedin_engagers",
         "social.linkedin_feed",
         "social.linkedin_inbox",
         "social.linkedin_profile_viewers",

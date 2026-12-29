@@ -266,6 +266,8 @@ async def hook(collection_db, monkeypatch):
         )
         for row_id in await service.waiting():
             await service.file(row_id)
+        for row_id in await service.late():
+            await service.refile(row_id)
 
     yield SimpleNamespace(
         db=db, project=project, files=files, service=service, post=post, sweep=sweep
@@ -304,9 +306,11 @@ async def test_a_second_recorder_of_the_same_call_is_kept_as_a_duplicate(hook):
     assert len(hook.files.commits) == 1
     kept = await hook.db.pool.fetch("SELECT payload FROM circleback_meetings")
     assert all(row["payload"] is None for row in kept)
-    # A recording that comes after the call was filed keeps only its row.
+    # A recording no longer than the filed one that comes after keeps only its row.
     late = payload(id=482990, createdAt=(STARTED + timedelta(minutes=2)).isoformat())
     await hook.post(late)
+    await hook.sweep()
+    assert len(hook.files.commits) == 1
     assert await hook.db.pool.fetchval(
         "SELECT payload IS NULL AND duplicate_of IS NOT NULL FROM circleback_meetings"
         " WHERE meeting_id = '482990'"
@@ -352,6 +356,95 @@ async def test_the_longest_recording_is_filed_with_the_others_action_items(hook)
     assert "### Cruvo weekly: AI görünürlük (from 00:44, 17 min)" in others
     assert "Second half only." in others
     assert "- [ ] Tell Cruvo about the backlink exchange" in others
+
+
+async def cut_short(hook):
+    """A call filed from a recorder that stopped after 48 seconds, its tasks run done."""
+
+    await hook.post(
+        payload(
+            id="cut-short",
+            name="Daily check-in",
+            duration=48,
+            notes="#### Links\n* Still being built.",
+            actionItems=[{"title": "Finish the link list", "status": "PENDING"}],
+            transcript=[{"speaker": "Mira", "timestamp": 0, "text": "Only the first minute."}],
+        )
+    )
+    await hook.sweep()
+    row = await hook.db.pool.fetchrow("SELECT * FROM circleback_meetings")
+    await hook.db.pool.execute("UPDATE circleback_meetings SET tasks_error = 'done'")
+    return row
+
+
+def whole_call(**changes):
+    return payload(
+        **{
+            "id": "whole-call",
+            "name": "Daily check-in (full)",
+            "duration": 3688,
+            "actionItems": [{"title": "Open the ads account", "status": "PENDING"}],
+            **changes,
+        }
+    )
+
+
+async def test_a_much_longer_recording_that_comes_late_takes_the_files_place(hook):
+    first = await cut_short(hook)
+    await hook.post(whole_call())
+    # Other late recordings get the same time to arrive.
+    assert await hook.service.late() == []
+    await hook.post(whole_call(id="also-whole", duration=3600, notes="Another notetaker."))
+    await hook.sweep()
+    assert len(hook.files.commits) == 2
+    row = await hook.db.pool.fetchrow(
+        "SELECT * FROM circleback_meetings WHERE duplicate_of IS NULL"
+    )
+    # Same file, so the tasks and log lines that name it still lead to the call.
+    assert row["path"] == first["path"] and row["refiled_at"] is not None
+    assert row["tasks_error"] is None and row["tasks_run_id"] is None
+    text = hook.files.files[row["path"]]
+    assert text.startswith("# Daily check-in (full)\n") and "(61 min)" in text
+    assert "- [ ] Open the ads account" in text and "Another notetaker." in text
+    others = text.split("## Other recordings of this call", 1)[1].split("## Transcript", 1)[0]
+    assert "### Daily check-in (filed first)" in others and "* Still being built." in others
+    assert "Action items:\n\n- [ ] Finish the link list" in others
+    assert "Only the first minute." not in text and text.count("## Transcript") == 1
+    assert await hook.db.pool.fetchval("SELECT bool_and(payload IS NULL) FROM circleback_meetings")
+    # Nothing more to do, and an equally long one after that changes nothing.
+    await hook.post(whole_call(id="third", duration=3700))
+    await hook.sweep()
+    assert len(hook.files.commits) == 2 and await hook.service.late() == []
+
+
+async def test_a_late_recording_follows_a_moved_file_and_leaves_a_deleted_one_deleted(hook):
+    first = await cut_short(hook)
+    moved = "meetings/databasin/" + first["path"].rsplit("/", 1)[1]
+    hook.files.files[moved] = hook.files.files.pop(first["path"])
+    await hook.post(whole_call())
+    await hook.sweep()
+    row = await hook.db.pool.fetchrow(
+        "SELECT * FROM circleback_meetings WHERE duplicate_of IS NULL"
+    )
+    assert (row["path"], row["folder"]) == (moved, "databasin")
+    assert first["path"] not in hook.files.files
+    del hook.files.files[moved]
+    await hook.post(whole_call(id="longer-still", duration=7200))
+    await hook.sweep()
+    assert moved not in hook.files.files and await hook.service.late() == []
+
+
+async def test_a_late_recording_waits_while_the_first_tasks_run_and_retries_a_moving_repo(hook):
+    await cut_short(hook)
+    await hook.post(whole_call())
+    hook.files.stale = 3
+    await hook.sweep()
+    late = await hook.db.pool.fetchrow(
+        "SELECT * FROM circleback_meetings WHERE meeting_id = 'whole-call'"
+    )
+    assert late["payload"] is not None and "kept changing" in late["file_error"]
+    await hook.sweep()
+    assert len(hook.files.commits) == 2
 
 
 async def test_a_call_with_one_recording_has_no_other_recordings_section(hook):

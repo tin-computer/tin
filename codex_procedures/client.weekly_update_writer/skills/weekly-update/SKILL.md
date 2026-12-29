@@ -11,7 +11,8 @@ run input (a Monday, `YYYY-MM-DD`).
 
 ## The week's data
 
-In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
+In `/home/user/repos/_tin/weekly-update/`, a read-only folder outside the project's files, read
+by Tin before you started. A file the README says was left out isn't there:
 
 - `README.md`: each source and whether it was read. A source marked "not connected" or
   "failed" is simply missing this week; never guess its numbers and never mention the gap in
@@ -19,19 +20,23 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
 - `metrics.json`: `weeks` (13 Mondays, oldest first) and `series`, each a list of 13 weekly
   values in the same order, `null` for a week with no data (before a source was connected),
   which is not a zero. The last value is this week. `comparisons` gives each number this week
-  against last week and the 12-week average; `change_percent` is there only where the earlier
-  value reaches the number's floor (`floors`), and it is the only percentage you may quote
-  for these numbers. `warm_lead_parts` splits warm leads by where they came from. The series
-  that may be there:
+  against last week; `change_percent` is there only where last week's value reaches the
+  number's floor (`floors`), and it is the only percentage you may quote for these numbers.
+  `not_compared` there says why the two weeks can't be set side by side: write no change for
+  that number. `lead_parts` splits leads by what made each one a lead: `accepted` our request,
+  `viewed` a profile, `visited` the site. The series that may be there:
   - `visits`, `page_views`, `assistant_visits`: Tin Analytics on the client's site.
     `assistant_visits` are people who arrived from ChatGPT, Claude, Perplexity and the like.
-    When this week's `visits` is below `google_clicks`, Tin Analytics missed visits (a consent
-    banner can load it only for people who accept): for the site's visitors quote
-    `posthog_visitors` if it is higher, as the chart does, and never quote `visits` as the total.
-  - `warm_leads`: each person once a week, rated a good or strong fit (3 or 4 of 4), who
-    viewed a team member's LinkedIn profile, connected with a team member, or visited the
-    site. People rated a poor fit or not rated at all are left out; reactions and comments
-    are not counted.
+    The site's traffic in the update is `google_clicks`, as in the chart. Quote `visits` or
+    `posthog_visitors` only when there are no Google clicks at all, and never two of the three.
+  - `leads`: each person once, ever, in the week they first accepted our request, or viewed a
+    team member's LinkedIn profile or visited the site as a good or strong fit. Reactions and
+    comments are not counted.
+  - `companies_seen`: companies that fit whose visit Tin couldn't tie to a person.
+    `new_connections`: people who connected with a team member without a request from us. Each
+    is its own number, never part of leads.
+  - `connection_requests_sent`, `connection_requests_accepted`: what happened that week. Never
+    divide one by the other: most who accept were asked in an earlier week.
   - `google_clicks`, `google_impressions`, `google_position` (average, lower is better).
   - `ai_feature_impressions`, `ai_feature_clicks`: the client's pages shown in Google's AI
     Overviews and AI Mode (Google has these from 2026-05-18 only).
@@ -41,15 +46,20 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   queries when Google gave them.
 - `site.json`: this week's Tin Analytics report: totals, where visits came from, AI
   assistants, top and landing pages, and `previous` (the week before).
-- `people.json`: this week's warm leads, without names: headline, company, what they did,
-  how their last visit arrived (`web_source`) and why they were rated as they were;
-  `top_leads`, every warm lead of the week Tin posts as a table in the thread, one per
-  company, strongest first, each with its `person_id`, name and `signal` (the strongest thing
-  they did);
+- `people.json`: `leads_this_week`, and this week's leads, without names: headline, company,
+  what they did, how their last visit arrived (`web_source`) and why they were rated as they
+  were; `top_leads`, every one of them as Tin posts them in the thread, strongest first, each
+  with its `person_id`, name and `signal` (the strongest thing they did);
+  `earlier_leads_back_this_week` (counted in an earlier week, so not in this one's number);
+  `profile_viewers_this_week` ("N named, M fit"), `companies_seen_this_week` by name,
+  `new_connections_this_week`; `outreach`: requests sent, accepted and replied this week and
+  the last, people messaged by us and by hand, and `so_far`, each campaign's totals with its
+  acceptance rate and the counts behind it, as the client sees them on the Campaigns page;
+  `not_measured_this_week`: sources Tin couldn't read, which are not 0;
   `parts_this_week`, `engaged_on_linkedin_this_week` (reactions and comments, not leads) and
   `not_counted_this_week`: how many people were left out and why (customers, people who
   already use the product, the team, the client's own team, other clients, `not_leads`).
-  A warm lead is a person who showed interest; never call one a prospect in the pipeline or
+  A lead is a person who showed interest; never call one a prospect in the pipeline or
   a buyer unless the data says so.
 - `conversions.json`: PostHog events, people per week. When `configured_conversion_events`
   is empty, decide which events are conversions (a signup, a booked call, a form) and say in
@@ -78,7 +88,7 @@ In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
   Section 13, "What we told them looks promising", when it is there, lists the bets the team
   told the client look promising, one line each: the bet, the call's date and "Watch:" what
   shows it moving. It frames the highlights; it is not one highlight per bet.
-- `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were approved.
+- `reports/weekly-update/<Monday>/update.md`: earlier weeks' updates as they were posted.
   Read last week's, so this week doesn't repeat it and can say what moved since.
 - `social/linkedin/analytics/<account>/<Monday>.json`: LinkedIn weeks, where the client has
   them (`totals.week` and `totals.previous_week`: impressions, reactions, comments, followers
@@ -168,7 +178,8 @@ The example's client and numbers are made up; use none of them.
   own name.
   Tin adds the name, the link to People and the fit, and keeps its own order. `[]` when
   `top_leads` is empty.
-- `notes_for_reviewer`: anything the team should know before approving; never posted.
+- `notes_for_reviewer`: anything the team should know about this update; never posted, and often
+  read only after it is out.
 
 Write `**bold**` nowhere: Tin bolds the `bold` words itself. No links, no emoji, no Slack
-markup. Tin turns the JSON into the message the team reviews (`update.md`).
+markup. Tin turns the JSON into the message it posts (`update.md`).

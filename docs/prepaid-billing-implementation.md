@@ -28,6 +28,7 @@ prices with no markup. The illustrative test rate card is never a live price. Ex
    service. Unsupported execution profiles cannot silently run free in an enrolled workspace.
 3. Settle from trusted observations, including failed/cancelled work. Unknown outcomes remain
    pending reconciliation; supplier uncertainty is not zero usage or permission to repurchase.
+   A Codex session's lost request is absorbed at once (`absorb_operation`), still as unknown.
    Composite workflow funding is deferred until all of that parent's paid effects are covered;
    the organic parent is deliberately not eligible for this test pilot.
 4. Add separate test Stripe Checkout and signing configuration. Only verified payment outcomes

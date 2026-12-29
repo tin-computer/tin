@@ -1,7 +1,7 @@
 """The weekly update's image: one tile per number, side by side (weekly_update.Panel).
 
-Each tile shows its title, this week's number, the change against the earlier weeks' average
-and thirteen bars, this week's in green. A week with no data is a gap, never a zero. No caption,
+Each tile shows its title, this week's number, the change against the week before and
+thirteen bars, this week's in green. A week with no data is a gap, never a zero. No caption,
 legend or axis labels. Drawn with Pillow in Tin's paper colors and the bundled Geist fonts
 (static/fonts, OFL), twice the size it is shown at so it stays sharp on a retina screen.
 """

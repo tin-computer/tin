@@ -6,21 +6,22 @@ requests on a project wait in one line, sent by one run: a batch
 queued while a run still sends theirs joins it, behind what it already holds. A
 `social.linkedin_requests` run sends them one at a time from the member's saved session:
 
-- on weekdays, inside the member's window in the project's time zone;
+- every day of the week, inside the member's window in the project's time zone;
 - at least 15 minutes after the member's last request, from any project, plus a wait of up to
   25 minutes that each request draws once;
-- under a daily and a weekly cap, halved in the member's first week of sending;
+- under a daily and a weekly cap;
 - only after a fresh read shows the person neither connected nor already invited. That check
   isn't a request: it counts toward neither cap nor the 15-minute gap, only a 2-minute wait.
 
-A request that may have gone out is never sent again. LinkedIn's warning, a signed-out session
-or a refusal pauses the member's sending until they resume; LinkedIn's weekly limit holds it
-until the next week. A queued request waits in the line, however long, until it is sent, the
-member cancels it, or the person can't be asked any more (connected, invited, a customer or
-forgotten); only a failed run lets go of what it held. The run finishes once nothing is left to
-send. Who accepted is read by the member's own LinkedIn reads (profile viewers, daily, and
-engagers) and their campaign runs: about once a day, for three weeks after each request went
-out.
+A request that may have gone out is never sent again. LinkedIn's warning or a signed-out session
+pauses the member's sending until they resume; LinkedIn's weekly limit holds it until the next
+week. LinkedIn refusing one request is about that person: the rest go on, and they are asked once
+more REASK_DAYS later. Only REFUSALS_IN_A_ROW pause sending. A queued request waits in the line,
+however long, until it is sent, the member cancels it, or the person can't be asked any more
+(connected, invited, a customer or forgotten); only a failed run lets go of what it held. The run
+finishes once nothing is left to send. Who accepted is read by the member's own LinkedIn reads
+(profile viewers, daily, and engagers) and their campaign runs: about once a day, for three weeks
+after each request went out. One nobody answered by then is withdrawn (linkedin_withdrawals).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from tin_lite import people_records as records
+from tin_lite.linkedin_invitations import REFUSALS_IN_A_ROW
 from tin_lite.schedules import supported_timezone
 
 KEY = "social.linkedin_requests"
@@ -52,10 +54,19 @@ CONSENT_VERSION = 1
 # prospect list. The caps set the pace; chosen requests wait in the line until they go.
 MAX_PICKED = 1000
 CHECK_DAYS = 21
+# LinkedIn won't take a new request to someone for up to three weeks after the member withdrew
+# one: nobody on the project asks them until then, with a day to spare. Someone LinkedIn refused
+# a request to waits as long, since a request the member withdrew by hand is the likeliest reason.
+REASK_DAYS = 22
+# How long LinkedIn's weekly limit holds sending. LinkedIn says only that it "typically lasts
+# one week"; nothing says it ends on a Monday.
+LIMIT_HOLD = timedelta(days=7)
 # Who accepted is read about once a day, whichever of the member's LinkedIn reads comes first.
 READ_EVERY = timedelta(hours=20)
 GAP = timedelta(minutes=15)
 JITTER_SECONDS = 25 * 60
+# The most a member can set: 20 a day, every day of the week, is 140.
+DAILY_MOST, WEEKLY_MOST = 25, 140
 # After a check that found the person already connected or invited: no request went out, but
 # their profile was opened, so the next one waits a little.
 CHECK_GAP = timedelta(minutes=2)
@@ -78,7 +89,7 @@ PAUSES = {
     "account_changed": "a different LinkedIn account is signed in to Chrome",
     "access_denied": "LinkedIn refused a request",
     "rate_limited": "LinkedIn asked Tin to slow down",
-    "refused": "LinkedIn refused a request",
+    "refused": f"LinkedIn refused {REFUSALS_IN_A_ROW} requests in a row",
 }
 
 
@@ -163,11 +174,13 @@ async def set_sending(
     values = {**{k: current[k] for k in ("daily_cap", "weekly_cap", "start_minute", "end_minute")}}
     values.update(merged)
     if not (
-        1 <= values["daily_cap"] <= 25
-        and 1 <= values["weekly_cap"] <= 100
+        1 <= values["daily_cap"] <= DAILY_MOST
+        and 1 <= values["weekly_cap"] <= WEEKLY_MOST
         and 0 <= values["start_minute"] < values["end_minute"] <= 1440
     ):
-        raise RequestError("invalid", "Choose limits within 1–25 a day, 1–100 a week.")
+        raise RequestError(
+            "invalid", f"Choose limits within 1–{DAILY_MOST} a day, 1–{WEEKLY_MOST} a week."
+        )
     await conn.execute(
         """INSERT INTO linkedin_sending (project_id, member, enabled, consent_version,
                consented_at, daily_cap, weekly_cap, start_minute, end_minute)
@@ -230,8 +243,11 @@ async def sending_events(conn, member: str, since: datetime) -> list[dict[str, A
     return [dict(row) for row in rows]
 
 
-async def pause(conn, member: str, reason: str, *, until: datetime | None = None) -> None:
-    """Hold the member's sending on every project: until they resume, or until `until`."""
+async def pause(
+    conn, member: str, reason: str, *, until: datetime | None = None, answer: str | None = None
+) -> None:
+    """Hold the member's sending on every project: until they resume, or until `until`.
+    `answer` is what LinkedIn said, for Tin's team."""
 
     # LinkedIn's weekly limit holds sending until a time; its warnings (a checkpoint, a refusal,
     # "slow down") until the member resumes; a signed-out session is neither.
@@ -242,7 +258,8 @@ async def pause(conn, member: str, reason: str, *, until: datetime | None = None
         if reason in ("challenge", "access_denied", "rate_limited", "refused")
         else "paused"
     )
-    await sending_event(conn, member, kind, detail={"reason": reason[:60]})
+    said = {"answer": answer[:120]} if answer else {}
+    await sending_event(conn, member, kind, detail={"reason": reason[:60], **said})
     await conn.execute(
         """UPDATE linkedin_sending SET paused_reason = $2, paused_at = now(), paused_until = $3,
                updated_at = now()
@@ -251,6 +268,23 @@ async def pause(conn, member: str, reason: str, *, until: datetime | None = None
         reason[:60],
         until,
     )
+
+
+async def keeps_refusing(conn, member: str) -> bool:
+    """Whether LinkedIn refused the member's last REFUSALS_IN_A_ROW requests, on any project,
+    since they last resumed: then it is the account or the call, not one person."""
+
+    last = await conn.fetch(
+        """SELECT status FROM linkedin_requests
+           WHERE member = $1 AND status IN ('sent', 'accepted', 'not_pending', 'refused')
+             AND attempted_at > COALESCE(
+                 (SELECT max(at) FROM linkedin_sending_events
+                  WHERE member = $1 AND kind = 'resumed'), '-infinity')
+           ORDER BY attempted_at DESC LIMIT $2""",
+        member,
+        REFUSALS_IN_A_ROW,
+    )
+    return len(last) == REFUSALS_IN_A_ROW and all(row["status"] == "refused" for row in last)
 
 
 async def resume(conn, project_id: UUID, member: str) -> dict[str, Any]:
@@ -279,13 +313,12 @@ def _at(day: date, minute: int, zone: ZoneInfo) -> datetime:
     return moment.astimezone(UTC)
 
 
-def _caps(
-    settings: dict, first: datetime | None, moment: datetime, *, ramp: bool = True
-) -> tuple[int, int]:
-    daily, weekly = settings["daily_cap"], settings["weekly_cap"]
-    if ramp and (first is None or moment - first < timedelta(days=7)):
-        return math.ceil(daily / 2), math.ceil(weekly / 2)
-    return daily, weekly
+def _caps(settings: dict) -> tuple[int, int]:
+    """The member's caps as set. A first week of sending used to run at half of them; requests
+    go with no note, and the weekly target (campaign_run) already slows a sender LinkedIn
+    warned or limited, so a new sender starts at the full cap."""
+
+    return settings["daily_cap"], settings["weekly_cap"]
 
 
 def next_slot(
@@ -297,13 +330,14 @@ def next_slot(
     first: datetime | None = None,
     gap: timedelta = GAP,
     spread: int = JITTER_SECONDS,
-    ramp: bool = True,
     checked: datetime | None = None,
+    weekends: bool = True,
 ) -> datetime | None:
     """The earliest moment this request may be sent: after the gap since the member's last
-    request, inside a weekday window, under the caps. None past a few weeks of searching.
-    Messages pace themselves the same way with their own gap, spread and caps, and no halved
-    first week (`ramp`). `checked` is the member's last check of any kind, sent or not."""
+    request, inside the day's window, under the caps. None past a few weeks of searching.
+    Messages pace themselves the same way with their own gap, spread and caps, on weekdays
+    only (`weekends`). `first` is no longer read: it halved the caps in a first week.
+    `checked` is the member's last check of any kind, sent or not."""
 
     zone = ZoneInfo(settings["timezone"])
     moment = now
@@ -319,16 +353,16 @@ def next_slot(
         day = local.date()
         start = _at(day, settings["start_minute"], zone)
         end = _at(day, settings["end_minute"], zone)
-        if local.weekday() >= 5 or moment >= end:
+        if (local.weekday() >= 5 and not weekends) or moment >= end:
             following = day + timedelta(days=1)
-            while following.weekday() >= 5:
+            while following.weekday() >= 5 and not weekends:
                 following += timedelta(days=1)
             moment = _at(following, settings["start_minute"], zone)
             continue
         if moment < start:
             moment = start
             continue
-        daily, weekly = _caps(settings, first, moment, ramp=ramp)
+        daily, weekly = _caps(settings)
         local_days = [a.astimezone(zone).date() for a in attempts]
         week = day.isocalendar()[:2]
         if sum(1 for d in local_days if d.isocalendar()[:2] == week) >= weekly:
@@ -398,6 +432,13 @@ async def last_check(conn, member: str) -> datetime | None:
 
 # Who gets asked. Nobody on a project hears from two of its members.
 
+# A request (q) that keeps everyone on the project from asking its person: one that waits or
+# went out, except one Tin withdrew long enough ago that LinkedIn takes a new one, or one
+# LinkedIn refused once and long enough ago.
+_ASKED = f"""q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent')
+    AND (q.withdrawn_at IS NULL OR q.withdrawn_at > now() - interval '{REASK_DAYS} days')
+    AND (q.ask_again_at IS NULL OR q.ask_again_at > now())"""
+
 
 async def _asks_lock(conn, project_id: UUID) -> None:
     """Who gets asked on a project is settled one choice at a time, so two members can't both
@@ -415,12 +456,13 @@ async def pickable(
     profile ID (`target`), else their profile link's slug, whose ID the sending run looks up
     right before it sends. Someone Tin can name on LinkedIn, not a customer, not the member's
     connection or invitee as far as Tin knows, and not asked by anyone on the project before.
-    A request lapsed, declined or never sent doesn't count."""
+    A request lapsed, declined or never sent doesn't count, nor one Tin withdrew, or LinkedIn
+    refused for the first time, more than REASK_DAYS ago."""
 
     rows = await conn.fetch(
-        """SELECT r.id,
+        f"""SELECT r.id,
                min(i.value) FILTER (WHERE i.kind = 'linkedin_member'
-                                    AND i.value ~ '^ACo[A-Za-z0-9_-]{20,80}$') AS target,
+                                    AND i.value ~ '^ACo[A-Za-z0-9_-]{{20,80}}$') AS target,
                min(i.value) FILTER (WHERE i.kind = 'linkedin_slug') AS slug
            FROM records r
            JOIN record_identifiers i ON i.record_id = r.id
@@ -434,8 +476,8 @@ async def pickable(
              AND NOT EXISTS (
                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
                  WHERE q.project_id = $1 AND COALESCE(m.merged_into, m.id) = r.id
-                   AND q.status NOT IN ('proposed', 'declined', 'lapsed', 'not_sent'))
-           GROUP BY r.id""",
+                   AND {_ASKED})
+           GROUP BY r.id""",  # noqa: S608 - constant SQL
         project_id,
         member,
         only,
@@ -510,16 +552,44 @@ async def ask(
         return await _new_batch(conn, project_id, member, chosen, targets, request_id=request_id)
 
 
+async def refused_due(conn, project_id: UUID, member: str) -> list[UUID]:
+    """The people LinkedIn refused the member's request to whose time to be asked again has come,
+    oldest first. Only requests a member chose or a visitor alert queued: a campaign asks its own
+    leads again (`campaigns.next_step`). Nobody closed or handed over since."""
+
+    rows = await conn.fetch(
+        """SELECT COALESCE(m.merged_into, m.id) AS person, min(q.ask_again_at) AS due
+           FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           JOIN records m ON m.id = q.record_id
+           JOIN records r ON r.id = COALESCE(m.merged_into, m.id)
+           WHERE q.project_id = $1 AND q.member = $2 AND q.status = 'refused'
+             AND q.ask_again_at <= now() AND b.campaign_id IS NULL
+             AND COALESCE(r.lead_status, 'open') = 'open'
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+                             WHERE e.record_id = r.id AND e.ended_at IS NULL)
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests later JOIN records x ON x.id = later.record_id
+                 WHERE later.project_id = $1 AND later.member = $2
+                   AND COALESCE(x.merged_into, x.id) = r.id AND later.created_at > q.created_at)
+           GROUP BY 1 ORDER BY 2, 1""",
+        project_id,
+        member,
+    )
+    return [row["person"] for row in rows]
+
+
 async def _campaign_people(
     conn, project_id: UUID, member: str, tag: str
 ) -> tuple[list[UUID], dict[UUID, dict[str, str | None]]]:
     """The open leads with this tag the member hasn't taken out of their line, best ICP fit
     first, then by their `tier NN` tag (tier 01 first, untiered last), and those of them the
-    member can ask now (`pickable`)."""
+    member can ask now (`pickable`). Someone a campaign asked whose request Tin withdrew is left
+    out for good: only a member asks them again."""
 
     rows = await conn.fetch(
         """SELECT r.id FROM records r
-           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'icp_fit'
+           LEFT JOIN record_values fit ON fit.record_id = r.id AND fit.field = 'fit_score'
            LEFT JOIN LATERAL (
                SELECT min(substring(t.tag FROM '([0-9]{1,4})$')::int) AS tier
                FROM record_tags t JOIN records m ON m.id = t.record_id
@@ -534,6 +604,11 @@ async def _campaign_people(
                  SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
                  WHERE q.project_id = $1 AND q.member = $2
                    AND COALESCE(m.merged_into, m.id) = r.id AND q.status = 'declined')
+             AND NOT EXISTS (
+                 SELECT 1 FROM linkedin_requests q JOIN records m ON m.id = q.record_id
+                 JOIN linkedin_request_batches b ON b.id = q.batch_id
+                 WHERE q.project_id = $1 AND q.withdrawn_at IS NOT NULL
+                   AND b.campaign_id IS NOT NULL AND COALESCE(m.merged_into, m.id) = r.id)
            ORDER BY fit.value_number DESC NULLS LAST, tier.tier NULLS LAST,
                     r.created_at, r.id""",
         project_id,
@@ -581,7 +656,7 @@ async def campaign_batch(
             return repeated
         settings = await sending(conn, project_id, member)
         _attempts, first = await member_attempts(conn, member, now)
-        daily, _weekly = _caps(settings, first, now)
+        daily, _weekly = _caps(settings)
         waiting_now = await conn.fetchval(
             "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
             "AND status IN ('queued', 'sending')",
@@ -609,12 +684,12 @@ async def campaign_batch(
 
 
 async def room(conn, project_id: UUID, member: str, now: datetime) -> int:
-    """How many more requests fit in the member's line today: their daily cap (halved in
-    their first week) less what already waits."""
+    """How many more requests fit in the member's line today: their daily cap less
+    what already waits."""
 
     settings = await sending(conn, project_id, member)
     _attempts, first = await member_attempts(conn, member, now)
-    daily, _weekly = _caps(settings, first, now)
+    daily, _weekly = _caps(settings)
     waiting_now = await conn.fetchval(
         "SELECT count(*) FROM linkedin_requests WHERE project_id = $1 AND member = $2 "
         "AND status IN ('queued', 'sending')",
@@ -836,7 +911,8 @@ async def week(conn, project_id: UUID, member: str, now: datetime) -> dict:
         """SELECT
                count(*) FILTER (WHERE status IN ('sent', 'accepted', 'not_pending')
                                 AND sent_at >= $3) AS sent,
-               count(*) FILTER (WHERE status = 'accepted' AND settled_at >= $3) AS accepted,
+               count(*) FILTER (WHERE status = 'accepted'
+                                AND COALESCE(accepted_at, settled_at) >= $3) AS accepted,
                count(*) FILTER (WHERE status = 'queued') AS queued,
                count(*) FILTER (WHERE status = 'sent' AND settled_at IS NULL) AS pending
            FROM linkedin_requests WHERE project_id = $1 AND member = $2""",
@@ -1009,9 +1085,9 @@ async def reserve(conn, request_id: UUID, now: datetime) -> dict:
 
 async def still_askable(conn, request_id: UUID) -> str | None:
     """Checked again once a profile ID lookup may have merged the person with someone Tin
-    already knew: None to send, "skip" (they're gone, a customer, or someone on the project
-    already asked them; the request reads as declined), or "connected" / "invited" (the
-    member's own relationship with them says so)."""
+    already knew: None to send, "skip" (they're gone, a customer, asked not to be
+    contacted, or someone on the project already asked them; the request reads as declined), or
+    "connected" / "invited" (the member's own relationship with them says so)."""
 
     request = await conn.fetchrow("SELECT * FROM linkedin_requests WHERE id = $1", request_id)
     person = await records.current(conn, request["project_id"], request["record_id"])
@@ -1027,14 +1103,15 @@ async def still_askable(conn, request_id: UUID) -> str | None:
         if state in ("connected", "pending"):
             return "connected" if state == "connected" else "invited"
         if await conn.fetchval(
-            """SELECT EXISTS (SELECT 1 FROM record_values WHERE record_id = $1
+            f"""SELECT EXISTS (SELECT 1 FROM record_values WHERE record_id = $1
                               AND field = 'customer' AND value_text = 'yes')
+                   OR EXISTS (SELECT 1 FROM records WHERE id = $1
+                              AND close_reason = 'dont_contact')
                    OR EXISTS (SELECT 1 FROM linkedin_requests q JOIN records m
                               ON m.id = q.record_id
                               WHERE q.project_id = $2 AND q.id <> $3
                                 AND COALESCE(m.merged_into, m.id) = $1
-                                AND q.status NOT IN ('proposed', 'declined', 'lapsed',
-                                                     'not_sent'))""",
+                                AND {_ASKED})""",  # noqa: S608 - constant SQL
             person,
             request["project_id"],
             request_id,
@@ -1106,9 +1183,9 @@ async def queued(conn, project_id: UUID, member: str, person_id: UUID, now: date
     return found
 
 
-async def drop_customer(conn, project_id: UUID, person_id: UUID) -> int:
-    """Someone just marked a customer isn't asked: every member's request to them that is
-    still waiting reads as declined."""
+async def drop_waiting(conn, project_id: UUID, person_id: UUID) -> int:
+    """Someone just marked a customer, or merged with a lead who is closed, isn't asked: every
+    member's request to them that is still waiting reads as declined."""
 
     result = await conn.execute(
         """UPDATE linkedin_requests q SET status = 'declined', settled_at = now()
@@ -1121,10 +1198,26 @@ async def drop_customer(conn, project_id: UUID, person_id: UUID) -> int:
     return int(result.split()[-1])
 
 
+def refusal_line(error: Any) -> str | None:
+    """LinkedIn's answer to a request it refused (linkedin_invitations.Refusal), in a few words:
+    "HTTP 400 CANT_RESEND_YET"."""
+
+    return " ".join(filter(None, (f"HTTP {error.status}", error.code)))[:120] if error else None
+
+
 async def settle(
-    conn, request_id: UUID, outcome: str, *, run_id: UUID, invitation: str | None = None
+    conn,
+    request_id: UUID,
+    outcome: str,
+    *,
+    run_id: UUID,
+    invitation: str | None = None,
+    refusal: str | None = None,
 ) -> str:
-    """Record what one send came to on the request and on the person. Returns its status."""
+    """Record what one send came to on the request and on the person. Returns its status.
+
+    Someone LinkedIn refuses the first time can be asked again REASK_DAYS later; a second
+    refusal is final."""
 
     request = await conn.fetchrow("SELECT * FROM linkedin_requests WHERE id = $1", request_id)
     status = {
@@ -1157,6 +1250,23 @@ async def settle(
         invitation,
         now,
     )
+    if status == "refused":
+        await conn.execute(
+            """UPDATE linkedin_requests q SET refusal = $2,
+                   ask_again_at = CASE WHEN NOT EXISTS (
+                       SELECT 1 FROM linkedin_requests o
+                       JOIN records mine ON mine.id = q.record_id
+                       JOIN records theirs ON theirs.id = o.record_id
+                       WHERE o.id <> q.id AND o.project_id = q.project_id
+                         AND o.member = q.member AND o.status = 'refused'
+                         AND COALESCE(theirs.merged_into, theirs.id)
+                             = COALESCE(mine.merged_into, mine.id))
+                   THEN $3::timestamptz END
+               WHERE q.id = $1""",
+            request_id,
+            refusal,
+            now + timedelta(days=REASK_DAYS),
+        )
     relationship = {"sent": "pending", "invited": "pending", "connected": "connected"}.get(status)
     if relationship:
         # LinkedIn said they were connected already: nothing was accepted.
@@ -1189,72 +1299,119 @@ async def awaiting_answer(conn, project_id: UUID, member: str) -> set[UUID]:
     return {row["person"] for row in rows}
 
 
+async def _accepted_event(conn, request, record_id: UUID, member: str, run_id: UUID) -> None:
+    """The person's history says they accepted, on LinkedIn's date when Tin has it."""
+
+    try:
+        await records.add_event(
+            conn,
+            request["project_id"],
+            record_id,
+            kind="accepted",
+            event_key=f"linkedin:accepted:{request['id']}",
+            occurred_at=request["accepted_at"] or datetime.now(UTC),
+            detail={"member": member},
+            run_id=run_id,
+        )
+    except records.RecordError as error:
+        if error.code != "record_gone":
+            raise
+
+
 async def connected_now(
-    conn, project_id: UUID, member: str, record_id: UUID, *, run_id: UUID
+    conn,
+    project_id: UUID,
+    member: str,
+    record_id: UUID,
+    *,
+    run_id: UUID,
+    connected_at: datetime | None = None,
 ) -> int:
     """The member's connections list shows this person: a request of theirs that went out to
-    them was accepted, however long ago it went. Returns how many requests that settles."""
+    them was accepted, however long ago it went, on the day LinkedIn gives (`connected_at`).
+    Returns how many requests that settles."""
 
     rows = await conn.fetch(
         """UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
-               sent_at = COALESCE(q.sent_at, q.attempted_at)
+               sent_at = COALESCE(q.sent_at, q.attempted_at),
+               -- LinkedIn's day, unless it gave none or one before the request (they were
+               -- connected already).
+               accepted_at = CASE WHEN $4::timestamptz >= COALESCE(q.sent_at, q.attempted_at)
+                        - interval '1 day'
+                   THEN GREATEST($4::timestamptz, COALESCE(q.sent_at, q.attempted_at)) END
            FROM records m
            WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
              AND COALESCE(m.merged_into, m.id) = $3 AND q.status IN ('sent', 'uncertain')
-           RETURNING q.id, q.record_id""",
+           RETURNING q.*""",
         project_id,
         member,
         record_id,
+        connected_at,
     )
     for row in rows:
-        await records.add_event(
-            conn,
+        await _accepted_event(conn, row, record_id, member, run_id)
+    return len(rows)
+
+
+async def date_accepts(conn, project_id: UUID, member: str, connected: dict[UUID, datetime]) -> int:
+    """Give accepted requests LinkedIn's date where Tin only knew when it noticed: the daily
+    read says that someone accepted, not when. `connected` is each person on the member's
+    connections list with the day LinkedIn gives. Returns how many it dated."""
+
+    if not connected:
+        return 0
+    rows = await conn.fetch(
+        """UPDATE linkedin_requests q SET accepted_at = GREATEST(c.at, q.sent_at)
+           FROM records m, unnest($3::uuid[], $4::timestamptz[]) AS c(person, at)
+           WHERE m.id = q.record_id AND q.project_id = $1 AND q.member = $2
+             AND COALESCE(m.merged_into, m.id) = c.person AND q.status = 'accepted'
+             AND q.accepted_at IS NULL AND c.at >= q.sent_at - interval '1 day'
+           RETURNING q.id, q.accepted_at""",
+        project_id,
+        member,
+        list(connected),
+        list(connected.values()),
+    )
+    for row in rows:
+        await conn.execute(
+            "UPDATE record_events SET occurred_at = $3 WHERE project_id = $1 AND event_key = $2",
             project_id,
-            record_id,
-            kind="accepted",
-            event_key=f"linkedin:accepted:{row['id']}",
-            occurred_at=datetime.now(UTC),
-            detail={"member": member},
-            run_id=run_id,
+            f"linkedin:accepted:{row['id']}",
+            row["accepted_at"],
         )
     return len(rows)
 
 
 async def accepted_from_list(
-    conn, project_id: UUID, member: str, listed: set[str], *, run_id: UUID
+    conn, project_id: UUID, member: str, listed: dict[str, datetime | None], *, run_id: UUID
 ) -> int:
-    """The newest connections on the member's list name these profile IDs: each request of the
-    member's that went out (or may have) to one of them was accepted. Only those requests
-    change; the daily read still settles the rest. Returns how many were accepted."""
+    """The newest connections on the member's list, by profile ID with the day LinkedIn gives:
+    each request of the member's that went out (or may have) to one of them was accepted. Only
+    those requests change; the daily read still settles the rest. Returns how many were
+    accepted."""
 
     if not listed:
         return 0
     rows = await conn.fetch(
-        """UPDATE linkedin_requests SET status = 'accepted', settled_at = now(),
-               sent_at = COALESCE(sent_at, attempted_at)
-           WHERE project_id = $1 AND member = $2 AND status IN ('sent', 'uncertain')
-             AND target = ANY($3::text[])
-           RETURNING *""",
+        """UPDATE linkedin_requests q SET status = 'accepted', settled_at = now(),
+               sent_at = COALESCE(q.sent_at, q.attempted_at),
+               -- LinkedIn's day, unless it gave none or one before the request (they were
+               -- connected already).
+               accepted_at = CASE WHEN c.at >= COALESCE(q.sent_at, q.attempted_at)
+                        - interval '1 day'
+                   THEN GREATEST(c.at, COALESCE(q.sent_at, q.attempted_at)) END
+           FROM unnest($3::text[], $4::timestamptz[]) AS c(target, at)
+           WHERE q.project_id = $1 AND q.member = $2 AND q.status IN ('sent', 'uncertain')
+             AND q.target = c.target
+           RETURNING q.*""",
         project_id,
         member,
-        sorted(listed),
+        list(listed),
+        list(listed.values()),
     )
     for request in rows:
         await _relationship(conn, request, "connected", run_id)
-        try:
-            await records.add_event(
-                conn,
-                project_id,
-                request["record_id"],
-                kind="accepted",
-                event_key=f"linkedin:accepted:{request['id']}",
-                occurred_at=datetime.now(UTC),
-                detail={"member": member},
-                run_id=run_id,
-            )
-        except records.RecordError as error:
-            if error.code != "record_gone":
-                raise
+        await _accepted_event(conn, request, request["record_id"], member, run_id)
     return len(rows)
 
 

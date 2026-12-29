@@ -94,6 +94,8 @@ CONNECTED_ACCOUNT_EXECUTORS = {
     "growth.channel_report": "tin-funded-growth-reports-v1",
     # Reading a project's own Attio lists into People buys no provider work and no model call.
     "people.crm_sync": "tin-connected-crm-sync-v1",
+    # Adding a project's own leads to its HubSpot is the same: no paid provider, no model call.
+    "people.hubspot_handover": "tin-connected-hubspot-handover-v1",
 }
 # Spending limits a new hosted project starts with, in nanodollars. Saved policies keep
 # their own limits: these apply only where a project has no policy yet.
@@ -1771,6 +1773,40 @@ class BillingService:
                 operation["maximum_nanos"],
                 billable,
             )
+
+    async def absorb_operation(self, conn, *, operation_id, reason):
+        """Close a session's request whose cost will never be known.
+
+        A Codex session's request holds everything the session has left, so an unanswered one
+        would end the session. Its cost is recorded as unknown, not as zero, and Tin bears it;
+        what it held funds the session's next request. The session's maximum doesn't grow.
+        """
+        async with conn.transaction():
+            root = await conn.fetchrow(
+                """SELECT * FROM billing_run_budgets
+                   WHERE run_id=(SELECT root_run_id FROM billing_operations WHERE id=$1)
+                   FOR UPDATE""",
+                operation_id,
+            )
+            if (
+                root is None
+                or root["status"] == "settled"
+                or not session_funded(object_value(root["terms"]))
+            ):
+                return
+            held = await conn.fetchval(
+                """UPDATE billing_operations SET status='absorbed', observation=$2::jsonb
+                   WHERE id=$1 AND status='pending' RETURNING maximum_nanos""",
+                operation_id,
+                json.dumps({"cost": "unknown", "absorbed_reason": reason}),
+            )
+            if held is not None:
+                await conn.execute(
+                    """UPDATE billing_run_budgets SET committed_nanos=committed_nanos-$2
+                       WHERE run_id=$1""",
+                    root["run_id"],
+                    held,
+                )
 
     async def settle(self, root_id):
         async with self.db.pool.acquire() as conn, conn.transaction():

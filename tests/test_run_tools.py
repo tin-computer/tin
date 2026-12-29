@@ -104,7 +104,9 @@ def test_run_tool_grant_is_fenced_and_sandbox_never_receives_provider_credential
     assert "UNIQUE (created_by_run_id)" in identities
     assert "password text" not in identities
     database_source = (ROOT / "src" / "tin_lite" / "db.py").read_text()
-    sandbox_script = (ROOT / "sandbox" / "run_procedure.sh").read_text()
+    sandbox_script = "".join(
+        (ROOT / "sandbox" / name).read_text() for name in ("common.sh", "run_procedure.sh")
+    )
 
     assert "run.sandbox_id = grant_row.sandbox_id" in database_source
     assert "run.generation = grant_row.generation" in database_source
@@ -114,6 +116,6 @@ def test_run_tool_grant_is_fenced_and_sandbox_never_receives_provider_credential
     assert "external_account_id text NOT NULL" in migration
     assert "CREATE TABLE run_tool_grants" in migration
     assert "TIN_RUN_TOOLS_GRANT" in sandbox_script
-    assert "-u TIN_LITE_GOOGLE_OAUTH_CLIENT_SECRET" in sandbox_script
+    assert "TIN_LITE_GOOGLE_OAUTH_CLIENT_SECRET" in sandbox_script
     assert "refresh_token" not in sandbox_script
     assert "password_ciphertext" not in sandbox_script

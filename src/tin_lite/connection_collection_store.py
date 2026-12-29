@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from tin_lite.connection_collection import (
@@ -386,6 +388,23 @@ class CollectionStore:
             index + 1,
             generation,
         )
+
+    async def known_place(self, conn, name):
+        """LinkedIn's public ID for a place an earlier search already found by this name, so it
+        isn't looked up again; None for a new one."""
+
+        if not name.strip():
+            return None
+        url = await conn.fetchval(
+            """SELECT sources->'0'->>'collection_url' FROM connection_collection_jobs
+            WHERE lower(btrim(inputs->>'location'))=lower(btrim($1))
+              AND inputs->'friends'='[]'::jsonb AND sources->'0' IS NOT NULL
+            ORDER BY started_at DESC LIMIT 1""",
+            name,
+        )
+        geo = parse_qs(urlsplit(url or "").query).get("geoUrn", [""])[0]
+        found = re.fullmatch(r'\["([0-9]{1,20})"\]', geo)
+        return found[1] if found else None
 
     def preparing(self, job):
         """A friend run that has not yet searched its current friend."""

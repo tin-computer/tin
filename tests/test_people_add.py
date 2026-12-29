@@ -96,7 +96,7 @@ async def test_a_member_adds_a_list_with_tags_and_filters_by_them(collection_db,
     assert people["Ada Yilmaz"]["profile_url"] == "https://www.linkedin.com/in/ada-yilmaz"
     # A list a member brought is in All people, not Connections, and nothing was rated for it.
     assert people["Ada Yilmaz"]["imported"] is False
-    assert people["Ada Yilmaz"]["icp_fit"] is None
+    assert people["Ada Yilmaz"]["fit"] is None
     assert people["Cem Kaya"]["email"] == "cem@kaya.dev"
     searched = structured(
         await server.call_tool("list_people", {"project_id": project, "query": "wave 2"})
@@ -304,7 +304,8 @@ async def test_a_request_to_someone_known_by_their_link_looks_up_their_id_first(
             "pending": 0,
             "not_asked": 1,
             "uncertain": 0,
-            "acceptance_rate": 1.0,
+            # Asked a moment ago: too early for a rate.
+            "acceptance": None,
         }
     ]
 

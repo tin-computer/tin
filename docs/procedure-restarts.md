@@ -51,9 +51,11 @@ Usage is settled from the relay's own receipts, never from the controller's stdo
 
 A sandbox never retries a model request (`request_max_retries = 0` in
 `sandbox/codex_api_config.py`, so a request is paid for once). One refused or cut request ends
-the procedure. On staging, the first test of this change showed exactly that: the worker let
-go and the next worker followed, but Codex's first request arrived while the main process was
-restarting and got a 502, and the procedure exited.
+the agent's turn; the controller resumes a lost one after a pause
+([when a provider fails](agent-harnesses.md#when-a-provider-fails)), but each costs the run
+time and one of the few it may lose. Before it could resume, the first staging test of this
+change showed exactly that: the worker let go and the next worker followed, but Codex's first
+request arrived while the main process was restarting and got a 502, and the procedure exited.
 
 So the relays (`/internal/codex-api/*`, `/internal/agent-api/*`) and webhooks are not served
 by the app. Caddy sends them to the intake, a web-only process run as slots

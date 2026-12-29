@@ -8,7 +8,6 @@ never silently bought again. Temporal sees read numbers and counts.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 
 from temporalio import activity
@@ -28,6 +27,7 @@ from tin_lite.linkedin_engagers_activities import (
     STOPS,
     LinkedInEngagersActivities,
     _heartbeat,
+    beating,
     refusal,
 )
 from tin_lite.organic_audit_publication import publish_artifacts
@@ -48,9 +48,6 @@ RETURNED = (
     "joined",
     "caught_up",
 )
-# A profile read waits up to three minutes on the sandbox; the activity heartbeats meanwhile,
-# well inside the workflow's two-minute heartbeat timeout.
-BEAT_SECONDS = 30
 
 
 def _returned(result: dict) -> dict:
@@ -63,19 +60,10 @@ class LinkedInConnectionsActivities(LinkedInEngagersActivities):
     fallback = FALLBACK
 
     async def _read_beating(self, run, key: str, packet: dict, model):
-        """A receipted sandbox read that heartbeats while it waits, so a paced read longer than
-        the heartbeat timeout isn't cancelled and then refused as interrupted."""
+        """A receipted sandbox read that heartbeats while it waits (`beating`)."""
 
-        async def beat():
-            while True:
-                await asyncio.sleep(BEAT_SECONDS)
-                _heartbeat({"waiting": packet["kind"]})
-
-        beating = asyncio.create_task(beat())
-        try:
+        async with beating(packet["kind"]):
             return await self._read(run, key, packet, model)
-        finally:
-            beating.cancel()
 
     @activity.defn(name="linkedin_connections_prepare")
     async def connections_prepare(self, run_id: str) -> None:

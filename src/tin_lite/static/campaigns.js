@@ -1,7 +1,7 @@
 "use strict";
 
 // Campaigns (Paper "Leads + Campaigns · round 2", boards 3 to 8): each campaign with its
-// sender, how many of its people it reached and how many accepted and replied; and one
+// sender, how many of its people it sent to and how many accepted and replied; and one
 // campaign at /campaigns/<id> with its people, its sequence and its replies. A lead opens the
 // same panel as in Leads. A campaign that runs from a People tag (outreach.linkedin_campaign)
 // is listed too: its tag picks its people and its run holds its note, so here it is read-only.
@@ -28,7 +28,14 @@ window.TinCampaigns = (() => {
 
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const base = () => `/api/projects/${encodeURIComponent(view.projectId)}/campaigns`;
-  const percent = (rate) => (typeof rate === "number" ? `${Math.round(rate * 100)}%` : "");
+  // The acceptance rate with the counts it was worked out from, which leave out requests too
+  // new to have an answer; "too early" while all of them are (outreach_numbers.acceptance).
+  function rateHtml(campaign) {
+    if (campaign.accepted == null) return "<code>–</code>";
+    const found = campaign.acceptance;
+    if (!found) return '<span class="leads-quiet-cell" title="Counted once a request is 7 days old">too early</span>';
+    return `<code title="Of the requests sent at least 7 days ago">${Math.round(found.rate * 100)}% (${found.count} of ${found.of})</code>`;
+  }
   const leads = () => window.TinLeads;
 
   function route() {
@@ -145,9 +152,10 @@ window.TinCampaigns = (() => {
   const SORTS = {
     name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
     sender: (a, b) => a.sender.localeCompare(b.sender),
-    reached: (a, b) => a.reached - b.reached,
-    accepted: (a, b) => (a.accepted_rate ?? -1) - (b.accepted_rate ?? -1),
-    replied: (a, b) => (a.replied_rate ?? -1) - (b.replied_rate ?? -1),
+    sent: (a, b) => a.sent - b.sent,
+    accepted: (a, b) => (a.accepted ?? -1) - (b.accepted ?? -1),
+    rate: (a, b) => (a.acceptance?.rate ?? -1) - (b.acceptance?.rate ?? -1),
+    replied: (a, b) => a.replied - b.replied,
   };
 
   // A column heading that sorts: `table` names whose rows (the list, a campaign's people or
@@ -248,7 +256,8 @@ window.TinCampaigns = (() => {
     });
     on("[data-status]", "click", (button) => {
       view.menu = null;
-      update(button.dataset.id, { status: button.dataset.status }, button.dataset.status === "active" ? "Campaign resumed." : "Campaign paused.");
+      // Resuming says so when nothing will go out anyway, and why.
+      update(button.dataset.id, { status: button.dataset.status }, button.dataset.status === "active" ? (campaign) => ["Campaign resumed.", heldText(campaign) && `${heldText(campaign).text}.`].filter(Boolean).join(" ") : "Campaign paused.");
     });
     on("[data-delete]", "click", (button) => {
       Object.assign(view, { menu: null, confirming: button.dataset.delete });
@@ -262,17 +271,32 @@ window.TinCampaigns = (() => {
     on("[data-delete-confirm]", "click", () => remove(view.confirming));
   }
 
+  // A sender by first name; with the LinkedIn account they connected when a teammate who can
+  // send has the same first name, so two of them never read alike.
+  function senderName(id, name) {
+    const mine = view.senders.find((sender) => sender.id === id);
+    const alike = view.senders.filter((sender) => sender.name === name).length > 1;
+    return mine?.linkedin && alike && mine.linkedin !== name ? `${name} · ${mine.linkedin}` : name;
+  }
+
   function createHtml() {
     const creating = view.creating;
     if (!creating) return "";
     return `<form class="campaign-create" data-create>
       <label><span>Name</span><input name="name" type="text" maxlength="80" required value="${escape(creating.name)}" placeholder="Post engager follow-up" /></label>
-      <label><span>Sends from</span><span class="leads-select"><select name="sender">${view.senders.map((sender) => `<option value="${escape(sender.id)}" ${sender.id === creating.sender ? "selected" : ""}>${escape(sender.name)}${sender.you ? " (you)" : ""}</option>`).join("")}</select>${CHEVRON}</span></label>
+      <label><span>Sends from</span><span class="leads-select"><select name="sender">${view.senders.map((sender) => `<option value="${escape(sender.id)}" ${sender.id === creating.sender ? "selected" : ""}>${escape(senderName(sender.id, sender.name))}${sender.you ? " (you)" : ""}</option>`).join("")}</select>${CHEVRON}</span></label>
       <span class="header-spacer"></span>
-      ${creating.error ? `<p class="leads-quiet">${escape(creating.error)}</p>` : ""}
+      ${creating.error || !view.senders.length ? `<p class="leads-quiet">${escape(creating.error || "Nobody has connected their LinkedIn to this project yet. Connect it in Integrations first.")}</p>` : ""}
       <button class="leads-text-button" type="button" data-create-cancel>Cancel</button>
-      <button class="campaign-primary" type="submit" ${creating.saving ? "disabled" : ""}>${creating.saving ? "Creating…" : "Create"}</button>
+      <button class="campaign-primary" type="submit" ${creating.saving || !view.senders.length ? "disabled" : ""}>${creating.saving ? "Creating…" : "Create"}</button>
     </form>`;
+  }
+
+  // Requests a day: the sender's cap, or for an active campaign that nothing goes out and why.
+  function dailyCell(item) {
+    const held = item.status === "active" ? heldText(item) : null;
+    if (held) return `<span class="leads-quiet-cell" title="${escape(`${held.text}. ${held.how}`)}">Nothing goes out</span>`;
+    return item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : "";
   }
 
   function renderList() {
@@ -287,15 +311,16 @@ window.TinCampaigns = (() => {
     } else if (!rows.length) body = list.length ? '<p class="leads-quiet">No campaign matches.</p>' : "";
     else {
       body = `${confirmHtml()}<div class="leads-grid ${view.menu ? "has-menu" : ""}"><table class="leads-table campaigns-table">
-        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("reached", "Reached")}${heading("accepted", "Accepted")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
+        <thead><tr>${heading("name", "Campaign")}<th class="is-sequence" scope="col"><span class="leads-head">${leads().headIcon("sequence")}Sequence</span></th>${heading("sender", "Sender")}<th class="is-daily" scope="col"><span class="leads-head">${leads().headIcon("daily")}Requests a day</span></th>${heading("sent", "Sent")}${heading("accepted", "Accepted")}${heading("rate", "Acceptance rate")}${heading("replied", "Replied")}<th class="is-more" scope="col" aria-label="Rename, pause or delete"></th></tr></thead>
         <tbody>${rows.map((item) => `<tr data-campaign="${escape(item.id)}" tabindex="0">
           <td class="is-name">${view.renaming?.id === item.id ? renameHtml() : `<span class="lead-name">${dot(item.status)}<span class="lead-clip" title="${escape(STATUS[item.status] || "")}">${escape(item.name)}</span></span>`}</td>
           <td class="is-sequence">${sequenceCell(item.sequence)}</td>
           <td class="is-sender">${leads().senderChip(item.sender)}</td>
-          <td class="is-daily">${item.sequence?.request && item.daily_cap ? `<code title="${escape(`${item.sender}’s daily cap on connection requests, shared by all their campaigns`)}">${item.daily_cap}</code>` : ""}</td>
-          <td class="is-reached">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.round((item.reached / item.people) * 100)}%"></span></span><code>${item.reached} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
-          <td class="is-accepted"><code>${percent(item.accepted_rate)}</code></td>
-          <td class="is-replied"><code>${percent(item.replied_rate)}</code></td>
+          <td class="is-daily">${dailyCell(item)}</td>
+          <td class="is-sent">${item.people ? `<span class="campaign-reach"><span class="campaign-bar"><span style="width:${Math.min(100, Math.round((item.sent / item.people) * 100))}%"></span></span><code>${item.sent} of ${item.people}</code></span>` : '<span class="leads-quiet-cell">No people yet</span>'}</td>
+          <td class="is-accepted"><code>${item.accepted ?? "–"}</code></td>
+          <td class="is-rate">${rateHtml(item)}</td>
+          <td class="is-replied"><code>${item.reply ? `${item.reply.count} of ${item.reply.of}` : "–"}</code></td>
           <td class="is-more"><span class="leads-menu-anchor" data-stop><button class="campaign-icon is-dots" type="button" data-menu="campaign:${escape(item.id)}" aria-haspopup="menu" aria-expanded="${view.menu === `campaign:${item.id}`}" aria-label="More for ${escape(item.name)}">${DOTS}</button>${menuHtml(item)}</span></td>
         </tr>`).join("")}</tbody>
       </table></div>`;
@@ -305,7 +330,7 @@ window.TinCampaigns = (() => {
       <header class="workspace-header system-header"><h1>Campaigns</h1></header>
       ${list?.length || view.creating ? `<div class="leads-bar">
         <label class="leads-search">${SEARCH}<input id="campaigns-search" type="search" aria-label="Search campaigns" placeholder="Search campaigns" value="${escape(view.query)}" /></label>
-        <span class="leads-select is-pill"><select data-sender aria-label="Sender"><option value="">Sender: all</option>${senders.map(([id, name]) => `<option value="${escape(id)}" ${id === view.sender ? "selected" : ""}>Sender: ${escape(name)}</option>`).join("")}</select>${CHEVRON}</span>
+        <span class="leads-select is-pill"><select data-sender aria-label="Sender"><option value="">Sender: all</option>${senders.map(([id, name]) => `<option value="${escape(id)}" ${id === view.sender ? "selected" : ""}>Sender: ${escape(senderName(id, name))}</option>`).join("")}</select>${CHEVRON}</span>
         <span class="header-spacer"></span>
         ${view.creating ? "" : '<button class="campaign-primary" type="button" data-new>New campaign</button>'}
       </div>` : ""}
@@ -378,23 +403,40 @@ window.TinCampaigns = (() => {
 
   // One campaign.
 
-  // The campaign's line: how many it reached, accepted and replied, then the one fact about
+  // The campaign's line: how many it sent, accepted and replied, then the one fact about
   // sending that changes: the pace and the day the last request goes, or why nothing goes out.
   function numbersHtml(campaign) {
-    const parts = [`<code>${campaign.reached} of ${campaign.people}</code> reached`];
-    if (campaign.accepted_rate != null) parts.push(`<code>${percent(campaign.accepted_rate)}</code> accepted`);
-    if (campaign.replied_rate != null) parts.push(`<code>${percent(campaign.replied_rate)}</code> replied`);
+    const parts = [`<code>${campaign.sent} of ${campaign.people}</code> sent`];
+    if (campaign.accepted != null) parts.push(`<code>${campaign.accepted}</code> accepted`, `acceptance rate ${rateHtml(campaign)}`);
+    if (campaign.reply) parts.push(`<code title="Of the people who could write back: they accepted, or were connected already">${campaign.reply.count} of ${campaign.reply.of}</code> replied`);
     const sending = sendingText(campaign);
     if (sending) parts.push(sending);
     if (campaign.tag) parts.push(`takes everyone tagged “${escape(campaign.tag)}”`);
+    if (campaign.rule_words) parts.push(escape(campaign.rule_words.charAt(0).toLowerCase() + campaign.rule_words.slice(1)));
     return `<p class="campaign-numbers">${parts.map((part) => `<span>${part}</span>`).join("")}</p>`;
+  }
+
+  // Why nothing goes out from the campaign whatever its own status, and how to change that;
+  // null while its sender's daily run and LinkedIn sending are on. Plain text: the caller escapes it.
+  function heldText(campaign) {
+    const run = campaign.daily_run;
+    const sender = campaign.sender;
+    // The viewer with no first name on their account reads "You": "your daily run", not "You’s".
+    const you = sender === "You";
+    const whose = you ? "your" : `${sender}’s`;
+    // An answer that doesn't say (an older server's list) isn't a campaign with no run.
+    if (run === undefined) return null;
+    if (!run) return { text: `Nothing goes out: ${you ? "you have" : `${sender} has`} no daily campaigns run`, how: `In System, add “Run your LinkedIn campaigns” with ${you ? "you" : sender} as the account and a daily schedule.` };
+    if (run.status !== "active" || !run.scheduled) return { text: `Nothing goes out: ${whose} daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`, how: `In System, open ${whose} “Run your LinkedIn campaigns” and ${run.status === "paused" ? "resume it" : "give it a daily schedule"}.` };
+    if (campaign.sending_off) return { text: `Nothing goes out: ${whose} LinkedIn sending is off`, how: `${you ? "Turn it on" : `${sender} turns it on`} in Integrations, on the LinkedIn card: “Send connection requests”.` };
+    return null;
   }
 
   function sendingText(campaign) {
     const run = campaign.daily_run;
     const sender = escape(campaign.sender);
-    if (!run) return `<span title="In System, add “Run your LinkedIn campaigns” with ${sender} as the account and a daily schedule.">Nothing goes out: ${sender} has no daily campaigns run</span>`;
-    if (run.status !== "active" || !run.scheduled) return `Nothing goes out: ${sender}’s daily run ${run.status === "paused" ? "is paused" : run.scheduled ? "isn’t running" : "has no schedule"}`;
+    const held = heldText(campaign);
+    if (held) return `<span title="${escape(held.how)}">${escape(held.text)}</span>`;
     if (campaign.status !== "active") return "";
     const pace = campaign.pace;
     if (!pace) return run.next_run_at ? `next run ${escape(leads().day(run.next_run_at))}` : "";
@@ -445,7 +487,7 @@ window.TinCampaigns = (() => {
 
   function peopleHtml(campaign) {
     if (!campaign.leads.length) {
-      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
+      return `<div class="leads-empty"><h2>Nobody in this campaign yet</h2><p>${campaign.rule_words ? "Nobody has matched its rule yet. You can add leads from the Leads list too." : campaign.tag ? "Its tag has nobody Tin has asked yet. You can add leads from the Leads list too." : "Add leads from the Leads list: pick this campaign in a lead’s row, or tick several and set their campaign."}</p>${campaign.tag ? "" : '<button class="leads-pill" type="button" data-open-leads>Open Leads</button>'}</div>`;
     }
     const opened = window.TinPeople.openId();
     const h = (key, label) => heading(key, label, "peopleSort");
@@ -454,7 +496,7 @@ window.TinCampaigns = (() => {
       <tbody>${sorted(campaign.leads, PEOPLE_SORTS, view.peopleSort).map((lead) => {
         const [word, filled] = STATE[lead.state] || STATE.queued;
         const ended = !lead.in_it;
-        const label = ended && lead.state !== "replied" ? leads().statusText(lead.status, lead.close_reason) : word;
+        const label = ended && lead.state !== "replied" ? lead.left || leads().statusText(lead.status, lead.close_reason) : word;
         return `<tr data-person="${escape(lead.id)}" tabindex="0" class="${opened === lead.id ? "is-selected" : ""}">
           <td class="is-order">${lead.order ? `<span class="lead-mono" title="${escape(`Number ${lead.order} in the order ${campaign.sender}’s daily run takes them`)}">${lead.order}</span>` : ""}</td>
           <td class="is-lead"><span class="lead-name"><span class="lead-clip">${escape(lead.name || "Unnamed")}</span>${leads().linkedIn(lead.profile_url, lead.name)}${degreeHtml(lead, campaign)}</span></td>
@@ -736,7 +778,7 @@ window.TinCampaigns = (() => {
         const row = (current.list || []).find((item) => item.id === id);
         if (row) Object.keys(row).forEach((key) => key in campaign && (row[key] = campaign[key]));
       }
-      if (done) current.toast?.(done);
+      if (done) current.toast?.(typeof done === "function" ? done(campaign) : done);
     } catch (error) {
       if (view !== current || current.id !== page) return;
       if (page) current.detailError = error.message;

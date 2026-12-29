@@ -14,8 +14,9 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from tin_lite import customers, people_icp, record_degrees, warm_paths
 from tin_lite import linkedin_requests as requests
-from tin_lite import people_icp, record_degrees, warm_paths
+from tin_lite import outreach_numbers as numbers
 from tin_lite import people_records as records
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ LIMIT = 30000
 GONE = "This person is no longer in this project."
 # Fields a member's rating replaces, and what "Use Tin's score" gives back. Earlier members
 # picked a profile too, so giving Tin's score back restores both.
-FIT_FIELDS = ("icp", "icp_fit")
+FIT_FIELDS = ("icp", people_icp.FIT)
 UNCHANGED = object()
 
 SAYS = {
@@ -51,7 +52,6 @@ NOT_ADDED = {
     "too_many_tags": f"more than {records.TAGS_PER_PERSON} tags",
 }
 # What a request's status says for comparing groups.
-WENT_OUT = ("sent", "accepted", "not_pending")
 WAITING = ("queued", "sending")
 NOT_ASKED = ("connected", "invited", "unknown_person", "refused", "not_sent", "lapsed")
 
@@ -239,7 +239,7 @@ class People:
             "people": people[:LIMIT],
             "truncated": len(people) > LIMIT,
             "fit_shown": people_icp.FIT_SHOWN,
-            "ratings": {str(n): label for n, label in people_icp.RATINGS.items()},
+            "ratings": {str(n): label for n, label in people_icp.BY_HAND.items()},
             # The ICP file's profiles, which Tin names for each person it rates.
             "profiles": icp.get("profiles", []),
             "icp_path": icp.get("path"),
@@ -310,28 +310,26 @@ class People:
         fit: Any = UNCHANGED,
         customer: bool | None = None,
     ) -> dict[str, Any]:
-        """Correct a person. `fit` is {"rating": 1 to 4}, or None to use Tin's score again;
-        `customer` marks them a customer or not."""
+        """Correct a person. `fit` is {"rating": 0 to 100}, or None to use Tin's score
+        again; `customer` marks them a customer (closing them as a lead, with everyone else at
+        their company) or not."""
 
         project = await self._project(project_id, viewer)
         icp = await self._icp(project)
         values: list[records.Value] = []
         if isinstance(fit, dict):
             rating = fit.get("rating")
-            if type(rating) is not int or rating not in people_icp.RATINGS:
-                raise PeopleError(422, "Pick a fit from 1 to 4.")
-            values.append(records.Value("icp_fit", rating))
+            if not people_icp.on_scale(rating):
+                raise PeopleError(422, people_icp.SCALE)
+            values.append(records.Value(people_icp.FIT, rating))
         elif fit is not None and fit is not UNCHANGED:
-            raise PeopleError(422, "Pick a fit from 1 to 4, or Tin's score.")
-        if customer is not None:
-            values.append(records.Value("customer", "yes" if customer else "no"))
+            raise PeopleError(422, f"{people_icp.SCALE} Give none to use Tin's score.")
         try:
             async with self.db.pool.acquire() as conn:
                 if values:
                     await records.set_by_member(conn, project.id, person_id, values, member=viewer)
-                if customer:
-                    # A customer isn't asked to connect, even if a request already waits.
-                    await requests.drop_customer(conn, project.id, person_id)
+                if customer is not None:
+                    await customers.mark(conn, project.id, [person_id], customer, member=viewer)
                 if fit is None:
                     await records.restore_run_values(conn, project.id, person_id, FIT_FIELDS)
         except records.RecordError as error:
@@ -435,50 +433,70 @@ class People:
     async def request_results(
         self, project_id: UUID, viewer: str, tag: str | None = None
     ) -> dict[str, Any]:
-        """The project's connection requests by tag: how many wait, went out, were accepted or
-        weren't asked, and the share of those that went out that were accepted. Someone with
-        two tags counts in both; people without a tag are under "" (untagged)."""
+        """The project's connection requests by the tags people carry now: how many wait, went
+        out, were accepted or weren't asked, and the acceptance rate, counted as everywhere
+        (outreach_numbers). Someone with two tags counts in both; people without a tag are
+        under None."""
 
         project = await self._project(project_id, viewer)
         only = _tags([tag])[0] if tag else None
-        rows = await self.db.pool.fetch(
-            """SELECT COALESCE(t.tag, '') AS tag, q.status, count(*) AS n
-               FROM linkedin_requests q
-               JOIN records m ON m.id = q.record_id
-               LEFT JOIN record_tags t ON t.record_id = COALESCE(m.merged_into, m.id)
-               WHERE q.project_id = $1 AND q.status NOT IN ('proposed', 'declined')
-                 AND ($2::text IS NULL OR t.tag = $2)
-               GROUP BY 1, 2""",
-            project.id,
-            only,
-        )
-        groups: dict[str, dict[str, int]] = {}
-        for row in rows:
-            group = groups.setdefault(
-                row["tag"],
+        async with self.db.pool.acquire() as conn:
+            waits = await conn.fetch(
+                """SELECT COALESCE(t.tag, '') AS tag, q.status, count(*) AS n
+                   FROM linkedin_requests q
+                   JOIN records m ON m.id = q.record_id
+                   LEFT JOIN record_tags t ON t.record_id = COALESCE(m.merged_into, m.id)
+                   WHERE q.project_id = $1
+                     AND q.status NOT IN ('proposed', 'declined', 'accepted', 'not_pending')
+                     AND ($2::text IS NULL OR t.tag = $2)
+                   GROUP BY 1, 2""",
+                project.id,
+                only,
+            )
+            asked = [
+                contact
+                for contact in await numbers.contacts(conn, project.id)
+                if contact["how"] == "request"
+            ]
+            tagged: dict[UUID, list[str]] = {}
+            for row in await conn.fetch(
+                "SELECT record_id, tag FROM record_tags WHERE record_id = ANY($1::uuid[])",
+                [contact["person"] for contact in asked],
+            ):
+                tagged.setdefault(row["record_id"], []).append(row["tag"])
+        groups: dict[str, dict[str, Any]] = {}
+
+        def group(name: str) -> dict[str, Any]:
+            return groups.setdefault(
+                name,
                 {"waiting": 0, "went_out": 0, "accepted": 0, "pending": 0, "not_asked": 0,
                  "uncertain": 0},
             )  # fmt: skip
-            status, n = row["status"], row["n"]
+
+        for row in waits:
+            status = row["status"]
             if status in WAITING:
-                group["waiting"] += n
-            elif status in WENT_OUT:
-                group["went_out"] += n
-                group["accepted"] += n if status == "accepted" else 0
-                group["pending"] += n if status == "sent" else 0
+                group(row["tag"])["waiting"] += row["n"]
+            elif status == "sent":
+                group(row["tag"])["pending"] += row["n"]
             elif status in NOT_ASKED:
-                group["not_asked"] += n
+                group(row["tag"])["not_asked"] += row["n"]
             else:
-                group["uncertain"] += n
+                group(row["tag"])["uncertain"] += row["n"]
+        sent: dict[str, list[dict[str, Any]]] = {}
+        for contact in asked:
+            for name in tagged.get(contact["person"]) or [""]:
+                if only is None or name == only:
+                    sent.setdefault(name, []).append(contact)
+        now = datetime.now(UTC)
+        for name, reached in sent.items():
+            found = numbers.standing(reached, now)
+            group(name).update(went_out=found["sent"], accepted=found["accepted"])
         result = [
             {
                 "tag": name or None,
                 **counts,
-                "acceptance_rate": (
-                    round(counts["accepted"] / counts["went_out"], 3)
-                    if counts["went_out"]
-                    else None
-                ),
+                "acceptance": numbers.acceptance(sent.get(name, []), now),
             }
             for name, counts in sorted(groups.items(), key=lambda item: (item[0] == "", item[0]))
         ]

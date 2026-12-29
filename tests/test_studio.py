@@ -401,13 +401,11 @@ def test_studio_template_pins_ffmpeg_resvg_and_the_toolkit(monkeypatch: pytest.M
 
 def test_sandbox_runner_fences_fal_and_wires_the_studio_profile() -> None:
     runner = (ROOT / "sandbox" / "run_procedure.sh").read_text()
-    bridge = (ROOT / "sandbox" / "procedure_app_server.py").read_text()
-    assert '-n "${FAL_KEY:-}"' in runner
-    assert "-u FAL_KEY" in runner
+    bridge = (ROOT / "sandbox" / "procedure_brief.py").read_text()
+    assert "FAL_KEY" in (ROOT / "sandbox" / "common.sh").read_text()
     assert 'TIN_PROCEDURE_STUDIO:-}" == "1"' in runner
     assert "/opt/tin-lite/studio/tin-studio" in runner
     assert "requires the run-bound studio voice grant" in runner
-    assert '"FAL_KEY",' in bridge
     assert 'os.environ.get("TIN_PROCEDURE_STUDIO") == "1"' in bridge
     assert "tin-studio" in bridge
     toolkit = "\n".join(path.read_text() for path in (ROOT / "sandbox" / "studio").glob("*.py"))

@@ -67,6 +67,14 @@ def attio(*, me: dict | None = None, exchange: int = 200, api: int = 200, seen=N
             )
         if request.url.path.endswith("/query"):
             return reply(200, {"data": [{"id": {"record_id": "r1"}}]})
+        if request.method == "POST" and request.url.path == "/v2/objects/people/records":
+            if b"refuse" in request.content:
+                return reply(400, {"message": "Ada Lovelace is not valid"})
+            return reply(200, {"data": {"id": {"record_id": "r-new"}}})
+        if request.method == "PUT" and request.url.path == "/v2/lists/tin_leads/entries":
+            return reply(200, {"data": {}})
+        if request.method == "POST" and request.url.path == "/v2/notes":
+            return reply(200, {"data": {}})
         raise AssertionError(f"unexpected Attio request {request.method} {request.url}")
 
     return httpx.MockTransport(handler)
@@ -173,3 +181,51 @@ async def test_disconnect_revokes_the_token() -> None:
         await service.disconnect(project_id=PROJECT_ID, provider_key=ATTIO_PROVIDER)
     revoke = [r for r in seen if r.url.path == "/oauth/revoke"]
     assert len(revoke) == 1 and parse_qs(revoke[0].content.decode())["token"] == ["attio-token"]
+
+
+@pytest.mark.asyncio
+async def test_client_adds_a_person_a_list_entry_and_a_note_and_nothing_else() -> None:
+    seen = []
+    async with httpx.AsyncClient(transport=attio(seen=seen)) as client:
+        writer = attio_connection.AttioClient(client, "attio-token")
+        assert await writer.create_person({"linkedin": ["https://www.linkedin.com/in/ada"]}) == (
+            "r-new"
+        )
+        await writer.put_on_list("tin_leads", "r-new")
+        await writer.add_note("r-new", title="Lead from Tin", content="**why**")
+        with pytest.raises(attio_connection.AttioWriteRefused) as refusal:
+            await writer.create_person({"linkedin": ["refuse"]})
+        assert "Ada" not in str(refusal.value)
+        for method, path in (
+            ("PATCH", "/objects/people/records/r-new"),
+            ("PUT", "/objects/people/records"),
+            ("DELETE", "/lists/tin_leads/entries/e1"),
+            ("POST", "/objects/companies/records"),
+            ("POST", "/lists"),
+        ):
+            with pytest.raises(ServiceCallRefused):
+                await writer._call(method, path)
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/v2/objects/people/records"),
+        ("PUT", "/v2/lists/tin_leads/entries"),
+        ("POST", "/v2/notes"),
+        ("POST", "/v2/objects/people/records"),
+    ]
+    assert json.loads(seen[1].content)["data"]["parent_record_id"] == "r-new"
+    assert json.loads(seen[2].content)["data"]["format"] == "markdown"
+
+
+def test_a_read_write_grant_reads_too_and_only_a_full_grant_writes() -> None:
+    read = attio_connection.REQUIRED_SCOPES
+    write = {
+        "record_permission:read-write",
+        "object_configuration:read",
+        "list_entry:read-write",
+        "list_configuration:read",
+        "note:read-write",
+    }
+    assert attio_connection.holds(write, read)
+    assert attio_connection.holds(write, attio_connection.WRITE_SCOPES)
+    assert not attio_connection.holds(read, attio_connection.WRITE_SCOPES)
+    assert not attio_connection.holds(write - {"note:read-write"}, attio_connection.WRITE_SCOPES)
+    assert not attio_connection.holds({"record_permission:read-write"}, read)

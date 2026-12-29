@@ -72,6 +72,8 @@ AGENT_TRAFFIC_PROVIDER = "analytics.agent_traffic"
 SLACK_PROVIDER = "messaging.slack"
 # Reading the CRM lists a project maps into People (attio_connection.py, crm_sync.py).
 ATTIO_PROVIDER = "crm.attio"
+# Adding Tin's leads to a client's HubSpot (hubspot_connection.py, hubspot_handover.py).
+HUBSPOT_PROVIDER = "crm.hubspot"
 PROVIDER_KEYS = frozenset(
     {
         LINKEDIN_PROVIDER,
@@ -87,6 +89,7 @@ PROVIDER_KEYS = frozenset(
         AGENT_TRAFFIC_PROVIDER,
         SLACK_PROVIDER,
         ATTIO_PROVIDER,
+        HUBSPOT_PROVIDER,
     }
 )
 # Read-only Stripe capabilities; each names the Stripe resources its operation reads.
@@ -204,6 +207,20 @@ GSC_MIN_ROW_BYTES = 70
 
 # Runaway guards for one pull request or commit Tin writes: a technical batch (20 files) or a
 # page with its figures, embeds, route and sitemap. Each procedure declares its own, smaller limit.
+# A ruleset's `current_user_can_bypass` values that let Tin's app merge a pull request.
+RULESET_BYPASSES = frozenset({"always", "pull_requests_only", "exempt"})
+# The branch rules a bypassed merge may skip: the review it is for, the required checks Tin
+# holds the merge to itself, and rules about pushing to the branch rather than merging.
+BYPASSED_RULES = frozenset(
+    {
+        "pull_request",
+        "required_status_checks",
+        "creation",
+        "update",
+        "deletion",
+        "non_fast_forward",
+    }
+)
 PULL_REQUEST_MAX_FILES = 60
 PULL_REQUEST_MAX_BYTES = 10_000_000
 # GitHub Apps whose pull-request comment carries a site's deploy preview. GitHub reserves the
@@ -640,6 +657,19 @@ def registered_integrations() -> tuple[IntegrationDefinition, ...]:
             unlocks=("CRM lists in Leads",),
         ),
         IntegrationDefinition(
+            key=HUBSPOT_PROVIDER,
+            name="HubSpot",
+            badge="HS",
+            description=(
+                "Hand your leads over to HubSpot, each with an owner, why they fit, what was "
+                "said and a next step. Tin adds contacts, notes and tasks and never changes "
+                "what is there. A HubSpot admin has to connect it."
+            ),
+            access_label="Reads contacts and owners · adds leads",
+            capabilities=("leads.write",),
+            unlocks=("Leads in HubSpot",),
+        ),
+        IntegrationDefinition(
             key=LINKEDIN_POSTING_PROVIDER,
             name="LinkedIn posting",
             badge="in",
@@ -872,6 +902,10 @@ class IntegrationService:
             from tin_lite.attio_connection import oauth_ready as attio_ready
 
             return self._cipher is not None and attio_ready(self._settings)
+        if provider_key == HUBSPOT_PROVIDER:
+            from tin_lite.hubspot_connection import oauth_ready as hubspot_ready
+
+            return self._cipher is not None and hubspot_ready(self._settings)
         if provider_key == SLACK_PROVIDER:
             from tin_lite.slack_connection import oauth_ready as slack_ready
 
@@ -943,6 +977,12 @@ class IntegrationService:
         from tin_lite.attio_connection import AttioConnection
 
         return AttioConnection(self)
+
+    @property
+    def hubspot(self):
+        from tin_lite.hubspot_connection import HubSpotConnection
+
+        return HubSpotConnection(self)
 
     @property
     def slack(self):
@@ -1266,6 +1306,15 @@ class IntegrationService:
                     state=state,
                     challenge=challenge,
                     redirect=self._callback_url(ATTIO_CALLBACK),
+                )
+            )
+        if provider_key == HUBSPOT_PROVIDER:
+            from tin_lite.hubspot_connection import CALLBACK as HUBSPOT_CALLBACK
+            from tin_lite.hubspot_connection import authorization_url as hubspot_authorization_url
+
+            return ConnectStart(
+                authorization_url=hubspot_authorization_url(
+                    self._settings, state=state, redirect=self._callback_url(HUBSPOT_CALLBACK)
                 )
             )
         if provider_key == SLACK_PROVIDER:
@@ -2403,6 +2452,72 @@ class IntegrationService:
         except (IntegrationError, httpx.HTTPError):
             pass
         return {"readable": readable, "contexts": contexts[:50]}
+
+    async def github_merge_bypass(
+        self, *, project_id: UUID, repository: str, branch: str
+    ) -> dict[str, Any]:
+        """Whether the repository lets Tin's app merge a pull request past every rule on a
+        branch, and the status checks those rules require.
+
+        `allowed` needs every ruleset with an active rule on the branch to name the app on its
+        bypass list. A bypass covers the whole ruleset, required checks included, so GitHub no
+        longer holds the merge to them: the caller must, with `required`. A rule of any other
+        type (code scanning, signed commits, ...) would be lifted unseen, so it refuses the
+        bypass and is named in `unchecked_rule`. False too when classic branch protection is
+        on (Tin can't read who may bypass it), when no rule applies, or when anything here
+        can't be read.
+        """
+        if not _safe_github_ref(branch):
+            raise IntegrationError("GitHub branch is invalid")
+        refused = {"allowed": False, "required": [], "rulesets": []}
+        token = await self._selected_repository_token(project_id, repository)
+        root = f"https://api.github.com/repos/{quote(repository, safe='/')}"
+        headers = self._github_headers(token)
+        try:
+            summary = _provider_json(
+                await self._client.get(
+                    f"{root}/branches/{quote(branch, safe='')}", headers=headers
+                ),
+                provider="GitHub",
+            )
+            protection = summary.get("protection")
+            if not isinstance(protection, dict) or protection.get("enabled") is not False:
+                return refused
+            rules = _provider_list(
+                await self._client.get(
+                    f"{root}/rules/branches/{quote(branch, safe='')}",
+                    headers=headers,
+                    params={"per_page": 100},
+                ),
+                provider="GitHub",
+            )
+            if not 0 < len(rules) < 100:
+                return refused
+            rulesets: list[int] = []
+            required: list[str] = []
+            for rule in rules:
+                ruleset = rule.get("ruleset_id") if isinstance(rule, dict) else None
+                if type(ruleset) is not int:
+                    return refused
+                if rule.get("type") not in BYPASSED_RULES:
+                    return {**refused, "unchecked_rule": str(rule.get("type"))[:60]}
+                if ruleset not in rulesets:
+                    rulesets.append(ruleset)
+                if rule.get("type") != "required_status_checks":
+                    continue
+                for check in (rule.get("parameters") or {})["required_status_checks"]:
+                    if check["context"] not in required:
+                        required.append(check["context"])
+            for ruleset in rulesets:
+                found = _provider_json(
+                    await self._client.get(f"{root}/rulesets/{ruleset}", headers=headers),
+                    provider="GitHub",
+                )
+                if found.get("current_user_can_bypass") not in RULESET_BYPASSES:
+                    return refused
+        except (IntegrationError, httpx.HTTPError, AttributeError, KeyError, TypeError):
+            return refused
+        return {"allowed": True, "required": required, "rulesets": rulesets}
 
     async def github_pull_request_comments(
         self, *, project_id: UUID, repository: str, number: int
@@ -4885,6 +5000,8 @@ class IntegrationService:
                 # Not best effort: the site's data has to be deleted, so the removal is queued
                 # durably and retried until the service accepts it, after the project is gone.
                 await self.agent_traffic.stop(connection)
+        # HubSpot is not revoked upstream either: one refresh token can serve every Tin project
+        # connected to that HubSpot account. An admin can uninstall Tin's app in HubSpot.
         # Google (Search Console, Workspace) is not revoked upstream. Revoking any token ends
         # the founder's whole grant to Tin's app, which every other project they connected with
         # the same Google account shares. Deleting the stored credential below is the

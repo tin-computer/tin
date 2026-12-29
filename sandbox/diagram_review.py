@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-VALIDATOR = "tin-diagram.reviewed.v1"
-CHECKER = "/opt/tin-lite/diagram/scripts/check_diagram.mjs"
+import boundary
+from boundary import RunFailed
 
 
 class DiagramReview:
@@ -25,26 +25,12 @@ class DiagramReview:
 
     def check(self):
         output = self.directory / str(self.turns)
-        command = [
-            "/usr/bin/env",
-            "node",
-            CHECKER,
-            "check",
+        # The guard runs the fixed checker as the worker, on bounded paths.
+        completed = boundary.guard(
+            "diagram-check",
             str(self.candidate),
-            "--out",
             str(output),
-        ]
-        if os.environ.get("TIN_PROCEDURE_ISOLATED") == "1":
-            command = [
-                "/usr/bin/sudo",
-                "-n",
-                "/opt/tin-lite/isolated-procedure",
-                "diagram-check",
-                str(self.candidate),
-                str(output),
-            ]
-        completed = subprocess.run(  # noqa: S603 — fixed checker, bounded paths, no project code
-            command,
+            check=False,
             capture_output=True,
             text=True,
             timeout=90,
@@ -62,7 +48,9 @@ class DiagramReview:
     def next_input(self, result: dict):
         self.turns += 1
         if self.turns > 6:
-            raise RuntimeError("Diagram inspection exhausted its bounded repair attempts")
+            raise RunFailed(
+                "diagram_rejected", "Diagram inspection exhausted its bounded repair attempts"
+            )
         report = self.check()
         sha = report["source_sha256"]
         if (
@@ -88,7 +76,9 @@ class DiagramReview:
             # must repair; it does not get to approve the same rejected candidate.
             self.inspected_sha = None
             if self.candidates >= 3:
-                raise RuntimeError("Diagram still needs repairs after two revisions")
+                raise RunFailed(
+                    "diagram_rejected", "Diagram still needs repairs after two revisions"
+                )
             return [
                 {
                     "type": "text",
@@ -101,12 +91,13 @@ class DiagramReview:
             ]
         self.candidates += 1
         if self.candidates > 3:
-            raise RuntimeError("Diagram still fails after two repair attempts")
+            raise RunFailed("diagram_rejected", "Diagram still fails after two repair attempts")
         if not report["passed"]:
             if self.candidates == 3:
-                raise RuntimeError(
+                raise RunFailed(
+                    "diagram_rejected",
                     "Diagram failed final visual validation: "
-                    + "; ".join(report["issues"][:3])[:700]
+                    + "; ".join(report["issues"][:3])[:700],
                 )
             return [
                 {

@@ -1,4 +1,4 @@
-"""Every visit of a person, read from the project's PostHog, and the engagement they add up to.
+"""Every visit of a person, read from the project's PostHog.
 
 RB2B names a person once, on one page. Their PostHog session carries the ids PostHog knows them
 by, and with those Tin reads the rest: each session of theirs in the last 90 days becomes one
@@ -13,8 +13,7 @@ session for stays as RB2B left it.
 
 The ids are kept in `record_posthog`, off the timeline, so a daily refresh
 (`refresh_project`) can read the same person again when they come back and RB2B doesn't fire.
-After every read the person's `engagement` field is written from their events
-(visit_engagement), with its parts as the reason.
+After every read the person's intent is worked out again from their events (people_intent).
 
 All reads are bounded HogQL through the project's stored connection, a few per person. A query
 PostHog refuses leaves what Tin already has: nothing here fails a run.
@@ -36,14 +35,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from tin_lite import people_intent, rb2b, visit_engagement
 from tin_lite import people_records as records
-from tin_lite import rb2b, visit_engagement
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "posthog"
-# Who wrote the `engagement` field, as People names its writers.
-WRITER = "people.engagement"
 WINDOW_DAYS = visit_engagement.WINDOW_DAYS
 SESSION = re.compile(r"[0-9A-Za-z-]{8,80}")
 PERSON = re.compile(r"[0-9a-fA-F-]{32,40}")
@@ -437,6 +434,7 @@ async def read_person(
                             event["id"],
                             json.dumps(detail),
                         )
+                        await records.intent_due(conn, target)
                         counts["updated"] += 1
             except records.RecordError as error:
                 if error.code != "record_gone":
@@ -452,7 +450,7 @@ async def read_person(
     return counts
 
 
-# Engagement, stored.
+# The project's buying pages, and what a person did.
 
 
 async def buying_pages(storage, project) -> tuple[str, ...]:
@@ -499,41 +497,6 @@ async def events_of(conn, project_id: UUID, record_id: UUID) -> list[dict[str, A
     ]
 
 
-async def score(
-    conn,
-    project_id: UUID,
-    record_id: UUID,
-    *,
-    buying: tuple[str, ...] = visit_engagement.BUYING_PAGES,
-    now: datetime | None = None,
-) -> dict[str, Any] | None:
-    """Work out the person's engagement from their events and write the `engagement` field,
-    its reason listing the parts. Answers visit_engagement.engagement's dict, or None when
-    they are gone. Writing the same score with the same parts changes nothing."""
-
-    target = await records.current(conn, project_id, record_id)
-    if target is None:
-        return None
-    found = visit_engagement.engagement(
-        await events_of(conn, project_id, target), now=now, buying=buying
-    )
-    await records.ensure_fields(conn, project_id)
-    try:
-        await records.set_values(
-            conn,
-            project_id,
-            target,
-            [records.Value("engagement", found["score"], found["reason"])],
-            set_by_kind="run",
-            set_by=WRITER,
-        )
-    except records.RecordError as error:
-        if error.code != "record_gone":
-            raise
-        return None
-    return found
-
-
 # The daily refresh.
 
 
@@ -564,12 +527,12 @@ async def refresh_project(
     seconds: float = REFRESH_SECONDS,
     heartbeat: Callable[[dict], None] | None = None,
 ) -> dict[str, int]:
-    """Read the project's open leads' visits again and write each one's engagement, so the
-    number moves when they come back, and falls as their visits age, without RB2B firing.
+    """Read the project's open leads' visits again and work out their intent (people_intent),
+    so it moves when they come back without RB2B firing.
 
     Bounded by people and by time; whoever isn't reached is first next time. Without PostHog
-    (`query` None) the scores are still made again from what Tin keeps. Answers counts only:
-    `people` scored, `visits` added, `updated` visits, `failed` queries and `left` unread.
+    (`query` None) intent is still worked out again from what Tin keeps. Answers counts only:
+    `people` worked out, `visits` added, `updated` visits, `failed` queries and `left` unread.
     """
 
     counts = {"people": 0, "visits": 0, "updated": 0, "failed": 0, "left": 0}
@@ -577,6 +540,7 @@ async def refresh_project(
         people = await due(conn, project_id, limit)
     started = time.monotonic()
     refused = 0
+    reached: list[UUID] = []
     for n, record_id in enumerate(people):
         if time.monotonic() - started > seconds:
             counts["left"] = len(people) - n
@@ -593,15 +557,16 @@ async def refresh_project(
             counts["updated"] += read["updated"]
             counts["failed"] += read["failed"]
             # PostHog refusing person after person is PostHog being away: stop asking, and
-            # make the scores from what Tin keeps.
+            # work intent out from what Tin keeps.
             refused = refused + 1 if read["failed"] and not read["sessions"] else 0
             if refused >= REFUSALS:
                 query = None
-        async with db.pool.acquire() as conn:
-            if await score(conn, project_id, record_id, buying=buying) is not None:
-                counts["people"] += 1
+        reached.append(record_id)
         if heartbeat is not None:
-            heartbeat({"people": counts["people"]})
+            heartbeat({"people": len(reached)})
+    async with db.pool.acquire() as conn:
+        found = await people_intent.refresh(conn, project_id, reached, buying=buying)
+    counts["people"] = sum(1 for record_id in reached if record_id in found)
     return counts
 
 
@@ -684,8 +649,8 @@ async def refresh_stale(runtime, tried: dict[UUID, datetime], now: datetime | No
 
 
 async def refresh_loop(runtime) -> None:
-    """Keep every project's engagement current: a lead who comes back to the site moves
-    without RB2B naming them again, and without the project running a campaign."""
+    """Keep every project's visits current: a lead who comes back to the site moves without
+    RB2B naming them again, and without the project running a campaign."""
 
     tried: dict[UUID, datetime] = {}
     while True:
@@ -695,4 +660,4 @@ async def refresh_loop(runtime) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a sweep that fails runs again next time
-            logger.exception("Visit engagement sweep failed")
+            logger.exception("Visit refresh sweep failed")

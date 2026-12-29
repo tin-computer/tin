@@ -17,10 +17,11 @@ that run queued already point here (`adopt`).
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from tin_lite import daily_clock
 from tin_lite.linkedin_invitations import NOTE_LIMIT
 from tin_lite.linkedin_messages import MESSAGE_LIMIT
 
@@ -40,13 +41,15 @@ VARIABLES = ("first_name", "company", "title", "mutual_name")
 _VARIABLE = re.compile(r"\{([^{}\n]{0,40})\}")
 # A request that went out, whatever came of it.
 SENT = ("sent", "accepted", "not_pending")
-# Enrollments a campaign's People and numbers count: who is in it, and who left by answering.
-# Someone whose request went out and was never accepted is counted too (`people`), or the
-# accepted share would only ever count those who accepted.
+# Who a campaign lists: everyone in it now, everyone something went out to, wherever they are
+# since (removed, moved, closed, never accepted: what was sent stays), and whoever a person
+# closed or handed over from it. `_LISTS` is that rule over an enrollment `e`, its request `q`
+# and its messages `msgs`; the numbers over them are outreach_numbers'.
 COUNTED = ("replied", "handed_over", "closed")
 STATES = ("queued", "sent", "followed_up", "replied")
 PEOPLE_PAGE = 200
-# A request that reached nobody and never will: the lead can't get the campaign's first step.
+# A request that reached nobody: the lead can't get the campaign's first step. One LinkedIn
+# refused is asked once more on its `ask_again_at`, when it has one.
 DEAD_REQUEST = ("unknown_person", "refused")
 # Messages LinkedIn wouldn't deliver to a lead before the campaign lets them go.
 FAILED_MESSAGES = 2
@@ -141,6 +144,109 @@ def fill(body: str, lead: dict[str, Any]) -> tuple[str, list[str]]:
 def first_name(name: str | None) -> str:
     parts = (name or "").split()
     return parts[0] if parts else ""
+
+
+# A campaign's rule: which open leads its sender's daily run puts in it by itself.
+RULE_SOURCES = ("profile_view", "post_reaction", "site_visit")
+RULE_SOURCE_WORDS = {
+    "profile_view": "profile viewers",
+    "post_reaction": "people who engaged with a post",
+    "site_visit": "site visitors",
+}
+# 1 to 4 was the scale before: a 3 there would let in nearly everyone on this one.
+RULE_FIT_RANGE = (5, 100)
+RULE_DAILY = 5
+RULE_DAILY_RANGE = (1, 25)
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def checked_rule(rule: Any) -> dict[str, Any] | None:
+    """A rule as it is kept: `sources` (any of RULE_SOURCES, in that order), `fit_min` and
+    `daily`. A rule given no `fit_min` keeps none and takes the fit Tin calls good
+    (`people_icp.FIT_SHOWN`), so it follows the scale fit is on. None or {} is no rule."""
+
+    if rule is None or rule == {}:
+        return None
+    if not isinstance(rule, dict) or set(rule) - {"sources", "fit_min", "daily"}:
+        raise CampaignError("invalid", "A rule has sources, fit_min and daily.")
+    sources = rule.get("sources")
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or any(source not in RULE_SOURCES for source in sources)
+    ):
+        raise CampaignError(
+            "invalid", "A rule's sources are any of profile_view, post_reaction and site_visit."
+        )
+    fit = None
+    if rule.get("fit_min") is not None:
+        fit = _number(rule["fit_min"])
+        if fit is None or not RULE_FIT_RANGE[0] <= fit <= RULE_FIT_RANGE[1]:
+            raise CampaignError(
+                "invalid", "A rule's fit_min is a fit from 5 to 100; 70 is a good one."
+            )
+    daily = rule.get("daily", RULE_DAILY)
+    if (
+        isinstance(daily, bool)
+        or not isinstance(daily, int)
+        or not RULE_DAILY_RANGE[0] <= daily <= RULE_DAILY_RANGE[1]
+    ):
+        raise CampaignError("invalid", "A rule takes 1 to 25 people a day.")
+    return {
+        "sources": [source for source in RULE_SOURCES if source in sources],
+        "fit_min": fit,
+        "daily": daily,
+    }
+
+
+def rule_of(campaign: dict[str, Any]) -> dict[str, Any] | None:
+    """The campaign row's rule with the fit it takes from, or None when it has none."""
+
+    from tin_lite import people_icp
+
+    if not campaign.get("rule_sources"):
+        return None
+    fit = campaign["rule_fit_min"]
+    return {
+        "sources": list(campaign["rule_sources"]),
+        "fit_min": float(people_icp.FIT_SHOWN if fit is None else fit),
+        "daily": campaign["rule_daily"],
+    }
+
+
+def rule_words(rule: dict[str, Any]) -> str:
+    *others, last = [RULE_SOURCE_WORDS[source] for source in rule["sources"]]
+    who = f"{', '.join(others)} and {last}" if others else last
+    return f"Takes {who} with a fit of {rule['fit_min']:g} or more, {rule['daily']} a day"
+
+
+async def set_rule(conn, project_id: UUID, campaign_id: UUID, rule: Any) -> None:
+    """Give the campaign a rule, or take it away (None or {}). A campaign that takes a People
+    tag keeps to its tag."""
+
+    checked = checked_rule(rule)
+    campaign = await get(conn, project_id, campaign_id)
+    if campaign is None:
+        raise CampaignError("not_found", "This campaign is no longer here.")
+    if checked and campaign["tag"]:
+        raise CampaignError(
+            "conflict", "This campaign takes a People tag, so it can't take a rule too."
+        )
+    await conn.execute(
+        """UPDATE campaigns SET rule_sources = $3, rule_fit_min = $4, rule_daily = $5,
+               updated_at = now()
+           WHERE project_id = $1 AND id = $2""",
+        project_id,
+        campaign_id,
+        checked["sources"] if checked else None,
+        checked["fit_min"] if checked else None,
+        checked["daily"] if checked else None,
+    )
 
 
 async def create(conn, project_id: UUID, *, name: str, sender: str, member: str) -> UUID:
@@ -394,6 +500,9 @@ _THREAD_OF = """
         JOIN records x ON x.id = i.record_id
         WHERE COALESCE(x.merged_into, x.id) = e.record_id)"""
 
+_LISTS = """(e.end_reason IS NULL OR e.end_reason = ANY(${}::text[])
+           OR q.status = ANY(${}::text[]) OR msgs.message_times IS NOT NULL)"""
+
 # Words compared as LinkedIn shows them: trimmed, with any run of spaces or line breaks as one.
 _WORDS = "btrim(regexp_replace({}, '[[:space:]]+', ' ', 'g'))"
 
@@ -407,7 +516,9 @@ _PEOPLE = f"""
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, e.reason, e.enrolled_by_kind,
         q.status AS request_status, q.queued_at, q.sent_at, q.settled_at, q.note,
+        q.ask_again_at,
         k.sender, k.name AS campaign_name, k.status AS campaign_status,
+        (SELECT p.timezone FROM projects p WHERE p.id = e.project_id) AS zone,
         msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
@@ -422,18 +533,20 @@ _PEOPLE = f"""
         (SELECT value_text FROM record_values v WHERE v.record_id = r.id AND v.field = 'headline')
             AS headline,
         (SELECT value_number FROM record_values v WHERE v.record_id = r.id
-            AND v.field = 'icp_fit') AS fit,
+            AND v.field = 'fit_score') AS fit,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
             AND i.kind = 'linkedin_slug') AS slug,
         (SELECT min(i.value) FROM record_identifiers i WHERE i.record_id = r.id
             AND i.kind = 'linkedin_member') AS linkedin_member,
         (SELECT x.state FROM record_relationships x WHERE x.record_id = r.id
-            AND x.member = k.sender) AS relationship
+            AND x.member = k.sender) AS relationship,
+        (SELECT p.timezone FROM notification_channels n JOIN projects p ON p.id = n.project_id
+            WHERE n.project_id = e.project_id AND n.daily_post) AS daily_zone
     FROM campaign_enrollments e
     JOIN campaigns k ON k.id = e.campaign_id
     JOIN records r ON r.id = e.record_id
     LEFT JOIN LATERAL (
-        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note, q.ask_again_at
         FROM linkedin_requests q
         JOIN linkedin_request_batches b ON b.id = q.batch_id
         JOIN records m ON m.id = q.record_id
@@ -459,6 +572,8 @@ _PEOPLE = f"""
           AND (q.note IS NULL
                OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
+          -- After a move, what they write answers the campaign they moved to.
+          AND (e.end_reason IS DISTINCT FROM 'moved' OR msg.created_at < e.ended_at)
           AND {_THREAD_OF}
         ORDER BY msg.created_at LIMIT 1) reply ON true
     LEFT JOIN LATERAL (
@@ -491,7 +606,7 @@ async def people_of(conn, project_id: UUID, campaign_ids: list[UUID]) -> list[di
     if not campaign_ids:
         return []
     rows = await conn.fetch(_LISTED, project_id, list(campaign_ids), list(COUNTED), list(SENT))
-    return [_person_row(row) for row in rows]
+    return _once([_person_row(row) for row in rows])
 
 
 # The project's one-to-one threads with the person each one is with: a participant is the
@@ -520,7 +635,7 @@ _THREADS = """
 _LISTED = f"""{_THREADS}
     SELECT e.id AS enrollment_id, e.record_id, e.campaign_id, e.enrolled_at, e.ended_at,
         e.end_reason, q.status AS request_status, q.queued_at, q.sent_at, q.settled_at,
-        msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
+        q.ask_again_at, msgs.message_times, msgs.messages_waiting, msgs.messages_failed,
         reply.created_at AS replied_at, reply.body AS reply_body,
         reply.conversation_id AS reply_thread, reply.url AS reply_url,
         r.lead_status, r.close_reason,
@@ -536,7 +651,7 @@ _LISTED = f"""{_THREADS}
     JOIN campaigns k ON k.id = e.campaign_id
     JOIN records r ON r.id = e.record_id
     LEFT JOIN LATERAL (
-        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note
+        SELECT q.status, q.queued_at, q.sent_at, q.settled_at, q.note, q.ask_again_at
         FROM linkedin_requests q
         JOIN linkedin_request_batches b ON b.id = q.batch_id
         JOIN records m ON m.id = q.record_id
@@ -563,10 +678,11 @@ _LISTED = f"""{_THREADS}
           AND (q.note IS NULL
                OR regexp_replace(btrim(msg.body), '[[:space:]]+', ' ', 'g')
                   <> regexp_replace(btrim(q.note), '[[:space:]]+', ' ', 'g'))
-        ORDER BY msg.created_at LIMIT 1) reply ON true
+          AND (e.end_reason IS DISTINCT FROM 'moved' OR msg.created_at < e.ended_at)
+        -- Not a bare created_at: Postgres would walk its index once per person, not the thread.
+        ORDER BY msg.created_at + interval '0' LIMIT 1) reply ON true
     WHERE k.project_id = $1 AND e.campaign_id = ANY($2::uuid[])
-      AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
-           OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
+      AND {_LISTS.format(3, 4)}
     ORDER BY e.enrolled_at DESC, e.id"""  # noqa: S608 - constant SQL
 
 
@@ -606,18 +722,36 @@ def connected(row: dict[str, Any]) -> bool:
     )
 
 
+def _after_days(since: datetime, days: int, zone: str | None) -> datetime:
+    """When a step that waits `days` after `since` may go: from the start of that calendar day in
+    the project's time zone. Tin's run often is what sees an accept, or sends the message before,
+    a little after it starts; counted in whole 24 hours, the run a day later would come seconds
+    too early and the step would wait one more day."""
+
+    if not days:
+        return since
+    local = daily_clock.zone(zone)
+    day = since.astimezone(local).date() + timedelta(days=days)
+    return datetime.combine(day, time(0), tzinfo=local)
+
+
 def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -> dict[str, Any]:
     """What a lead in a campaign is due, from its saved steps and what already went:
 
     - {"action": "request"}: the connection request, with the first step's note;
     - {"action": "message", "step": n, "kind", "body"}: their nth message, n from 1;
     - {"action": "wait", "why", "until"}: nothing yet (a request waits for its answer, a step
-      for its day, a message is on its way);
+      for its day, a message is on its way, a request LinkedIn refused for the day it is asked
+      again: `refused`);
     - {"action": "none", "why"}: nothing more (they replied, the sender wrote them by hand:
       `by_hand`, the sequence is done, or LinkedIn won't take the step: `undeliverable`).
 
     A lead the sender is already connected to skips the connection request. Messages count by
-    how many the lead has had, so a sequence saved again doesn't send anyone a step twice."""
+    how many the lead has had, so a sequence saved again doesn't send anyone a step twice.
+
+    Where the project has a daily post (`daily_zone`, notifications_daily.py), the first message
+    after an accepted request also waits until the weekday after the post that names the
+    person, so the sender can write first."""
 
     if row.get("replied_at") is not None:
         return {"action": "none", "why": "replied"}
@@ -633,6 +767,11 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
             return {"action": "none", "why": "not_connected"}
         if status in (None, "lapsed", "not_sent"):
             return {"action": "request", "note": steps[0]["body"]}
+        again = row.get("ask_again_at") if status == "refused" else None
+        if again is not None:
+            if now < again:
+                return {"action": "wait", "why": "refused", "until": again}
+            return {"action": "request", "note": steps[0]["body"]}
         if status in DEAD_REQUEST:
             return {"action": "none", "why": "undeliverable"}
         if status == "not_pending":
@@ -647,7 +786,10 @@ def next_step(steps: list[dict[str, Any]], row: dict[str, Any], now: datetime) -
     accepted = row.get("settled_at") if status in ("accepted", "connected") else None
     since = times[-1] if times else (accepted or row["enrolled_at"])
     # The sequence's first step goes when the lead joins; every other waits its days.
-    due = since + timedelta(days=step["delay_days"] or 0)
+    due = _after_days(since, step["delay_days"] or 0, row.get("zone"))
+    zone = row.get("daily_zone")
+    if not times and zone and status == "accepted" and accepted:
+        due = max(due, daily_clock.hold_until(accepted, daily_clock.zone(zone)))
     if now < due:
         return {"action": "wait", "why": "delay", "until": due}
     return {"action": "message", "step": len(times) + 1, "kind": step["kind"], "body": step["body"]}
@@ -660,21 +802,55 @@ def _person_row(row) -> dict[str, Any]:
 
 
 async def people(conn, project_id: UUID, campaign_id: UUID) -> list[dict[str, Any]]:
-    """Everyone the campaign counts: who is in it now, who left it by answering, and who was
-    asked and never accepted. Newest first."""
+    """Everyone the campaign lists (`_LISTS`), once each: who is in it now, and everyone it
+    sent something to. Newest first."""
 
     rows = await conn.fetch(
         _PEOPLE  # noqa: S608 - constant SQL
-        + """ AND e.campaign_id = $2
-              AND (e.end_reason IS NULL OR e.end_reason = ANY($3::text[])
-                   OR (e.end_reason = 'undeliverable' AND q.status = ANY($4::text[])))
+        + f""" AND e.campaign_id = $2 AND {_LISTS.format(3, 4)}
             ORDER BY e.enrolled_at DESC, e.id""",
         project_id,
         campaign_id,
         list(COUNTED),
         list(SENT),
     )
-    return [_person_row(row) for row in rows]
+    return _once([_person_row(row) for row in rows])
+
+
+def _once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per person and campaign: someone taken out and put back has two enrollments. The
+    one they are in now, else the one that got furthest, else the last; what came of an earlier
+    one stays on it."""
+
+    came = ("state", "state_at", "replied_at", "reply_body", "reply_thread", "reply_url")
+    found: dict[tuple[UUID, UUID], list[dict[str, Any]]] = {}
+    for row in rows:
+        found.setdefault((row["campaign_id"], row["record_id"]), []).append(row)
+    kept = []
+    for times in found.values():
+        furthest = max(times, key=lambda row: STATES.index(row["state"]))
+        now = next((row for row in times if row["ended_at"] is None), furthest)
+        if STATES.index(furthest["state"]) > STATES.index(now["state"]):
+            now = {**now, **{key: furthest[key] for key in came}}
+        kept.append(now)
+    return kept
+
+
+async def members(conn, project_id: UUID, campaign_ids: list[UUID]) -> dict[UUID, set[UUID]]:
+    """Who each campaign lists besides those it sent something to (`_LISTS`): who is in it now,
+    and whoever a person closed or handed over from it."""
+
+    found: dict[UUID, set[UUID]] = {}
+    for row in await conn.fetch(
+        """SELECT campaign_id, record_id FROM campaign_enrollments
+           WHERE project_id = $1 AND campaign_id = ANY($2::uuid[])
+             AND (end_reason IS NULL OR end_reason = ANY($3::text[]))""",
+        project_id,
+        list(campaign_ids),
+        list(COUNTED),
+    ):
+        found.setdefault(row["campaign_id"], set()).add(row["record_id"])
+    return found
 
 
 async def of_lead(conn, project_id: UUID, record_id: UUID) -> dict[str, Any] | None:
@@ -749,23 +925,21 @@ async def run_of(conn, project_id: UUID, sender: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def numbers(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """A campaign's line: how many of its people it reached (a request or first message went
-    out), and of those who accepted and who replied. Accepted is none for a campaign that
-    sent no connection request."""
+async def next_runs(conn, project_id: UUID, sender: str) -> list[datetime]:
+    """When each active workflow that runs the sender's campaigns runs next: some have two a
+    day, and either sends what is due."""
 
-    reached = [row for row in rows if row["state"] != "queued"]
-    requested = [row for row in reached if row.get("request_status") in SENT]
-    accepted = sum(1 for row in requested if row["request_status"] == "accepted")
-    replied = sum(1 for row in reached if row["state"] == "replied")
-    return {
-        "people": len(rows),
-        "reached": len(reached),
-        "accepted": accepted if requested else None,
-        "accepted_rate": round(accepted / len(requested), 3) if requested else None,
-        "replied": replied,
-        "replied_rate": round(replied / len(reached), 3) if reached else None,
-    }
+    rows = await conn.fetch(
+        """SELECT pw.next_run_at FROM project_workflows pw
+           JOIN workflows w ON w.id = pw.workflow_id
+           WHERE pw.project_id = $1 AND w.executor = 'outreach.linkedin_campaign'
+             AND pw.status = 'active' AND pw.next_run_at IS NOT NULL
+             AND COALESCE(NULLIF(pw.inputs->>'account', ''), pw.created_by_clerk_user_id) = $2
+           ORDER BY pw.next_run_at""",
+        project_id,
+        sender,
+    )
+    return [row["next_run_at"] for row in rows]
 
 
 async def enroll(
@@ -850,10 +1024,10 @@ async def enroll(
             if row["campaign_id"] == campaign_id:
                 outcome[str(record_id)] = "already"
                 continue
-            if row["lead_status"] != "open":
-                refused = "closed" if row["lead_status"] == "closed" else "handed over"
-            elif row["customer"]:
+            if row["customer"]:
                 refused = "a customer"
+            elif row["lead_status"] != "open":
+                refused = "closed" if row["lead_status"] == "closed" else "handed over"
             elif not row["linkedin"]:
                 refused = "no LinkedIn profile"
             elif connections_only and not connected_:
@@ -1018,4 +1192,27 @@ async def adopt(
            ON CONFLICT DO NOTHING""",
         project_id,
         campaign_id,
+    )
+    # Whoever is in another campaign now was asked by this one too: listed here as moved, so
+    # its people are everyone its requests went to.
+    await conn.execute(
+        """INSERT INTO campaign_enrollments (id, project_id, record_id, campaign_id,
+               enrolled_by_kind, enrolled_by, reason, enrolled_at, ended_at, end_reason)
+           SELECT DISTINCT ON (COALESCE(m.merged_into, m.id))
+               gen_random_uuid(), q.project_id, COALESCE(m.merged_into, m.id), $2::uuid, 'run',
+               $2::uuid::text, 'Has the campaign''s tag', COALESCE(q.queued_at, q.created_at),
+               now(), 'moved'
+           FROM linkedin_requests q
+           JOIN linkedin_request_batches b ON b.id = q.batch_id
+           JOIN records m ON m.id = q.record_id
+           WHERE q.project_id = $1 AND b.campaign_id = $2::uuid AND q.sent_at IS NOT NULL
+             AND q.status = ANY($3::text[])
+             AND EXISTS (SELECT 1 FROM campaigns c WHERE c.id = $2::uuid)
+             AND NOT EXISTS (SELECT 1 FROM campaign_enrollments e
+                             WHERE e.record_id = COALESCE(m.merged_into, m.id)
+                               AND e.campaign_id = $2::uuid)
+           ORDER BY COALESCE(m.merged_into, m.id), COALESCE(q.queued_at, q.created_at) DESC""",
+        project_id,
+        campaign_id,
+        list(SENT),
     )

@@ -13,7 +13,7 @@ positions over a few daily runs; the summary says how many are still to come.
 
 Someone who connects with the member after Tin first read their list (the list's baseline) also
 gets a `new_connection` event: they did something Tin saw, so People lists them with everyone
-who engaged, and the rater and phone lookups treat them like anyone who did. Everyone already
+who engaged, and the rater treats them like anyone who did. Everyone already
 connected at the baseline stays a connection, under People's Connections.
 
 The list is newest first, so once a run has read it to the end, the next run reads only until
@@ -62,7 +62,10 @@ LIMITS = {"linkedin-connections.csv": 8_000_000, "linkedin-connections.md": 64_0
 # 1.2.0: `account` reads another project member's connected LinkedIn instead of the starter's.
 INPUT_SCHEMA: dict[str, Any] = {
     **engagers.INPUT_SCHEMA,
-    "properties": {**engagers.INPUT_SCHEMA["properties"], "account": ACCOUNT_FIELD},
+    "properties": {
+        **{key: engagers.INPUT_SCHEMA["properties"][key] for key in ("project_id", "rating")},
+        "account": ACCOUNT_FIELD,
+    },
 }
 NO_POSITION = "LinkedIn showed no current position"
 
@@ -124,6 +127,7 @@ async def record_connections(
     counts = {"people": 0, "new": 0, "forgotten": 0, "joined": 0, "known": 0}
     baseline = (await list_state(conn, project_id, member))["baseline_at"]
     asked = await requests.awaiting_answer(conn, project_id, member)
+    dates: dict[UUID, datetime] = {}
     for connection in connections:
         identifiers = {"linkedin_member": connection["member"]}
         if connection.get("slug"):
@@ -160,6 +164,7 @@ async def record_connections(
         counts["people"] += 1
         target = await records.current(conn, project_id, record_id)
         connected_at = datetime.fromisoformat(connection["connected_at"])
+        dates[target] = connected_at
         added = await records.add_event(
             conn,
             project_id,
@@ -178,7 +183,9 @@ async def record_connections(
         counts["known"] += not added
         if target in asked:
             # Someone the member asked to connect is in their list now: they accepted.
-            await requests.connected_now(conn, project_id, member, target, run_id=run_id)
+            await requests.connected_now(
+                conn, project_id, member, target, run_id=run_id, connected_at=connected_at
+            )
         if baseline is not None and connected_at > baseline:
             counts["joined"] += await records.add_event(
                 conn,
@@ -190,6 +197,8 @@ async def record_connections(
                 detail={},
                 run_id=run_id,
             )
+    # Accepts the daily read noticed first came without a date.
+    await requests.date_accepts(conn, project_id, member, dates)
     return counts
 
 

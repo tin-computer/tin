@@ -12,15 +12,17 @@ repeated. Who accepted is read by the member's own LinkedIn reads afterwards.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from tin_lite import linkedin_profile_viewers as viewers
 from tin_lite import linkedin_requests as requests
+from tin_lite import linkedin_withdrawals
 from tin_lite import people_records as records
+from tin_lite.campaign_run import KEY as CAMPAIGNS_KEY
 from tin_lite.connection_collection import CollectionError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.integrations import IntegrationAuthorizationError, IntegrationUpstreamError
@@ -47,15 +49,6 @@ STOPPING = frozenset(
 def _heartbeat(detail) -> None:
     if activity.in_activity():
         activity.heartbeat(detail)
-
-
-def next_week(now: datetime, settings: dict) -> datetime:
-    """Monday's window start in the project's time zone: when LinkedIn's weekly limit ends."""
-
-    zone = ZoneInfo(settings["timezone"])
-    local = now.astimezone(zone)
-    monday = local.date() + timedelta(days=7 - local.weekday())
-    return requests._at(monday, settings["start_minute"], zone)
 
 
 class LinkedInRequestsActivities:
@@ -107,14 +100,10 @@ class LinkedInRequestsActivities:
         async with self.db.pool.acquire() as conn:
             return await requests.next_step(conn, run.id, datetime.now(UTC))
 
-    async def _pause(self, member: str, code: str, settings: dict | None = None) -> None:
+    async def _pause(self, member: str, code: str, *, answer: str | None = None) -> None:
+        until = datetime.now(UTC) + requests.LIMIT_HOLD if code == "limit" else None
         async with self.db.pool.acquire() as conn:
-            if code == "limit":
-                await requests.pause(
-                    conn, member, "limit", until=next_week(datetime.now(UTC), settings)
-                )
-            else:
-                await requests.pause(conn, member, code)
+            await requests.pause(conn, member, code, until=until, answer=answer)
 
     @activity.defn(name="linkedin_requests_send")
     async def send(self, control: dict) -> dict:
@@ -132,7 +121,6 @@ class LinkedInRequestsActivities:
         )
         if request is None:
             return {"outcome": "skip", "skip": True}
-        settings = await self._settings(request)
         try:
             session, actor = await saved_session(
                 self.db, self.settings, self.cipher, run.project_id, request["member"]
@@ -171,23 +159,30 @@ class LinkedInRequestsActivities:
             outcome = code
         else:
             outcome = answer.outcome
+        said = requests.refusal_line(answer.error) if answer else None
         status = await self._settle(
-            run, request_id, outcome, invitation=answer.invitation if answer else None
+            run,
+            request_id,
+            outcome,
+            invitation=answer.invitation if answer else None,
+            refusal=said,
         )
-        if outcome == "limit":
-            await self._pause(request["member"], "limit", settings)
-        elif outcome == "refused" or outcome in STOPPING:
-            await self._pause(request["member"], outcome)
+        if outcome == "limit" or outcome in STOPPING:
+            await self._pause(request["member"], outcome, answer=said)
+        elif outcome == "refused":
+            # One refusal is about that person; several in a row are about the account.
+            async with self.db.pool.acquire() as conn:
+                stop = await requests.keeps_refusing(conn, request["member"])
+            if stop:
+                await self._pause(request["member"], outcome, answer=said)
         return {"outcome": outcome, "status": status}
 
-    async def _settings(self, request) -> dict:
-        async with self.db.pool.acquire() as conn:
-            return await requests.sending(conn, request["project_id"], request["member"])
-
-    async def _settle(self, run, request_id: UUID, outcome: str, *, invitation=None) -> str:
+    async def _settle(
+        self, run, request_id: UUID, outcome: str, *, invitation=None, refusal=None
+    ) -> str:
         async with self.db.pool.acquire() as conn, conn.transaction():
             return await requests.settle(
-                conn, request_id, outcome, run_id=run.id, invitation=invitation
+                conn, request_id, outcome, run_id=run.id, invitation=invitation, refusal=refusal
             )
 
     async def _look_up(self, run, request, session, actor) -> tuple[str | None, str | None]:
@@ -343,6 +338,26 @@ class LinkedInRequestsActivities:
             self.cloud,
             run,
             key=f"{run.id}:requests:check:{stamp}",
+        )
+
+    @activity.defn(name="linkedin_requests_withdraw")
+    async def withdraw(self, control: dict) -> dict:
+        """Withdraw the next of the member's old unanswered requests (linkedin_withdrawals), for
+        the daily run that asks: their campaigns, or their own read of who viewed them. A read
+        on a teammate's LinkedIn only counts viewers, so it withdraws nothing."""
+
+        run = await self.db.get_run(UUID(str(control["run_id"])))
+        if run is None or run.status.value not in {"pending", "running"}:
+            raise ApplicationError("This LinkedIn run is no longer active.", non_retryable=True)
+        if run.executor != CAMPAIGNS_KEY and not (run.executor == viewers.KEY and viewers.own(run)):
+            return {"withdrawn": 0, "more": False}
+        return await linkedin_withdrawals.withdraw(
+            self.db,
+            self.settings,
+            self.cipher,
+            self.cloud,
+            run,
+            key=f"{run.id}:withdraw:{int(control['read'])}",
         )
 
     @activity.defn(name="linkedin_requests_finish")

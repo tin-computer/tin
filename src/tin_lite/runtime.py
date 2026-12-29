@@ -510,7 +510,6 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         database=database,
         storage=storage,
         router=model_router,
-        delegate=Delegate(delegate_key) if delegate_key else None,
     )
     meeting_tasks_activities = MeetingTasksActivities(
         database=database,
@@ -558,6 +557,11 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
     from tin_lite.crm_sync_activities import CrmSyncActivities
 
     crm_sync_activities = CrmSyncActivities(
+        database=database, storage=storage, integrations=integrations
+    )
+    from tin_lite.hubspot_handover_activities import HubSpotHandoverActivities
+
+    hubspot_handover_activities = HubSpotHandoverActivities(
         database=database, storage=storage, integrations=integrations
     )
     # A client's daily market brief: code fetches, the analyst child judges, Tin publishes.
@@ -627,7 +631,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         linkedin_listening_activities.results_failure,
         engagers_activities.prepare,
         engagers_activities.posts,
+        engagers_activities.company_posts,
         engagers_activities.reactions,
+        engagers_activities.comments,
         engagers_activities.score,
         engagers_activities.accepted,
         engagers_activities.publish,
@@ -658,6 +664,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         requests_activities.next,
         requests_activities.send,
         requests_activities.check,
+        requests_activities.withdraw,
         requests_activities.finish,
         requests_activities.failure,
         messages_activities.prepare,
@@ -702,6 +709,9 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         crm_sync_activities.run,
         crm_sync_activities.publish,
         crm_sync_activities.failure,
+        hubspot_handover_activities.run,
+        hubspot_handover_activities.publish,
+        hubspot_handover_activities.failure,
         rb2b_activities.judge,
         rb2b_activities.find,
         rb2b_activities.rate_people,

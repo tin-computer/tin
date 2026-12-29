@@ -70,7 +70,7 @@ test("card: set up from Start here's address, then waiting, and the rail shows A
     await analyticsCard(page).getByRole("button", {name: "Set up", exact: true}).click();
     await analyticsCard(page).getByText(/waiting for the first visit · checked \d\d:\d\d/).waitFor();
     assert.deepEqual(writes, [{action: "setup", body: {}}]);
-    assert.equal(await analyticsCard(page).locator(".analytics-mark").getAttribute("class"), "analytics-mark is-waiting");
+    assert.equal(await analyticsCard(page).locator(".integration-tag").innerText(), "Waiting");
     assert.equal(await page.locator('.nav-item[data-view="analytics"]').isVisible(), true);
   });
 });

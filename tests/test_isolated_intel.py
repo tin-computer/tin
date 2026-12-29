@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import importlib
 import json
 import os
 import pwd
@@ -28,7 +29,7 @@ GOOD = {
 
 
 def helper():
-    return load_sandbox_module("isolated_procedure")
+    return load_sandbox_module("sandbox_guard")
 
 
 def test_the_worker_gets_the_intel_settings_and_nothing_else(monkeypatch):
@@ -156,7 +157,7 @@ def test_check_intel_matches_the_pinned_cli_version(monkeypatch, tmp_path):
 
 
 def test_the_controller_and_the_runtime_agree_on_paths():
-    controller = load_sandbox_module("agent_procedure")
+    controller = load_sandbox_module("harness_antigravity")
     module = helper()
     assert str(module.INTEL_INPUT) == INTEL_INPUT_PATH
     assert controller.INTEL_DB == str(module.INTEL_DB)
@@ -165,7 +166,13 @@ def test_the_controller_and_the_runtime_agree_on_paths():
 
 
 def test_the_brief_names_the_intel_command_only_for_judges():
-    controller = load_sandbox_module("agent_procedure")
+    module = load_sandbox_module("procedure_brief")
+    antigravity = importlib.import_module("harness_antigravity")
+    contract = {"model": "gemini-4-neon", "effort": "high"}
+
+    def brief(context):
+        return module.brief(context, antigravity.AntigravityHarness(context, {}, contract))
+
     base = {
         "workflow_key": "intel.world_judge",
         "prompt": "Write today's world stories.",
@@ -181,7 +188,5 @@ def test_the_brief_names_the_intel_command_only_for_judges():
         "project_skills": [],
         "inputs": {"day": "2026-11-24"},
     }
-    assert "`intel` command" in controller.brief(
-        {**base, "intel": {"scope": "world"}}, "project.artifact", "p"
-    )
-    assert "`intel` command" not in controller.brief(base, "project.artifact", "p")
+    assert "`intel` command" in brief({**base, "intel": {"scope": "world"}})
+    assert "`intel` command" not in brief(base)

@@ -120,12 +120,15 @@ class SiteView:
         search_queries: list[dict],
         angles: bool = True,
         basics: bool = False,
+        canonical_missing: bool = False,
     ) -> None:
         self.host, self.hosts = host, hosts
         # Audit policy v11's added checks; a run pinned to v10 keeps v10's findings.
         self.angles = angles
         # Audit policy v16's added checks; a run pinned to v15 or earlier keeps its findings.
         self.basics = basics
+        # Audit policy v17's added check; a run pinned to v16 or earlier keeps its findings.
+        self.canonical_missing = canonical_missing
         files = site.get("files") or {}
         self.site_status = files.get("status", "not_collected")
         self.robots = files.get("robots") or {
@@ -866,6 +869,41 @@ def _indexation_findings(view: SiteView, host: str) -> list[dict]:
                 priority="quick_win",
                 evidence_kind="page_fetch",
                 urls=[f["url"] for f in multiple],
+                next_action="technical_fix",
+                evidence_refs=["site.pages"],
+            )
+        )
+    # v17: an indexable page that names no canonical leaves the choice between its address
+    # variants (www or bare, a trailing slash, tracking parameters) to the search engine.
+    # Sign-in and ad landing pages are left out: their finding is a noindex.
+    bare = [
+        f
+        for f in observed
+        if view.canonical_missing
+        and f.get("canonical_count") == 0
+        and view.open_to_index(url_key(f["url"]))
+        and not is_utility_url(f["url"])
+        and not is_ad_landing_url(f["url"])
+    ]
+    if bare:
+        findings.append(
+            site_finding(
+                host=host,
+                check_id="indexation.canonical_missing",
+                category="site",
+                area="crawlability_indexation",
+                issue="Indexable pages have no canonical tag",
+                impact="medium" if any(view.search.get(url_key(f["url"])) for f in bare) else "low",
+                evidence=[
+                    f"Open to indexing with no canonical link tag: {count(len(bare), 'page')}.",
+                    f"Examples: {', '.join(_path(f['url']) for f in bare[:8])}",
+                    "Without one, a search engine picks which address of the page to keep, and "
+                    "links to the other addresses may not count for it.",
+                ],
+                fix="Give each page a canonical link tag that names its own absolute URL.",
+                priority="quick_win",
+                evidence_kind="page_fetch",
+                urls=[f["url"] for f in bare],
                 next_action="technical_fix",
                 evidence_refs=["site.pages"],
             )

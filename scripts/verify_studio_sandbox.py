@@ -68,13 +68,13 @@ async def verify(*, url: str, api: bool = False) -> None:
         if api:
             await sandbox.commands.run(
                 "mkdir -p /home/user/project && "
-                "/usr/bin/sudo -n /opt/tin-lite/isolated-procedure prepare",
+                "/usr/bin/sudo -n /opt/tin-lite/sandbox_guard.py prepare",
                 timeout=45,
             )
             boundary = await sandbox.commands.run(
                 "test ! -r /home/user/.codex/config.toml && "
                 "test ! -r /home/user/.tin-lite && "
-                "test ! -w /opt/tin-lite/isolated-procedure",
+                "test ! -w /opt/tin-lite/sandbox_guard.py",
                 user="tin-work",
                 timeout=10,
             )

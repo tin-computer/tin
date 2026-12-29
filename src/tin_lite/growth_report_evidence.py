@@ -290,7 +290,9 @@ def sitemap_locs(body: bytes) -> tuple[list[str], bool]:
     """The <loc> URLs of a sitemap and whether it's an index of sitemaps."""
 
     text = body.decode("utf-8", "replace")
-    locs = [html.unescape(u.strip()) for u in re.findall(r"(?is)<loc>\s*(.*?)\s*</loc>", text)]
+    # Up to the next tag, never further: an unclosed <loc> must not be searched for over and over.
+    found = re.findall(r"(?i)<loc>(?:\s*+<!\[CDATA\[)?+([^<]*+)</loc>", text)
+    locs = [html.unescape(u.strip().removesuffix("]]>").strip()) for u in found]
     return locs, bool(re.search(r"(?i)<sitemapindex\b", text))
 
 

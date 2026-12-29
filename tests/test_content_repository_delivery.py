@@ -13,6 +13,7 @@ from test_procedure_publication import publication_db as publication_db
 from tin_lite import content_repository_delivery as delivery
 from tin_lite import website_change
 from tin_lite.catalog import BUILTIN_WORKFLOWS
+from tin_lite.domain import RunStatus
 from tin_lite.organic_audit import canonical_json
 from tin_lite.procedures import procedure_checkpoint_path
 from tin_lite.run_service import start_workflow_run
@@ -508,6 +509,19 @@ async def test_retry_after_the_other_pr_merged_runs_again(publication_db, monkey
     assert f.runtime.integrations.github_create_pull_request.await_count == 2
     call = f.runtime.integrations.github_create_pull_request.call_args.kwargs
     assert call["allow_unrelated_base_advance"] is True
+
+
+async def test_a_stopped_adaptation_can_be_replaced(publication_db, monkeypatch):
+    f = await prepared(publication_db, monkeypatch)
+    stopped = await deliver_start(f)
+    await f.db.stop_codex_procedure(run_id=stopped.id, project_id=f.project.id, actor=ACTOR)
+    stopped = await f.db.get_run(stopped.id)
+    assert stopped.status == RunStatus.STOPPED
+    source = await delivery.saved_source(f.db, stopped.id)
+    assert delivery.status_projection(stopped, source, {}, {})["status"] == "failed"
+    fresh = await deliver_start(f, inputs={**f.delivery_inputs, "retry_run_id": str(stopped.id)})
+    assert fresh.id != stopped.id
+    assert (await delivery.saved_source(f.db, fresh.id))["source_run_id"] == str(f.source.id)
 
 
 async def test_prepare_pr_after_a_refusal_starts_a_fresh_adaptation(publication_db, monkeypatch):

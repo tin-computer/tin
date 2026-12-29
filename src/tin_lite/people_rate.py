@@ -2,13 +2,14 @@
 
 `people.rate` runs the one ICP rater (`people_rating`, the same call RB2B and the LinkedIn reads
 use) over the project's people who visited, reacted, commented, viewed a profile, connected with
-a member since Tin first read their connections, or starred a repository and have no rating
-under the current ICP file. It's how a project's earlier visitors get rated when it starts using
-the rater, and how everyone is re-rated after the ICP file changes. Imported connections with
+a member since Tin first read their connections, starred a repository or were rated before, and
+have no current rating. It's how a project's earlier visitors get rated when it starts using
+the rater, how everyone moves to a new scale, and, with `again`, how everyone is re-rated after
+the ICP file changes. Imported connections with
 nothing but a `connected` event are never picked up on their own; a member who wants a list
 rated (a second-degree pull for a campaign, say) names its People tag, and the run then rates
-the people with that tag instead, whatever they did, and looks up no phone numbers. A member's
-own rating is never replaced.
+the people with that tag instead, whatever they did. A member's own
+rating is never replaced.
 
 A run rates in rounds that each fit one activity, and keeps going until nobody is left, a round
 gives nobody a rating (the model failing for everyone it tried) or the project's daily guard
@@ -20,7 +21,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from tin_lite import people_icp
+from tin_lite import people_icp, people_intent
 from tin_lite.domain import PEOPLE_RATE_WORKFLOW_NAME
 
 KEY = PEOPLE_RATE_WORKFLOW_NAME
@@ -37,9 +38,18 @@ INPUT_SCHEMA: dict[str, Any] = {
             "maxLength": 60,
             "description": (
                 "Leave empty to rate everyone who visited or engaged. Or name a People tag to "
-                "rate the people with it instead, such as a list pulled for a campaign; that run "
-                "looks up no phone numbers."
+                "rate the people with it instead, such as a list pulled for a campaign."
             ),
+        },
+        "again": {
+            "type": "boolean",
+            "title": "Your ICP file changed: rate everyone again",
+            "default": False,
+            "description": (
+                "Also rates again everyone rated before the last change to strategy/ICP.md. "
+                "Off, an edit to the file only counts for new ratings."
+            ),
+            "x-tin-ui": {"advanced": True},
         },
     },
     "required": ["project_id"],
@@ -66,7 +76,19 @@ def tag_of(inputs: dict | None) -> str | None:
     return clean_tag(tag) if isinstance(tag, str) and tag.strip() else None
 
 
-def report(people: list[dict], *, rated: int, left: int, tag: str | None = None) -> str:
+def again_of(inputs: dict | None) -> bool:
+    """Whether a run also rates whoever was rated against other words of the ICP file."""
+
+    return (inputs or {}).get("again") is True
+
+
+def report(
+    people: list[dict],
+    *,
+    rated: int,
+    left: int,
+    tag: str | None = None,
+) -> str:
     """The run's ratings, best fit first, with each reason."""
 
     lines = ["# People rated against your ICP", ""]
@@ -75,18 +97,25 @@ def report(people: list[dict], *, rated: int, left: int, tag: str | None = None)
     else:
         who = f"tagged {tag}" if tag else "who visited your site or engaged on LinkedIn or GitHub"
         lines += [
-            f"Tin rated {rated} {'person' if rated == 1 else 'people'} {who} and had no rating "
-            "under your current ICP file.",
+            f"Tin rated {rated} {'person' if rated == 1 else 'people'} {who}. Fit goes from 0 to "
+            f"{people_icp.FIT_MOST}: {people_icp.GOOD} is a good fit, {people_icp.STRONG} a strong "
+            "one, and 0 is someone your ICP rules out. Intent goes from 0 to 99 and comes from "
+            f"what they and their company did: a good fit with an intent of {people_intent.LEAD} "
+            "or more is a lead.",
+        ]
+    if people:
+        lines += [
+            "",
+            "## Everyone rated",
             "",
             "| Name | Headline | Fit | Intent | Why |",
             "| --- | --- | --- | --- | --- |",
         ]
         for person in people[:LISTED]:
-            fit = person.get("fit")
-            label = f"{fit} · {people_icp.RATINGS[fit]}" if fit in people_icp.RATINGS else "—"
+            label = people_icp.fit_text(person.get("fit")) or "—"
             lines.append(
                 f"| {_cell(person.get('name'))} | {_cell(person.get('headline'))} | {label} | "
-                f"{_cell(person.get('intent')) or '—'} | {_cell(person.get('reason'))} |"
+                f"{person.get('intent') or 0} | {_cell(person.get('reason'))} |"
             )
         if len(people) > LISTED:
             lines += ["", f"And {len(people) - LISTED} more, in Leads."]
@@ -103,7 +132,6 @@ def summary(
     available: bool,
     has_icp: bool,
     held: str = "",
-    phones: int = 0,
     tag: str | None = None,
 ) -> str:
     if held == "running":
@@ -114,13 +142,10 @@ def summary(
         return "Rating isn't available on this deployment, so nobody was rated."
     if not has_icp:
         return "Add strategy/ICP.md so Tin can rate people against it."
-    found = (
-        f" Found phone numbers for {phones} {'lead' if phones == 1 else 'leads'}." if phones else ""
-    )
     if not rated:
         if tag:
             return f"Everyone tagged {tag} already has a current rating."
-        return "Everyone who did something already has a current rating." + found
+        return "Everyone who did something already has a current rating."
     said = f"Rated {rated} {'person' if rated == 1 else 'people'}"
     said += f", {good} a good or strong fit" if good else ", none a good or strong fit"
-    return said + (f"; {left} still to rate." if left else ".") + found
+    return said + (f"; {left} still to rate." if left else ".")

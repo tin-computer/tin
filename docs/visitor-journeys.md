@@ -175,13 +175,20 @@ declare the validator, because publishing it writes People.
 After publication, `visitor_people.py` writes each named person to [People](people-records.md):
 
 - a record recognized by their `email` (lowercase), created or reused;
-- `web_tier` (lead, new user or user, with where they stopped as the reason) and `web_summary`;
+- `web_tier` (`lead`, `new_user` or `user`, with where they stopped as the reason) and
+  `web_summary`. `lead` here only means they showed buying interest, whatever their fit: reports say
+  that, and a person's page says Visitor;
 - their `name`, only when no other source set one;
 - their `headline` ("Founder at Fieldnotes") from a new person's work, likewise only when unset.
   Their LinkedIn profile is never added as an identifier, so a namesake found by search cannot
   merge two records;
+- someone already in Leads by LinkedIn joins that record when their full name and company agree
+  (see [Recognizing a person](people-records.md#recognizing-a-person));
 - one `visited` event per person and window end date, with the summary, where they stopped,
   the suggested action and the replay link.
+
+Someone with no name shows by their email. A throwaway inbox or one key held down
+(`aaa@gmail.com`) stays in the report and gets no record.
 
 Writes are idempotent, skip people the founder asked Tin to forget, and never fail the run. A
 person row the report gets wrong (no email, an anonymous tier, a person the report never

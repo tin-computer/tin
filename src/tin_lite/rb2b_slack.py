@@ -1,11 +1,11 @@
 """RB2B visitors in Slack: a post for each strong or good fit, and a digest of the rest.
 
-A visitor rated 4 (strong fit) or 3 (good fit) gets a post of their own as soon as their run
-has rated them (`rb2b_notify`, through rb2b_alerts, which says when a good fit's visit counts
-and asks for a connection request). Everyone else of the day (good fits whose visit read no
-page that counts, weak fits, people who aren't a fit, people Tin couldn't rate, and company
-visits that got no post) goes in one digest at 18:00 in the project's time zone, covering the
-day since the previous digest. A day with nobody to list posts nothing.
+A visitor whose fit is good (people_icp.GOOD) or strong (STRONG) gets a post of their own as
+soon as their run has rated them (`rb2b_notify`, through rb2b_alerts, which says when a good
+fit's visit counts and asks for a connection request). Everyone else of the day (good fits whose
+visit read no page that counts, weak fits, people who aren't a fit, people Tin couldn't rate,
+and company visits that got no post) goes in one digest at 18:00 in the project's time zone,
+covering the day since the previous digest. A day with nobody to list posts nothing.
 
 These posts are for Tin's managed clients. Where they go is one lookup (`destination`): the
 channel Tin shares with the client in Tin's own Slack workspace, which an operator sets as the
@@ -38,11 +38,9 @@ from tin_lite.integrations import (
     IntegrationError,
     IntegrationRateLimitedError,
 )
+from tin_lite.people_icp import GOOD, STRONG, band
 
 logger = logging.getLogger(__name__)
-# A strong or good fit gets a post of their own (rb2b_alerts); the rest wait for the digest.
-STRONG, GOOD = 4, 3
-POSTED = {STRONG: "Strong fit", GOOD: "Good fit"}
 DIGEST_AT = time(18, 0)
 LOOP_SECONDS = 300
 TEXT = 2900
@@ -103,8 +101,15 @@ def _field(person: dict, key: str, part: str = "text"):
 
 
 def _fit(person: dict) -> int | None:
-    number = _field(person, "icp_fit", "number")
+    number = _field(person, "fit_score", "number")
     return int(number) if number is not None else None
+
+
+def posted(fit: int | None) -> bool:
+    """A strong or good fit gets a post of their own (rb2b_alerts); the rest wait for the
+    digest."""
+
+    return fit is not None and fit >= GOOD
 
 
 def _profile(person: dict) -> str:
@@ -168,7 +173,8 @@ def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) ->
     `alert` holds `kind` (person: RB2B or LinkedIn named them; company: RB2B named only their
     company), `people` (alert_person), `did` ("Read /pricing", "Viewed Jake's LinkedIn
     profile"), `source` ("from Google", "direct" or None), `facts` (or None), `company` for a
-    company visit, and `sender` (the sender's first name, or None when nobody sends)."""
+    company visit, and `sender` (the sender's first name, or None when nobody sends). A company
+    visit with nobody to contact says so."""
 
     people, sender = alert["people"], alert.get("sender")
     did, source, facts = alert.get("did") or "", alert.get("source"), alert.get("facts")
@@ -198,6 +204,11 @@ def hello_message(alert: dict, sent: frozenset[str] | set[str] = frozenset()) ->
                     + (f" ({_escape(person['title'])})" if person.get("title") else "")
                     for person in rest
                 )
+            )
+        if not people:
+            lines.append(
+                "The company fits your ICP."
+                + (" Tin found nobody there who does yet." if alert.get("looked", True) else "")
             )
         text = f"👋 Someone at {alert.get('company') or 'a company'} {_lowered(did)}"
     else:
@@ -267,11 +278,17 @@ def _button(text: str, url: str, action: str) -> dict:
 
 # The evening digest: everyone else of the day, a line per group, each a list of names.
 DIGEST_GROUPS = (
-    (3, "Good fit, no key page"),
-    (2, "Weak fit"),
-    (1, "Not a fit"),
+    ("good", "Good fit, no key page"),
+    ("weak", "Weak fit"),
+    ("out", "Not a fit"),
     (None, "Not rated"),
 )
+
+
+def _digest_band(person: dict) -> str | None:
+    found = band(_fit(person))
+    # A strong fit always gets a post; one rated so only since is good news all the same.
+    return "good" if found == "strong" else found
 
 
 def digest_message(
@@ -288,12 +305,8 @@ def digest_message(
     count = len(people) + len(companies)
     said = f"{count} more visitor{'s' if count != 1 else ''} today"
     groups = []
-    for fit, label in DIGEST_GROUPS:
-        group = [
-            person
-            for person in people
-            if (_fit(person) if _fit(person) in (1, 2, 3) else None) == fit
-        ]
+    for wanted, label in DIGEST_GROUPS:
+        group = [person for person in people if _digest_band(person) == wanted]
         if group:
             groups.append((label, [_digest_name(person) for person in group]))
     names = list(dict.fromkeys(_cut(c.get("name") or "A company", 80) for c in companies))
@@ -317,13 +330,14 @@ def _digest_name(person: dict) -> tuple[str, str]:
     return (f"<{link}|{_escape(name)}>" if link else _escape(name)), name
 
 
-def _group_line(label: str, names: list[tuple[str, str]], budget: int) -> str:
+def _group_line(label: str, names: list[tuple[str, str]], budget: int, more_url: str = "") -> str:
     line, shown = f"{label}: ", 0
     for index, (text, _) in enumerate(names):
         more = len(names) - index
         piece = (", " if shown else "") + text
         if shown and len(line) + len(piece) + len(f", and {more} more in Tin") > budget:
-            return line + f", and {more} more in Tin"
+            rest = f"{more} more in Tin"
+            return f"{line}, and <{more_url}|{rest}>" if more_url else f"{line}, and {rest}"
         line += piece
         shown += 1
     return line
@@ -451,8 +465,12 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
     """RB2B visitors Tin recorded in [start, end) whose current fit isn't good or strong, and
     good fits Tin never posted (their visit read no page that counts). By when Tin recorded the
     visit, not when it happened: a visit is read about ten minutes after it, so one just before
-    18:00 lands in the next digest rather than none."""
+    18:00 lands in the next digest rather than none. Where visits get no post of their own
+    (main_channel.folds_visits), everyone is listed but those a post already named in it."""
 
+    from tin_lite import main_channel
+
+    folded = await main_channel.folds_visits(conn, project_id)
     rows = await conn.fetch(
         """SELECT COALESCE(r.merged_into, r.id) AS id,
                max(COALESCE(e.occurred_at, e.recorded_at)) AS seen
@@ -469,13 +487,30 @@ async def digest_people(conn, project_id: UUID, start: datetime, end: datetime) 
         found = await records.people(conn, project_id, only=row["id"])
         if not found:
             continue
+        if folded:
+            if not await _alerted(conn, project_id, row["id"], since=start):
+                people.append(found[0])
+            continue
         fit = _fit(found[0])
-        if fit not in POSTED or (fit == GOOD and not await _alerted(conn, project_id, row["id"])):
+        if not posted(fit) or (fit < STRONG and not await _alerted(conn, project_id, row["id"])):
             people.append(found[0])
     return people
 
 
-async def _alerted(conn, project_id: UUID, person_id: UUID) -> bool:
+async def _alerted(conn, project_id: UUID, person_id: UUID, *, since=None) -> bool:
+    """Whether an alert named this person, or, with `since`, whether its post went out then."""
+
+    if since is not None:
+        return await conn.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM rb2b_alerts a JOIN records m ON m.id = a.record_id
+                              JOIN rb2b_slack_posts p ON p.project_id = a.project_id
+                                AND p.post_key = a.post_key
+                              WHERE a.project_id = $1 AND COALESCE(m.merged_into, m.id) = $2
+                                AND p.status <> 'failed' AND p.created_at >= $3)""",
+            project_id,
+            person_id,
+            since,
+        )
     return await conn.fetchval(
         """SELECT EXISTS (SELECT 1 FROM rb2b_alerts a JOIN records m ON m.id = a.record_id
                           WHERE a.project_id = $1 AND COALESCE(m.merged_into, m.id) = $2)""",
@@ -513,7 +548,8 @@ async def digest_companies(conn, project_id: UUID, start: datetime, end: datetim
 
 
 async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = None) -> int:
-    """Post every digest that is due. Returns how many were posted."""
+    """Post every digest that is due. Returns how many were posted. A project with a daily
+    post lists the day's visitors there instead (notifications_daily.py)."""
 
     from tin_lite.product_urls import dashboard_url
 
@@ -523,7 +559,9 @@ async def post_digests(runtime: Any, settings: Any, *, now: datetime | None = No
     hooks = await db.pool.fetch(
         """SELECT h.project_id, p.name, p.timezone FROM rb2b_hooks h
            JOIN projects p ON p.id = h.project_id
-           WHERE h.slack_channel_id IS NOT NULL"""
+           WHERE h.slack_channel_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM notification_channels n
+                             WHERE n.project_id = h.project_id AND n.daily_post)"""
     )
     posted = 0
     for hook in hooks:
@@ -585,7 +623,7 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
         # reads of who accepted and the posts about each accept ride on the same pass, each on
         # its own so one that breaks never stops the others. A read that keeps failing reaches
         # Tin's ops channel (ops_watch.accept_reads).
-        from tin_lite import linkedin_accepts
+        from tin_lite import linkedin_accepts, main_channel_leads, notifications_daily
 
         for step, failed in (
             (rb2b_alerts.follow_up, "RB2B alert follow-ups could not run this time."),
@@ -595,6 +633,9 @@ async def digest_loop(runtime: Any, settings: Any) -> None:
                 "Accepted connection requests could not be posted this time.",
             ),
             (linkedin_accepts.follow_posts, "Accepted posts could not be followed this time."),
+            (notifications_daily.post_daily, "The daily posts could not be posted this time."),
+            (main_channel_leads.post_leads, "New leads could not be posted this time."),
+            (main_channel_leads.post_asked, "Booked calls could not be posted this time."),
         ):
             try:
                 await step(runtime, settings)

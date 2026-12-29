@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import time
 
@@ -70,6 +71,39 @@ async def test_requests_go_to_the_vetted_address_with_the_name_for_tls():
     assert seen[0].extensions["sni_hostname"] == "news.example"
     assert seen[0].headers["user-agent"] == "test-agent"
     assert "cookie" not in seen[1].headers
+
+
+async def test_two_sites_on_one_address_never_share_a_connection(monkeypatch):
+    """A CDN serves many sites from one address and refuses a request for one site on a
+    connection opened for another."""
+    connections = []
+
+    async def serve(stream, writer):
+        hosts = []
+        connections.append(hosts)
+        while head := await stream.readline():
+            while (line := await stream.readline()).strip():
+                name, _, value = line.decode().partition(":")
+                if name.lower() == "host":
+                    hosts.append(value.strip().partition(":")[0])
+            assert head.startswith(b"GET ")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+        writer.close()
+
+    async def local(self, host, port):
+        return "127.0.0.1"
+
+    monkeypatch.setattr(intel_http.PublicReader, "address", local)
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        async with intel_http.PublicReader(user_agent="test-agent") as r:
+            for host in ("news.example", "other.example"):
+                assert (await r.get(f"http://{host}:{port}/feed")).status == 200
+    finally:
+        server.close()
+    assert connections == [["news.example"], ["other.example"]]
 
 
 async def test_each_redirect_is_vetted_again():
@@ -167,7 +201,7 @@ async def test_paced_hosts_take_turns(monkeypatch):
 
 
 async def test_a_callers_retries_are_honoured_on_a_paced_host(monkeypatch):
-    """One retry policy: a caller that handles a host's refusals itself (Arctic Shift) passes
+    """One retry policy: a caller that handles a host's refusals itself (Reddit's) passes
     retries=0 and sees the first 429, not four more waits of the reader's own."""
     monkeypatch.setitem(intel_http.HOST_GAP, "news.example", 0.0)
     intel_http._host_next.pop("news.example", None)
@@ -189,3 +223,27 @@ async def test_a_callers_retries_are_honoured_on_a_paced_host(monkeypatch):
         # Left unsaid, a paced host gets the reader's own patience.
         await r.get("https://news.example/api")
     assert len(calls) == intel_http.DEFAULT_PACED_RETRIES + 1
+
+
+async def test_a_key_is_never_sent_on_to_another_host():
+    asked = []
+
+    def handler(request):
+        host = request.headers["host"]
+        asked.append((host, request.headers.get("x-api-key"), request.headers.get("accept")))
+        if request.url.path == "/start":
+            return answer(302, headers={"location": "/same"})
+        if request.url.path == "/same":
+            return answer(302, headers={"location": "https://other.example/end"})
+        return answer(200, text="ok")
+
+    async with reader(handler) as r:
+        found = await r.get(
+            "https://news.example/start", headers={"x-api-key": "secret", "Accept": "a/b"}
+        )
+    assert found.status == 200
+    assert asked == [
+        ("news.example", "secret", "a/b"),
+        ("news.example", "secret", "a/b"),
+        ("other.example", None, "a/b"),
+    ]

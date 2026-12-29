@@ -98,6 +98,7 @@ Postgres as `relay_rejection` (`status`, a reason code such as `context_bound` f
 over-size request, the 422 codes above, `request_limit`, `token_limit`, `upstream_rejected`
 with `upstream_status`, `stream_unconfirmed` or `relay_timeout`, the operation and the time).
 Later refusals do not replace it, and the run's failure message names the code and status.
+A lost connection the run came back from is removed when its next request is admitted.
 The controller also prints each agent narration line (not the structured result)
 as a bounded `TIN_CODEX_PROGRESS` frame. The switchboard redacts run secrets and projects
 the latest line to the run's `progress_summary` in Postgres, unless product code owns the
@@ -321,7 +322,9 @@ Metadata-only usage persists before billing observation and terminal stream deli
 Settlement repairs an interrupted billing projection from that receipt without repurchasing.
 Missing cache counters, mismatched models/tiers, inconsistent totals or missing usage remain
 unpriced and block further paid requests. Existing 24-hour reconciliation absorbs unresolved
-cost; it does not fabricate zero-token usage. Valid usage is billable even when generation
+cost; it does not fabricate zero-token usage. A request the provider never finished answering is
+the exception: it is absorbed at once, with its cost recorded as unknown, and the run goes on
+([when a provider fails](agent-harnesses.md#when-a-provider-fails)). Valid usage is billable even when generation
 or later artifact validation fails. Settlement occurs after paid work stops, including review
 waits, rounds half-up **once per root run**, and posts one idempotent ledger charge.
 

@@ -81,8 +81,7 @@ counts like a reaction or a profile view (`people_records.SOCIAL`):
 - People lists them in All people and Social, not Connections; their panel reads "Became your
   new connection on LinkedIn".
 - The ICP rater picks them up the next time it rates the project's people (a LinkedIn read's
-  rating step, or `people.rate`), and a good or strong fit gets the
-  [phone lookup](rb2b-webhook.md#phone-numbers-for-leads).
+  rating step, or `people.rate`).
 - The run's summary says how many connected since the last run.
 
 A member whose list was read before this existed gets the first connection Tin recorded for

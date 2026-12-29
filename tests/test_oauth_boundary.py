@@ -83,7 +83,7 @@ async def test_unsafe_runtime_entrypoints_kill_before_connect_or_proxy(monkeypat
     connect.assert_not_awaited()
 
 
-@pytest.mark.parametrize("name", ["design", "task", "procedure"])
+@pytest.mark.parametrize("name", ["task", "procedure"])
 def test_legacy_shell_entrypoints_fail_before_fetching_credentials(name):
     script = Path(__file__).parents[1] / "sandbox" / f"run_{name}.sh"
     result = subprocess.run(  # noqa: S603 -- repository script, empty synthetic environment

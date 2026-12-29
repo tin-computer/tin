@@ -7,16 +7,15 @@ collisions included), and thread comments are attached so the judge reads the co
 - Hacker News: Algolia's search_by_date for stories and comments, and its items API for the
   thread. Multi-word queries are sent as quoted phrases (`quote_multiword`), and the config's
   `extra_params` (typoTolerance, queryType) stop Algolia's typo and prefix matching.
-- Reddit, through Arctic Shift (reddit.com refuses data-center readers): each subreddit's
-  in-window posts are listed once and its `post_queries` matched locally on title and body
-  (Arctic Shift's full-text post search over a time range times out); `comment_queries` use its
-  comment body search. A comment brings its post and thread; a post its top comments.
+- Reddit, through ScrapeCreators (reddit.com refuses data-center readers), with Tin's key: each
+  subreddit's newest posts are listed back to the window's start and its `post_queries` matched
+  locally on title and body; `comment_queries` search the subreddit's comments for the phrase. A
+  comment brings its post and thread; a post its top comments.
 
 The config is not a `sources` list: `expand` turns it into one source per HN query (method
 `hn`) and one per subreddit (method `reddit`), so each has its own status and a retried fetch
-skips the ones already done. Endpoints are Tin's, not the config's. Both hosts are paced
-process-wide by the PublicReader (http.HOST_GAP). Everything fetched is untrusted data, never
-instructions.
+skips the ones already done. Endpoints are Tin's, not the config's. Everything fetched is
+untrusted data, never instructions.
 """
 
 from __future__ import annotations
@@ -24,24 +23,28 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import logging
 import re
 import urllib.parse
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from tin_lite.intel_fetch.feeds import clean_url
 from tin_lite.intel_fetch.http import FetchError
 from tin_lite.intel_fetch.items import Item, Window, iso
 
+logger = logging.getLogger(__name__)
+
 USER_AGENT = "tin-intel-fetcher/1.0 (read-only research)"
 HN_SEARCH = "https://hn.algolia.com/api/v1/search_by_date"
 HN_ITEM = "https://hn.algolia.com/api/v1/items/{id}"
 HN_WEB = "https://news.ycombinator.com/item?id={}"
-ARCTIC = "https://arctic-shift.photon-reddit.com/api"
+REDDIT_API = "https://api.scrapecreators.com/v1/reddit"
 REDDIT_WEB = "https://www.reddit.com"
 HN_EXTRA = {"typoTolerance", "queryType", "advancedSyntax", "restrictSearchableAttributes"}
 HN_PAGES = 10  # runaway guard: 2,000 hits for one query in one window
-REDDIT_PAGES = 50
-ARCTIC_TRIES = 6
+REDDIT_PAGES = 50  # runaway guard: about 1,200 posts, more than Reddit lists
+REDDIT_TRIES = 4
 METHOD_NAMES = ("hn", "reddit")
 
 
@@ -329,110 +332,135 @@ async def m_hn(src: dict, window: Window, ctx: dict) -> list[Item]:
     return items
 
 
-# Reddit, through Arctic Shift.
+# Reddit, through ScrapeCreators.
 
 
-def _reset(headers: dict) -> float:
-    try:
-        return min(max(float(headers.get("x-ratelimit-reset") or 30) + 1, 2), 65)
-    except ValueError:
-        return 30.0
-
-
-async def _arctic(ctx: dict, path: str, params: dict) -> dict:
-    """One Arctic Shift call. A spent per-minute budget comes back as "Too many requests" (as
-    HTTP 200 with an error body, or a 422 or 429), with x-ratelimit-reset; an expensive search
-    as a "Timeout" error. Both are waited out a few times; anything else fails the source."""
-    url = f"{ARCTIC}/{path}?" + urllib.parse.urlencode(params)
+async def _reddit(
+    ctx: dict, path: str, params: dict, usable: Callable[[dict], bool] = lambda body: True
+) -> dict:
+    """One ScrapeCreators call. It sometimes answers 200 with nothing in it (no post, or a post
+    without its comments), and the same request works a moment later, so an answer that isn't
+    `usable` is asked for again like a 429 or a 5xx. A refused key, spent credits or an unknown
+    subreddit fails the source at once."""
+    key = ctx.get("reddit_key")
+    if not key:
+        raise FetchError("Reddit isn't set up: TIN_LITE_SCRAPECREATORS_API_KEY is missing")
+    url = f"{REDDIT_API}/{path}?" + urllib.parse.urlencode(params)
     sleep = ctx.get("sleep") or asyncio.sleep
     last = "no answer"
-    for attempt in range(ARCTIC_TRIES):
-        # This loop is the one retry policy for Arctic Shift: the reader retries nothing, so
-        # a spent budget is waited out here and, if it lasts, reported as what it is.
-        response = await ctx["reader"].get(url, headers={"Accept": "application/json"}, retries=0)
+    for attempt in range(REDDIT_TRIES):
+        if attempt:
+            await sleep(2 * 2**attempt)
+        # This loop is the one retry policy for Reddit: the reader retries nothing.
+        response = await ctx["reader"].get(
+            url, headers={"Accept": "application/json", "x-api-key": key}, retries=0
+        )
+        ctx["http"] = response.status or None
         if response.status == 200:
             try:
                 body = json.loads(response.body)
             except ValueError:
-                body, error = None, "the answer was not JSON"
-            else:
-                error = str(body.get("error") or "") if isinstance(body, dict) else ""
-            if not error:
-                ctx["http"] = 200
-                return body if isinstance(body, dict) else {}
-        else:
-            error = response.error or f"HTTP {response.status}"
-            ctx["http"] = response.status or None
-        last = error[:200]
-        lowered = error.lower()
-        if "too many" in lowered or response.status == 429:
-            await sleep(_reset(response.headers))
+                last = "the answer was not JSON"
+                continue
+            if isinstance(body, dict) and body.get("success") is not False and usable(body):
+                return body
+            last = "the answer was empty"
             continue
-        if "timeout" in lowered or "not json" in lowered:
-            if attempt >= 2:
-                break
-            await sleep(10 * (attempt + 1))
-            continue
-        if response.status == 200 or response.status in {400, 401, 403, 404, 422}:
+        last = (response.error or f"HTTP {response.status}")[:200]
+        if 400 <= response.status < 500 and response.status not in {408, 429}:
             break
-        if attempt >= 3:
+    raise FetchError(f"ScrapeCreators: {last}"[:300])
+
+
+def _rows(body: dict, name: str) -> list[dict]:
+    return [row for row in body.get(name) or [] if isinstance(row, dict)]
+
+
+async def _reddit_newest(
+    ctx: dict, path: str, params: dict, name: str, window: Window, created: Callable[[dict], float]
+) -> list[dict]:
+    """Every in-window row of a newest-first list, oldest first. `name` is the list's field. No
+    comments match a phrase on most days, but every subreddit has a newest post: a first page
+    without one is an empty answer, not a quiet day."""
+
+    def usable(body: dict) -> bool:
+        found = body.get(name)
+        return isinstance(found, list) and bool(found or after or name != "posts")
+
+    since, until = window.since.timestamp(), window.until.timestamp()
+    rows: dict[str, dict] = {}
+    after = None
+    for page in range(REDDIT_PAGES):
+        try:
+            body = await _reddit(
+                ctx,
+                path,
+                {**params, **({"after": after} if after else {})},
+                usable,
+            )
+        except FetchError as exc:
+            if not page:
+                raise
+            # The newest pages are kept; what is lost is the window's oldest part.
+            logger.warning("reddit %s stopped after %d pages: %s", path, page, exc)
             break
-        await sleep(4 + 4 * attempt)
-    raise FetchError(f"Arctic Shift: {last}"[:300])
-
-
-async def _reddit_page(ctx: dict, path: str, params: dict, window: Window) -> tuple[list, str]:
-    """Every in-window row of a search, oldest first, paginated by created_utc."""
-    rows: list[dict] = []
-    after = str(int(window.since.timestamp()))
-    before = str(int(window.until.timestamp()))
-    for _ in range(REDDIT_PAGES):
-        body = await _arctic(
-            ctx, path, {**params, "after": after, "before": before, "sort": "asc", "limit": 100}
-        )
-        data = [row for row in body.get("data") or [] if isinstance(row, dict)]
-        rows.extend(data)
-        if len(data) < 100:
+        found = _rows(body, name)
+        dated = []
+        for row in found:
+            try:
+                dated.append((created(row), row))
+            except (KeyError, TypeError, ValueError):
+                continue  # one malformed row never stops the subreddit
+        for when, row in dated:
+            if since <= when <= until:
+                rows.setdefault(str(row.get("id")), row)
+        after = body.get("after")
+        if not after or not dated or dated[-1][0] < since:
             break
-        newest = str(int(data[-1]["created_utc"]))
-        after = newest if newest != after else str(int(newest) + 1)
-    return rows, f"{ARCTIC}/{path}?" + urllib.parse.urlencode(params)
+    return list(rows.values())[::-1]
 
 
-async def _reddit_tree(ctx: dict, link_id: str) -> list:
+def _bare(value: str | None) -> str:
+    """A Reddit id without its type prefix (t1_, t3_)."""
+    return re.sub(r"^t[0-9]_", "", str(value or ""))
+
+
+async def _reddit_thread(ctx: dict, link_id: str, permalink: str) -> tuple[dict, list]:
+    """A post and its comments as (depth, comment, parent), read once for a source. Only threads
+    known to have comments are read, so an answer without any is an empty one: asked for again,
+    and when it stays that way (they were all removed) the post is kept without them."""
     trees = ctx.setdefault("reddit_trees", {})
     if link_id in trees:
         return trees[link_id]
     flat: list = []
+    post: dict = {}
+
+    def usable(body: dict) -> bool:
+        found = body.get("post")
+        if isinstance(found, dict) and found.get("title"):
+            post.update(found)
+        return bool(post and _rows(body, "comments"))
+
     try:
-        body = await _arctic(ctx, "comments/tree", {"link_id": f"t3_{link_id}", "limit": 500})
+        body = await _reddit(
+            ctx, "post/comments", {"url": REDDIT_WEB + permalink, "sort": "top"}, usable
+        )
     except FetchError:
         body = {}
 
     def walk(nodes, depth, parent):
-        for node in nodes or []:
-            if not isinstance(node, dict) or node.get("kind") != "t1":
-                continue
-            data = node.get("data") or {}
-            flat.append((depth, data, parent))
-            replies = data.get("replies")
-            if isinstance(replies, dict):
-                walk((replies.get("data") or {}).get("children"), depth + 1, data)
+        for node in nodes:
+            flat.append((depth, node, parent))
+            walk(_replies(node), depth + 1, node)
 
-    walk(body.get("data") or [], 0, None)
-    trees[link_id] = flat
-    return flat
+    walk(_rows(body, "comments"), 0, None)
+    trees[link_id] = (post, flat)
+    return trees[link_id]
 
 
-async def _reddit_post(ctx: dict, post_id: str) -> dict | None:
-    posts = ctx.setdefault("reddit_posts", {})
-    if post_id not in posts:
-        try:
-            body = await _arctic(ctx, "posts/ids", {"ids": post_id})
-            posts[post_id] = (body.get("data") or [None])[0]
-        except FetchError:
-            posts[post_id] = None
-    return posts[post_id]
+def _replies(comment: dict) -> list[dict]:
+    replies = comment.get("replies")
+    return _rows(replies, "items") if isinstance(replies, dict) else []
 
 
 def _ok_body(comment: dict) -> bool:
@@ -440,33 +468,26 @@ def _ok_body(comment: dict) -> bool:
     return bool(body) and body not in ("[deleted]", "[removed]")
 
 
-async def _reddit_thread(ctx: dict, link_id: str, focus_id: str | None = None) -> str:
-    if ctx.get("skip_threads"):
-        return ""
+def _thread_text(ctx: dict, flat: list, focus_id: str | None = None) -> str:
     opts = ctx.get("reddit") or {}
     most, chars = opts.get("max_comments", 10), opts.get("max_chars", 1200)
-    flat = await _reddit_tree(ctx, link_id)
     lines = []
     if focus_id:
         for _depth, comment, parent in flat:
-            if comment.get("id") == focus_id:
+            if _bare(comment.get("id")) == focus_id:
                 if parent is not None and _ok_body(parent):
                     lines.append(f"[parent] {parent.get('author')}: {clip(parent['body'], chars)}")
-                replies = comment.get("replies")
-                kids = (
-                    ((replies.get("data") or {}).get("children") or [])
-                    if isinstance(replies, dict)
-                    else []
-                )
-                for kid in kids[:most]:
-                    data = kid.get("data") or {}
-                    if _ok_body(data):
-                        lines.append(f"[reply] {data.get('author')}: {clip(data['body'], chars)}")
+                for reply in _replies(comment)[:most]:
+                    if _ok_body(reply):
+                        lines.append(f"[reply] {reply.get('author')}: {clip(reply['body'], chars)}")
                 break
     top = [
         c
         for d, c, _p in flat
-        if d <= 1 and _ok_body(c) and c.get("id") != focus_id and c.get("author") != "AutoModerator"
+        if d <= 1
+        and _ok_body(c)
+        and _bare(c.get("id")) != focus_id
+        and c.get("author") != "AutoModerator"
     ]
     top.sort(key=lambda c: (-(c.get("score") or 0), -len(c.get("body") or "")))
     for comment in top[: most if not focus_id else max(2, most // 3)]:
@@ -476,24 +497,31 @@ async def _reddit_thread(ctx: dict, link_id: str, focus_id: str | None = None) -
     return "\n\n".join(lines)
 
 
+def _post_url(post: dict, perma: str) -> str:
+    """What a link post points at; a text, image, gallery or crosspost is its own thread."""
+    url = str(post.get("url") or "")
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not host or re.search(r"(^|\.)(reddit\.com|redd\.it)$", host):
+        return perma
+    return clean_url(url) or perma
+
+
 async def _post_item(ctx: dict, post: dict, source_url: str) -> Item:
-    perma = REDDIT_WEB + (post.get("permalink") or f"/r/{post['subreddit']}/comments/{post['id']}/")
+    post_id = _bare(post["id"])
+    path = post.get("permalink") or f"/r/{post['subreddit']}/comments/{post_id}/"
+    perma = REDDIT_WEB + path
     own = (post.get("selftext") or "").strip()
     if own in ("[deleted]", "[removed]"):
-        # Arctic Shift captures posts within seconds and never refreshes them, so a post held by
-        # automod or moderators keeps only its title even if it is approved later.
-        why = post.get("removed_by_category") or own.strip("[]")
-        own = (
-            f"[title only: post body was {own} when captured ({why}); judge from the title and "
-            "any comments]"
-        )
-    thread = await _reddit_thread(ctx, post["id"]) if (post.get("num_comments") or 0) > 0 else ""
-    url = perma if post.get("is_self", True) else (clean_url(post.get("url")) or perma)
+        own = f"[title only: the post's body is {own}; judge from the title and any comments]"
+    thread = ""
+    if (post.get("num_comments") or 0) > 0 and not ctx.get("skip_threads"):
+        _post, flat = await _reddit_thread(ctx, post_id, path)
+        thread = _thread_text(ctx, flat)
     return Item(
         source_type="reddit",
         source=f"r/{post['subreddit']}",
         source_url=source_url,
-        url=url,
+        url=_post_url(post, perma),
         discussion_url=perma,
         title=post.get("title"),
         author=post.get("author"),
@@ -505,36 +533,43 @@ async def _post_item(ctx: dict, post: dict, source_url: str) -> Item:
 
 
 async def _comment_item(ctx: dict, comment: dict, source_url: str) -> Item:
-    link = (comment.get("link_id") or "").replace("t3_", "")
-    post = await _reddit_post(ctx, link) if link else None
-    sub = comment["subreddit"]
-    perma = REDDIT_WEB + (
-        post.get("permalink") if post and post.get("permalink") else f"/r/{sub}/comments/{link}/"
+    """A found comment names its post; the thread read brings the post's text."""
+    sub = comment["subreddit"]["name"]
+    comment_id, link = _bare(comment["id"]), _bare(comment["post_id"])
+    head = comment.get("post") or {}
+    path = head.get("permalink") or f"/r/{sub}/comments/{link}/"
+    post, flat = ({}, []) if ctx.get("skip_threads") else await _reddit_thread(ctx, link, path)
+    title = head.get("title") or post.get("title")
+    text = (
+        f'Comment in r/{sub} thread "{title or ""}"\n\n'
+        f"{comment.get('author')}: {comment.get('body') or ''}"
     )
-    head = f'Comment in r/{sub} thread "{(post or {}).get("title") or ""}"'
-    thread = await _reddit_thread(ctx, link, focus_id=comment["id"]) if link else ""
-    post_text = clip((post or {}).get("selftext") or "", 1500)
-    text = f"{head}\n\n{comment.get('author')}: {comment.get('body') or ''}"
+    post_text = clip(post.get("selftext"), 1500)
     if post_text:
         text += f"\n\n--- post text ---\n\n{post_text}"
+    thread = _thread_text(ctx, flat, focus_id=comment_id)
     if thread:
         text += "\n\n--- thread context ---\n\n" + thread
-    engagement = {"score": comment.get("score")}
-    if post:
-        engagement["thread_comments"] = post.get("num_comments")
+    engagement = {"score": comment.get("votes")}
+    if head.get("num_comments") is not None:
+        engagement["thread_comments"] = head["num_comments"]
     return Item(
         source_type="reddit",
         source=f"r/{sub} (comment)",
         source_url=source_url,
-        url=f"{REDDIT_WEB}/r/{sub}/comments/{link}/comment/{comment['id']}/",
-        discussion_url=perma,
-        title=f"Comment on: {post.get('title')}" if post else None,
+        url=f"{REDDIT_WEB}/r/{sub}/comments/{link}/comment/{comment_id}/",
+        discussion_url=REDDIT_WEB + path,
+        title=f"Comment on: {title}" if title else None,
         author=comment.get("author"),
-        published_at=stamp(comment["created_utc"]),
+        published_at=stamp(_commented(comment)),
         text=text,
         engagement=engagement,
         fetched_at=ctx["fetched_at"],
     )
+
+
+def _commented(comment: dict) -> float:
+    return datetime.fromisoformat(comment["created_at_iso"].replace("Z", "+00:00")).timestamp()
 
 
 def term_re(q: str) -> re.Pattern:
@@ -546,7 +581,15 @@ async def m_reddit(src: dict, window: Window, ctx: dict) -> list[Item]:
     sub = src["subreddit"]
     jobs: list[tuple[str, list[dict], str]] = []
     if src.get("all_posts") or src.get("post_queries"):
-        rows, public = await _reddit_page(ctx, "posts/search", {"subreddit": sub}, window)
+        rows = await _reddit_newest(
+            ctx,
+            "subreddit",
+            {"subreddit": sub, "sort": "new"},
+            "posts",
+            window,
+            lambda post: float(post["created_utc"]),
+        )
+        public = f"{REDDIT_WEB}/r/{sub}/new/"
         ctx["seen"] += len(rows)
         if src.get("all_posts"):
             jobs.append(("posts", rows, public))
@@ -564,13 +607,22 @@ async def m_reddit(src: dict, window: Window, ctx: dict) -> list[Item]:
     errors = []
     for q in src.get("comment_queries") or []:
         try:
-            rows, public = await _reddit_page(
-                ctx, "comments/search", {"subreddit": sub, "body": q}, window
+            phrase = '"' + q.replace('"', " ").strip() + '"'
+            rows = await _reddit_newest(
+                ctx,
+                "search",
+                {"query": f"subreddit:{sub} {phrase}", "filter": "comments", "sort": "new"},
+                "comments",
+                window,
+                _commented,
             )
         except FetchError as exc:
             errors.append(f"comments:{q}: {exc}")
             continue
         ctx["seen"] += len(rows)
+        public = f"{REDDIT_WEB}/r/{sub}/search/?" + urllib.parse.urlencode(
+            {"q": phrase, "type": "comments", "sort": "new"}
+        )
         jobs.append(("comments", rows, public))
     items: list[Item] = []
     seen: set[str] = set()
@@ -590,7 +642,7 @@ async def m_reddit(src: dict, window: Window, ctx: dict) -> list[Item]:
     return items
 
 
-# A subreddit with busy threads takes minutes at Arctic Shift's pace: its per-source deadline
+# A subreddit with many busy threads and searches takes minutes: its per-source deadline
 # in run_sources (settings["method_timeouts"]) is longer than the default.
 METHOD_TIMEOUTS = {"reddit": 900}
 METHODS = {"hn": m_hn, "reddit": m_reddit}

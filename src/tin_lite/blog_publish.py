@@ -4,9 +4,11 @@
 saves the workflow with `delivery: main`; Tin then merges that pull request itself once the
 site's own build passes, under the rules `website.change` merges by (required checks, a
 passing deploy preview or CI, never a protected page, never a branch that changed after Tin
-opened it). The choice is the saved run input a project member made, read from Postgres; a
-project file or the agent can't make it. Anything short of a clean merge leaves the pull
-request open with the reason, and the post's run still succeeds.
+opened it). One rule differs: where the repository's rulesets let Tin's app bypass them, a
+missing review doesn't hold the post (`bypass_verdict`). The choice is the saved run input a
+project member made, read from Postgres; a project file or the agent can't make it. Anything
+short of a clean merge leaves the pull request open with the reason, and the post's run still
+succeeds.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
+from tin_lite.blog_share import post_url
 from tin_lite.content_repository_delivery import (
     REQUIRED_CHECKS_READY,
     _merge_when_clean,
@@ -66,10 +69,12 @@ async def publish(*, database, storage, integrations, run, sleep=None, clock=Non
         await database.start_effect(conn, execution_key=key, operation=MERGE_OPERATION)
         try:
             number = published["pull_request_number"]
-            base = {"pull_request": published["external_url"], "number": number}
             manifest = await saved_manifest(database, storage, run)
             result = {
-                **base,
+                "pull_request": published["external_url"],
+                "number": number,
+                # Where the post will be, for the check that it got there (ops_checks.BlogPosts).
+                "post_url": post_url(manifest.get("body")),
                 **await _decide(
                     database=database,
                     integrations=integrations,
@@ -152,4 +157,7 @@ async def _decide(*, database, integrations, run, manifest, number, branch, slee
         clock=clock,
         ready=REQUIRED_CHECKS_READY,
         record_state=True,
+        # The client asked for no review of each post, so a missing one is no reason to stop
+        # where the repository lets Tin's app past its rules.
+        use_bypass=True,
     )

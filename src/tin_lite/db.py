@@ -7181,7 +7181,9 @@ class Database:
             "DELETE FROM rb2b_slack_posts WHERE project_id = $1",
             "DELETE FROM rb2b_visits WHERE project_id = $1",
             "DELETE FROM rb2b_hooks WHERE project_id = $1",
+            "DELETE FROM daily_post_items WHERE project_id = $1",
             "DELETE FROM notification_channels WHERE project_id = $1",
+            "DELETE FROM main_channels WHERE project_id = $1",
             "DELETE FROM linkedin_accept_reads WHERE project_id = $1",
             # Request indexing: the pages asked for and the properties an operator opened.
             "DELETE FROM search_indexing_requests WHERE project_id = $1",
@@ -7641,6 +7643,10 @@ class Database:
                 "This week's AI Visibility is on the AI Visibility page.",
             ),
             "people.crm_sync": ("crm_sync_ready", "Your Attio lists are in Leads."),
+            "people.hubspot_handover": (
+                "hubspot_handover_ready",
+                "Your leads for HubSpot are ready.",
+            ),
             "intel.world": ("intel_world_ready", "Today's world stories are ready."),
             "intel.daily": ("intel_daily_ready", "Today's market brief is ready."),
             "client.weekly_update": ("weekly_update_ready", "This week's client update is ready."),
@@ -7962,7 +7968,8 @@ class Database:
                      AND status IN ('pending', 'running') AND canonical_commit_sha IS NULL""",
                 run_id,
             )
-            if isinstance(result.get("checkpoint"), dict):
+            # A document for the team's files is never offered on the run.
+            if isinstance(result.get("checkpoint"), dict) and not result.get("for_team"):
                 await self.retain_procedure_output(
                     conn,
                     run_id=run_id,
@@ -8033,15 +8040,39 @@ class Database:
                     dedupe_key=f"{execution_key}:canonical_commit_created",
                 )
 
+    async def complete_team_output(
+        self,
+        conn: asyncpg.Connection,
+        *,
+        execution_key: str,
+        run_id: UUID,
+        result: dict[str, Any],
+    ) -> None:
+        """A document committed to the team project (weekly_update_files): the receipt says
+        where it is, and the run, which the client's members can read, names no output."""
+        async with conn.transaction():
+            await self.complete_effect(conn, execution_key=execution_key, result=result)
+            await conn.execute(
+                """UPDATE workflow_runs
+                   SET retained_output = NULL,
+                       progress_mode = 'steps', progress_step = 'finalize',
+                       progress_current = 2, progress_total = 3, progress_percent = NULL,
+                       progress_summary = 'Result saved. Finishing the run.',
+                       progress_updated_at = now(), heartbeat_at = now()
+                   WHERE id = $1 AND executor = 'codex.procedure'
+                     AND status IN ('pending', 'running')""",
+                run_id,
+            )
+
     async def complete_procedure_projection(
         self,
         conn: asyncpg.Connection,
         *,
         execution_key: str,
         run_id: UUID,
-        canonical_commit_sha: str,
-        artifact_path: str,
-        artifact_ref: str,
+        canonical_commit_sha: str | None,
+        artifact_path: str | None,
+        artifact_ref: str | None,
         details: dict[str, Any],
         summary: str,
     ) -> None:
@@ -8174,7 +8205,9 @@ class Database:
         return configured
 
     async def enqueue_summary_posts(self, conn: asyncpg.Connection, run_id: UUID) -> None:
-        """One pending post per pinned destination, in the transaction that succeeds the run."""
+        """One pending post per pinned destination, in the transaction that succeeds the run.
+        A project's LinkedIn campaigns run posts nothing of its own while the project has a
+        daily post, which carries the same content (notifications_daily.py)."""
         await conn.execute(
             """
             INSERT INTO run_summary_posts (run_id, project_id, provider_key, channel_id,
@@ -8186,6 +8219,9 @@ class Database:
             WHERE run.id = $1 AND run.status = 'succeeded' AND run.run_summary IS NOT NULL
               AND destination->>'provider_key' = 'messaging.slack'
               AND destination->>'channel_id' ~ '^[A-Z0-9]{1,32}$'
+              AND NOT (run.executor = 'outreach.linkedin_campaign'
+                       AND EXISTS (SELECT 1 FROM notification_channels AS daily
+                                   WHERE daily.project_id = run.project_id AND daily.daily_post))
             ON CONFLICT (run_id, provider_key, channel_id) DO NOTHING
             """,
             run_id,

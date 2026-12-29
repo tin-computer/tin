@@ -99,7 +99,7 @@ The judge reads the day with the `intel` command (`sandbox/intel/intel.py`, inst
 Before any spend, the runtime asks the image's root helper for `check-intel`. It needs the
 pinned CLI owned by root (version 2 since `story put --json`), SQLite with FTS5, and no `sqlite3`
 shell, and an older image fails closed. A CLI change bumps the version on both sides
-(`sandbox/intel/intel.py`, `sandbox/isolated_procedure.py`, `e2b_runtime.INTEL_CLI_VERSION`), so
+(`sandbox/intel/intel.py`, `sandbox/sandbox_guard.py`, `e2b_runtime.INTEL_CLI_VERSION`), so
 the switchboard and the isolated image are switched together. The switchboard uploads the snapshot. The helper has the CLI load it as the worker,
 with no network settings, and installs the result as `/opt/tin-intel/day.db`, `root:root
 0444`. The worker can read the day and can't change it.
@@ -183,7 +183,7 @@ Settings:
   went unseen for 17 hours. `tin-lite x-web-check` says whether the session works, reads every
   pinned List's ownership and newest page, and runs one search. When
   `TIN_LITE_OPS_SLACK_CHANNEL` is set, a dead or held session is posted to Tin's Slack within
-  ten minutes, and again when it is back ([alerts in Slack](ops-alerts.md)).
+  ten minutes, and the message says when it works again ([alerts in Slack](ops-alerts.md)).
 - `TIN_LITE_X_WEB_QUERY_IDS` (optional): a JSON object of x.com GraphQL query IDs by operation
   (`ListLatestTweetsTimeline`, `ListByRestId`, `SearchTimeline`), tried before the ones Tin
   ships. X rotates them; Tin finds `SearchTimeline`'s new ID in x.com's scripts by itself, but
@@ -247,7 +247,10 @@ workflow.
   - `intel/sources/hn-reddit.json`: `{"hn": {"queries": [{"q", "tags"}], "extra_params",
     "quote_multiword", "thread_comments"}, "reddit": {"subreddits": [{"name", "all_posts",
     "post_queries", "comment_queries"}], "thread_comments"}}`. Tin uses its own endpoints
-    (Algolia for HN, Arctic Shift for Reddit), whatever the file says.
+    (Algolia for HN, ScrapeCreators for Reddit), whatever the file says. Reddit needs
+    `TIN_LITE_SCRAPECREATORS_API_KEY`, a paid key: a listing page, a thread and a comment search
+    each cost one credit. Without the key or with no credits left, each Reddit source fails with
+    that reason and the rest of the brief goes on.
 - Optional: an X List on Tin's own X account, pinned for the client by an operator
   (`tin-lite intel-x-list`). It is read through Tin's X reader (`TIN_LITE_X_WEB_*`), never
   through an X connection of the client's.

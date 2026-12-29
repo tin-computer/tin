@@ -260,8 +260,8 @@ def test_hidden_next_needs_a_complete_numbered_final_pager():
 def test_explicit_empty_first_page_and_missing_results_are_distinct():
     html = document("<h2>No results found</h2>")
     assert search_results(Document(html), 1) == {"people": [], "next_page": False}
-    with pytest.raises(CollectionError, match="unsupported_search_contract"):
-        search_results(Document(html), 2)
+    # On a later page it says the page before was the last.
+    assert search_results(Document(html), 2) == {"people": [], "next_page": False}
     with pytest.raises(CollectionError, match="unsupported_search_contract"):
         search_results(Document(document("<h2>Loading</h2>")), 1)
 
@@ -371,6 +371,54 @@ def test_newer_cards_give_the_headline_location_and_mutual_connections():
     assert found["next_page"] is True
 
 
+# LinkedIn's cards as of December 2026: one link around the whole card. The name is a span
+# marked as a link beside "• 2nd", the same name sits hidden above it for screen readers, and
+# the mutual connections are marked spans too, since a link can't hold another link.
+def wrapped_card(index, line=""):
+    def marked(words):
+        return f'<span role="link">{words}</span>'
+
+    line = line.format(
+        a=marked(f"Mutual {index}.0"),
+        b=marked("Merve Test, Ph.D."),
+        more=marked("11 other mutual connections"),
+    )
+    mutual = f"<div><figure></figure><div><p><span>{line}</span></p></div></div>" if line else ""
+    return (
+        f'<div role="listitem"><div><a href="https://www.linkedin.com/in/person-{index}">'
+        f"<div><div><div hidden>Person {index}<span></span></div><figure></figure><div>"
+        f'<p><span role="link">Person {index}<span></span><span role="img" aria-label="Verified">'
+        "</span></span><span><span>• 2nd</span></span></p>"
+        f"<div><p><span>Head of Talent at Company {index}</span></p></div>"
+        "<div><p><span>London, England, United Kingdom</span></p></div></div>"
+        "<div><button>Connect</button></div></div>"
+        "<div><p>4,961 followers</p></div>"
+        f"{mutual}</div></a></div></div>"
+    )
+
+
+def test_a_card_that_is_one_link_gives_the_name_and_not_the_whole_card():
+    cards = (
+        wrapped_card(1, "{a} , {b} & {more}")
+        + wrapped_card(2, "{a} & {b} are mutual connections")
+        + wrapped_card(3, "{a} is a mutual connection")
+        + wrapped_card(4)
+    )
+    page = document(
+        f"<div>{cards}</div>"
+        '<div><button aria-current="page">1</button><button disabled>Next</button></div>'
+    )
+    people = search_results(Document(page), 1)["people"]
+    assert [p["name"] for p in people] == ["Person 1", "Person 2", "Person 3", "Person 4"]
+    assert {p["headline"] for p in people[:1]} == {"Head of Talent at Company 1"}
+    assert all(p["location"] == "London, England, United Kingdom" for p in people)
+    first, second, third, fourth = people
+    assert first["mutual_count"] == 13
+    assert first["mutual_names"] == ["Mutual 1.0", "Merve Test, Ph.D."]
+    assert second["mutual_count"] == 2 and third["mutual_names"] == ["Mutual 3.0"]
+    assert fourth["mutual_count"] == 0 and fourth["mutual_names"] == []
+
+
 def test_a_mutual_connection_is_never_taken_for_the_result():
     # A card whose own name isn't a link Tin reads: its mutual line still names a profile.
     card = (
@@ -453,3 +501,73 @@ async def test_a_place_is_looked_up_without_the_session():
             await place(client, session, "Nowhere")
     assert len(seen) == 2
     assert all("cookie" not in r.headers and "csrf-token" not in r.headers for r in seen)
+
+
+def one_page(*indexes, pager=""):
+    return document("<ul>" + "".join(card(i) for i in indexes) + "</ul>" + pager)
+
+
+@pytest.mark.parametrize("count", [3, 10])
+def test_results_that_fit_on_one_page_have_no_page_controls(count):
+    # Missing controls never mean the end by themselves: the next page says so.
+    found = search_results(Document(one_page(*range(1, count + 1))), 1)
+    assert len(found["people"]) == count and found["next_page"] is True
+
+
+@pytest.mark.parametrize(
+    ("html", "page", "detail"),
+    [
+        # Any control, even a hidden one, says there may be more.
+        (one_page(1, 2, pager="<button>Next</button>"), 1, "no_page_number"),
+        (one_page(1, 2, pager="<div hidden><button>2</button></div>"), 1, "no_page_number"),
+        (one_page(1, 2, pager='<button aria-label="Page 2">2</button>'), 1, "no_page_number"),
+        (results(2), 1, "other_page_number"),
+        (one_page(1, pager='<button aria-current="page">1</button>'), 1, "no_next_control"),
+        (document("<h2>Loading</h2>"), 1, "no_page_number"),
+    ],
+)
+def test_a_page_tin_cannot_read_names_the_check_it_failed(html, page, detail):
+    with pytest.raises(CollectionError, match="unsupported_search_contract") as raised:
+        search_results(Document(html), page)
+    assert raised.value.detail == detail
+
+
+async def test_a_refused_place_lookup_is_asked_again_and_never_blames_the_account():
+    from tin_lite.linkedin_document import PLACE_PAUSES, place
+
+    session = validate_session(session_envelope())
+    answers, pauses = [429, 200], []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    def respond(request):
+        return httpx.Response(answers.pop(0), json=[{"id": "100170895", "type": "GEO"}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert await place(client, session, "Istanbul", sleep=sleep) == "100170895"
+        assert pauses == [PLACE_PAUSES[0]]
+        answers[:] = [429] * (len(PLACE_PAUSES) + 1)
+        with pytest.raises(CollectionError, match="place_unavailable"):
+            await place(client, session, "Istanbul", sleep=sleep)
+    assert not answers
+
+
+async def test_a_place_the_switchboard_knows_is_not_looked_up():
+    def respond(request):
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json={"miniProfile": {"publicIdentifier": "owner"}})
+        assert request.url.path == "/search/results/people/"
+        assert request.url.params["geoUrn"] == '["100170895"]'
+        return httpx.Response(200, text=one_page(1, 2))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        found = await read_page(
+            validate_session(session_envelope()),
+            {"actor": SOURCE["actor"], "location": "Istanbul", "geo": "100170895"},
+            "founder",
+            1,
+            client=client,
+            document=True,
+        )
+    assert len(found["people"]) == 2 and found["next_page"] is True

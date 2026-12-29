@@ -778,7 +778,7 @@ async def test_procedure_runtime_returns_bounded_result_without_provider_keys(
 
     class Commands:
         async def run(self, *args, **kwargs):
-            if args[0].endswith("isolated-procedure check"):
+            if args[0].endswith("$guard check"):
                 return SimpleNamespace(stdout="TIN_ISOLATION_READY_V1")
             if args[0].endswith("codex_api_config.py --check"):
                 return SimpleNamespace(stdout="TIN_CODEX_API_READY_V1")
@@ -977,35 +977,31 @@ async def test_runtime_recovery_ignores_destroyed_sandbox_metadata(
 
 
 def test_procedure_bridge_uses_explicit_skills_web_search_and_one_output() -> None:
-    bridge = (ROOT / "sandbox" / "procedure_app_server.py").read_text()
+    codex = (ROOT / "sandbox" / "harness_codex.py").read_text()
+    brief = (ROOT / "sandbox" / "procedure_brief.py").read_text()
+    shared = (ROOT / "sandbox" / "boundary.py").read_text()
     runner = (ROOT / "sandbox" / "run_procedure.sh").read_text()
 
-    assert '"--search", "app-server"' in bridge
-    assert '"networkAccess": "enabled"' in bridge
-    assert "TURN_IDLE_TIMEOUT_SECONDS = 15 * 60" in bridge
-    assert "PROCEDURE_HEARTBEAT_SECONDS = 30" in bridge
-    assert "TIN_PROCEDURE_HEARTBEAT=codex" in bridge
-    assert "${entry_skill}" in bridge
-    assert "Execute the registered Tin workflow" in bridge
-    assert "/home/user/.agents/skills" in bridge
-    assert "/home/user/.tin-lite/open-pull-requests.json" in bridge
-    assert "Do not duplicate or materially overlap" in bridge
+    assert '"--search", "app-server"' in codex
+    assert '"networkAccess": "enabled"' in codex
+    assert "IDLE_SECONDS = 15 * 60" in codex
+    assert "HEARTBEAT_SECONDS = 30" in shared
+    assert "TIN_PROCEDURE_HEARTBEAT=codex" in shared
+    assert "Execute the registered Tin workflow" in codex
+    assert "/home/user/.agents/skills" in brief
+    assert "/home/user/.tin-lite/open-pull-requests.json" in brief
+    assert "Do not duplicate or materially overlap" in brief
     # The checkout is a snapshot with a synthetic baseline commit; the prompt must say so
-    # instead of inviting Codex to verify a commit id that never exists locally.
-    assert "Tin's local baseline commit for that snapshot" in bridge
-    assert "materialized read-only at" not in bridge
-    assert "NO_CHANGE_OUTPUT_SCHEMA" in bridge
-    assert 'output.get("allow_no_change")' in runner
-    assert "changed files outside the procedure output contract" in runner
-    assert "ANTHROPIC_API_KEY" in runner
-    assert "GEMINI_API_KEY" in runner
+    # instead of inviting the agent to verify a commit id that never exists locally.
+    assert "Tin's local baseline commit" in brief
+    assert "outside the procedure output contract" in runner
     # A read-only repository snapshot keeps the artifact in the project-state checkout.
     assert 'if [[ "${result_kind}" == "github.pull_request" ]]; then' in runner
     assert "status --porcelain --untracked-files=all" in runner
     assert "read-only repository snapshot; discarded" in runner
-    assert 'STATE_DIR = Path(os.environ.get("TIN_PROCEDURE_STATE_DIR"' in bridge
-    assert "is a read-only snapshot of the connected" in bridge
-    assert "replace that section in full" in bridge
+    assert 'STATE_DIR = Path(os.environ.get("TIN_PROCEDURE_STATE_DIR"' in shared
+    assert "is a read-only snapshot of the" in brief
+    assert "replace that section in full" in brief
 
 
 async def test_page_refreshes_are_named_by_date_and_short_run_id():

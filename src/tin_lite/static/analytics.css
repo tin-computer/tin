@@ -608,19 +608,6 @@ html[data-theme="dark"] .analytics-view .is-none { background: var(--ink-seconda
   stroke-width: 1.6;
 }
 
-.analytics-mark {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border: 1px solid rgb(var(--ink-rgb) / 40%);
-  border-radius: var(--radius-pill);
-}
-
-.analytics-mark.is-waiting { border: 1.5px solid var(--accent-deep); }
-.analytics-mark.is-live { background: var(--accent-deep); border-color: var(--accent-deep); }
-.analytics-mark.is-quiet { background: var(--ink-muted); border-color: var(--ink-muted); }
-.analytics-mark.is-needs_attention { background: var(--danger); border-color: var(--danger); }
-
 .analytics-card .integration-primary.is-muted { color: var(--ink-muted); }
 
 .analytics-health {
@@ -651,15 +638,6 @@ html[data-theme="dark"] .analytics-view .is-none { background: var(--ink-seconda
 .integration-card.analytics-card.is-needs {
   background: rgb(var(--danger-rgb) / 8%);
   border-color: rgb(var(--danger-rgb) / 20%);
-}
-
-.analytics-again {
-  flex: 0 0 auto;
-  padding: 0;
-  background: transparent;
-  color: var(--danger);
-  font: 700 12.5px/16px var(--sans);
-  cursor: pointer;
 }
 
 .analytics-rows { padding: 0 18px; }

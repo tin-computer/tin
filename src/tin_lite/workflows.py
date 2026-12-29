@@ -29,6 +29,7 @@ from tin_lite.domain import (
     CRM_SYNC_WORKFLOW_NAME,
     EMAIL_CAMPAIGN_WORKFLOW_NAME,
     GROWTH_REPORT_WORKFLOW_NAME,
+    HUBSPOT_HANDOVER_WORKFLOW_NAME,
     LINKEDIN_CAMPAIGN_WORKFLOW_NAME,
     LINKEDIN_CONNECTIONS_WORKFLOW_NAME,
     LINKEDIN_ENGAGERS_WORKFLOW_NAME,
@@ -1847,7 +1848,8 @@ class LinkedInResultsWorkflow:
 
 @workflow.defn(name=LINKEDIN_ENGAGERS_WORKFLOW_NAME)
 class LinkedInEngagersWorkflow:
-    """Read the founder's own posts, then each post's reactions a few pages at a time; score
+    """Read the founder's own posts and the company page's, then who reacted to and commented on
+    each, a few pages at a time; score
     the people against the ICP file and write the list. History holds post URNs, page
     offsets and counts; names, headlines and scores stay in Postgres."""
 
@@ -1874,22 +1876,42 @@ class LinkedInEngagersWorkflow:
             await call("linkedin_engagers_prepare")
             posts = await call("linkedin_engagers_posts", minutes=8)
             notes = {"posts": len(posts), "reactions": 0, "unread": 0, "capped": False}
+            reads = ("reactions",)
+            if workflow.patched("linkedin-comments-v1"):
+                reads = ("reactions", "comments")
+                notes["comments"] = 0
+                company = await call("linkedin_engagers_company_posts", minutes=8)
+                if company["outcome"] == "stopped":
+                    notes["stopped"] = company["reason"]
+                elif company["outcome"] == "unread":
+                    notes["page_unread"] = company["reason"]
+                # A member's repost of the page's post is theirs; the same post is read once.
+                known = {post["thread_urn"] for post in posts}
+                added = [post for post in company["posts"] if post["thread_urn"] not in known]
+                posts = [*posts, *added]
+                notes["posts"] = len(posts)
+                notes["page_posts"] = len(added)
             for post in posts:
-                start = 0
-                while start is not None:
-                    page = await call(
-                        "linkedin_engagers_reactions",
-                        {"run_id": run_id, **post, "start": start},
-                        minutes=8,
-                    )
-                    notes["reactions"] += page["people"]
-                    notes["capped"] = notes["capped"] or page["capped"]
-                    start = page["next_start"]
-                    if page["outcome"] == "unread":
-                        notes["unread"] += 1
-                    if page["outcome"] == "stopped":
-                        notes["stopped"] = page["reason"]
-                        break
+                unread = False
+                for what in reads:
+                    # A post LinkedIn counts no comments on takes no read of them.
+                    if notes.get("stopped") or (what == "comments" and post["comments"] == 0):
+                        continue
+                    start = 0
+                    while start is not None:
+                        page = await call(
+                            f"linkedin_engagers_{what}",
+                            {"run_id": run_id, **post, "start": start},
+                            minutes=8,
+                        )
+                        notes[what] += page["people"]
+                        notes["capped"] = notes["capped"] or page["capped"]
+                        start = page["next_start"]
+                        unread = unread or page["outcome"] == "unread"
+                        if page["outcome"] == "stopped":
+                            notes["stopped"] = page["reason"]
+                            break
+                notes["unread"] += unread
                 if notes.get("stopped"):
                     break
             await call("linkedin_engagers_score", minutes=20)
@@ -1901,6 +1923,31 @@ class LinkedInEngagersWorkflow:
         except BaseException as exc:
             await call("linkedin_engagers_failure", failure_input(run_id, exc))
             raise
+
+
+# Reads of withdrawals per run, a dozen requests each: the day's most (linkedin_withdrawals)
+# is reached first.
+WITHDRAW_READS = 3
+
+
+async def _withdraw_old_requests(run_id: str) -> None:
+    """Take back the member's connection requests nobody answered in three weeks, a few at a
+    time. One try each, and never in the way of the run: what is left waits for another day."""
+
+    for read in range(WITHDRAW_READS):
+        try:
+            done = await workflow.execute_activity(
+                "linkedin_requests_withdraw",
+                {"run_id": run_id, "read": read},
+                start_to_close_timeout=timedelta(minutes=8),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            if is_cancelled_exception(error):
+                raise
+            return
+        if not done["more"]:
+            return
 
 
 @workflow.defn(name=LINKEDIN_PROFILE_VIEWERS_WORKFLOW_NAME)
@@ -1963,6 +2010,8 @@ class LinkedInProfileViewersWorkflow:
                     # Who accepted the member's connection requests, about once a day.
                     accepted = await call("linkedin_viewers_accepted", minutes=8)
                     notes["accepted"] = accepted["accepted"]
+                if workflow.patched("linkedin-withdraw-v1"):
+                    await _withdraw_old_requests(run_id)
             await call("linkedin_viewers_publish", {"run_id": run_id, "notes": notes})
         except BaseException as exc:
             await call("linkedin_viewers_failure", failure_input(run_id, exc))
@@ -2037,6 +2086,8 @@ class LinkedInCampaignWorkflow:
         enrolled = await call("campaigns_enroll", minutes=8)
         queued = await call("campaigns_top_up")
         accepted = await call("campaigns_accepted", minutes=8)
+        if workflow.patched("linkedin-withdraw-v1"):
+            await _withdraw_old_requests(run_id)
         notes = {
             "campaigns": enrolled["campaigns"],
             "enrolled": enrolled["enrolled"],
@@ -2486,9 +2537,11 @@ class PeopleRateWorkflow:
                     counts = await score()
                     rated += counts["rated"]
                 counts = {**counts, "rated": rated}
-            if workflow.patched("people-rate-phones-v1"):
-                # Phone numbers for the good and strong leads, step after step until nobody is
-                # left, a step looks nobody up, or the project's daily guard holds it.
+            if not workflow.patched("people-rate-no-phones-v1") and workflow.patched(
+                "people-rate-phones-v1"
+            ):
+                # Runs from when this workflow bought phone numbers replay the step; the activity
+                # looks nobody up any more.
                 found = 0
                 while True:
                     phones = await workflow.execute_activity(
@@ -2743,6 +2796,42 @@ class CrmSyncWorkflow:
         except BaseException as exc:
             await workflow.execute_activity(
                 "crm_sync_failure",
+                failure_input(run_id, exc),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=policy,
+            )
+            raise
+
+
+@workflow.defn(name=HUBSPOT_HANDOVER_WORKFLOW_NAME)
+class HubSpotHandoverWorkflow:
+    """Match a project's open leads in its HubSpot and, when the run sends, add them. History
+    holds the run ID and counts; people stay in Postgres."""
+
+    @workflow.run
+    async def run(self, run_id: str) -> None:
+        policy = RetryPolicy(
+            initial_interval=timedelta(seconds=30),
+            maximum_attempts=3,
+            non_retryable_error_types=["IntegrationAuthorizationError", "WorkflowInputError"],
+        )
+        try:
+            await workflow.execute_activity(
+                "hubspot_handover_run",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=30),
+                heartbeat_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+            await workflow.execute_activity(
+                "hubspot_handover_publish",
+                run_id,
+                start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=policy,
+            )
+        except BaseException as exc:
+            await workflow.execute_activity(
+                "hubspot_handover_failure",
                 failure_input(run_id, exc),
                 start_to_close_timeout=timedelta(minutes=1),
                 retry_policy=policy,
@@ -3117,11 +3206,12 @@ class IntelDailyWorkflow:
 @workflow.defn(name="client.weekly_update")
 class WeeklyUpdateWorkflow:
     """A client's weekly update (client.weekly_update): pin the week, read it into the pack,
-    the writer as a child procedure, the checked update in Files, one approval in Decisions,
-    then Slack. History holds the run ID, the week's Monday and the writer's ids; the pack, the
-    update and every message stay in Postgres and Files. A source missing or the Slack post
-    failing never fails the run; a failed writer does. Discarding the Decision cancels the
-    run, which then records nothing more; unanswered, it closes after REVIEW_DAYS."""
+    the writer as a child procedure, the checked update in Files, one approval in Decisions
+    (unless the saved workflow posts on its own), then Slack. History holds the run ID, the
+    week's Monday and the writer's ids; the pack, the update and every message stay in Postgres
+    and Files. A source missing or the Slack post failing never fails the run; a failed writer
+    does. Discarding the Decision cancels the run, which then records nothing more; unanswered,
+    it closes after REVIEW_DAYS."""
 
     def __init__(self) -> None:
         self._approved = False
@@ -3185,19 +3275,21 @@ class WeeklyUpdateWorkflow:
                 await writer(again)
             await call("weekly_update_collect")
             await call("weekly_update_publish", minutes=10)
-            await call("weekly_update_request_review")
-            try:
-                await workflow.wait_condition(
-                    lambda: self._approved or self._stopped,
-                    timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
-                )
-            except TimeoutError:
-                # Unanswered, the Decision closes unposted. An approval already on its way
-                # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
-                if not (self._approved or self._stopped):
-                    if await call("weekly_update_expire", minutes=2):
-                        return
-                    await workflow.wait_condition(lambda: self._approved or self._stopped)
+            # Runs from before `posting` recorded no result here: they wait, as they did.
+            review = await call("weekly_update_request_review")
+            if not (review or {}).get("automatic"):
+                try:
+                    await workflow.wait_condition(
+                        lambda: self._approved or self._stopped,
+                        timeout=timedelta(days=WEEKLY_UPDATE_REVIEW_DAYS),
+                    )
+                except TimeoutError:
+                    # Unanswered, the Decision closes unposted. An approval already on its way
+                    # wins: expiry refuses once a reviewer is recorded, and the run waits for it.
+                    if not (self._approved or self._stopped):
+                        if await call("weekly_update_expire", minutes=2):
+                            return
+                        await workflow.wait_condition(lambda: self._approved or self._stopped)
             if self._stopped:
                 return
             await call("weekly_update_record_approval", minutes=5)
@@ -3258,6 +3350,7 @@ def registered_workflows() -> list[type]:
         GrowthReportWorkflow,
         AIVisibilityWorkflow,
         CrmSyncWorkflow,
+        HubSpotHandoverWorkflow,
         OrganicTrafficSystemWorkflow,
         GrowthOnboardingWorkflow,
         GrowthOnboardingPlanWorkflow,
@@ -3316,6 +3409,7 @@ def registered_workflow_implementations() -> dict[str, type]:
         GROWTH_REPORT_WORKFLOW_NAME: GrowthReportWorkflow,
         AI_VISIBILITY_WORKFLOW_NAME: AIVisibilityWorkflow,
         CRM_SYNC_WORKFLOW_NAME: CrmSyncWorkflow,
+        HUBSPOT_HANDOVER_WORKFLOW_NAME: HubSpotHandoverWorkflow,
         "organic.traffic_system": OrganicTrafficSystemWorkflow,
         "growth.onboarding": GrowthOnboardingWorkflow,
         "growth.onboarding_plan": GrowthOnboardingPlanWorkflow,

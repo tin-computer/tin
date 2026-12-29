@@ -94,7 +94,7 @@ async def rate(f, fit: int) -> UUID:
             conn,
             f.project.id,
             person["id"],
-            [records.Value("icp_fit", fit, "Rated for the test.")],
+            [records.Value("fit_score", fit, "Rated for the test.")],
             set_by_kind="run",
             set_by="test",
         )
@@ -157,7 +157,7 @@ async def test_a_strong_fit_gets_a_request_and_the_post_follows_it(collection_db
     assert text_of(accepted) == (
         "🟡 <https://www.linkedin.com/in/jane-doe-1234|Jane Doe> accepted Jake's connection "
         "request\n"
-        "Founder · Acme Software · Strong fit\n"
+        "Founder · Acme Software · Strong fit (92)\n"
         f"Asked after they read /pricing · {day:%b} {day.day}\n"
         "✍️ No campaign message follows: Jake writes to them"
     )
@@ -224,7 +224,7 @@ async def test_a_good_fit_needs_a_page_that_counts_and_otherwise_waits_for_the_d
     work, run_id = await visit(
         f, monkeypatch, slack, pages=PAGES, url="https://www.acme.test/careers/data"
     )
-    await rate(f, 3)
+    await rate(f, 74)
     await work.notify(run_id)
     # No post and no request.
     assert slack.bodies == []
@@ -248,7 +248,7 @@ async def test_a_good_fit_on_a_page_that_counts_is_posted(collection_db, monkeyp
     work, run_id = await visit(
         f, monkeypatch, slack, pages=PAGES, url="https://www.acme.test/pricing/"
     )
-    await rate(f, 3)
+    await rate(f, 74)
     await work.notify(run_id)
     assert len(slack.bodies) == 1
     assert await f.db.pool.fetchval("SELECT count(*) FROM linkedin_requests") == 1
@@ -283,7 +283,7 @@ async def test_a_good_fit_counts_by_any_page_of_the_visit_not_only_the_last(
     f = await rb2b_fixture(collection_db)
     slack = Slack(f.db)
     work, run_id = await visit(f, monkeypatch, slack, pages=PAGES)
-    await rate(f, 3)
+    await rate(f, 74)
     detail = await f.db.pool.fetchval("SELECT detail FROM record_events WHERE kind = 'visited'")
     detail = json.loads(detail) if isinstance(detail, str) else detail
     assert detail["pages"] == ["/pricing/", "/"]

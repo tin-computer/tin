@@ -6,6 +6,7 @@ www.linkedin.com, the requests LinkedIn's own web app makes:
   LinkedIn's pagination token. Each update is one post with its author, its words, its media,
   why LinkedIn showed it ("Ada likes this", "Suggested") and its counts;
 - a post's first page of comments, `GET /voyager/api/feed/comments` with the post's thread;
+- for engagers, who commented on one post, page after page of the same request;
 - a post's first reactors, `GET /voyager/api/voyagerSocialDashReactions`, read as for engagers.
 
 Several feed updates can carry one post (someone liked it, someone else reposted it); a post is
@@ -55,6 +56,10 @@ FEED_PAGE = 10
 # Feed pages per read: thirty updates, so the answer stays well inside the sandbox's 400 KB.
 FEED_PAGES_PER_READ = 3
 COMMENTS_PAGE = 10
+# Comment pages one engagers read takes before handing back where it stopped, and a runaway
+# guard far above a founder's post.
+COMMENT_PAGES_PER_READ = 10
+MAX_COMMENTS = 500
 # Reactor pages per post: a runaway guard on the founder's `reactors` input.
 MAX_REACTOR_PAGES = 10
 # Requests per detail read (comments and reactor pages together), with pauses: at most about
@@ -564,6 +569,104 @@ async def read_details(
             item = {"thread": post["thread"], "unread": "cloud_failed"}
         found.append(PostDetails.model_validate(item).model_dump())
     return {"posts": found, "read_at": (now or datetime.now(UTC)).isoformat()}
+
+
+class Commenter(ClosedModel):
+    member: str
+    name: str = Field(max_length=300)
+    headline: str = Field(max_length=1000)
+    degree: Literal["1st", "2nd", "3rd"] | None
+    commented_at: str | None = Field(default=None, max_length=40)
+
+    @field_validator("member")
+    @classmethod
+    def member_valid(cls, value):
+        if not MEMBER_ID.fullmatch(value):
+            raise ValueError("member")
+        return value
+
+
+class CommentersResult(ClosedModel):
+    people: list[Commenter] = Field(max_length=COMMENTS_PAGE * COMMENT_PAGES_PER_READ)
+    total: int | None
+    next_start: int | None
+    capped: bool
+
+
+async def read_comments(
+    session,
+    actor,
+    *,
+    client,
+    activity_urn: str,
+    thread_urn: str,
+    start: int = 0,
+    pages: int = COMMENT_PAGES_PER_READ,
+    gap=GAP_SECONDS,
+    sleep=asyncio.sleep,
+) -> dict:
+    """Who commented on one post, each person once with their first comment's time, up to
+    `pages` pages from `start`; next_start says where to go on. Replies to comments, companies
+    and the member's own comments are left out, and nobody's words are kept."""
+
+    if not ACTIVITY.fullmatch(activity_urn):
+        raise CollectionError("unsupported_contract")
+    if not isinstance(start, int) or start < 0 or start % COMMENTS_PAGE:
+        raise CollectionError("unsupported_contract")
+    # A post's comments hang off its ugcPost when it has one, else off its activity.
+    thread = thread_urn.removeprefix("urn:li:")
+    if not THREAD.fullmatch(thread):
+        thread = activity_urn.removeprefix("urn:li:")
+    profile_id = await _me(client, session, actor)
+    people, total, position, more = {}, None, start, True
+    for _ in range(max(1, min(pages, COMMENT_PAGES_PER_READ))):
+        if position >= MAX_COMMENTS:
+            break
+        await _sleep(gap, sleep)
+        payload = await _get(
+            client,
+            session,
+            COMMENTS_PATH,
+            {
+                "count": str(COMMENTS_PAGE),
+                "q": "comments",
+                "sortOrder": "RELEVANCE",
+                "start": str(position),
+                "updateId": thread,
+            },
+            request_headers=_headers(
+                session,
+                page="d_flagship3_detail_base",
+                referer=f"{ORIGIN}/feed/update/{activity_urn}/",
+            ),
+        )
+        found, total = comments_page(payload)
+        for item in found:
+            author, at = item["author"], item["created_at"]
+            if author["kind"] != "person" or author["id"] == profile_id:
+                continue
+            known = people.get(author["id"])
+            if known:
+                known["commented_at"] = min(filter(None, (known["commented_at"], at)), default=None)
+                continue
+            people[author["id"]] = {
+                "member": author["id"],
+                "name": author["name"],
+                "headline": author["headline"],
+                "degree": author["degree"],
+                "commented_at": at,
+            }
+        position += COMMENTS_PAGE
+        # The total counts replies too, so an empty page can come before it.
+        if position >= total or not (payload.get("data") or {}).get("*elements"):
+            more = False
+            break
+    return {
+        "people": list(people.values()),
+        "total": total,
+        "next_start": position if more and position < MAX_COMMENTS else None,
+        "capped": more and position >= MAX_COMMENTS,
+    }
 
 
 async def _post_details(session, client, post: dict, *, profile_id: str, gap, sleep) -> dict:

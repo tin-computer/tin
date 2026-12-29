@@ -10,6 +10,7 @@ from e2b import AsyncSandbox, SandboxNotFoundException
 
 from tin_lite.connection_collection import (
     PREPARATION_DETAILS,
+    SEARCH_DETAILS,
     CollectionError,
     CollectionSource,
     Person,
@@ -31,6 +32,7 @@ ENGAGEMENT_ERRORS = frozenset(
         "unsupported_identity",
         "unsupported_search_contract",
         "viewers_format_changed",
+        "page_not_found",
         "cloud_failed",
     }
 )
@@ -184,7 +186,7 @@ class LinkedInCloud:
                 if not isinstance(value, dict):
                     raise CollectionError("cloud_failed")
                 if set(value) in ({"error"}, {"error", "detail"}):
-                    if value.get("detail", "") not in PREPARATION_DETAILS | {""}:
+                    if value.get("detail", "") not in PREPARATION_DETAILS | SEARCH_DETAILS | {""}:
                         raise CollectionError("cloud_failed")
                     if value["error"] not in {
                         "session_expired",
@@ -198,6 +200,7 @@ class LinkedInCloud:
                         "friend_not_connected",
                         "filters_changed",
                         "location_not_found",
+                        "place_unavailable",
                         "cloud_failed",
                     }:
                         raise CollectionError("cloud_failed")

@@ -763,7 +763,7 @@ async def test_a_long_sandbox_read_heartbeats_while_it_waits(collection_db, monk
     """A paced read of 20 profiles takes minutes; the activity heartbeats meanwhile, so
     Temporal never cancels it as stuck (a real run lost its first profile read that way)."""
 
-    import tin_lite.linkedin_connections_activities as acts
+    import tin_lite.linkedin_engagers_activities as acts
 
     beats = []
     monkeypatch.setattr(acts, "BEAT_SECONDS", 0.01)

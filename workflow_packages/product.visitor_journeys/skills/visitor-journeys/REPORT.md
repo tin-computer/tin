@@ -35,7 +35,7 @@ Status: <complete | nothing to report | invalid configuration>
 - <possible bugs, sources, pages people left from, tracking gaps; nothing the table or groups say; no advice>
 
 ## People to act on today
-### <Name or email> · <lead | new user | user>
+### <Name or email> · <showed buying interest | new user | user>
 - **Who:** <email>, <what their own data says about them; for a new person, their role and company, with [LinkedIn](<profile>) when found>.
 - **Journey:** <3 to 6 steps, ending where they stopped>.
 - **Stopped at:** <page or step, and the likely reason>.
@@ -73,7 +73,7 @@ browsing visitors leave, how many reached intent or signup, and what changed sin
 |---|---|
 | Everyone in the window | <n> |
 | Identified | <n> |
-| Leads / new users / users | <n> / <n> / <n> |
+| Showed buying interest / new users / users | <n> / <n> / <n> |
 | Anonymous browsers / passers-by | <n> / <n> |
 | Accounts seen only in server events | <n> |
 | Team / bots left out | <n> / <n> |
