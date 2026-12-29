@@ -137,6 +137,11 @@ def test_a_trigger_needs_a_page_and_a_day_that_has_come():
         {"what": "Raised a round", "on": "", "url": page},
     ]
     assert people_icp.clean_triggers("none") == []
+    # News about another company they run says which; "" is their own.
+    given = {"what": "Launched Sidecar", "on": "", "url": page}
+    assert people_icp.clean_triggers(
+        [{**given, "elsewhere": " Sidecar "}, {**given, "elsewhere": ""}]
+    ) == [{**given, "elsewhere": "Sidecar"}, given]
     value = kept(answered(87, triggers=found))["company_trigger"]
     assert value.value.startswith("Hiring a controller (") and value.detail["triggers"] == found
     # The next rating found none: the old news goes.

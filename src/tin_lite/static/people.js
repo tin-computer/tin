@@ -50,9 +50,20 @@ window.TinPeople = (() => {
     ["role", "Role", 10, 50], ["company", "Company", 10, 40], ["size", "Size", 1, 3],
     ["likeness", "Like your customers", 1, 3], ["signals", "Signs of a stronger fit", 1, 4],
   ];
+  // What others at their company did, as it happened.
+  const companyLabel = (detail) => {
+    const why = detail.why?.company || "";
+    const did = [/\bvisited\b/.test(why) && "visit", /\breplied\b/.test(why) && "reply"].filter(Boolean).join(" and ") || "activity";
+    return `${did[0].toUpperCase()}${did.slice(1)} from their company`;
+  };
+  // News can be about another company they run or work for: then it says which.
+  const newsLabel = (detail) => {
+    const where = [...new Set((detail.news || []).map((item) => item.elsewhere))];
+    return `News at ${where.length === 1 && where[0] ? where[0] : "their company"}`;
+  };
   const INTENT_PARTS = [
     ["response", "Answers", 10, 30], ["website", "Website", 10, 30], ["linkedin", "LinkedIn", 10, 10],
-    ["company", "Their company", 10, 20], ["recency", "How recent", 1, 9],
+    ["company", companyLabel, 10, 20], ["news", newsLabel, 10, 10], ["recency", "How recent", 1, 9],
   ];
   // What a person was on the site when a visitor journeys run last read them.
   // "lead" here is any named visitor, not a lead (a good fit who shows interest), so it says Visitor.
@@ -721,13 +732,17 @@ window.TinPeople = (() => {
   }
 
   // What a score adds up from, one line a part: its points and why. The points add up to the
-  // score. A part of intent that gave nothing is left out; a fit says where it fell short.
+  // score. A part of intent with nothing behind it is left out; a fit says where it fell short.
+  // The company and its news give 20 together at most, so news can count for nothing: it is said
+  // without points. That shared most is why intent's lines don't say how much each can give.
   function partsHtml(value, parts) {
     const levels = value?.detail?.parts;
     if (!levels || !value.value) return "";
-    const lines = parts.filter(([key]) => levels[key] || parts === FIT_PARTS).map(([key, label, worth, most]) => {
+    const isFit = parts === FIT_PARTS;
+    const lines = parts.filter(([key]) => isFit || levels[key] || value.detail.why?.[key]).map(([key, label, worth, most]) => {
       const why = value.detail.why?.[key] || "";
-      return `<li class="${levels[key] ? "" : "is-none"}"><span>${label}</span><code>${(levels[key] || 0) * worth}<small>/${most}</small></code>${why ? `<p>${escape(why)}</p>` : ""}</li>`;
+      const points = isFit || levels[key] ? `<code>${(levels[key] || 0) * worth}${isFit ? `<small>/${most}</small>` : ""}</code>` : "";
+      return `<li class="${levels[key] ? "" : "is-none"}"><span>${typeof label === "function" ? escape(label(value.detail)) : label}</span>${points}${why ? `<p>${escape(isFit ? why : why[0].toUpperCase() + why.slice(1))}</p>` : ""}</li>`;
     });
     return `<ul class="person-score-parts">${lines.join("")}</ul>`;
   }
@@ -738,7 +753,8 @@ window.TinPeople = (() => {
     const items = news.map((item) => {
       const on = item.on ? ` <small>${escape(day(`${item.on}T12:00:00`))}</small>` : "";
       const said = /^https?:\/\//.test(item.url || "") ? `<a href="${escape(item.url)}" target="_blank" rel="noopener noreferrer">${escape(item.what)}${OUT}</a>` : escape(item.what);
-      return `<li>${said}${on}</li>`;
+      const where = item.elsewhere && !item.what.toLowerCase().includes(item.elsewhere.toLowerCase()) ? ` at ${escape(item.elsewhere)}` : "";
+      return `<li>${said}${where}${on}</li>`;
     });
     return items.length ? `<ul class="person-news">${items.join("")}</ul>` : "";
   }

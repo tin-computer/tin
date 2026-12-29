@@ -156,7 +156,8 @@ Also happening at Hooli: Opened an office in Austin (Dec 9)
   site, an accepted request, then a reaction or a profile view. "Also" has the rest. A day is left
   out of the first line when it is today.
 - "Also happening at" is what their company added to their intent: a colleague's visit or reply,
-  or news such as a job opening. It can be the second sign that made them a lead.
+  or news such as a job opening. It can be the second sign that made them a lead. News about
+  another company they run or work for is said under that company's name.
 - It tags the teammate whose LinkedIn the person came through: whose request or campaign reached
   them last, else whose profile they viewed, else whose connection they are. Set each
   teammate's Slack user once, for every project: `tin-lite slack-user <clerk user> U0AAAAAAAAA`.

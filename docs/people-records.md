@@ -397,14 +397,15 @@ person's exact name.
 `people_intent` works it out from what Tin already saw, in code only. The same facts always give
 the same number:
 
-    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company 0-2) + recency 0-9
+    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company and news 0-2) + recency 0-9
 
 | Part | Levels |
 |---|---|
 | Response | 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply, as the campaign's reply step read it. A reply that ended the lead counts for nothing |
 | Website | 1 a real visit (15 seconds or more, or one nothing measured), 2 came back, read a buying page or signed up, 3 came back and read one |
 | LinkedIn | 1 viewed a member's profile, reacted, commented, or starred the project's repository |
-| Company | Others there: 1 a colleague or someone unnamed visited, a colleague wrote back, or there is a `company_trigger`; 2 those visits came back or read a buying page, or there are two of the three (visits, a reply, news). News counts once however much there is, and undated news never counts as recent |
+| Company | Others there: 1 a colleague or someone unnamed visited, or a colleague wrote back; 2 those visits came back or read a buying page, or there are both visits and a reply |
+| News | 1 there is a `company_trigger`, however many, unless Company gave 2 already: the two give 2 together at most. Undated news never counts as recent. News about another company the person runs or works for (`elsewhere`) counts for them, not for their colleagues |
 | Recency | 9 when the newest of these is today, down to 0 at 30 days |
 
 Everything counts for 90 days. A visitor whose recordings show no mouse or key activity and under
