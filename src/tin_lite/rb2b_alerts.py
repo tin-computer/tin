@@ -415,11 +415,12 @@ def signal_words(kind: str, detail: dict, sender: str | None) -> str:
     whose = f"{sender}'s" if sender else "your"
     if kind == "viewed":
         return f"Viewed {whose} LinkedIn profile"
+    post = "a company page post" if detail.get("company_page") is True else f"{whose} post"
     if kind == "commented":
-        return f"Commented on {whose} post"
+        return f"Commented on {post}"
     if str(detail.get("reaction") or "").upper() == "LIKE":
-        return f"Liked {whose} post"
-    return f"Reacted to {whose} post"
+        return f"Liked {post}"
+    return f"Reacted to {post}"
 
 
 # Following up: the request went out, someone was connected already. Accepts are

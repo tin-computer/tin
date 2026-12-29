@@ -1848,7 +1848,8 @@ class LinkedInResultsWorkflow:
 
 @workflow.defn(name=LINKEDIN_ENGAGERS_WORKFLOW_NAME)
 class LinkedInEngagersWorkflow:
-    """Read the founder's own posts, then each post's reactions a few pages at a time; score
+    """Read the founder's own posts and the company page's, then who reacted to and commented on
+    each, a few pages at a time; score
     the people against the ICP file and write the list. History holds post URNs, page
     offsets and counts; names, headlines and scores stay in Postgres."""
 
@@ -1875,22 +1876,42 @@ class LinkedInEngagersWorkflow:
             await call("linkedin_engagers_prepare")
             posts = await call("linkedin_engagers_posts", minutes=8)
             notes = {"posts": len(posts), "reactions": 0, "unread": 0, "capped": False}
+            reads = ("reactions",)
+            if workflow.patched("linkedin-comments-v1"):
+                reads = ("reactions", "comments")
+                notes["comments"] = 0
+                company = await call("linkedin_engagers_company_posts", minutes=8)
+                if company["outcome"] == "stopped":
+                    notes["stopped"] = company["reason"]
+                elif company["outcome"] == "unread":
+                    notes["page_unread"] = company["reason"]
+                # A member's repost of the page's post is theirs; the same post is read once.
+                known = {post["thread_urn"] for post in posts}
+                added = [post for post in company["posts"] if post["thread_urn"] not in known]
+                posts = [*posts, *added]
+                notes["posts"] = len(posts)
+                notes["page_posts"] = len(added)
             for post in posts:
-                start = 0
-                while start is not None:
-                    page = await call(
-                        "linkedin_engagers_reactions",
-                        {"run_id": run_id, **post, "start": start},
-                        minutes=8,
-                    )
-                    notes["reactions"] += page["people"]
-                    notes["capped"] = notes["capped"] or page["capped"]
-                    start = page["next_start"]
-                    if page["outcome"] == "unread":
-                        notes["unread"] += 1
-                    if page["outcome"] == "stopped":
-                        notes["stopped"] = page["reason"]
-                        break
+                unread = False
+                for what in reads:
+                    # A post LinkedIn counts no comments on takes no read of them.
+                    if notes.get("stopped") or (what == "comments" and post["comments"] == 0):
+                        continue
+                    start = 0
+                    while start is not None:
+                        page = await call(
+                            f"linkedin_engagers_{what}",
+                            {"run_id": run_id, **post, "start": start},
+                            minutes=8,
+                        )
+                        notes[what] += page["people"]
+                        notes["capped"] = notes["capped"] or page["capped"]
+                        start = page["next_start"]
+                        unread = unread or page["outcome"] == "unread"
+                        if page["outcome"] == "stopped":
+                            notes["stopped"] = page["reason"]
+                            break
+                notes["unread"] += unread
                 if notes.get("stopped"):
                     break
             await call("linkedin_engagers_score", minutes=20)

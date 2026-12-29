@@ -142,14 +142,14 @@ async def test_a_rule_reads_as_a_sentence():
     every = list(campaigns.RULE_SOURCES)
     assert (
         campaigns.rule_words({"sources": every, "fit_min": 70.0, "daily": 5})
-        == "Takes profile viewers, people who reacted to a post and site visitors with a fit of "
+        == "Takes profile viewers, people who engaged with a post and site visitors with a fit of "
         "70 or more, 5 a day"
     )
     assert (
         cr.rule_reason({"rule_sources": every})
-        == "Viewed your profile, reacted to your post or visited the site, and fits"
+        == "Viewed your profile, engaged with a post or visited the site, and fits"
     )
-    assert cr.rule_reason({"rule_sources": ["post_reaction"]}) == "Reacted to your post, and fits"
+    assert cr.rule_reason({"rule_sources": ["post_reaction"]}) == "Engaged with a post, and fits"
 
 
 async def test_a_rule_is_kept_and_cleared_and_never_beside_a_tag(collection_db):
@@ -198,8 +198,9 @@ async def test_a_rule_takes_who_viewed_or_visited_and_fits_best_fit_first(collec
     assert await taken(f, strong) == [visitor]
 
 
-async def reacted(f, *people: UUID, by=USER, n=1, **inputs) -> None:
-    """The people reacted to a post, as an engagers read of a member's LinkedIn records it."""
+async def reacted(f, *people: UUID, by=USER, n=1, kind="reacted", page=False, **inputs) -> None:
+    """The people reacted to a post, or commented on it, as an engagers read of a
+    member's LinkedIn records it."""
 
     run_id = UUID(await engagers_run(f, by=by, **inputs))
     async with f.db.pool.acquire() as conn:
@@ -208,9 +209,9 @@ async def reacted(f, *people: UUID, by=USER, n=1, **inputs) -> None:
                 conn,
                 f.project.id,
                 record_id,
-                kind="reacted",
-                event_key=linkedin_engagers.reacted_key(f"urn:li:ugcPost:{n}", str(record_id)),
-                detail={},
+                kind=kind,
+                event_key=f"linkedin:{kind}:urn:li:ugcPost:{n}:{record_id}",
+                detail={"company_page": True} if page else {},
                 run_id=run_id,
             )
 
@@ -235,6 +236,21 @@ async def test_a_rule_takes_who_reacted_to_the_senders_own_posts(collection_db):
     assert await taken(f, {**campaign, "rule_sources": BOTH["sources"]}) == [viewer]
     every = {**campaign, "rule_sources": list(campaigns.RULE_SOURCES)}
     assert await taken(f, every) == [viewer, by_teammate, fan]
+
+
+async def test_a_rule_takes_who_commented_and_who_engaged_with_the_company_page(collection_db):
+    f = await fixture(collection_db)
+    await sending_on(f)
+    campaign = await ruled(f, {"sources": ["post_reaction"]})
+    commenter, theirs, on_page, on_page_too = [
+        await lead(f, index, fit=fit) for index, fit in enumerate((74, 95, 88, 80), start=1)
+    ]
+    await reacted(f, commenter, kind="commented")
+    await reacted(f, theirs, by="user_teammate", n=2, kind="commented")
+    # The page is the company's: whoever's LinkedIn read it, the sender may ask them.
+    await reacted(f, on_page, by="user_teammate", n=3, page=True)
+    await reacted(f, on_page_too, by="user_teammate", n=3, page=True, kind="commented")
+    assert await taken(f, campaign) == [on_page, on_page_too, commenter]
 
 
 async def test_people_an_engagers_read_records_reach_the_rule(collection_db):

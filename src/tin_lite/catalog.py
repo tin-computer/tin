@@ -1657,15 +1657,16 @@ BUILTIN_WORKFLOWS = (
         key=linkedin_engagers.KEY,
         title="People who engaged with your LinkedIn posts",
         description=(
-            "Read your own LinkedIn posts from the last 90 days, or fewer, and everyone who "
-            "reacted to them, keep each person in Leads with whether you're already connected, "
+            "Read your own LinkedIn posts from the last 90 days, or fewer, and your company "
+            "page's, and everyone who reacted to or commented on them, keep each person in "
+            "Leads with whether you're already connected, "
             "rate the new ones 0 to 100 against strategy/ICP.md, and list them best fit first in "
             "people/linkedin-engagers.csv. It asks nobody to connect: put the people who fit "
             "in a campaign for that. Rating can be off, or take in everyone in Leads not rated "
             "yet. Reads with your saved LinkedIn session, or a teammate's."
         ),
         executor=linkedin_engagers.KEY,
-        version_label="1.9.0",
+        version_label="1.10.0",
         presentation=WorkflowDiagram(
             direction="TD",
             nodes=(
@@ -1679,12 +1680,12 @@ BUILTIN_WORKFLOWS = (
                     "posts",
                     "surface",
                     "Read your posts",
-                    "your own, from the last 90 days or fewer",
+                    "and your company page's, 90 days or fewer",
                 ),
                 DiagramNode(
                     "reactions",
                     "surface",
-                    "Read who reacted",
+                    "Read who reacted and commented",
                     "ten at a time, pausing between pages",
                 ),
                 DiagramNode(

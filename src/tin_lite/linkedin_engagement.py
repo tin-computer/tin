@@ -1,11 +1,14 @@
 """Read who engaged with a member's own LinkedIn posts, with their saved session (#435).
 
-Two reads, both GET-only JSON on www.linkedin.com, each starting with the same /me check the
+Three reads, all GET-only JSON on www.linkedin.com, each starting with the same /me check the
 collection reader makes:
 - the member's own posts, newest first, from their share feed; plain reposts of other
   people's posts are left out;
+- a company page's own posts, as any member sees them: the member needn't run the page;
 - one post's reactions, a page of ten at a time, with each person's name, headline, LinkedIn
   profile ID and connection degree.
+
+Who commented on a post is read by `linkedin_feed.read_comments`.
 
 Reads wait a random few seconds between pages, like a person reading. This module runs in the
 LinkedIn sandbox image, so it imports only the standard library, httpx and the collection and
@@ -21,7 +24,7 @@ import secrets
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from pydantic import Field, field_validator
 
@@ -31,6 +34,7 @@ from tin_lite.linkedin_session import _get, headers, identity_matches, identity_
 WINDOW_DAYS = 90
 MAX_POSTS = 60
 FEED_PAGE = 20
+COMPANY_FEED_PAGE = 10
 MAX_FEED_PAGES = 6
 REACTIONS_PAGE = 10
 # Pages one read may take before handing back where it stopped; the caller continues there.
@@ -43,6 +47,11 @@ ACTIVITY = re.compile(r"urn:li:activity:(\d{15,22})")
 THREAD = re.compile(r"urn:li:(?:ugcPost|share):\d{15,22}")
 DEGREE = re.compile(r"(1st|2nd|3rd)\+?")
 REACTION = re.compile(r"[A-Z][A-Z_]{1,30}")
+# A company page's name in its address (linkedin.com/company/<slug>), or its number there.
+COMPANY_SLUG = re.compile(r"[\w%-]{1,120}")
+COMPANY_URN = re.compile(
+    r"urn:li:(?:fs_|fsd_)?(?:normalized_company|miniCompany|company):(\d{1,20})"
+)
 ORIGIN = "https://www.linkedin.com"
 _RANDOM = secrets.SystemRandom()
 
@@ -152,6 +161,37 @@ def own_posts(payload, profile_id: str) -> tuple[list[dict], str | None, int]:
     updates the page held (plain reposts count, so only an empty page ends the feed).
     """
 
+    return _posts_by(
+        payload,
+        lambda attribute: attribute.get("*miniProfile") == f"urn:li:fs_miniProfile:{profile_id}",
+    )
+
+
+def company_posts(payload, company_id: str) -> tuple[list[dict], str | None, int]:
+    """One page of a company page's feed: the company's own posts, as own_posts gives them."""
+
+    def is_company(attribute):
+        found = COMPANY_URN.fullmatch(str(attribute.get("*miniCompany") or ""))
+        return bool(found) and found[1] == company_id
+
+    return _posts_by(payload, is_company)
+
+
+def company_id_of(payload) -> str:
+    """The number LinkedIn knows a company page by, from the answer to its address's name."""
+
+    data, _by_urn = _index(payload)
+    refs = data.get("*elements")
+    if not isinstance(refs, list):
+        raise CollectionError("unsupported_contract")
+    found = COMPANY_URN.fullmatch(str(refs[0])) if len(refs) == 1 else None
+    if not found:
+        raise CollectionError("page_not_found")
+    return found[1]
+
+
+def _posts_by(payload, is_author) -> tuple[list[dict], str | None, int]:
+
     data, by_urn = _index(payload)
     # The page after the last one comes back with paging and no elements at all.
     refs = data.get("*elements", [] if isinstance(data.get("paging"), dict) else None)
@@ -172,12 +212,10 @@ def own_posts(payload, profile_id: str) -> tuple[list[dict], str | None, int]:
         # repost with the member's own words is their post, with its own reactions.
         actor = update.get("actor") if isinstance(update.get("actor"), dict) else {}
         name = actor.get("name") if isinstance(actor.get("name"), dict) else {}
-        minis = {
-            attribute.get("*miniProfile")
+        if not any(
+            isinstance(attribute, dict) and is_author(attribute)
             for attribute in name.get("attributes") or []
-            if isinstance(attribute, dict)
-        }
-        if f"urn:li:fs_miniProfile:{profile_id}" not in minis:
+        ):
             continue
         detail = by_urn.get(update.get("*socialDetail")) or {}
         thread = detail.get("urn")
@@ -275,10 +313,8 @@ async def read_posts(
     """The member's own posts from the last window_days, newest first, at most limit."""
 
     profile_id = await _me(client, session, actor)
-    cutoff = now - timedelta(days=window_days)
-    found, token, complete = {}, None, False
-    for page in range(MAX_FEED_PAGES):
-        await _sleep(gap, sleep)
+
+    async def page_of(start, token):
         params = {
             "count": str(FEED_PAGE),
             "includeLongTermHistory": "true",
@@ -287,7 +323,7 @@ async def read_posts(
             "numLikes": "0",
             "profileUrn": f"urn:li:fsd_profile:{profile_id}",
             "q": "memberShareFeed",
-            "start": str(page * FEED_PAGE),
+            "start": str(start),
         }
         if token:
             params["paginationToken"] = token
@@ -302,12 +338,96 @@ async def read_posts(
                 referer=f"{ORIGIN}/in/{quote(profile_id)}/recent-activity/all/",
             ),
         )
-        posts, token, seen = own_posts(payload, profile_id)
+        return own_posts(payload, profile_id)
+
+    return await _recent(
+        page_of, FEED_PAGE, now=now, window_days=window_days, limit=limit, gap=gap, sleep=sleep
+    )
+
+
+async def read_company_posts(
+    session,
+    actor,
+    *,
+    client,
+    company: str,
+    now: datetime,
+    window_days: int = WINDOW_DAYS,
+    limit: int = MAX_POSTS,
+    gap=GAP_SECONDS,
+    sleep=asyncio.sleep,
+) -> dict:
+    """A company page's own posts from the last window_days, newest first, at most limit.
+    `company` is the page's name in its address, or its number."""
+
+    if not isinstance(company, str) or not COMPANY_SLUG.fullmatch(company):
+        raise CollectionError("unsupported_contract")
+    await _me(client, session, actor)
+    page_headers = {
+        "page": "d_flagship3_company_posts",
+        "referer": f"{ORIGIN}/company/{quote(unquote(company))}/posts/",
+    }
+    company_id = company
+    if not company.isdigit():
+        await _sleep(gap, sleep)
+        company_id = company_id_of(
+            await _get(
+                client,
+                session,
+                "/voyager/api/organization/companies",
+                {"q": "universalName", "universalName": unquote(company)},
+                request_headers=_headers(session, **page_headers),
+            )
+        )
+
+    async def page_of(start, token):
+        params = {
+            "companyIdOrUniversalName": company_id,
+            "count": str(COMPANY_FEED_PAGE),
+            "moduleKey": "ORGANIZATION_MEMBER_FEED_DESKTOP",
+            "numComments": "0",
+            "numLikes": "0",
+            "q": "companyRelevanceFeed",
+            "start": str(start),
+        }
+        if token:
+            params["paginationToken"] = token
+        payload = await _get(
+            client,
+            session,
+            "/voyager/api/organization/updatesV2",
+            params,
+            request_headers=_headers(session, **page_headers),
+        )
+        return company_posts(payload, company_id)
+
+    # LinkedIn orders a page's feed by relevance, so an old post doesn't end the read.
+    return await _recent(
+        page_of,
+        COMPANY_FEED_PAGE,
+        now=now,
+        window_days=window_days,
+        limit=limit,
+        gap=gap,
+        sleep=sleep,
+        newest_first=False,
+    )
+
+
+async def _recent(page_of, size, *, now, window_days, limit, gap, sleep, newest_first=True) -> dict:
+    """The posts of the last window_days from a feed's pages, newest first, at most limit."""
+
+    cutoff = now - timedelta(days=window_days)
+    found, token, complete = {}, None, False
+    for page in range(MAX_FEED_PAGES):
+        await _sleep(gap, sleep)
+        posts, token, seen = await page_of(page * size, token)
         recent = [p for p in posts if datetime.fromisoformat(p["published_at"]) >= cutoff]
         for post in recent:
             found.setdefault(post["activity_urn"], post)
         # A pinned post can sit above older ones, so only a page with nothing recent ends it.
-        if not seen or not token or (posts and not recent) or len(found) >= limit:
+        ended = newest_first and posts and not recent
+        if not seen or not token or ended or len(found) >= limit:
             complete = True
             break
     posts = sorted(found.values(), key=lambda p: p["published_at"], reverse=True)[:limit]

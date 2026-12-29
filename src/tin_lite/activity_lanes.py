@@ -34,7 +34,9 @@ COLLECTION_ACTIVITIES = frozenset(
         "collection_failure",
         # Engagement reads use the same LinkedIn sandbox, so they share its bounded lane.
         "linkedin_engagers_posts",
+        "linkedin_engagers_company_posts",
         "linkedin_engagers_reactions",
+        "linkedin_engagers_comments",
         "linkedin_viewers_read",
         "linkedin_viewers_ids",
         "linkedin_connections_read",

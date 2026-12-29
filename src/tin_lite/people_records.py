@@ -1661,6 +1661,7 @@ async def person(
                 "kind": row["kind"],
                 "at": _when(row),
                 "reaction": reaction if isinstance(reaction, str) else None,
+                "company_page": detail.get("company_page") is True,
                 # The repository a `starred` event names.
                 "repository": (
                     repository

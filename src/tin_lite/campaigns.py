@@ -150,7 +150,7 @@ def first_name(name: str | None) -> str:
 RULE_SOURCES = ("profile_view", "post_reaction", "site_visit")
 RULE_SOURCE_WORDS = {
     "profile_view": "profile viewers",
-    "post_reaction": "people who reacted to a post",
+    "post_reaction": "people who engaged with a post",
     "site_visit": "site visitors",
 }
 # 1 to 4 was the scale before: a 3 there would let in nearly everyone on this one.

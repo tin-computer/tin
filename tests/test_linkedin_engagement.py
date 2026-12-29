@@ -359,6 +359,90 @@ async def test_linkedin_refusals_stop_the_read(status, location, code):
             )
 
 
+HARLA = "146920590"
+
+
+def company_update(when, n=0, *, company=HARLA, **more):
+    """A company page's post, whose actor names a miniCompany where a member's names a profile."""
+
+    ref, rows = update(when, n, **more)
+    rows[0]["actor"] = {
+        "urn": f"urn:li:company:{company}",
+        "name": {
+            "text": "Acme",
+            "attributes": [{"*miniCompany": f"urn:li:fs_miniCompany:{company}"}],
+        },
+    }
+    return ref, rows
+
+
+def company_answer(*ids):
+    return {
+        "data": {"*elements": [f"urn:li:fs_normalized_company:{i}" for i in ids]},
+        "included": [],
+    }
+
+
+async def test_reads_a_company_pages_own_posts_whatever_their_order():
+    asked = []
+    pages = {
+        # By relevance: an old post first, a recent one after it, and someone else's.
+        "0": feed([company_update(NOW - timedelta(days=d), d) for d in (300, 5)], cursor="t1"),
+        "10": feed(
+            [
+                company_update(NOW - timedelta(days=2), 2),
+                company_update(NOW - timedelta(days=1), 1, company="999"),
+                update(NOW - timedelta(days=1), 3),
+            ],
+            cursor=None,
+        ),
+    }
+
+    def respond(request):
+        asked.append(request)
+        assert request.method == "GET" and request.url.host == "www.linkedin.com"
+        params = request.url.params
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json=me())
+        if request.url.path == "/voyager/api/organization/companies":
+            assert params["universalName"] == "acme-tech"
+            return httpx.Response(200, json=company_answer(HARLA))
+        assert request.url.path == "/voyager/api/organization/updatesV2"
+        assert params["companyIdOrUniversalName"] == HARLA
+        assert request.headers["referer"].endswith("/posts/")
+        return httpx.Response(200, json=pages[params["start"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        ready = {"client": client, "now": NOW, "sleep": no_wait}
+        session = validate_session(session_envelope())
+        result = await engagement.read_company_posts(session, ACTOR, company="acme-tech", **ready)
+        assert asked[-1].url.params["paginationToken"] == "t1"
+        # A page addressed by its number needs no lookup.
+        asked.clear()
+        assert result == await engagement.read_company_posts(session, ACTOR, company=HARLA, **ready)
+        assert len(asked) == 3
+    days = [(NOW - datetime.fromisoformat(p["published_at"])).days for p in result["posts"]]
+    assert days == [2, 5] and result["complete"]
+    engagement.PostsResult.model_validate(result)
+
+
+async def test_a_page_linkedin_doesnt_know_says_so():
+    def respond(request):
+        body = me() if request.url.path == "/voyager/api/me" else company_answer()
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(CollectionError, match="page_not_found"):
+            await engagement.read_company_posts(
+                validate_session(session_envelope()),
+                ACTOR,
+                client=client,
+                company="nobody",
+                now=NOW,
+                sleep=no_wait,
+            )
+
+
 def test_the_sandbox_runner_refuses_an_unknown_or_overlong_read(tmp_path):
     """The image's fixed program: a packet it doesn't know, or one asking for too long, fails
     closed with an error file and no network."""
