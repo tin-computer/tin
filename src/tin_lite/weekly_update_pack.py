@@ -286,10 +286,10 @@ class PackReader:
         self.lead_parts: dict[str, list[int | None]] = {}
         # Numbers whose two last weeks can't be set side by side, and why.
         self.not_compared: dict[str, str] = {}
-        # For links.json: the client's site, the addresses sent in their channels this week, and
-        # everyone who did something this week.
+        # For links.json: the client's site, the addresses sent in their channels this week (and
+        # whether by the team), and everyone who did something this week.
         self.site_host: str | None = None
-        self.sent: list[str] = []
+        self.sent: list[tuple[str, bool]] = []
         self.linkable: list[dict[str, Any]] = []
 
     def _bounds(self, first: date, last: date) -> tuple[datetime, datetime]:
@@ -562,8 +562,10 @@ class PackReader:
                 pages.add(
                     linking.on_site(f"https://{site}{path}", site), "A page visited this week"
                 )
-        for url in self.sent:
-            pages.add(linking.shared(url, site), "Sent in the client's Slack channel this week")
+        for url, by_team in self.sent:
+            # Anyone in the channel can post a link; only the team's may lead off the site.
+            page = linking.shared(url, site) if by_team else linking.on_site(url, site)
+            pages.add(page, "Sent in the client's Slack channel this week")
         for line in rows("work", "log"):
             for url in linking.in_text(line["text"]):
                 pages.add(linking.public(url, site), f"In the log: {line['text']}")
@@ -1530,6 +1532,10 @@ class PackReader:
             text = MENTION.sub(lambda m: "@" + people.get(m.group(1), "someone"), text or "")
             return " ".join(_clean(text).split())[:SLACK_MESSAGE_CHARS]
 
+        def keep(message: dict) -> None:
+            by_team = message["user"] in people
+            self.sent += [(url, by_team) for url in linking.in_text(_clean(message["text"]))]
+
         since, until = self._bounds(self.start, self.end)
         oldest = since.timestamp()
         parts = [
@@ -1578,12 +1584,12 @@ class PackReader:
                     continue
                 lines.append(f"- {local:%a %b %d %H:%M}{late} · {who(message['user'])}: {text}")
                 if not late:
-                    self.sent += linking.in_text(_clean(message["text"]))
+                    keep(message)
                 for reply in message.get("replies") or []:
                     if said := plain(reply["text"]):
                         lines.append(f"  - reply · {who(reply['user'])}: {said}")
                         if not late:
-                            self.sent += linking.in_text(_clean(reply["text"]))
+                            keep(reply)
             block = "\n".join(lines) + "\n"
             if total + len(block) > SLACK_CHARS:
                 block = block[: max(SLACK_CHARS - total, 0)] + "\n(cut here)\n"

@@ -158,8 +158,9 @@ first:
 
 The board and the log are the team's, so their links count only on the client's site or on a
 public site the module lists (`PUBLIC`: G2, Trustpilot, LinkedIn posts and the like). To let the
-update link to another review site or directory, add it there. A link from Slack may be any page
-the client was sent, except tools that need a sign-in and addresses that hold a key. An editor
+update link to another review site or directory, add it there. A link the
+team sent in Slack may be any page, except tools that need a sign-in and addresses that hold a
+key or a query; one from anybody else, a bot included, counts only on the client's site. An editor
 may add any `https` link to update.md; it posts as written.
 
 The writer can read more through `call_service`: Search Console (14 calls), PostHog (12) and

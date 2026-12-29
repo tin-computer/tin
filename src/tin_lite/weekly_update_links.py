@@ -9,7 +9,7 @@ the list's own address.
 What comes from where only the team can read (the Work board and the log) has to be on the
 client's site or a site anyone can open (PUBLIC), so an internal document never reaches a
 client. A link the team already posted in the client's own channel may be any page that needs
-no key in its address.
+no key in its address; one anybody else posted there counts only on the client's own site.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+
+from tin_lite.redaction import redact_token_shapes
 
 NAME = "links.json"
 MAX_PAGES = 600
@@ -59,6 +61,11 @@ PUBLIC = frozenset(
         "youtube.com",
     }
 )
+# The one part of a query each of these needs to name a page. Any other query (a preview, a
+# friend link, a session) leaves the page out.
+PAGE_QUERY = {"news.ycombinator.com": "id", "youtube.com": "v"}
+# Names its public pages by an id that looks like a key.
+ID_PATHS = frozenset({"open.spotify.com"})
 # Never linked, wherever the address came from: chat, calls and calendars, and tools that open
 # only for whoever is signed in.
 PRIVATE = frozenset(
@@ -90,8 +97,9 @@ TRACKING = re.compile(r"^(?:utm_\w+|gclid|fbclid|msclkid|mc_[ce]id|trk|trackingi
 SAFE_HOST = re.compile(r"(?=.{4,200}\Z)(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+")
 # Nothing that could end a Markdown or Slack link early, or read as bold inside one.
 SAFE_REST = re.compile(r"[A-Za-z0-9._~!$&',;=:@%/?+-]*")
-# A path part that is a key rather than a name: long, unbroken, letters and digits together.
-KEYLIKE = re.compile(r"(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{20,}")
+# What joins the words of an address, or the pieces of a key.
+JOINS = re.compile(r"[-_.~=+:,;@ ]+")
+KEY_LENGTH = 16
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 FOUND = re.compile(r"https://[^\s<>|()\[\]\"'`*]+")
 TRAILING = ".,;:!?"
@@ -157,9 +165,23 @@ def key(url: str) -> str:
     return f"{host}{path}" + (f"?{parts.query}" if parts.query else "")
 
 
+def _odd(piece: str) -> bool:
+    """Not a word or a number: letters with digits, or capitals inside it (`a1b2`, `hIjK`)."""
+    digits = any(c.isdigit() for c in piece) and any(c.isalpha() for c in piece)
+    return digits or (piece != piece.upper() and piece[1:] != piece[1:].lower())
+
+
+def _key(part: str) -> bool:
+    """A key or an id rather than a page's name: `best-tools-2026` is words and numbers, a key
+    is mostly odd pieces, however it is joined."""
+    if UUID.fullmatch(part.lower()) or redact_token_shapes(part)[0] != part:
+        return True
+    return sum(len(piece) for piece in JOINS.split(part) if piece and _odd(piece)) >= KEY_LENGTH
+
+
 def _keyed(path: str) -> bool:
     """Whether a part of the path is a key or an id: an invite, a session, somebody's record."""
-    return any(KEYLIKE.fullmatch(p) or UUID.fullmatch(p.lower()) for p in path.split("/"))
+    return any(_key(part) for part in unquote(path).split("/"))
 
 
 def on_site(value: Any, site: str | None) -> str | None:
@@ -180,10 +202,15 @@ def public(value: Any, site: str | None) -> str | None:
     host = host_of(url)
     if url is None or host is None or not _within(host, PUBLIC):
         return None
-    path = urlsplit(url).path
+    parts = urlsplit(url)
+    names = [name for name, _ in parse_qsl(parts.query, keep_blank_values=True)]
+    if names and names != [PAGE_QUERY.get(host.removeprefix("www."))]:
+        return None
     if _within(host, frozenset({"linkedin.com"})):
-        return url if LINKEDIN_PAGES.match(path) else None
-    return None if path == "/" else url
+        return url if LINKEDIN_PAGES.match(parts.path) else None
+    if parts.path == "/" or (host not in ID_PATHS and _keyed(parts.path)):
+        return None
+    return url
 
 
 def shared(value: Any, site: str | None) -> str | None:

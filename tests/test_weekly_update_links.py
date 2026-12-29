@@ -61,6 +61,17 @@ def first_line(update: dict, field="## Highlights") -> str:
         ("https://claw.example/search?q=me", None),
         ("https://claw.example/invite/a1b2c3d4e5f6a7b8c9d0e1", None),
         (f"https://claw.example/team/{SOMEONE}", None),
+        ("https://claw.example/join/a1b2c3d4-e5f6a7b8-c9d0e1f2", None),
+        ("https://claw.example/s/aB3-dE5_fG7.hI9jK1lM3n", None),
+        ("https://claw.example/s/a1b2c3d4e5%66a7b8c9d0e1", None),
+        (
+            "https://claw.example/blog/best-tools-for-teams-in-2026-and-gpt5-compared",
+            "https://claw.example/blog/best-tools-for-teams-in-2026-and-gpt5-compared",
+        ),
+        (
+            "https://claw.example/How-To-Export-iPhone-Data-2026",
+            "https://claw.example/How-To-Export-iPhone-Data-2026",
+        ),
         ("http://claw.example/x", None),
         ("https://user:pw@claw.example/x", None),
         ("https://claw.example:8443/x", None),
@@ -83,6 +94,12 @@ def test_a_page_of_the_clients_site(value, kept):
         ("https://www.linkedin.com/in/someone", False, False),
         ("https://www.linkedin.com/messaging/thread/1", False, False),
         ("https://www.g2.com/", False, False),
+        ("https://www.youtube.com/watch?v=abc123", True, True),
+        ("https://www.youtube.com/watch?v=abc123&list=mine", False, False),
+        ("https://medium.com/p/a-draft?sk=0a1b2c3d", False, False),
+        ("https://dev.to/claw/a-draft?preview=0a1b2c3d", False, False),
+        ("https://dev.to/claw/a1b2c3d4e5f6a7b8c9d0e1", False, False),
+        ("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk", True, True),
         # Only what the client was already sent may sit on a site the module doesn't list.
         ("https://magazine.example/our-interview", False, True),
         ("https://files.example/doc?token=abc", False, False),
@@ -251,7 +268,7 @@ async def linked_week(db):  # noqa: F811
     env.home.edit(
         {
             "reports/weekly-update/slack.json": json.dumps(
-                {"team": {}, "clients": {env.slug: ["C0CLAW"]}}
+                {"team": {"U0EGE": "Ege"}, "clients": {env.slug: ["C0CLAW"]}}
             ).encode()
         },
         message="team files",
@@ -263,7 +280,12 @@ async def linked_week(db):  # noqa: F811
                     "ts": ts(datetime(2026, 12, 9, 9, tzinfo=UTC)),
                     "user": "U0EGE",
                     "text": "The interview is out: <https://magazine.example/interview|here>",
-                    "replies": [{"user": "U0MAX", "text": "https://files.example/x?token=1"}],
+                    "replies": [
+                        {"user": "U0EGE", "text": "https://files.example/x?token=1"},
+                        # Not the team's: only the client's own site counts.
+                        {"user": "U0MAX", "text": "https://elsewhere.example/offer"},
+                        {"user": "B0BOT", "text": "https://claw.example/plans"},
+                    ],
                 },
                 {
                     "ts": ts(datetime(2026, 12, 14, 9, tzinfo=UTC)),
@@ -348,13 +370,14 @@ async def test_the_pack_lists_the_weeks_own_addresses(db):  # noqa: F811
         "https://www.g2.com/products/claw": "Finished task: Claim the listing",
         "https://claw.example/pricing": "A page Google showed this week",
         "https://magazine.example/interview": "Sent in the client's Slack channel this week",
+        "https://claw.example/plans": "Sent in the client's Slack channel this week",
     }
     assert [(p["person"], p["company"], p["role"]) for p in found["people"]] == [
         (str(lead), "Lorry Freight", "CFO at Lorry"),
         (str(viewer), "Van Lines", "COO"),
     ]
     assert "Never Shown" not in pack[linking.NAME].decode()
-    assert "- links: ok: 5 pages, 2 people" in pack["README.md"].decode()
+    assert "- links: ok: 6 pages, 2 people" in pack["README.md"].decode()
 
 
 async def test_a_post_somebody_merged_counts_once_the_weeks_commits_hold_it(db, monkeypatch):  # noqa: F811
