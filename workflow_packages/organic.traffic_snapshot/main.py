@@ -279,36 +279,42 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
     active, bought = quote(activation or "__none__"), quote(paid or "__none__")
     first = quote(signup)
 
-    # First touch is the person's first visit ($initial_*). A site that never identifies its
-    # visitors (posthog-js person_profiles: 'identified_only') keeps no person properties, so
-    # every signup read as Unknown. Then the signup's own visit stands in: the entry of its
-    # PostHog session. The four fields switch together, so one visit's utm never joins
-    # another visit's referrer; an event with no session stays Unknown.
-    def touch(person, entry):
-        return f"toString(if(anon, session.$entry_{entry}, person.properties.$initial_{person}))"
+    # An empty referrer is explicit Direct. Only NULL means it was never recorded.
+    def has_touch(prefix):
+        fields = [f"{prefix}referring_domain IS NOT NULL"]
+        for field in ("pathname", "utm_medium", "utm_source"):
+            fields.append(f"trim(ifNull(toString({prefix}{field}), '')) != ''")
+        return "(" + " OR ".join(fields) + ")"
+
+    # Select one visit as a whole, even when only part of the first touch is known.
+    def touch(field):
+        initial = f"person.properties.$initial_{field}"
+        return f"toString(if(use_entry, session.$entry_{field}, {initial}))"
 
     signups = (
         "WITH r AS (SELECT person_id, timestamp, event, "
-        "person.properties.$initial_referring_domain IS NULL AS anon, "
-        f"{touch('pathname', 'pathname')} AS path, "
-        f"{touch('utm_medium', 'utm_medium')} AS um, "
-        f"{touch('referring_domain', 'referring_domain')} AS rd, "
-        f"{touch('utm_source', 'utm_source')} AS us, "
+        f"NOT {has_touch('person.properties.$initial_')} AND "
+        "trim(ifNull(toString(properties.$session_id), '')) != '' AND "
+        f"{has_touch('session.$entry_')} AS use_entry, "
+        f"{touch('pathname')} AS path, "
+        f"{touch('utm_medium')} AS um, "
+        f"{touch('referring_domain')} AS rd, "
+        f"{touch('utm_source')} AS us, "
         "lowerUTF8(trim(ifNull(toString(person.properties.signup_source), "
         "ifNull(toString(person.properties.self_reported_source), '')))) AS answer "
         f"FROM events WHERE event IN ({first}, {active}, {bought}) AND {excluded} "
         "AND timestamp >= now() - INTERVAL 180 DAY), "
-        f"x AS (SELECT person_id, timestamp, event, anon, path, answer, {channel} AS channel, "
+        f"x AS (SELECT person_id, timestamp, event, use_entry, path, answer, {channel} AS channel, "
         "replaceRegexpOne(lowerUTF8(ifNull(rd, '')), '^www\\\\.', '') AS ref FROM r), "
         f"s AS (SELECT person_id, minIf(timestamp, event = {first}) AS signup_at, "
         f"minIf(timestamp, event = {active}) AS active_at, "
         f"minIf(timestamp, event = {bought}) AS paid_at, "
-        f"argMinIf(anon, timestamp, event = {first}) AS anon, "
-        f"argMinIf(path, timestamp, event = {first}) AS path, "
-        f"argMinIf(channel, timestamp, event = {first}) AS channel, "
-        f"argMinIf(ref, timestamp, event = {first}) AS ref, any(answer) AS answer "
-        "FROM x GROUP BY person_id), "
-        f"t AS (SELECT path, channel, ref, answer, anon, {bucket(day('signup_at'))} AS w, "
+        # argMinIf skips a NULL path on its own and could take a later signup's page.
+        f"argMinIf(tuple(path, channel, ref, use_entry), timestamp, event = {first}) AS visit, "
+        "any(answer) AS answer FROM x GROUP BY person_id), "
+        "t AS (SELECT tupleElement(visit, 1) AS path, tupleElement(visit, 2) AS channel, "
+        "tupleElement(visit, 3) AS ref, tupleElement(visit, 4) AS use_entry, "
+        f"answer, {bucket(day('signup_at'))} AS w, "
         f"active_at >= signup_at AND active_at <= signup_at + INTERVAL {days} DAY AS act, "
         f"active_at < signup_at AND now() < signup_at + INTERVAL {days} DAY AS pending, "
         "paid_at >= signup_at AND paid_at <= signup_at + INTERVAL 28 DAY AS bought "
@@ -323,7 +329,7 @@ def queries(windows_, hosts, excluded, signup, activation, paid, days):
         f"countIf(w IN {CURRENT} AND bought) AS paid, "
         f"countIf(w IN {CURRENT} AND answer != '') AS answered, "
         f"countIf(w IN {CURRENT} AND match(answer, {quote(AI_ANSWER)})) AS ai_answers, "
-        f"countIf(w IN {CURRENT} AND anon) AS from_visit "
+        f"countIf(w IN {CURRENT} AND use_entry) AS from_visit "
         "FROM t WHERE w != '' GROUP BY path, channel, assistant "
         "ORDER BY signups + signups_prior DESC LIMIT 400"
     )
@@ -1078,7 +1084,8 @@ async def run(ctx, inputs):
                     active_totals["current"] += count["activated"]
                     active_totals["prior"] += count["activated_prior"]
                     active_totals["open"] += count["open"]
-                key = page_key(home + str(row.get("path") or "/"))
+                path = str(row.get("path") or "").strip()
+                key = page_key(home + path) if path else None
                 if key in objects:
                     page = objects[key]
                     page["signups"]["first_touch"][0] += count["signups"]

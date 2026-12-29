@@ -479,28 +479,35 @@ async def test_truncated_prior_read_is_never_a_zero(monkeypatch):
     assert "new_in_search" not in pricing["flags"]
 
 
-async def test_signups_without_a_person_record_take_their_visit_as_first_touch(monkeypatch):
-    """A site that never identifies visitors keeps no $initial_* person properties.
-
-    P3 read every such signup as Unknown (ZeroTB: posthog-js with person_profiles
-    'identified_only'). The signup's own session entry now stands in, all four fields together,
-    and only when the person has no first referrer.
-    """
+async def test_signups_use_one_visit_and_require_a_session_for_fallback(monkeypatch):
     _, ctx = await snapshot(monkeypatch)
     sql = {c["step"]: c["arguments"].get("query", "") for c in ctx.services.calls}["P3"]
-    assert "person.properties.$initial_referring_domain IS NULL AS anon" in sql
-    for person, entry in (
-        ("pathname", "pathname"),
-        ("utm_medium", "utm_medium"),
-        ("referring_domain", "referring_domain"),
-        ("utm_source", "utm_source"),
-    ):
-        assert f"if(anon, session.$entry_{entry}, person.properties.$initial_{person})" in sql, (
-            person
-        )
-    # The visit is the signup's: anon is taken at the signup event, like path and channel.
-    assert "argMinIf(anon, timestamp, event = 'signed_up') AS anon" in sql
-    assert "AND anon) AS from_visit" in sql
+    # A missing referrer alone must not replace an initial email visit with a later ad.
+    for prefix in ("person.properties.$initial_", "session.$entry_"):
+        assert f"{prefix}referring_domain IS NOT NULL" in sql  # '' and $direct are Direct
+        for field in ("pathname", "utm_medium", "utm_source"):
+            assert f"trim(ifNull(toString({prefix}{field}), '')) != ''" in sql
+    assert "NOT (person.properties.$initial_referring_domain" in sql
+    assert "AND trim(ifNull(toString(properties.$session_id), '')) != '' AND (" in sql
+    for field in ("pathname", "utm_medium", "referring_domain", "utm_source"):
+        assert f"if(use_entry, session.$entry_{field}, person.properties.$initial_{field})" in sql
+    # A missing path must not be filled from a later signup.
+    assert "argMinIf(tuple(path, channel, ref, use_entry), timestamp, event = 'signed_up')" in sql
+    assert "AND use_entry) AS from_visit" in sql
+
+
+async def test_signups_without_a_path_count_towards_totals_but_not_home(monkeypatch):
+    rows = [
+        signup_row(None, "Unknown", 2, activated=1),
+        signup_row("", "Email", 1, prior=2),
+        signup_row("/", "Search", 3, prior=1, activated=2),
+    ]
+    data, _ = await snapshot(monkeypatch, P3=hogql(SIGNUPS, rows))
+    assert data["totals"]["signups"]["current"] == 6
+    assert data["totals"]["activated"]["current"] == 3
+    home = by_page(data)[f"{SITE}/"]["signups"]
+    assert home["first_touch"] == [3, 1]
+    assert home["activated"] == [2, 0]
 
 
 async def test_the_readout_says_when_a_channel_came_from_the_signup_visit(monkeypatch):
@@ -509,11 +516,13 @@ async def test_the_readout_says_when_a_channel_came_from_the_signup_visit(monkey
     search = data["definitions"]["channels"].index("Search")
     assert data["totals"]["signups"]["by_channel"]["current"][search] == 3
     text = readout(data)
-    assert "2 of these signups had no PostHog person record" in text
-    assert "or by the signup's own visit when PostHog keeps no person record" in text
-    # Identified signups only: no such line.
+    note = "Signups attributed to the signup session because first-touch data was missing:"
+    assert f"{note} 2." in text
+    assert "the signup session entry when first-touch data is missing" in text
+    assert "no PostHog person record" not in text
+    # No fallback signups: no such line.
     data, _ = await snapshot(monkeypatch)
-    assert "had no PostHog person record" not in readout(data)
+    assert note not in readout(data)
 
 
 async def test_unseen_signup_event_stays_null(monkeypatch):
