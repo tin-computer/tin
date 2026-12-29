@@ -184,7 +184,14 @@ async def what_next(
     campaign's first message, its `words` to them and the campaign's `saved` ones."""
 
     found = await _follows(conn, project_id, record_id, campaign_id, sender, zone, now)
-    return {"words": "", "saved": ""} | (found if isinstance(found, dict) else {"next": found})
+    return {key: found.get(key, "") for key in ("next", "words", "saved")}
+
+
+def _next(line: str, step: str, **more: Any) -> dict[str, Any]:
+    """What follows as the accepted post's own line, and as the daily post's few words (`step`),
+    which read inside "Jane Doe (Acme, fit 81, …)"."""
+
+    return {"next": line, "step": step, **more}
 
 
 async def _follows(
@@ -195,7 +202,7 @@ async def _follows(
     sender: str,
     zone: ZoneInfo,
     now: datetime,
-) -> str | dict[str, str]:
+) -> dict[str, Any]:
     status = await conn.fetchrow(
         "SELECT lead_status, close_reason FROM records WHERE id = $1", record_id
     )
@@ -205,19 +212,23 @@ async def _follows(
         # only while they still are.
         lead = lead if lead["ended_at"] is None else None
     whom = sender or "the sender"
+    nothing = f"no automated message, {whom} writes"
+    stopped = "no more automated messages"
     if lead is not None and lead.get("replied_at") is not None:
         replied = f"💬 Replied {_date(lead['replied_at'], zone)}"
         if status and status["lead_status"] == "handed_over":
-            return f"{replied}, handed over"
+            return _next(f"{replied}, handed over", "replied, handed over")
         if status and status["lead_status"] == "closed":
-            return f"{replied}, closed ({CLOSED.get(status['close_reason'], 'closed')})"
-        return replied
+            why = CLOSED.get(status["close_reason"], "closed")
+            return _next(f"{replied}, closed ({why})", f"replied, closed: {why}")
+        return _next(replied, "replied")
     if status and status["lead_status"] == "handed_over":
-        return "🤝 Handed over: Tin sends nothing more"
+        return _next("🤝 Handed over: Tin sends nothing more", f"handed over, {stopped}")
     if status and status["lead_status"] == "closed":
-        return f"Closed ({CLOSED.get(status['close_reason'], 'closed')}): Tin sends nothing more"
+        why = CLOSED.get(status["close_reason"], "closed")
+        return _next(f"Closed ({why}): Tin sends nothing more", f"closed: {why}, {stopped}")
     if lead is None or lead["ended_at"] is not None:
-        return f"✍️ No campaign message follows: {whom} writes to them"
+        return _next(f"✍️ No campaign message follows: {whom} writes to them", nothing)
     campaign = await _campaign(conn, lead)
     steps = await campaigns.steps(conn, {"id": lead["campaign_id"], **campaign})
     messages = [step for step in steps if step["kind"] != "connection_request"]
@@ -225,11 +236,14 @@ async def _follows(
     went = ""
     if times:
         went = f"✉️ Tin sent the campaign's message {_date(times[-1], zone)}"
+    sent = "automated message sent"
     if not messages:
-        return f"✍️ No message in this campaign: {whom} writes to them"
+        return _next(f"✍️ No message in this campaign: {whom} writes to them", nothing)
     if lead["campaign_status"] != "active":
         paused = "The campaign is paused, so nothing more goes until it resumes"
-        return f"{went}. {paused}" if went else f"⏸️ {paused}"
+        if went:
+            return _next(f"{went}. {paused}", f"{sent}, campaign paused")
+        return _next(f"⏸️ {paused}", "automated message on hold: the campaign is paused")
     due = campaigns.next_step(steps, lead, now)
     later = "follow-up" if times else "message"
     if due["action"] == "message":
@@ -237,23 +251,42 @@ async def _follows(
     elif due["action"] == "wait" and due.get("why") == "delay" and due.get("until"):
         when = await _sent_when(conn, project_id, lead["sender"], due["until"], now)
     elif due["action"] == "wait" and due.get("why") == "sending":
-        return f"{went + '. ' if went else ''}✉️ Tin is sending the campaign's {later} now"
+        return _next(
+            f"{went + '. ' if went else ''}✉️ Tin is sending the campaign's {later} now",
+            f"{sent}, follow-up going out now" if went else "automated message going out now",
+        )
+    elif went:
+        return _next(went, sent)
     else:
-        return went or f"✍️ No message in this campaign: {whom} writes to them"
+        return _next(f"✍️ No message in this campaign: {whom} writes to them", nothing)
     if when is None:
         waits = f"The campaign's {later} waits: {whom}'s campaigns run is paused"
-        return f"{went}. {waits}" if went else f"⏸️ {waits}"
+        if went:
+            return _next(f"{went}. {waits}", f"{sent}, follow-up on hold: sending is paused")
+        return _next(f"⏸️ {waits}", "automated message on hold: sending is paused")
+    day = _day(when, zone, now)
     if times:
-        return f"{went}. A follow-up goes {_day(when, zone, now)} if they don't reply"
+        return _next(
+            f"{went}. A follow-up goes {day} if they don't reply",
+            f"{sent}, follow-up {day} if they don't reply",
+        )
     saved = messages[0]["body"]
     mutual = await record_degrees.mutual_name(conn, project_id, record_id, lead["sender"])
     words, missing = campaign_run.draft_for({**lead, "due": {"body": saved}}, mutual)
     if missing:
         # The run leaves them out for the same reason.
-        return f"✍️ Tin can't send the campaign's message ({missing}): {whom} writes to them"
-    adapted = ", adapted to them" if campaign["personalize"] else ""
-    line = f"✉️ Tin sends this message {_day(when, zone, now)}{adapted}:"
-    return {"next": line, "words": words, "saved": saved}
+        return _next(
+            f"✍️ Tin can't send the campaign's message ({missing}): {whom} writes to them",
+            f"no automated message: {missing}, {whom} writes",
+        )
+    adapted = bool(campaign["personalize"])
+    return _next(
+        f"✉️ Tin sends this message {day}{', adapted to them' if adapted else ''}:",
+        f"automated message scheduled for {day}",
+        words=words,
+        saved=saved,
+        adapted=adapted,
+    )
 
 
 async def _campaign(conn, lead: dict) -> dict:
@@ -265,7 +298,8 @@ async def _campaign(conn, lead: dict) -> dict:
 
 
 async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: datetime) -> dict:
-    """What the post about one accepted request says, kept with the post to draw it again."""
+    """What the post about one accepted request says, kept with the post to draw it again, and
+    `step` and `adapted` for the daily post."""
 
     project_id, record_id = request["project_id"], request["record_id"]
     zone = _zone(await requests.founder_timezone(conn, project_id))
@@ -286,7 +320,7 @@ async def facts(conn, request: dict, *, names: dict[str, str], app: str, now: da
         "why": await _why(conn, request, sender, zone),
         "lead_url": f"{app}/leads?project={project_id}&person={record_id}",
     }
-    post |= await what_next(
+    post |= {"words": "", "saved": "", "adapted": False} | await _follows(
         conn, project_id, record_id, request.get("campaign_id"), sender, zone, now
     )
     post["final"] = _final(post)

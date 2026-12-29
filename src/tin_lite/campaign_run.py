@@ -1556,7 +1556,7 @@ def table_rows(
         rows.append(("Outside a campaign", outside))
     if len(rows) > 1:
         rows.append(("Total", reached))
-    return [[name, *_standing_cells(numbers.standing(found, now))] for name, found in rows]
+    return [[name, *standing_cells(numbers.standing(found, now))] for name, found in rows]
 
 
 STANDS = {"open": "Not handed over yet.", "handed_over": "Handed over.", "closed": "Closed."}
@@ -1580,7 +1580,7 @@ async def outcomes(conn, people: list[UUID]) -> dict[UUID, str]:
     }
 
 
-def _standing_cells(found: dict[str, Any]) -> list[str]:
+def standing_cells(found: dict[str, Any]) -> list[str]:
     reply = found["reply"]
     return [
         f"{found['sent']:,}",
