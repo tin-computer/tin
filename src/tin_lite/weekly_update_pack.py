@@ -19,7 +19,9 @@ are left out (weekly_update.TEAM_SOURCES).
 - meetings.md: the client's calls in the week, whole with their transcripts, and the last call
   before it, its summary only; any line about Tin's fees left out;
 - slack.md: the week's messages in the client's channels in the team's Slack, each marked as
-  the team's, the client's or a bot's.
+  the team's, the client's or a bot's;
+- links.json: the only pages and people a line of the update may link to, gathered from all of
+  the above and the week's own posts (weekly_update_links).
 
 The meetings folder, the client's Slack channels and who is on the team come from the team
 project's own files (meetings/routing.json and reports/weekly-update/slack.json), which only
@@ -40,6 +42,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from tin_lite import campaigns, people_icp, people_intent, posthog_visits
 from tin_lite import outreach_numbers as numbers
 from tin_lite import weekly_update as wu
+from tin_lite import weekly_update_links as linking
+from tin_lite.agent_traffic_connection import site_url
 from tin_lite.domain import LINKEDIN_CONNECTIONS_WORKFLOW_NAME
 from tin_lite.people_records import COMPANY_VISIT
 
@@ -100,10 +104,15 @@ SECRETISH = re.compile(
 )
 MENTION = re.compile(r"<@([A-Z0-9]{2,40})(?:\|[^>]*)?>")
 FILE_LIMIT = 400_000
+# The pull request a commit merged, as GitHub writes it: "Add a post (#70)".
+MERGED = re.compile(r"\(#(\d{1,7})\)|^Merge pull request #(\d{1,7})\b")
 # What the pack calls a person's two scores: fit 0 to 100, intent 0 to 99.
 LEAD_KEYS = {people_icp.FIT: "fit", people_intent.FIELD: "intent"}
 MAX_COMMITS = 100
 MAX_INDEXED = 100
+MAX_POSTS = 60
+# A blog run may have finished, and its pull request been merged, days after it started.
+POST_LOOKBACK = timedelta(days=7)
 # What people did that Tin reads for the week. A lead is outreach_numbers' to say: these are the
 # sources behind it, the companies seen and the connections nobody asked for.
 PEOPLE_EVENTS = ("viewed", "visited", "new_connection")
@@ -277,6 +286,11 @@ class PackReader:
         self.lead_parts: dict[str, list[int | None]] = {}
         # Numbers whose two last weeks can't be set side by side, and why.
         self.not_compared: dict[str, str] = {}
+        # For links.json: the client's site, the addresses sent in their channels this week, and
+        # everyone who did something this week.
+        self.site_host: str | None = None
+        self.sent: list[str] = []
+        self.linkable: list[dict[str, Any]] = []
 
     def _bounds(self, first: date, last: date) -> tuple[datetime, datetime]:
         """[first 00:00, the day after last 00:00) in the project's timezone, as UTC."""
@@ -325,6 +339,15 @@ class PackReader:
         except Exception as exc:  # noqa: BLE001
             self.status["shipped"] = _failed(exc)
             files["shipped"] = None
+        try:
+            links = await self.links(files)
+            self.status.setdefault(
+                "links", f"ok: {len(links['pages'])} pages, {len(links['people'])} people"
+            )
+        except Exception as exc:  # noqa: BLE001 — the update then posts without links
+            logger.warning("weekly update links failed: %s", type(exc).__name__)
+            self.status["links"] = _failed(exc)
+            links = {"pages": [], "people": []}
         metrics = {
             "weeks": [s.isoformat() for s, _e in self.weeks],
             "week_start": self.start.isoformat(),
@@ -365,6 +388,7 @@ class PackReader:
             "metrics.json": _dump(metrics),
             "meetings.md": meetings or "No calls with the client before this week ended.\n",
             "slack.md": slack or "No messages in the client's channels this week.\n",
+            linking.NAME: _dump(links),
         }
         for name in ("site", "search", "people", "conversions", "shipped", "work"):
             found = files.get(name)
@@ -498,6 +522,123 @@ class PackReader:
 
     # Tin Analytics.
 
+    # What a line may link to.
+
+    async def links(self, files: dict[str, Any]) -> dict[str, Any]:
+        """links.json: pages from the week's data with what each is, and the people who did
+        something this week, by company and role. Never a name, so none reaches the update."""
+
+        def rows(name: str, *keys: str) -> list[dict[str, Any]]:
+            source = files.get(name)
+            found = source if isinstance(source, dict) else {}
+            listed = [found.get(key) for key in keys]
+            return [row for part in listed if isinstance(part, list) for row in part]
+
+        googled = [
+            row.get("key")
+            for row in rows(
+                "search", "page_this_week_vs_before", "ai_feature_pages_this_week_vs_before"
+            )
+        ]
+        hosts = [host for url in googled if (host := linking.host_of(url))]
+        site = self.site_host or (max(set(hosts), key=hosts.count) if hosts else None)
+        # Google's own spelling of the host, with or without www.
+        site = next((host for host in hosts if linking.same_site(host, site)), site)
+        pages = linking.Pages()
+        for post in await self._posts(files.get("shipped"), site):
+            pages.add(*post)
+        for item in rows("work", "work_items"):
+            if item["finished_this_week"] and item["result_url"]:
+                pages.add(
+                    linking.public(item["result_url"], site), f"Finished task: {item['title']}"
+                )
+        for row in rows("shipped", "indexing_requested"):
+            pages.add(linking.on_site(row["url"], site), "Google was asked to index it this week")
+        for url in googled:
+            pages.add(linking.on_site(url, site), "A page Google showed this week")
+        for row in rows("site", "top_pages", "landing_pages"):
+            path = row.get("path") if isinstance(row, dict) else None
+            if site and isinstance(path, str) and path.startswith("/"):
+                pages.add(
+                    linking.on_site(f"https://{site}{path}", site), "A page visited this week"
+                )
+        for url in self.sent:
+            pages.add(linking.shared(url, site), "Sent in the client's Slack channel this week")
+        for line in rows("work", "log"):
+            for url in linking.in_text(line["text"]):
+                pages.add(linking.public(url, site), f"In the log: {line['text']}")
+        return {
+            "note": "The only addresses a line may link to: `to` is a page's `url` or a "
+            "person's `person` id, copied from here. Anything else is dropped.",
+            "pages": pages.listed(),
+            "people": self.linkable[: linking.MAX_PEOPLE],
+        }
+
+    async def _posts(self, shipped: Any, site: str | None) -> list[tuple[str | None, str]]:
+        """The week's own posts that are live, address and what it is: on LinkedIn, and the
+        blog posts Tin wrote."""
+        from tin_lite.blog_publish import merge_key
+        from tin_lite.blog_share import post_url
+        from tin_lite.content_repository_delivery import saved_manifest
+
+        since, until = self._bounds(self.start, self.end)
+        found: list[tuple[str | None, str]] = []
+        for row in await self.db.pool.fetch(
+            """SELECT url, account_name, excerpt, published_at FROM linkedin_posts
+               WHERE project_id = $1 AND url IS NOT NULL AND removed_at IS NULL
+                 AND published_at >= $2 AND published_at < $3
+               ORDER BY published_at LIMIT $4""",
+            self.project.id,
+            since,
+            until,
+            MAX_POSTS,
+        ):
+            day = row["published_at"].astimezone(self.tz).date()
+            found.append(
+                (
+                    linking.public(row["url"], site),
+                    f"LinkedIn post by {row['account_name']}, {wu.short_day(day)}: "
+                    f"{_clean(row['excerpt'])}",
+                )
+            )
+        commits = shipped.get("site_commits") if isinstance(shipped, dict) else None
+        commits = commits.get("commits") if isinstance(commits, dict) else None
+        merged = {
+            int(number)
+            for commit in commits or []
+            for found_numbers in MERGED.findall(str(commit.get("message") or ""))
+            for number in found_numbers
+            if number
+        }
+        for row in await self.db.pool.fetch(
+            """SELECT r.id, r.artifact_title AS title FROM workflow_runs r
+               JOIN workflows w ON w.id = r.workflow_id AND w.key = 'content.blog_post'
+               WHERE r.project_id = $1 AND r.status = 'succeeded'
+                 AND r.created_at >= $2 AND r.created_at < $3
+               ORDER BY r.created_at DESC LIMIT $4""",
+            self.project.id,
+            since - POST_LOOKBACK,
+            until,
+            MAX_POSTS,
+        ):
+            try:
+                merge = await self.db.get_effect(merge_key(row["id"]))
+                result = (merge.result or {}) if merge and merge.status == "completed" else {}
+                url = result.get("post_url") if result.get("status") == "merged" else None
+                if url is None:
+                    # A pull request somebody merged: live once this week's commits hold it.
+                    saved = await self.db.get_effect(f"{row['id']}:procedure_canonical_commit")
+                    number = ((saved.result or {}) if saved else {}).get("pull_request_number")
+                    if number not in merged:
+                        continue
+                    run = await self.db.get_run(row["id"])
+                    url = post_url((await saved_manifest(self.db, self.storage, run)).get("body"))
+            except Exception as exc:  # noqa: BLE001 — one post without a link is no loss
+                logger.warning("weekly update post address failed: %s", type(exc).__name__)
+                continue
+            found.append((linking.on_site(url, site), f"Blog post: {row['title'] or 'new'}"))
+        return found
+
     async def site(self) -> dict[str, Any]:
         traffic = self.integrations.agent_traffic
         connection = await self.db.get_integration_connection(
@@ -506,6 +647,7 @@ class PackReader:
         if connection is None:
             self.status["site"] = "not connected"
             return {"status": "not connected"}
+        self.site_host = linking.host_of(site_url(connection.configuration or {}))
         installed = connection.created_at.astimezone(self.tz).date()
         series = {"visits": [], "page_views": [], "assistant_visits": []}
         this_week: dict[str, Any] | None = None
@@ -943,6 +1085,7 @@ class PackReader:
                 "last_this_week": day(seen["last"]),
             }
 
+        await self._keep_linkable(did, left_out, leads_now)
         leads = [
             {"lead": index + 1, "lead_since": day(leads_now[person]["at"]), **about(person)}
             for index, person in enumerate(chosen)
@@ -997,6 +1140,36 @@ class PackReader:
             "companies_seen, new_connections and engaged_on_linkedin are each their own number. "
             "'not measured' means Tin couldn't read it: never write it as 0 or as a fall.",
         }
+
+    async def _keep_linkable(
+        self, did: dict[UUID, dict[str, Any]], left_out: dict[UUID, str], leads: Any
+    ) -> None:
+        """Everyone who did something this week and may be named by company, the leads first,
+        then by fit: more people than the thread's table, such as someone who only accepted."""
+        known: dict[UUID, dict[str, Any]] = defaultdict(dict)
+        for value in await self.db.pool.fetch(
+            """SELECT record_id, field, value_text, value_number FROM record_values
+               WHERE record_id = ANY($1::uuid[])
+                 AND field IN ('company', 'position', 'headline', $2)""",
+            [person for person in did if person not in left_out],
+            people_icp.FIT,
+        ):
+            shown = value["value_text"] or value["value_number"]
+            if shown is not None:
+                known[value["record_id"]][value["field"]] = shown
+        ranked = sorted(
+            known, key=lambda p: (p not in leads, -(known[p].get(people_icp.FIT) or 0), str(p))
+        )
+        self.linkable = [
+            {
+                "person": str(person),
+                "company": about.get("company"),
+                "role": about.get("position") or about.get("headline"),
+                "did": dict(sorted(did[person]["did"].items())),
+            }
+            for person in ranked
+            if (about := known[person]).get("company") or about.get("headline")
+        ]
 
     def _so_far(self, reached: list[dict[str, Any]], titles: dict[UUID, str]) -> list[dict]:
         """Each campaign so far, and everything sent, as the Campaigns page and the daily post
@@ -1404,9 +1577,13 @@ class PackReader:
                 if not text:
                     continue
                 lines.append(f"- {local:%a %b %d %H:%M}{late} · {who(message['user'])}: {text}")
+                if not late:
+                    self.sent += linking.in_text(_clean(message["text"]))
                 for reply in message.get("replies") or []:
                     if said := plain(reply["text"]):
                         lines.append(f"  - reply · {who(reply['user'])}: {said}")
+                        if not late:
+                            self.sent += linking.in_text(_clean(reply["text"]))
             block = "\n".join(lines) + "\n"
             if total + len(block) > SLACK_CHARS:
                 block = block[: max(SLACK_CHARS - total, 0)] + "\n(cut here)\n"

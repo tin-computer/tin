@@ -333,13 +333,15 @@ def test_notes_keep_sources_and_the_unreadable_writer_document():
 # The writer's check script.
 
 
-def run_check(tmp_path, update: dict, people: dict | None = None) -> str:
+def run_check(tmp_path, update: dict, people: dict | None = None, links=None) -> str:
     path = tmp_path / "update.md"
     path.write_text(doc(update), encoding="utf-8")
     extra = []
     if people is not None:
         (tmp_path / "people.json").write_text(json.dumps(people), encoding="utf-8")
         extra = ["--people", str(tmp_path / "people.json")]
+    if links is not None:
+        extra += ["--links", str(links)]
     return subprocess.run(  # noqa: S603 — the skill's own script
         [
             sys.executable,

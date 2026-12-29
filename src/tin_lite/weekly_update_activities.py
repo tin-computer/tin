@@ -47,6 +47,7 @@ from temporalio.exceptions import ApplicationError
 from tin_lite import intel_judge, intel_slack
 from tin_lite import weekly_update as wu
 from tin_lite import weekly_update_files as working
+from tin_lite import weekly_update_links as linking
 from tin_lite.code_storage import ProjectStateChangedError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.intel_steps import beating, heartbeat
@@ -456,20 +457,26 @@ class WeeklyUpdateActivities:
 
         async def compute(conn) -> dict:
             # The thread's table comes from the pack as committed: people.json's top_leads.
-            top: list = []
-            found: dict = {}
-            raw = await self.storage.read_canonical_artifact_if_exists(
-                repo_id=(await self._pack_project(run, packed)).state_repo_id,
-                commit_sha=packed["canonical_commit_sha"],
-                path=packed["paths"]["people.json"],
-            )
-            if raw:
+            # What a line may link to comes from it too: links.json.
+            home = await self._pack_project(run, packed)
+
+            async def pack_file(name: str) -> dict:
+                # A pack committed before the file existed has no path for it.
+                if name not in packed["paths"]:
+                    return {}
+                raw = await self.storage.read_canonical_artifact_if_exists(
+                    repo_id=home.state_repo_id,
+                    commit_sha=packed["canonical_commit_sha"],
+                    path=packed["paths"][name],
+                )
                 try:
-                    read = json.loads(raw)
+                    read = json.loads(raw) if raw else None
                 except ValueError:
                     read = None
-                found = read if isinstance(read, dict) else {}
-                top = found.get("top_leads") or []
+                return read if isinstance(read, dict) else {}
+
+            found = await pack_file("people.json")
+            top = found.get("top_leads") or []
             document = (
                 await working.writer_document(self.db, self.storage, child, project)
             ).decode("utf-8", "replace")
@@ -480,6 +487,7 @@ class WeeklyUpdateActivities:
                     start=start,
                     leads=top,
                     people_url=people_url,
+                    links=await pack_file(linking.NAME),
                 )
             except wu.UpdateUnusable as exc:
                 rows, _ = wu.lead_rows(top, [], people_url=people_url)

@@ -171,6 +171,21 @@ and orders the leads; you give each one its words:
 No numbers the data doesn't hold, no ratings, no guesses about budgets or plans. With no
 `top_leads`, write `"leads": []`.
 
+## Links
+
+A line links to the thing it is about, so the client can open it: the page, the post, the
+published result, or the person behind "Northwind Freight's CFO". `links.json` holds every page
+and person you may link to, and Tin drops any other address. Put the link on the words that name the thing
+("the pricing page", "Northwind Freight's CFO"), never on a number, a verb or a whole
+sentence. One link in most lines, two when a line names two things, none when `links.json` has
+nothing for it. Never change a sentence to make room for a link, and never write "here".
+
+- A company named for what someone there did links to that person, by their `person` id. Match
+  the company, the role and what they did, and leave the link out when two people fit.
+- A page or a post links to its own address. A page the update says went live or was published
+  has to be in `links.json` as that page: never link to a page that is only similar.
+- Work with a public result (a listing, a profile, a published article) links to the result.
+
 ## Finished work only
 
 A highlight counts only what had an effect in the outer world inside the week: published,
@@ -273,7 +288,8 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 4. Plan with `$ste-writing`: the client's question this week ("is this working?"), the answer
    in one sentence, and the highlights that support it: progress on section 13's bets first
    when `company.md` has it, otherwise closest to the outcome first.
-5. Write the update in the format `$weekly-update` gives.
+5. Write the update in the format `$weekly-update` gives, then go through its lines once for
+   links: what each line names, and whether `links.json` has it.
 6. Run `$update-check`, fix everything it reports under Fix, and run it again.
 7. Read each highlight's numbers on their own. A count below its floor that only supports the
    result comes out, with any word for its change; the result stays. Then read the update once
@@ -295,7 +311,7 @@ The sandbox ends an hour after the run starts. Most weeks take 15 to 25 minutes.
 - Say "we" only where a person naturally would. Many lines read better starting with the thing
   itself ("Five news posts went live: ...", "Google clicks doubled to 40").
 - No em dashes, and no en dashes as punctuation. No "not X, but Y" contrasts, no slogans, no
-  exclamation marks, no emoji, no links. Avoid "load-bearing", "delve", "crucial", "robust",
+  exclamation marks, no emoji, no address in the text (links go in `links`). Avoid "load-bearing", "delve", "crucial", "robust",
   "leverage".
 - No sign-off, no "let us know", no next steps.
 - Name the company, never the person: "Epos Now's recruitment team asked for the forward

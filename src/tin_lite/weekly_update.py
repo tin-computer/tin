@@ -4,8 +4,10 @@ Every Monday, for the Monday to Sunday that just ended, Tin writes one message f
 main Slack channel: a header, one image with two 13-week charts (Google clicks and leads unless
 the client's config says otherwise), the week's highlights and at most two lowlights; and in its
 thread, the work the team did that week and a table of every lead of the week, each name linked
-to the person in People. The leads counted are the leads listed (outreach_numbers.leads). It
-replaces the weekly visitor journeys and traffic reports the team used to send.
+to the person in People. A line links to the page, result or person it is about, only ever to an
+address from the week's own data (weekly_update_links). The leads counted are the leads listed
+(outreach_numbers.leads). It replaces the weekly visitor journeys and traffic reports the team
+used to send.
 
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
 features; Tin Analytics; PostHog's key events; People's leads; the Work board, the log and
@@ -37,6 +39,7 @@ from typing import Any
 from uuid import UUID
 
 from tin_lite import people_icp
+from tin_lite import weekly_update_links as linking
 from tin_lite.domain import WEEKLY_UPDATE_REVIEW_DAYS
 from tin_lite.workflow_diagrams import DiagramEdge, DiagramNode, WorkflowDiagram
 
@@ -44,8 +47,8 @@ KEY = "client.weekly_update"
 WRITER_KEY = "client.weekly_update_writer"
 WORKFLOW_ID = UUID("5b33d4c9-c33d-4be8-88ba-cfec2c229855")
 WRITER_WORKFLOW_ID = UUID("c4432565-e8ef-4ec4-b95c-8bc790601d4a")
-VERSION_LABEL = "1.3.0"
-WRITER_VERSION_LABEL = "1.2.0"
+VERSION_LABEL = "1.4.0"
+WRITER_VERSION_LABEL = "1.3.0"
 DEFAULT_SCHEDULE = {"cadence": "weekly", "weekdays": ["monday"], "local_time": "08:00"}
 POLICY = {"version": "weekly-update-v1"}
 
@@ -177,7 +180,8 @@ DESCRIPTION = (
     "Every Monday, write the client's week for their main Slack channel: one image with two "
     "13-week charts (Google clicks and leads unless reports/weekly-update/config.json "
     "picks others), the week's highlights, at most two lowlights, and in a thread the work "
-    "the team did and every lead of the week, each linked to Leads. "
+    "the team did and every lead of the week, each linked to Leads. Lines link to the page, "
+    "result or person they are about. "
     "Tin reads the week first: Search Console, overall and in Google's AI Overviews and AI "
     "Mode, Tin Analytics, PostHog's key events, the week's new leads, Google indexing "
     "requests, the site repository's commits, the Work board, the log, Tin's runs, the "
@@ -561,19 +565,33 @@ def _clean(text: Any) -> str:
     return value[:TEXT_LIMIT].strip()
 
 
-def _item(raw: Any, *, bold_allowed: bool = True) -> dict[str, str] | None:
+def _item(
+    raw: Any, *, bold_allowed: bool = True, known: dict[str, str], notes: list[str]
+) -> dict[str, Any] | None:
     if isinstance(raw, str):
         raw = {"text": raw}
     if not isinstance(raw, dict):
         return None
-    text = _clean(raw.get("text").replace("**", "") if isinstance(raw.get("text"), str) else "")
+    written = raw.get("text") if isinstance(raw.get("text"), str) else ""
+    text = _clean(linking.unlinked(written.replace("**", "")))
     if not text:
         return None
     bold = _clean(raw.get("bold"))
-    item = {"text": text}
+    item: dict[str, Any] = {"text": text}
     # Only highlights carry a bold fact; lowlights and work done never do.
     if bold_allowed and bold and bold in text:
         item["bold"] = bold
+    given = raw.get("links")
+    if isinstance(given, list):
+        # The words are matched against the text as it was cleaned.
+        given = [
+            {**link, "words": _clean(link.get("words"))} if isinstance(link, dict) else link
+            for link in given
+        ]
+    links, dropped = linking.choose(text, item.get("bold"), given, known)
+    if links:
+        item["links"] = links
+    notes += [f"link dropped, {why}" for why in dropped]
     source = _clean(raw.get("source"))
     if source:
         item["source"] = source
@@ -662,10 +680,11 @@ def read_update(
     start: date,
     leads: list[dict[str, Any]] | None = None,
     people_url: str = "",
+    links: Any = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """The update in the writer's document, checked: what Tin will post, and what it changed
     or dropped. Raises UpdateUnusable when nothing postable is left. `leads` is people.json's
-    top_leads, for the thread's table."""
+    top_leads, for the thread's table; `links` is links.json, all a line may link to."""
     # The last block is the update; an earlier one may be an example.
     blocks = list(JSON_BLOCK.finditer(document or ""))
     match = blocks[-1] if blocks else None
@@ -684,6 +703,7 @@ def read_update(
         notes.append(f"header set to {expected!r}")
         title = expected
     lists = {}
+    known = linking.allowed(links, people_url)
     for field, limit in (
         ("highlights", MAX_HIGHLIGHTS),
         ("lowlights", MAX_LOWLIGHTS),
@@ -692,7 +712,10 @@ def read_update(
         given = raw.get(field) if isinstance(raw.get(field), list) else []
         kept = [
             item
-            for item in (_item(entry, bold_allowed=field == "highlights") for entry in given)
+            for item in (
+                _item(entry, bold_allowed=field == "highlights", known=known, notes=notes)
+                for entry in given
+            )
             if item
         ]
         dropped = sum(
@@ -811,14 +834,12 @@ def leads_table(rows: list[dict[str, str]]) -> list[str]:
 
 def message(update: dict[str, Any]) -> str:
     """update.md: the message as Tin will post it, in plain Markdown a person or a coding agent
-    can edit. `# ` is the header line, each `## ` a section, `- ` a bullet and `**…**` bold;
+    can edit. `# ` is the header line, each `## ` a section, `- ` a bullet, `**…**` bold and
+    `[words](address)` a link;
     the Work done section and the Leads table go in the thread, each its own reply."""
 
-    def line(item: dict[str, str]) -> str:
-        text = item["text"]
-        if item.get("bold"):
-            text = text.replace(item["bold"], f"**{item['bold']}**", 1)
-        return f"- {text}"
+    def line(item: dict[str, Any]) -> str:
+        return f"- {linking.marked(item)}"
 
     out = [f"# {update['header']}", "", "## Highlights", ""]
     out += [line(i) for i in update["highlights"]] or ["- "]
@@ -880,11 +901,11 @@ def notes_document(
 
 
 def _slack_line(line: str) -> str:
-    from tin_lite.intel_slack import plain
+    from tin_lite.intel_slack import mrkdwn
 
     bullet = BULLET.match(line)
     body = line[bullet.end() :] if bullet else line
-    text = DOUBLE_BOLD.sub(lambda m: f"*{m.group(1).strip()}*", plain(body.strip()))
+    text = DOUBLE_BOLD.sub(lambda m: f"*{m.group(1).strip()}*", mrkdwn(body.strip()))
     return f"• {text}" if bullet else text
 
 
