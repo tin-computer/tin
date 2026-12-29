@@ -20,7 +20,9 @@ a site without a survey). Two levels:
 
 Quoted text, inline code, code blocks, table rows, lines starting with "> " and addresses
 are not checked against the slop list: they are someone else's words or literal strings.
-The slop list is slop_terms.json beside this file. Standard library only; exits 0.
+The slop list is slop_terms.json beside this file. For the post it also prints Voice: where the
+text sounds like compressed notes instead of someone explaining (voice.py). Standard library
+only; exits 0.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ import json
 import pathlib
 import re
 import sys
+
+import voice
 
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = json.loads((HERE / "slop_terms.json").read_text(encoding="utf-8"))
@@ -403,10 +407,11 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     problems: list[dict] = []
+    sounds: list[str] = []
     if args.post:
-        problems += check_post(
-            pathlib.Path(args.post).read_text(encoding="utf-8"), show_context=args.all
-        )
+        post = pathlib.Path(args.post).read_text(encoding="utf-8")
+        problems += check_post(post, show_context=args.all)
+        sounds = voice.report(post)
     if args.outputs:
         try:
             outputs = json.loads(pathlib.Path(args.outputs).read_text(encoding="utf-8"))
@@ -429,6 +434,10 @@ def main() -> int:
                 fix = f" -> {p['fix']}" if p["fix"] else ""
                 text = f": {p['text']}" if p["text"] else ""
                 print(f"  {p['where']}: {p['what']}{fix}{text}")
+    if sounds:
+        print("Voice (rewrite the passage, never slip words in to move a measure)")
+        for line in sounds:
+            print(f"  {line}")
     return 0
 
 

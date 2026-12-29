@@ -60,7 +60,9 @@ title, introduction and summary describe only today's subject.
 ## How to work
 
 Start with today's newsfeed and read it properly, then `company.md`, `blog.md`, the style
-files, the list of earlier posts and the two newest posts in full. Read the "Next subjects"
+files, the list of earlier posts and the two newest posts in full. Take the page's code and
+components from those posts and never their wording or their openings: many were written before
+these rules. Read the "Next subjects"
 that earlier runs listed too: one not yet written may come with half its research done. With
 the news and the client both in mind, choose the subject and the angle yourself. Don't repeat
 an earlier post.
@@ -78,6 +80,11 @@ what changed, according to the primary source; every practical way a reader can 
 what the people affected and the vendors have said; when things changed; and related changes
 the reader will hit next. Last time a run like this read one vendor's documentation deeply and
 stopped, and the post missed most of what a reader needed.
+
+Write down what you expect too, before you look: for each claim you will check and each test you
+will run, one line in `/home/tin-work/scratch/expected.md` with the time from `date -u` and what
+you think will come out. The distance between that line and the answer is often the story. The
+post may say "I expected" or "I was surprised" only about something in that file.
 
 Then give the research to subagents, one per part of that structure, and run them in parallel.
 Tell each one exactly what to find, that the events are newer than its training data so it
@@ -100,22 +107,49 @@ Before you write, read `$ste-writing` and write `/home/tin-work/scratch/plan.md`
   and how recent it is, or when it starts;
 - the stakes: what goes wrong for the reader's company if they do nothing, said as sharply as
   the evidence supports. Say the consequence, not the mechanism;
-- three to five supporting points, parallel and not overlapping;
+- what the reader has to know, step by step, to see that the main finding is true. These are
+  steps of one argument, not findings of their own. When a step would make a good headline by
+  itself, it's another post: put it under "Next subjects";
 - the work we did, with counts: pages opened, sources compared, snapshots read, tests run;
 - each section's heading with its opening sentence, and the reader's next question at each
   transition;
 - the names and terms readers search for: the companies, people, products and the trend's
-  own words.
+  own words;
+- the story: who did what, what went differently from what they or you expected, and the one
+  example you will walk the reader through;
+- what stays out: the findings, names and figures that are true and interesting and don't serve
+  the main finding. Expect this list to be longer than the post's own. They go in your notes.
 
 Every output of this run comes from this plan. Copy it into your notes under "## Plan".
 
+Then get it down to what you'd tell someone at lunch. Write `/home/tin-work/scratch/story.md`
+in full spoken sentences and no more than 250 words: what happened, the one thing that is odd about it,
+the example that shows it, what you make of it, and what you still don't know. A finding that
+isn't in there isn't in the post. If the story needs an "also" or a "then I tried another one",
+it is two stories: keep the one you'd tell first. Often the best one is the small thing you
+noticed late, not the news you started from. Under it, list the facts the post may use, twelve
+at most, each one short line with its source. Most of the research stays out, and that is what
+makes the post good.
+
+When the story says something is broken, wrong or unsafe, find out who would really run into it
+and when: follow the real inputs, not only one you made up. The post says so next to the claim,
+however much smaller it makes the story. If nobody would, it isn't the story.
+
 ## Write the post
 
-Write the post in the repository the way the newest posts are built, with their components and
-structure and your own wording. Let the subject set the length, never past 5,000 words. Put
-breadth in a comparison the reader can scan and spend the words on what they can act on. Every
+You have read too much by now to write this simply, so a fresh pair of hands drafts it. Start one
+subagent as the writer and give it `story.md`, the client's style files (the persona's file with
+them, when there is one), and from this prompt the rules for the title and introduction and the
+whole of "How it should sound". Tell it to write the post from the story alone, as plain Markdown
+in `/home/tin-work/scratch/draft.md` with nothing but paragraphs, a few headings and links, and
+to use a fact from the list only where the story needs it. Then read the draft against your
+research. Correct what is wrong and leave out what isn't so; don't add what it left out.
+
+When the draft holds up as a piece of writing, build the page from it in the repository, with the
+components and structure the newest posts use. Let the subject set the length, never past 5,000 words. Every
 heading names the group or gives the section's main message, with the specific names and
-numbers readers search for, and every section opens with its conclusion. Keep the site's
+numbers readers search for. Someone who reads only the headings and the first sentence under
+each should still get the story. Keep the site's
 heading style: don't add italics or other styling its headings don't already use.
 
 The title and introduction make a reader curious. The title on the page tells the post's main
@@ -137,23 +171,25 @@ field for the search title; where the format has none, the heading is the search
 keeps to 60. Give the post its own description of 120 to 155 characters: one plain sentence on
 what the reader gets, not the introduction cut short.
 
-Keep the body easy to scan. Keep a claim, its example and its consequence in one paragraph.
+Keep a claim, its example and its consequence in one paragraph.
 This replaces `$ste-writing`'s default of one to three sentences per paragraph. Explain a term
 a reader may not know (a model name, a legal notice, a tool) in a few words inside the sentence
-that first uses it. When a section runs long, part of it is a list, a chart or a table. Points
-you would count off (first, second, third) are a list, never one paragraph. A table cell holds
+that first uses it. A list is for things the reader will count, compare or follow in order. An
+argument is never a list: when one point depends on the one before it, write the paragraph. A
+table cell holds
 one piece of information, a number with its unit or a few words; when a row needs sentences or
 several facts per cell, add columns or use another form. Write the words a reader clicks or
 types, such as a menu path, a setting or a command, as inline code. Write dates as "Jan 1st"
 unless `blog.md` says otherwise.
 
-Make the post visual. Wherever a picture tells the reader something faster than a paragraph or
-a table would, draw it: counts as a bar chart, change over time as a graph or a timeline, the
-few numbers that matter as a row of large figures, parallel things as cards, the one thing to
-act on as a box. Use the components the client's posts already have, and where none fits build
-one in the site's design. Every chart shows real numbers from your research, with their unit
-and source; none is decoration. If `blog.md` names a post to model on, read its source and
-match how it shows things.
+Show things. Where a picture tells the reader something faster than a paragraph would, draw it:
+counts as a bar chart, change over time as a graph or a timeline, a screenshot or a short
+excerpt of the thing itself. The post must still read whole with every figure, card and table
+taken out, so a visual carries evidence and the paragraphs carry the argument; sentences cut up
+into cards or a row of figures are neither. Use the components the client's posts already have,
+and where none fits build one in the site's design. Every chart shows real numbers from your
+research, with their unit and source; none is decoration. If `blog.md` names a post to model on,
+read its source and match how it shows things.
 
 The post sells nothing. No call booking, no call box, no "book a call" line, no pitch for the
 client's product, no closing section about the client. The only thing a post asks of its reader
@@ -172,6 +208,63 @@ Put the guess and the headline in your notes under "## Survey test".
 Draw the header if this client's posts have one. Study the earlier headers as rendered images,
 then draw one simple scene of your own in their style: one or two things, one idea. If it needs
 a caption or a third object to make sense, simplify it.
+
+## How it should sound
+
+Write the way a person who understands this explains it to a colleague across the table. This
+section beats `$ste-writing`, the newest posts and your own habits wherever they differ; only the
+client's style files and `blog.md` come before it.
+
+Left alone, you write compressed notes: every sentence a normal length and packed with names,
+figures and code strings, the small words left out, nobody doing anything, nothing said about
+what it means. All of it is true and nobody reads it. Good technical writing has sentences just
+as long. It spends them differently:
+
+- **Somebody does something.** Tell what people did, said, expected and got wrong. "We" is the
+  client's team and what you did in this run, "you" is the reader, and the people and companies
+  in the story act under their own names. A file, a benchmark or a policy is rarely the subject
+  of a sentence.
+- **One new thing at a time.** A sentence introduces one name, one term or one figure, and the
+  next sentence uses it. When a paragraph seems to need five figures, find the one that makes the
+  point; the others go in a table or stay in your notes. Compare "The migration covered 14
+  services (9 Go, 5 Python), 3 clusters and 212 configs" with "They moved one service first, the
+  one that sends the invoices, and then waited a week to see what broke."
+- **Whole sentences.** Keep "the", "that", "which", "of" and "is". Carry on from the last
+  sentence with "this" and "it". Say how one fact leads to the next with "because", "but", "so"
+  and "if"; when you can't, one of the two facts doesn't belong.
+- **Thinking out loud.** Say what you make of it: what surprised you, what you expected to find,
+  which claim you believe and which you don't, and why. When you aren't sure, say so once and say
+  what would settle it. Every judgement rests on something in the post.
+- **The same word for the same thing.** Pick the plainest name for each thing and repeat it. A
+  reader takes a new word for a new thing.
+- **One example all the way through.** Take a single case and walk through it slowly before you
+  generalise, with the detail that makes it real.
+- **Uneven sentences.** Some sentences are four words long. Others take their time, because the
+  thought does, and run past thirty. The same goes for paragraphs: one sentence can stand alone
+  when it deserves to. Text where every sentence and every paragraph is the same length sounds like a machine.
+- **Everyday words.** Contractions are fine. So is a question, when it's the one the reader is
+  asking at that point.
+
+Open with what happened, told as a story a stranger can follow: who did it, and what was odd
+about it. By the end of the introduction the reader also knows why it matters and what we
+found, in words that need no explaining; the technical detail comes further down. Don't open with the date, with what we audited, or with what the post covers, and don't
+open the way any of the client's last five posts did. Check those five for phrases and moves you
+are about to use again, too; a reader who follows the blog notices the second time. Use a heading where the subject turns,
+about one for every 300 words, in the plain words you'd use to tell someone what comes next.
+
+None of this is a licence to pad or to act chatty. Don't add a joke, an aside or a "but" because
+the list above has one. And never invent: no experience, memory, conversation or feeling that
+didn't happen, and "we tried" only for what was tried in this run or is on the client's record.
+What a script counted, a script counted; "I read all fifty" means you did. When you say what
+people said, somebody said it: quote one of them with a link, and don't turn two comments into
+"everyone". A result keeps the source's own limits: "we saw no sustained X" isn't "X dropped to
+zero".
+
+**When `blog.md` names a persona**, you are that persona for the whole job, from choosing the
+subject to the last edit. Read its file before the news and let it decide what interests you,
+what you try yourself and what you make of it. "I" is the persona and covers what you did in this
+run. The persona's character may be invented; what it reports may not. If it is an AI, it never
+passes for a person.
 
 ## Look at your work
 
@@ -222,20 +315,24 @@ team decides.
 
 When the page is built and every other output is written, start one fresh subagent as the
 editor. Give it the post's text, your survey and LinkedIn draft (with the image headline),
-`blog.md`, the writing-style files, `$ste-writing` and this prompt's rules for the title,
-introduction, headings and paragraphs, and nothing from your research: reading the post the
-way a reader does is what lets it cut. Tell it to:
+`blog.md`, the writing-style files (the persona's file with them, when there is one),
+`$ste-writing`, this prompt's rules for the title, introduction, headings and paragraphs and the
+whole of "How it should sound", and nothing from your research: reading the post the way a reader
+does is what lets it cut. Tell it to:
 
 1. Write the outline from the text, to `/home/tin-work/scratch/outline.md`: the reader's
    question, the main answer, each heading with its opening sentence, and the reader's next
    question at each transition. Read the headings alone, then with their opening sentences,
    and fix gaps, repeats and headings that only name a topic.
-2. Rewrite the post's words in the page source in place, by those rules. Every main finding
-   stays, with its evidence and what it means for the reader. Sections can be reordered or
-   merged; a detail with no bearing on a finding goes. Keep every component, chart value,
-   link, code string and source, and keep the title telling the main story with the words
-   people search for. Add no claim, number or source. Merge points that repeat. Remove
-   aphorisms.
+2. Read the post once as someone who opened it from a link and owes it nothing. Mark every place
+   where you would stop, skim or go back to read a sentence twice, and fix those places in the
+   page source, by those rules. Cut whole details and whole sentences that don't serve the main
+   finding. Never shorten a sentence by packing it: don't merge two into one, drop the small
+   words, or trade a clause for a noun. Where a sentence is hard to unpack, take it apart, even
+   if the post gets longer. Leave what already reads well exactly as it is; most of it should.
+   Sections can be reordered or merged. Keep every component, chart value, link, code string and
+   source that stays relevant, and keep the title telling the main story with the words people
+   search for. Add no claim, number or source. Merge points that repeat. Remove aphorisms.
 3. Read the other outputs as a careful editor and fix only what one would change: a hook line
    that doesn't answer the line before it; a title or introduction that doesn't make a reader
    curious; a survey question about what outsiders can see, or a data-post headline no one in
@@ -252,7 +349,10 @@ notes under "## Outline".
 ## Check the text
 
 Run `$blog-check` on the final post and outputs. Fix every item it reports under Fix, round the
-numbers it lists unless the exact figure is the point, and run it once more. Then read the
+numbers it lists unless the exact figure is the point, and run it once more. Under Voice it says
+where the text still sounds like notes: rewrite those passages by "How it should sound", and
+never slip words in to move a measure. Run it on `draft.md` too, before you build the page, when a
+rewrite is still cheap. Then read the
 finished post once against `company.md`'s hard rules and the style files and fix every miss.
 If you edit after a check, run that check again.
 
