@@ -124,7 +124,8 @@ what happened before it was turned on.
 ```
 @Jake Dana Reyes, Head of Analytics at Northwind Health · Good fit (78)
 Why they fit: Runs analytics at a hospital group.
-What they did: accepted your request on Dec 18; visited on Dec 21, read /pricing
+What they did: accepted your request on Dec 18
+Also counted, at Northwind Health: Ann Lee visited on Dec 21, read /pricing
 [Open LinkedIn] [Open in Tin]
 ```
 
@@ -134,7 +135,8 @@ What they did: accepted your request on Dec 18; visited on Dec 21, read /pricing
   Someone who came through nobody's LinkedIn, or through a teammate with no Slack user, tags
   `--tag`.
 - A reply from someone who isn't a lead posts nothing here and tags nobody. The daily post lists it.
-- What they did is the same evidence the Leads page shows for their intent.
+- What they did is the same evidence the Leads page shows for their intent. "Also counted" is
+  what their company added to it: a colleague's visit or reply, or news such as a job opening.
 - Customers, existing users, closed people, the client's own domain and the weekly update's
   `not_leads` are left out.
 - Posts go out within about five minutes of Tin recording the sign. A reply is only recorded once

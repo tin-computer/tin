@@ -277,6 +277,22 @@ async def test_a_lead_made_by_a_colleague_s_visits_says_whose_they_were(collecti
     assert f"*At Northwind Health:* Ann Lee visited on {day()}, read /pricing" in said
 
 
+async def test_a_sign_from_the_company_says_it_counted_beside_the_person_s_own(collection_db):
+    f = await fixture(collection_db)
+    slack = Slack(f.db)
+    await on(f, main_channel.NEW_LEAD)
+    person = await dana(f)
+    # An accept is 19 at most: the colleague's visit is what makes the lead.
+    await did(f, person, "accepted", ago=timedelta(hours=1), member=USER)
+    colleague = await dana(f, fit=30, index=2, name="Ann Lee")
+    await read_pricing(f, colleague)
+    await scored(f, person)
+    assert await post(f, slack) == 1
+    said = text_of(slack.bodies[0])
+    assert "*What they did:* accepted a teammate's request" in said
+    assert "*Also counted, at Northwind Health:* Ann Lee visited on" in said
+
+
 async def test_a_reply_that_makes_a_lead_is_quoted_in_the_lead_post(collection_db):
     f = await fixture(collection_db)
     slack = Slack(f.db)

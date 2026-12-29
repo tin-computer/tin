@@ -145,7 +145,8 @@ def lead_message(
     person: dict, *, tag: str | None, whose: str = "your", reply: str = "", url: str
 ) -> dict:
     """The new lead post: who and how well they fit, why, what they and others at their company
-    did, and their reply."""
+    did, and their reply. A lead often takes two signs, and the second can be their company's: the
+    post says it counted, so nobody looks for something else the person did."""
 
     did, company = did_words(person, whose)
     lines = _fit_line(person)
@@ -153,7 +154,7 @@ def lead_message(
         lines.append(f"*What they did:* {did}")
     if company:
         where = _line(rb2b_slack._field(person, "company") or "their company", 80)
-        lines.append(f"*At {where}:* {company}")
+        lines.append(f"*{'Also counted, at' if did else 'At'} {where}:* {company}")
     fit = linkedin_accepts.fit_words(rb2b_slack._fit(person))
     return _body(f"{_who(person)} · {fit}", lines, tag=tag, quote=reply, person=person, url=url)
 
