@@ -175,9 +175,9 @@ No numbers the data doesn't hold, no ratings, no guesses about budgets or plans.
 
 A line links to the thing it is about, so the client can open it: the page, the post, the
 published result, or the person behind "Northwind Freight's CFO". `links.json` holds every page
-and person you may link to, and Tin drops any other address. Put the link on the words that name the thing
-("the pricing page", "Northwind Freight's CFO"), never on a number, a verb or a whole
-sentence. One link in most lines, two when a line names two things, none when `links.json` has
+and person you may link to, and Tin drops any other address. Put the link on the words that
+name the thing ("the pricing page", "Northwind Freight's CFO"), never on a number, a verb or a
+whole sentence. One link in most lines, two when a line names two things, none when `links.json` has
 nothing for it. Never change a sentence to make room for a link, and never write "here".
 
 - A company named for what someone there did links to that person, by their `person` id. Match
