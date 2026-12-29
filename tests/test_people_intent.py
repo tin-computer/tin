@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from disposable_db import MIGRATIONS
 from test_connection_collection import USER
 from test_connection_collection import collection_db as collection_db
 from test_leads import event, lead
@@ -38,7 +39,8 @@ def own(*events, replies=(), ended=False):
 
 
 def score(*events, company=NONE, **more):
-    return people_intent.total({**own(*events, **more), "company": company}, now=NOW)["score"]
+    parts = {**own(*events, **more), "company": company, "news": NONE}
+    return people_intent.total(parts, now=NOW)["score"]
 
 
 def visit(days, path="/", seconds=40, **more):
@@ -120,7 +122,7 @@ def test_the_score_is_tens_of_interest_and_nine_for_how_recent():
 
 
 def test_the_reason_says_what_counted():
-    parts = {**own(did("accepted", 9), visit(2, "/pricing")), "company": NONE}
+    parts = {**own(did("accepted", 9), visit(2, "/pricing")), "company": NONE, "news": NONE}
     found = people_intent.total(parts, now=NOW)
     assert found["reason"] == "Accepted your request on Dec 8; visited on Dec 15, read /pricing"
     assert found["detail"]["parts"] == {
@@ -128,6 +130,7 @@ def test_the_reason_says_what_counted():
         "website": 2,
         "linkedin": 0,
         "company": 0,
+        "news": 0,
         "recency": 8,
     }
 
@@ -136,8 +139,13 @@ def test_the_reason_says_what_counted():
 
 
 def test_the_company_level_from_colleagues_and_news():
-    def points(signals=(), news=()):
-        return people_intent.company_part(list(signals), list(news), now=NOW)["points"]
+    def split(signals=(), news=()):
+        company = people_intent.company_part(list(signals), now=NOW)
+        found = people_intent.news_part(list(news), company, now=NOW)
+        return company["points"], found["points"]
+
+    def points(*given, **more):
+        return sum(split(*given, **more))
 
     def came(days, name="Ann Lee", page=None):
         return {"kind": "visit", "name": name, "at": NOW - timedelta(days=days), "page": page}
@@ -150,23 +158,27 @@ def test_the_company_level_from_colleagues_and_news():
     # Came back, read a buying page, or two different signals.
     assert points([came(3), came(4)]) == points([came(3, page="/pricing")]) == 2
     assert points([came(3)], [opening]) == points([came(3), wrote]) == 2
+    # Each says its own points, 2 together at most.
+    assert split([came(3)], [opening]) == (1, 1) and split(news=[opening]) == (0, 1)
+    assert split([came(3), came(4)], [opening]) == (2, 0)
     # News is one signal however much there is: most growing companies are hiring.
     assert points(news=[opening, {**opening, "what": "Bought a rival"}]) == 1
     # All of it past the window.
     assert points([came(95)], [{**opening, "at": NOW - timedelta(days=95)}]) == 0
-    said = people_intent.company_part([came(3), wrote], [opening], now=NOW)["why"]
-    assert said == (
-        "Ann Lee visited on Dec 14; Bo Yu replied on Dec 12; Hiring a controller (Dec 12)"
+    company = people_intent.company_part([came(3), wrote], now=NOW)
+    assert company["why"] == "Ann Lee visited on Dec 14; Bo Yu replied on Dec 12"
+    news = [opening, {**opening, "elsewhere": "Beta"}, {"what": "Beta 2.0 is out", "at": NOW}]
+    news[2] |= {"elsewhere": "Beta", "dated": False}
+    assert people_intent.news_part(news, company, now=NOW)["why"] == (
+        "Hiring a controller (Dec 12); Hiring a controller at Beta (Dec 12); Beta 2.0 is out"
     )
 
 
 def test_undated_news_counts_but_is_never_recent():
     listed = {"triggers": [{"what": "Hiring a controller", "on": "", "url": "https://acme.com"}]}
     news = people_intent.triggers_of(listed, NOW)
-    part = people_intent.company_part([], news, now=NOW)
-    assert part == {"points": 1, "why": "Hiring a controller", "at": None}
-    came = {"kind": "visit", "name": "Ann Lee", "at": NOW - timedelta(days=9), "page": None}
-    assert people_intent.company_part([came], news, now=NOW)["at"] == came["at"]
+    part = people_intent.news_part(news, NONE, now=NOW)
+    assert (part["points"], part["why"], part["at"]) == (1, "Hiring a controller", None)
 
 
 @pytest.mark.parametrize(
@@ -242,8 +254,69 @@ async def test_what_one_person_does_counts_for_their_colleagues(collection_db):
             set_by="test",
         )
         await people_intent.refresh(conn, f.project.id, [bo])
-    assert (await intent(f, ann))[2]["company"] == 1
+    assert (await intent(f, ann))[2]["news"] == 1
     assert "Hiring a controller" in (await intent(f, bo))[1]
+
+
+async def test_news_about_another_company_they_run_is_theirs_alone(collection_db):
+    f = await fixture(collection_db)
+    ann = await lead(f, 1, company="Acme, Inc.", name="Ann Lee")
+    bo = await lead(f, 2, company="Acme", name="Bo Yu")
+
+    async def rated(elsewhere):
+        news = {"what": "Launched its app", "on": "", "url": "https://sidecar.test"}
+        async with f.db.pool.acquire() as conn:
+            await records.set_values(
+                conn,
+                f.project.id,
+                ann,
+                [
+                    Value(
+                        "company_trigger",
+                        "Launched its app",
+                        "",
+                        {"triggers": [{**news, "elsewhere": elsewhere}]},
+                    )
+                ],
+                set_by_kind="run",
+                set_by="test",
+            )
+            await people_intent.refresh(conn, f.project.id, [ann, bo])
+
+    await rated("Sidecar")
+    _, why, parts = await intent(f, ann)
+    assert parts["news"] == 1 and why == "Launched its app at Sidecar"
+    assert await intent(f, bo) is None
+    # Named, but the same company: everyone's there.
+    await rated("ACME")
+    assert (await intent(f, ann))[1] == (await intent(f, bo))[1] == "Launched its app"
+
+
+async def test_names_read_from_a_whole_search_card_are_cleaned_once(collection_db):
+    f = await fixture(collection_db)
+    card = "Ada Park, PhD • 2nd CEO & Founder at Acme London, England Bo Yu is a mutual connection"
+    ada = await lead(f, 1, name=card)
+    far = await lead(f, 2, name="Lee Moss • 3rd+")
+    dotted = await lead(f, 3, name="• Studio •")
+    by_hand = await lead(f, 4, name="Kim • 2nd Avenue")
+    await f.db.pool.execute(
+        "UPDATE record_values SET set_by_kind = 'member' WHERE record_id = $1", by_hand
+    )
+    sql = (MIGRATIONS / "141_names_from_search_cards.sql").read_text()
+    for _ in range(2):
+        await f.db.pool.execute(sql)
+    rows = await f.db.pool.fetch(
+        "SELECT record_id, value_text, detail FROM record_values WHERE field = 'name'"
+    )
+    names = {row["record_id"]: row["value_text"] for row in rows}
+    assert names == {
+        ada: "Ada Park, PhD",
+        far: "Lee Moss",
+        dotted: "• Studio •",
+        by_hand: "Kim • 2nd Avenue",
+    }
+    kept = next(row["detail"] for row in rows if row["record_id"] == ada)
+    assert json.loads(kept)["card"] == card
 
 
 async def test_a_visit_that_names_only_the_company_counts_for_the_people_there(collection_db):

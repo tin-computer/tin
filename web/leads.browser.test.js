@@ -527,7 +527,13 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     const response = await route.fetch();
     const body = await response.json();
     const by = {by: "member", at: "2026-12-18T09:00:00Z", reason: "", stale: false, stale_reason: null, definition: "", previous: null};
-    body.fields = {...body.fields, fit_score: {value: 87, ...by, by: "engagers", reason: "Runs the function that buys.", detail: fitDetail(87)}, intent_score: intentScore(39, "Replied with interest on Dec 14", by.at), company_trigger: {value: "Hiring a controller", ...by, detail: {triggers: [{what: "Hiring a controller", on: "2026-12-01", url: "https://fieldnotes.dev/jobs"}]}}, customer: {value: "yes", ...by}};
+    // A visit from her company and its news are two lines, each with its points.
+    const intent = intentScore(39, "Replied with interest on Dec 14", by.at);
+    intent.value = 59;
+    Object.assign(intent.detail.parts, {company: 1, news: 1});
+    Object.assign(intent.detail.why, {company: "someone there visited on Dec 14", news: "Hiring a controller (Dec 1)"});
+    intent.detail.news = [{said: "Hiring a controller (Dec 1)", elsewhere: ""}];
+    body.fields = {...body.fields, fit_score: {value: 87, ...by, by: "engagers", reason: "Runs the function that buys.", detail: fitDetail(87)}, intent_score: intent, company_trigger: {value: "Hiring a controller", ...by, detail: {triggers: [{what: "Hiring a controller", on: "2026-12-01", url: "https://fieldnotes.dev/jobs"}]}}, customer: {value: "yes", ...by}};
     body.tags = ["Podcast guests", "SF dinner"];
     return route.fulfill({response, json: body});
   });
@@ -539,15 +545,15 @@ test("Leads: a lead's pane opens with no People in the menu", {timeout: 120000},
     // Their intent rides after fit, "Customer" and the tags sit on the chips row with the
     // campaign pill, and with no campaign nothing is planned.
     await page.locator("#person-panel .lead-head-chips .lead-campaign-pill").waitFor();
-    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· Intent 39/);
+    assert.match(await page.locator("#person-panel .lead-head-fit .lead-fit-intent").textContent(), /· Intent 59/);
     assert.deepEqual(await page.locator("#person-panel .lead-head-chips > *").evaluateAll(nodes => nodes.map(node => (node.querySelector("span:not(.leads-select)") || node).textContent.trim())), ["Add to campaign", "Customer", "Podcast guests", "SF dinner"]);
     assert.equal(await page.locator("#person-panel .lead-tl-item.is-planned").count(), 0);
     // Why the scores are what they are opens on a click, and stays open as the panel redraws.
     const why = page.locator("#person-panel .lead-scores");
     assert.equal(await why.locator(".lead-score").first().isVisible(), false);
     await why.locator("summary").click();
-    assert.deepEqual(await why.locator("h3").allTextContents(), ["Fit 87", "Intent 39", "At their company"]);
-    assert.match(await why.innerText(), /Runs the function that buys\.[\s\S]*Role\s*50\/50[\s\S]*Company\s*30\/40[\s\S]*Answers\s*30\/30/);
+    assert.deepEqual(await why.locator("h3").allTextContents(), ["Fit 87", "Intent 59", "At their company"]);
+    assert.match(await why.innerText(), /Runs the function that buys\.[\s\S]*Role\s*50\/50[\s\S]*Company\s*30\/40[\s\S]*Answers\s*30\s*Replied with interest on Dec 14\s*Visit from their company\s*10\s*Someone there visited on Dec 14\s*News at their company\s*10\s*Hiring a controller \(Dec 1\)\s*How recent\s*9/);
     assert.equal(await why.getByRole("link", {name: "Hiring a controller"}).getAttribute("href"), "https://fieldnotes.dev/jobs");
     // The four fits a member picks from open under the bar, Tin's own marked.
     await page.locator("#person-panel [data-pick=fit]").click();

@@ -3,7 +3,7 @@
 Code only, from what Tin already saw; no model picks a level. The same facts always give the
 same number, and each part says what it counted:
 
-    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company 0-2) + recency 0-9
+    intent = 10 x (response 0-3 + website 0-3 + LinkedIn 0-1 + company and news 0-2) + recency 0-9
 
 - response: 1 accepted a request or connected with a member, 2 wrote back, 3 a positive reply
   (the campaign's reply step says which are). A reply answers something a member wrote
@@ -13,10 +13,12 @@ same number, and each part says what it counted:
   activity counts for nothing;
 - LinkedIn: 1 viewed a member's profile, reacted to or commented on a post, or starred one of
   the project's repositories;
-- company, from others there: 1 a colleague visited or wrote back, someone at the company did
-  whom nothing named, or there is news that could start a purchase (`company_trigger`, found
-  by the rater); 2 when those visits came back or read a buying page, or there are two
-  of the three. News counts once however much there is;
+- company, from others there: 1 a colleague visited or wrote back, or someone at the company did
+  whom nothing named; 2 when those visits came back or read a buying page, or there is both a
+  visit and a reply;
+- news: 1 when something happened at the company that could start a purchase
+  (`company_trigger`, found by the rater), however much of it there is. Company and news give 2
+  together at most. News about another company the person runs or works for is theirs alone;
 - recency: 9 when the newest of these is today, down to 0 at RECENT_DAYS.
 
 Everything counts for WINDOW_DAYS. Engagement with a competitor isn't here: it says nothing
@@ -50,7 +52,7 @@ logger = logging.getLogger(__name__)
 FIELD = "intent_score"
 WRITER = "people.intent"
 # Part of every value's definition, so a change to the rules can be told apart.
-DEFINITION = "intent:v1"
+DEFINITION = "intent:v2"
 INTENT_MOST = 99
 # An open lead with a good fit and at least this much intent is a lead; anyone else is a
 # prospect. It takes two levels in all: a reply, a return to the site, a buying page, or two
@@ -65,9 +67,17 @@ PART_LABELS = {
     "website": "Website",
     "linkedin": "LinkedIn",
     "company": "Company",
+    "news": "Company news",
     "recency": "Recency",
 }
-PART_MOST = {"response": 3, "website": 3, "linkedin": 1, "company": 2, "recency": RECENCY}
+PART_MOST = {
+    "response": 3,
+    "website": 3,
+    "linkedin": 1,
+    "company": 2,
+    "news": 1,
+    "recency": RECENCY,
+}
 # How a campaign's reply step read a reply (campaign_run), kept on the `replied` event.
 POSITIVE, NEGATIVE, OTHER = "positive", "negative", "other"
 # Why a lead was closed that says their answer was no: what they wrote isn't interest.
@@ -233,21 +243,14 @@ def signals_of(name: str, parts: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def company_part(
-    signals: list[dict[str, Any]], triggers: list[dict[str, Any]], *, now: datetime
-) -> dict[str, Any]:
-    """What others at the person's company did and what happened there: {points, why, at}.
-    `signals` are {kind: visit or reply, name ("" for a visit nobody is named for), at, page},
-    `triggers` {what, at, dated}. News is one signal however much there is: a company that is
-    simply hiring would otherwise count as much as colleagues who keep coming back. News with
-    no day of its own counts, but never as recent."""
+def company_part(signals: list[dict[str, Any]], *, now: datetime) -> dict[str, Any]:
+    """What others at the person's company did: {points, why, at}. `signals` are {kind: visit or
+    reply, name ("" for a visit nobody is named for), at, page}."""
 
     since = now - timedelta(days=WINDOW_DAYS)
     visits = [s for s in signals if s["kind"] == "visit" and s["at"] >= since]
     replies = [s for s in signals if s["kind"] == "reply" and s["at"] >= since]
-    news = [t for t in triggers if t["at"] >= since]
-    kinds = bool(visits) + bool(replies) + bool(news)
-    if not kinds:
+    if not visits and not replies:
         return {"points": 0, "why": "", "at": None}
     read = next((visit["page"] for visit in visits if visit["page"]), None)
     said = []
@@ -259,19 +262,45 @@ def company_part(
     if replies:
         last = max(reply["at"] for reply in replies)
         said.append(f"{_names(replies)} replied on {_day(last)}")
-    dated = [item for item in news if item.get("dated", True)]
-    said += [item["what"] + (f" ({_day(item['at'])})" if item in dated else "") for item in news]
     return {
-        "points": 2 if kinds > 1 or len(visits) > 1 or read else 1,
+        "points": 2 if (visits and replies) or len(visits) > 1 or read else 1,
         "why": "; ".join(said),
-        "at": max((item["at"] for item in [*visits, *replies, *dated]), default=None),
+        "at": max(item["at"] for item in [*visits, *replies]),
+    }
+
+
+def news_part(
+    triggers: list[dict[str, Any]], company: dict[str, Any], *, now: datetime
+) -> dict[str, Any]:
+    """What happened at the person's company: {points, why, at, items}, beside what others there
+    did (`company`, its part). `triggers` are {what, at, dated, elsewhere}. News is one signal
+    however much there is: a company that is simply hiring would otherwise count as much as
+    colleagues who keep coming back. News with no day of its own counts, but never as recent.
+    `items` says each apart, {said, elsewhere}, for whoever names the company themselves."""
+
+    since = now - timedelta(days=WINDOW_DAYS)
+    news = [item for item in triggers if item["at"] >= since]
+    if not news:
+        return {"points": 0, "why": "", "at": None, "items": []}
+    dated = [item for item in news if item.get("dated", True)]
+    items, said = [], []
+    for item in news:
+        where, day = item.get("elsewhere") or "", f" ({_day(item['at'])})" if item in dated else ""
+        items.append({"said": f"{item['what']}{day}", "elsewhere": where})
+        named = not where or where.casefold() in item["what"].casefold()
+        said.append(f"{item['what']}{'' if named else f' at {where}'}{day}")
+    return {
+        "points": min(1, PART_MOST["company"] - company["points"]),
+        "why": "; ".join(said),
+        "at": max((item["at"] for item in dated), default=None),
+        "items": items,
     }
 
 
 def total(parts: dict[str, Any], *, now: datetime) -> dict[str, Any]:
-    """The score of the four parts, as People keeps it: {score, reason, detail}."""
+    """The score of the parts, as People keeps it: {score, reason, detail}."""
 
-    kept = {key: parts[key] for key in ("response", "website", "linkedin", "company")}
+    kept = {key: parts[key] for key in ("response", "website", "linkedin", "company", "news")}
     last = max((part["at"] for part in kept.values() if part["at"]), default=None)
     recency = 0
     if last is not None:
@@ -285,6 +314,7 @@ def total(parts: dict[str, Any], *, now: datetime) -> dict[str, Any]:
         "detail": {
             "parts": {**{key: part["points"] for key, part in kept.items()}, "recency": recency},
             "why": {key: part["why"][:300] for key, part in kept.items()},
+            "news": kept["news"].get("items") or [],
             "last_at": last.isoformat() if last else None,
         },
     }
@@ -316,7 +346,7 @@ async def companies(conn, project_id: UUID) -> dict[UUID, str]:
 
 def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
     """A `company_trigger` value's (or a company verdict's) triggers as {what, at, dated,
-    url}: each on its own day, else (`dated` False) the day Tin read it."""
+    url, elsewhere}: each on its own day, else (`dated` False) the day Tin read it."""
 
     kept = []
     listed = _document(detail).get("triggers")
@@ -335,6 +365,8 @@ def triggers_of(detail: Any, set_at: datetime) -> list[dict[str, Any]]:
                 "at": at,
                 "dated": dated,
                 "url": str(item.get("url") or ""),
+                # The company it happened at, when that isn't the one the person is filed under.
+                "elsewhere": str(item.get("elsewhere") or ""),
             }
         )
     return kept
@@ -609,8 +641,8 @@ def _work_out(
         theirs.setdefault(key, []).extend(
             (record_id, signal) for signal in signals_of(person["name"], parts[record_id])
         )
-        if person["triggers"]:
-            news.setdefault(key, []).append(person["triggers"])
+        if here := _here(key, person["triggers"]):
+            news.setdefault(key, []).append(here)
     since = now - timedelta(days=WINDOW_DAYS)
     found = {}
     for record_id, person in people.items():
@@ -631,15 +663,28 @@ def _work_out(
                 read = next((p for p in paths if visit_engagement.buying_page(p, buying)), None)
                 signals.append({"kind": "visit", "name": "", "at": event["at"], "page": read})
         # Two ratings at one company can find the same news in different words: the fullest
-        # current list counts, not all of them together.
-        lists = [*news.get(key, ()), *([person["triggers"]] if not key else [])]
-        lists += [visit["triggers"] for visit in visits.values()]
+        # current list counts, not all of them together. What happened at another company the
+        # person runs or works for counts for them, never for the colleagues they are filed with.
+        own = [item for one in person["triggers"] for item in _here(key, [one]) or [one]]
+        lists = [*news.get(key, ())]
+        lists += [_here(key, visit["triggers"]) for visit in visits.values()]
+        lists.append(own)
         current = [[item for item in listed if item["at"] >= since] for listed in lists]
         triggers = max(current, key=len, default=[])
-        found[record_id] = total(
-            {**parts[record_id], "company": company_part(signals, triggers, now=now)}, now=now
-        )
+        company = company_part(signals, now=now)
+        about = {"company": company, "news": news_part(triggers, company, now=now)}
+        found[record_id] = total({**parts[record_id], **about}, now=now)
     return found
+
+
+def _here(key: str, triggers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The news about the company with this company_key, also when it was named."""
+
+    return [
+        {**item, "elsewhere": ""}
+        for item in triggers
+        if not item["elsewhere"] or company_key(item["elsewhere"]) == key
+    ]
 
 
 # Since when someone is a lead.

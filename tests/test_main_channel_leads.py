@@ -325,12 +325,14 @@ async def test_what_the_company_did_is_told_apart_from_what_the_person_did(colle
     )
 
 
-def scored_person(name, fit, **why):
+def scored_person(name, fit, news=(), **why):
     fields = {
         "name": {"text": name},
         "company": {"text": "Acme"},
         "fit_score": {"number": fit},
-        "intent_score": {"detail": {"why": {"response": "", "company": "", **why}}},
+        "intent_score": {
+            "detail": {"why": {"response": "", "company": "", **why}, "news": list(news)}
+        },
     }
     return {"id": uuid4(), "fields": fields, "profile_url": ""}
 
@@ -374,8 +376,11 @@ def test_the_first_line_says_the_most_telling_thing(why, first, also):
 
 
 def test_a_company_s_visit_and_its_news():
-    news = "someone there visited on Dec 21; Hiring a CFO (Dec 19); Opened an office"
-    people = [scored_person(name, 96, company=news) for name in ("Ada Park", "Lee Moss")]
+    came = "someone there visited on Dec 21"
+    news = [
+        {"said": said, "elsewhere": ""} for said in ("Hiring a CFO (Dec 19)", "Opened an office")
+    ]
+    people = [scored_person(name, 96, news, company=came) for name in ("Ada Park", "Lee Moss")]
     body = leads.company_message(people, tag=None, url="https://x", now=NOW)
     assert text_of(body) == (
         "*Someone at Acme visited your site · 2 strong fits to contact there*\n"
@@ -383,6 +388,19 @@ def test_a_company_s_visit_and_its_news():
         f"<https://x&person={people[1]['id']}|Lee Moss> (96)\n"
         "*Also happening at Acme:* Hiring a CFO (Dec 19); Opened an office"
     )
+
+
+def test_news_about_another_company_is_said_under_its_name():
+    news = [
+        {"said": "Hiring a CFO (Dec 19)", "elsewhere": ""},
+        {"said": "Launched its app (Oct 11)", "elsewhere": "Sidecar"},
+    ]
+    person = scored_person("Lee Moss", 84, news, linkedin="reacted to a post on Dec 21")
+    body = leads.lead_message(person, tag=None, url="https://x", now=NOW)
+    assert text_of(body).splitlines()[1:] == [
+        "*Also happening at Acme:* Hiring a CFO (Dec 19)",
+        "*Also happening at Sidecar:* Launched its app (Oct 11)",
+    ]
 
 
 @pytest.mark.parametrize(

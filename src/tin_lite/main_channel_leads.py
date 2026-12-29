@@ -179,8 +179,19 @@ def _fit_line(person: dict | None) -> list[str]:
     return [f"*Why they fit:* {why}"] if why else []
 
 
-def _also_at(company: str, said: str) -> list[str]:
-    return [f"*Also happening at {_line(company, 80)}:* {_line(said)}"] if said else []
+def _also_at(person: dict, company: str, others: str) -> list[str]:
+    """What others at their company did, with its news, then news about another company the
+    person runs or works for under that one's name."""
+
+    detail = (person["fields"].get(people_intent.FIELD) or {}).get("detail") or {}
+    happened = {company: [others] if others else []}
+    for item in detail.get("news") or []:
+        happened.setdefault(item["elsewhere"] or company, []).append(item["said"])
+    return [
+        f"*Also happening at {_line(where, 80)}:* {_line('; '.join(said))}"
+        for where, said in happened.items()
+        if said
+    ]
 
 
 def lead_message(
@@ -209,7 +220,7 @@ def lead_message(
     if signs:
         lines.append(f"*Also:* {_line('; '.join(signs))}")
     company = rb2b_slack._field(person, "company") or "their company"
-    lines += _also_at(company, _why(person).get("company", ""))
+    lines += _also_at(person, company, _why(person).get("company", ""))
     first = " ".join(bit for bit in (_who(person), _line(did)) if bit)
     return _body(f"{first} · {fit}", lines, tag=tag, quote=reply, person=person, url=url)
 
@@ -232,15 +243,14 @@ def company_message(
     people = sorted(people, key=lambda person: -(rb2b_slack._fit(person) or 0))
     best = people[0]
     company = rb2b_slack._field(best, "company") or "their company"
-    # people_intent.company_part puts colleagues' visits and replies before any news.
-    said, _, rest = _why(best)["company"].partition("; ")
+    said, _, rest = _why(best).get("company", "").partition("; ")
     first = company
     if found := re.match(r"(.+?) (visited|replied)\b(.*)", said):
         who = "Someone" if found[1] in ("someone there", "a colleague") else found[1]
         verb = "visited your site" if found[2] == "visited" else "replied"
         first = f"{who} at {company} {verb}{_just(found[3], now or datetime.now(UTC))}"
     else:
-        rest = _why(best)["company"]
+        rest = _why(best).get("company", "")
     named = []
     for person in people[:NAMED]:
         name = _line(rb2b_slack._field(person, "name") or "Someone", 80)
@@ -254,7 +264,7 @@ def company_message(
     lines = [", ".join(named), *(_fit_line(best) if len(people) == 1 else [])]
     return _body(
         f"{_line(first)} · {_fits(people)} to contact there",
-        [*lines, *_also_at(company, rest)],
+        [*lines, *_also_at(best, company, rest)],
         tag=tag,
         quote="",
         person=best if len(people) == 1 else None,
@@ -514,7 +524,7 @@ async def _post_leads(runtime, settings, project_id: UUID, now: datetime, profil
             tag, is_sender = await _tag(conn, project_id, sender, where.tag)
         person = found[0]
         item = {"kind": kind, "people": [person], "tag": tag, "reply": reply, "company": False}
-        if reply is None and "company" in (why := _why(person)) and len(why) == 1:
+        if reply is None and (why := _why(person)) and why.keys() <= {"company", "news"}:
             item["company"] = True
             at = people_intent.company_key(rb2b_slack._field(person, "company"))
             if at and (known := companies.setdefault((at, tag), item)) is not item:

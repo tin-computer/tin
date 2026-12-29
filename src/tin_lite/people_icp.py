@@ -308,8 +308,11 @@ calls a trigger; at a small company, funding or an acquisition too. Test each on
 client's salesperson open a message with it? Quarterly results, awards, a new building, a gift, \
 general growth or a new chief executive is news, not a trigger, unless the ICP says so. Each \
 with `what` in a few words, `on` (YYYY-MM-DD, the day it was announced or posted; "" when you \
-can't tell) and `url`, the page that says so. Only what a page you read shows, and a company \
-that always hires isn't one. Most companies have none: an empty list is the usual answer."""
+can't tell), `url`, the page that says so, and `elsewhere`: "" when it happened at the company \
+you were given or its owner, else the name of the company it happened at, such as one the person \
+runs beside their job, or their employer now when the one you were given is out of date. Only \
+what a page you read shows, and a company that always hires isn't one. Most companies have none: \
+an empty list is the usual answer."""
 
 
 def instructions(profiles: list[str]) -> str:
@@ -378,11 +381,12 @@ def trigger_schema() -> dict:
         "items": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["what", "on", "url"],
+            "required": ["what", "on", "url", "elsewhere"],
             "properties": {
                 "what": {"type": "string", "maxLength": TRIGGER_CHARS},
                 "on": {"type": "string"},
                 "url": {"type": "string"},
+                "elsewhere": {"type": "string"},
             },
         },
     }
@@ -489,7 +493,7 @@ def _picked(value: Any, levels: dict[int, str]) -> tuple[int | None, str]:
 def clean_triggers(value: Any) -> list[dict[str, str]]:
     """The triggers code keeps: a few words each, with the page that says so and its day. One
     without a page is left out; a day that isn't one, or hasn't come, is dropped and the
-    trigger dates from when Tin read it."""
+    trigger dates from when Tin read it. `elsewhere` is kept when it names a company."""
 
     kept: list[dict[str, str]] = []
     for item in value if isinstance(value, list) else []:
@@ -504,7 +508,10 @@ def clean_triggers(value: Any) -> list[dict[str, str]]:
             on = day.isoformat() if day <= datetime.now(UTC).date() else ""
         except ValueError:
             pass
-        kept.append({"what": what, "on": on, "url": url})
+        elsewhere = _words(item.get("elsewhere"), 120)
+        kept.append(
+            {"what": what, "on": on, "url": url, **({"elsewhere": elsewhere} if elsewhere else {})}
+        )
     return kept[:TRIGGERS]
 
 

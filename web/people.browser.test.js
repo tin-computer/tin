@@ -148,7 +148,7 @@ test("a person opens beside a narrower grid, and the address keeps them", {timeo
       const parts = panel.locator(".person-field", {has: page.locator(".person-field-line > span", {hasText: new RegExp(`^${name}$`)})}).locator(".person-score-parts li");
       const given = (await parts.locator("code").allInnerTexts()).map(text => parseInt(text, 10));
       assert.equal(given.reduce((sum, points) => sum + points, 0), score, name);
-      assert.match(await parts.first().innerText(), name === "Fit" ? /Role\s*50\/50\s*Decides what the team buys\./ : /Answers\s*30\/30\s*Replied with interest on Oct 13/);
+      assert.match(await parts.first().innerText(), name === "Fit" ? /Role\s*50\/50\s*Decides what the team buys\./ : /Answers\s*30\s*Replied with interest on Oct 13/);
     }
     await panel.getByText("Reacted to your post with Insightful").waitFor();
     assert.equal(await panel.getByText("Viewed your profile").count(), 1);
