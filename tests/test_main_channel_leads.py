@@ -275,7 +275,8 @@ async def test_a_lead_who_did_nothing_is_posted_as_their_company_s_visit(collect
     assert text_of(slack.bodies[0]) == (
         f"<@{FOUNDER}> *Ann Lee at Northwind Health visited your site, read /pricing · "
         "1 strong fit to contact there*\n"
-        f"<{LINK}|Dana Reyes>, Head of Analytics (87)\n"
+        f"<https://app.tin.test/leads?project={f.project.id}&person={person}|Dana Reyes>, "
+        "Head of Analytics (87)\n"
         "*Why they fit:* Runs analytics at a hospital group."
     )
     assert buttons(slack.bodies[0])[1][1].endswith(f"&person={person}")
@@ -293,8 +294,9 @@ async def test_leads_from_one_company_s_visit_share_one_post(collection_db):
     assert await post(f, slack) == 1
     said = text_of(slack.bodies[0])
     assert "1 strong and 1 good fit" in said.splitlines()[0]
+    link = f"https://app.tin.test/leads?project={f.project.id}&person="
     assert said.splitlines()[1:] == [
-        f"<{LINK}|Dana Reyes> (87), <https://www.linkedin.com/in/person-2|Kim Park> (75)"
+        f"<{link}{person}|Dana Reyes> (87), <{link}{kim}|Kim Park> (75)"
     ]
     assert [name for name, _ in buttons(slack.bodies[0])] == ["Open in Tin"]
     # Both were posted, and either's reply is still news.
@@ -377,7 +379,8 @@ def test_a_company_s_visit_and_its_news():
     body = leads.company_message(people, tag=None, url="https://x", now=NOW)
     assert text_of(body) == (
         "*Someone at Acme visited your site · 2 strong fits to contact there*\n"
-        "Ada Park (96), Lee Moss (96)\n"
+        f"<https://x&person={people[0]['id']}|Ada Park> (96), "
+        f"<https://x&person={people[1]['id']}|Lee Moss> (96)\n"
         "*Also happening at Acme:* Hiring a CFO (Dec 19); Opened an office"
     )
 
@@ -795,6 +798,6 @@ async def test_the_daily_post_names_a_folded_strong_fit(collection_db, monkeypat
     )
     now = datetime(2026, 12, 22, 9, 30, tzinfo=UTC)
     assert await notifications_daily.post_daily(runtime(f, slack), settings(), now=now) == 1
-    assert "*On the site*\n• <https://www.linkedin.com/in/jane-doe-1234|Jane Doe>, " in text_of(
-        slack.bodies[0]
-    )
+    said = text_of(slack.bodies[0])
+    leads = f"https://app.tin.test/leads?project={f.project.id}&person="
+    assert f"*On the site*\n• <{leads}" in said and "|Jane Doe>, " in said

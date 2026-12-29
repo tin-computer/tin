@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
@@ -41,6 +42,7 @@ from tin_lite import (
     campaigns,
     daily_clock,
     linkedin_accepts,
+    linkedin_requests,
     outreach_numbers,
     rb2b_alerts,
     rb2b_slack,
@@ -74,10 +76,18 @@ def _fit(score: float | int | None) -> str:
     return f"fit {int(score)}" if score is not None else "not scored"
 
 
-def _person(person: dict) -> str:
+def _name(person: dict, leads_url: str) -> str:
+    """Their name, opening them in Tin, where their LinkedIn is too. `person` is
+    rb2b_slack.alert_person's."""
+
+    name = rb2b_slack._escape(person.get("name") or "Someone")
+    return _link(f"{leads_url}&person={person['id']}", name) if person.get("id") else name
+
+
+def _person(person: dict, leads_url: str) -> str:
     """'Dana Reyes, Head of Analytics (Northwind Health) · fit 78', from a People record."""
 
-    said = rb2b_slack._name(rb2b_slack.alert_person(person))
+    said = _name(rb2b_slack.alert_person(person), leads_url)
     if title := rb2b_slack._title(person):
         said += f", {rb2b_slack._escape(rb2b_slack._cut(title, 80))}"
     if company := rb2b_slack._field(person, "company"):
@@ -107,8 +117,21 @@ def _who(group: list[dict], accepted: list[dict]) -> str:
 # Said once under the people Tin is about to write to. Tin checks before it sends
 # (campaigns.next_step's `by_hand`, and the thread itself as the message goes).
 BY_HAND = (
-    "You can write to any of them yourself. If you do, Tin won't send them the automated message."
+    "Want to write to someone yourself? Do it before then and Tin won't send them the "
+    "automated message."
 )
+
+
+def _going(goes: tuple[int, str] | None, group: list[dict]) -> str:
+    """', going out tomorrow from 9:00 AM, one by one', the time in each reader's own time zone.
+    `goes` is the batch's start (`_starts`): (Unix time, the same in words for where Slack can't
+    draw it), or None when Tin can't say."""
+
+    if goes is None:
+        return ""
+    at, words = goes
+    said = f", going out <!date^{at}^{{date_short_pretty}} from {{time}}|{words}>"
+    return f"{said}, one by one" if len(group) > 1 else said
 
 
 def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
@@ -120,23 +143,35 @@ def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
         person = post["person"]
         about = [person.get("company"), _fit(post.get("score")), post.get("step")]
         about = ", ".join(rb2b_slack._escape(bit) for bit in about if bit)
-        line = f"{rb2b_slack._name(person)} ({about})"
+        line = f"{_name(person, leads_url)} ({about})"
         senders.setdefault(post.get("sender") or "A teammate", []).append(line)
     lines = []
     for sender, people in senders.items():
         lines += [rb2b_slack._escape(sender), *_listed(people, leads_url)]
-    scheduled: dict[tuple[str, bool], list[dict]] = {}
+    scheduled: dict[tuple[str, bool], dict[tuple[int, str] | None, list[dict]]] = {}
     for post in accepted:
         if post.get("words"):
-            goes = (post.get("saved") or "", bool(post.get("adapted")))
-            scheduled.setdefault(goes, []).append(post)
-    for (saved, adapted), group in scheduled.items():
-        whom = f" to {_who(group, accepted)}" if len(scheduled) > 1 else ""
+            text = (post.get("saved") or "", bool(post.get("adapted")))
+            scheduled.setdefault(text, {}).setdefault(post.get("goes"), []).append(post)
+    for (saved, adapted), batches in scheduled.items():
+        everyone = [post for group in batches.values() for post in group]
+        first, *later = sorted(batches.items(), key=lambda batch: batch[0] or (math.inf, ""))
+        alone = len(scheduled) == 1 and not later
+        whom = "" if alone else f" to {_who(first[1], accepted)}"
         each = ", adapted to each person" if adapted else ""
         lines.append(
-            f"Scheduled message{whom}{each}:\n{linkedin_accepts.quoted(_words(group, saved))}"
+            f"Scheduled message{whom}{each}{_going(*first)}:\n"
+            f"{linkedin_accepts.quoted(_words(everyone, saved))}"
         )
-    return [*lines, BY_HAND] if scheduled else lines
+        # The same words from another sender, or on a later day: said, not quoted again.
+        lines += [
+            f"The same message to {_who(group, accepted)}{_going(goes, group)}"
+            for goes, group in later
+        ]
+    if not scheduled:
+        return lines
+    timed = any(goes for batches in scheduled.values() for goes in batches)
+    return [*lines, BY_HAND if timed else BY_HAND.replace("before then", "first")]
 
 
 def _words(group: list[dict], saved: str) -> str:
@@ -150,8 +185,8 @@ def _words(group: list[dict], saved: str) -> str:
     return campaigns.fill(saved, shown)[0]
 
 
-def _reply_line(reply: dict) -> str:
-    line = _person(reply["person"])
+def _reply_line(reply: dict, leads_url: str) -> str:
+    line = _person(reply["person"], leads_url)
     if reply.get("sender"):
         line += f" · to {rb2b_slack._escape(reply['sender'])}"
     if reply.get("campaign"):
@@ -169,16 +204,16 @@ def _blog_line(item: dict) -> str:
     return _link(item.get("url") or "", title)
 
 
-def _contact(person: dict) -> str:
+def _contact(person: dict, leads_url: str) -> str:
     """'Jane Doe, CFO (fit 84)', for someone Tin found at a company its line names."""
 
-    said = rb2b_slack._name(rb2b_slack.alert_person(person))
+    said = _name(rb2b_slack.alert_person(person), leads_url)
     if title := rb2b_slack._title(person):
         said += f", {rb2b_slack._escape(rb2b_slack._cut(title, 80))}"
     return f"{said} ({_fit(rb2b_slack._fit(person))})"
 
 
-def _company_lines(companies: list[dict]) -> tuple[list[str], int]:
+def _company_lines(companies: list[dict], leads_url: str) -> tuple[list[str], int]:
     """(a line per company worth chasing, best first, and per one Tin didn't rate; how many other
     companies visited). A company that came twice is one, with the last thing Tin knew."""
 
@@ -203,7 +238,9 @@ def _company_lines(companies: list[dict]) -> tuple[list[str], int]:
         line = f"Someone at {_link(page, rb2b_slack._escape(company['name']))} · {rated}"
         line += f" · {rb2b_slack._escape(read)}" if read else ""
         if contacts := company.get("contacts"):
-            line += "\n    To contact: " + ", ".join(_contact(person) for person in contacts)
+            line += "\n    To contact: " + ", ".join(
+                _contact(person, leads_url) for person in contacts
+            )
         lines.append(line)
     return lines, len(named) - len(shown)
 
@@ -300,18 +337,21 @@ def message(
     said = f"{label}: {did}" if did else label
     lines = [f"*{said}*"]
     if replied:
-        lines += ["*Replied*", *_listed([_reply_line(reply) for reply in replied], open_url)]
+        lines += [
+            "*Replied*",
+            *_listed([_reply_line(reply, open_url) for reply in replied], open_url),
+        ]
     if accepted:
         lines += ["*Accepted*", *_accepted_lines(accepted, open_url)]
     # Best fit first, so whoever the list has no room for fits least.
     fitting = [v for v in visitors if (rb2b_slack._fit(v["person"]) or 0) >= NAMED_FIT]
     ranked = sorted(fitting, key=lambda visitor: -rb2b_slack._fit(visitor["person"]))
     seen = [
-        _person(visitor["person"])
+        _person(visitor["person"], open_url)
         + (f" · {rb2b_slack._escape(visitor['did'])}" if visitor.get("did") else "")
         for visitor in ranked
     ]
-    chased, passed = _company_lines(companies)
+    chased, passed = _company_lines(companies, open_url)
     seen += chased
     if seen or visitors or passed:
         lines += ["*On the site*", *_listed(seen, open_url)]
@@ -376,12 +416,31 @@ async def _accepted(conn, settings, project_id: UUID, start, end, now, profiles)
         end,
     )
     names = await _names(settings, profiles, {row["member"] for row in rows})
-    return [
+    accepted = [
         await linkedin_accepts.facts(
             conn, dict(row), names=names, app=dashboard_url(settings), now=now
         )
         for row in rows
     ]
+    await _starts(conn, project_id, accepted, now)
+    return accepted
+
+
+async def _starts(conn, project_id: UUID, accepted: list[dict], now: datetime) -> None:
+    """Say when each scheduled message's batch starts (`goes`), where the coming runs reach it."""
+
+    zone = linkedin_accepts._zone(await linkedin_requests.founder_timezone(conn, project_id))
+    scheduled = [post for post in accepted if post.get("words")]
+    for sender in {post["member"] for post in scheduled}:
+        starts = await campaign_run.message_starts(conn, project_id, sender, now)
+        for post in scheduled:
+            if post["member"] != sender:
+                continue
+            person = await records.current(conn, project_id, UUID(post["record_id"]))
+            if at := starts.get(person):
+                local = at.astimezone(zone)
+                words = f"{local:%a} {local:%b} {local.day} from {local:%-I:%M %p}"
+                post["goes"] = (int(at.timestamp()), words)
 
 
 async def _replied(

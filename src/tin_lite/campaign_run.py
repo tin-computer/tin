@@ -90,6 +90,8 @@ REPLY_DAYS = 14
 # A message that wouldn't be due inside this is left for the next run instead of holding the
 # run open overnight.
 SEND_WAIT = timedelta(hours=3)
+# Days ahead `message_starts` looks: past a weekend and a week at the weekly cap.
+DAYS_AHEAD = 10
 # Pacing: after one of these the sender's campaigns queue half a day of requests for a week.
 # LinkedIn's weekly limit holds sending for a week first, so its slow week starts after that.
 SLOW_DAYS = 7
@@ -1102,6 +1104,39 @@ async def message_room(conn, sender: str, now: datetime) -> int:
     attempts = await messages.attempts(conn, sender, now)
     today = sum(1 for at in attempts if now - at < timedelta(hours=20))
     return max(messages.DAILY_CAP - today, 0)
+
+
+async def message_starts(
+    conn, project_id: UUID, sender: str, now: datetime
+) -> dict[UUID, datetime]:
+    """When the sender's messages to come start to go, by person: the start of the batch each is
+    in, not their own minute. The coming runs are walked as they will go: who is due by then,
+    best fit first, a gap apart, inside the sending hours and under the account's caps, so
+    whoever a day has no room for is in a later day's batch. Someone no run reaches in
+    DAYS_AHEAD isn't in it."""
+
+    hours = await messages.hours(conn, project_id, sender, None)
+    runs = await campaigns.next_runs(conn, project_id, sender)
+    if not runs or not messages.allowed(hours):
+        return {}
+    found = await active(conn, project_id, sender)
+    waiting = await enrolled(conn, project_id, sender)
+    sent = await messages.attempts(conn, sender, now)
+    starts: dict[UUID, datetime] = {}
+    ahead = (run + timedelta(days=day) for run in runs for day in range(DAYS_AHEAD))
+    for run in sorted(at for at in ahead if at >= now):
+        waiting = [row for row in waiting if row["record_id"] not in starts]
+        room = messages.DAILY_CAP - sum(1 for at in sent if run - at < timedelta(hours=20))
+        moment, first = run, None
+        for item in plan(found, waiting, run)["messages"][: max(room, 0)]:
+            slot = messages.next_slot(moment, hours, sent, item["enrollment_id"])
+            if slot is None or slot - moment > SEND_WAIT:
+                break
+            first = first or slot
+            starts[item["record_id"]] = first
+            sent.append(slot)
+            moment = slot
+    return starts
 
 
 # ---- replies -----------------------------------------------------------------------------------

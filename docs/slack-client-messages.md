@@ -21,13 +21,13 @@ Replied
 • Ray Moss, COO (Initech) · fit 41 · to Maya · Operations: “Not now, try me in March.” · Closed. Asked to wait until March. · Thread
 Accepted
 Jake
-• Jane Doe (Acme, fit 81, automated message scheduled for Wed Dec 23)
+• Jane Doe (Acme, fit 81, automated message scheduled)
 • Ali Kaya (Bolt, fit 64, automated message sent)
 Maya
 • Sam Lee (Hooli, not scored, no automated message, Maya writes)
-Scheduled message:
+Scheduled message, going out tomorrow from 9:00 AM:
 > Thanks for connecting, Jane. How do you plan your hiring?
-You can write to any of them yourself. If you do, Tin won't send them the automated message.
+Want to write to someone yourself? Do it before then and Tin won't send them the automated message.
 On the site
 • Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
 • Someone at Umbrella · company fit 4 of 4 · read /demo
@@ -46,13 +46,20 @@ Sending
 [Open in Tin]
 ```
 
+A person's name opens them in Tin, where their LinkedIn profile is linked too.
+
 - **Replied:** everyone who wrote back for the first time, whatever their fit, with what became of
   it. Only a run's note is said; a teammate's own note stays in Tin.
 - **Accepted:** under each sender, a line per person with their company, fit and what comes next
   (`linkedin_accepts.facts`). Then each message Tin is still to send: one person's is filled in;
   for several, `[first name]` marks what each gets their own of. With more than one message, each
-  says whom it goes to. The note about writing by hand is there whenever a message is scheduled:
-  someone the sender writes to first gets none from Tin, which looks again as the message goes.
+  says whom it goes to. It says when the messages start to go, in each reader's own time zone, and
+  that they go one by one: they are minutes apart, so no person has a time of their own. The start
+  is worked out from the campaign's coming runs, the sending hours and the account's caps
+  (`campaign_run.message_starts`), so whoever a day has no room for is listed with their own day.
+  When Tin can't tell, it gives no time. The note about writing by hand is there whenever a message
+  is scheduled: someone the sender writes to first gets none from Tin, which looks again as the
+  message goes.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
   when they read one. Best fit first, then companies: a visit RB2B matched only to a company
   names it when Tin found it [worth chasing](rb2b-webhook.md#a-company-only-visit), linked to its
@@ -144,6 +151,7 @@ Also happening at Hooli: Opened an office in Austin (Dec 9)
 [Open in Tin]
 ```
 
+- In a company's post each name opens that person in Tin.
 - When someone did several things, the first line has the most telling: a reply, a visit to the
   site, an accepted request, then a reaction or a profile view. "Also" has the rest. A day is left
   out of the first line when it is today.

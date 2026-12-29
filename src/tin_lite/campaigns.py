@@ -925,6 +925,23 @@ async def run_of(conn, project_id: UUID, sender: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+async def next_runs(conn, project_id: UUID, sender: str) -> list[datetime]:
+    """When each active workflow that runs the sender's campaigns runs next: some have two a
+    day, and either sends what is due."""
+
+    rows = await conn.fetch(
+        """SELECT pw.next_run_at FROM project_workflows pw
+           JOIN workflows w ON w.id = pw.workflow_id
+           WHERE pw.project_id = $1 AND w.executor = 'outreach.linkedin_campaign'
+             AND pw.status = 'active' AND pw.next_run_at IS NOT NULL
+             AND COALESCE(NULLIF(pw.inputs->>'account', ''), pw.created_by_clerk_user_id) = $2
+           ORDER BY pw.next_run_at""",
+        project_id,
+        sender,
+    )
+    return [row["next_run_at"] for row in rows]
+
+
 async def enroll(
     conn,
     project_id: UUID,
