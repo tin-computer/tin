@@ -56,7 +56,7 @@ What explains a missing one:
 | `worker_down` | The machine that asks Google to index pages, or reads Bing and ChatGPT, is signed out for an hour or silent for 15 minutes. Says how many pages wait and when the first is given up. |
 | `indexing_waits` | A page has waited over a day to be indexed though the worker works. |
 | `provider_refusing` | A kind of model call failed ten times in an hour. It ends after three calls that work: at a spending cap one still gets through now and then. The provider's status is kept with each call's log (`model_logs.error_kind`). |
-| `source_quiet` | A kind of source (Reddit, Hacker News, Google News, X, feeds) gave a client's latest brief nothing though it usually gives ten items or more. For one client only: in the digest. |
+| `source_quiet` | A kind of source (Reddit, Hacker News, Google News, X, feeds) gave a client's latest brief nothing though it usually gives ten items or more. For one client only: in the digest. Feeds that mostly load but have nothing new, as over a holiday, open it only after a week. |
 
 The parts underneath (`ops_watch.py`):
 
