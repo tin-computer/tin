@@ -4,7 +4,6 @@ replaces while it is on, and the weekday Tin's first message waits for after it.
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -146,7 +145,7 @@ def fact(name: str, company: str, sender: str, following: str, score: int | None
         "person": {"name": name, "company": company, "url": f"https://www.linkedin.com/in/{slug}"},
         "sender": sender,
         "score": score,
-        "next": following,
+        "step": following,
     }
 
 
@@ -177,7 +176,7 @@ def day(**parts) -> dict:
         "visitors": [],
         "companies": [],
         "blog": [],
-        "campaigns": [],
+        "standing": [],
         "sending": [],
     }
     urls = {"open_url": LEADS, "campaigns_url": CAMPAIGNS}
@@ -185,8 +184,7 @@ def day(**parts) -> dict:
 
 
 def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page():
-    sends = "✉️ Tin sends the campaign's message Wed Dec 23"
-    writes = "✍️ No message in this campaign: Jake writes to them"
+    sent, writes = "automated message sent", "no automated message, Jake writes"
     body = notifications_daily.message(
         **day(
             counts={
@@ -206,11 +204,11 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
                 }
             ],
             accepted=[
-                fact("Jane Doe", "Acme", "Jake", sends),
-                fact("Ali Kaya", "Bolt", "Jake", sends, 64),
+                fact("Jane Doe", "Acme", "Jake", sent),
+                fact("Ali Kaya", "Bolt", "Jake", sent, 64),
                 fact("Sam Lee", "Initech", "Jake", writes, None),
-                fact("Dana Fox", "Globex", "Maya", sends),
-                fact("Omar Reed", "Hooli", "Maya", sends),
+                fact("Dana Fox", "Globex", "Maya", sent),
+                fact("Omar Reed", "Hooli", "Maya", sent),
             ],
             visitors=[
                 {
@@ -226,8 +224,8 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
                 },
                 {"title": "Notes from the field", "url": None},
             ],
-            campaigns=[
-                ["Ops <leads>", "120", "40", "33% (40 of 120)", "12 of 40"],
+            standing=[
+                ["Jake <J>", "120", "40", "33% (40 of 120)", "12 of 40"],
                 ["Total", "1,120", "340", "30% (340 of 1,120)", "82 of 340"],
             ],
             sending=["Fewer requests this week: LinkedIn limited the account."],
@@ -246,13 +244,16 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
         "· Closed. Asked to wait until March. "
         "· <https://www.linkedin.com/messaging/thread/2-ray/|Thread>\n"
         "*Accepted*\n"
-        "• Jake: <https://www.linkedin.com/in/jane-doe|Jane Doe> (Acme, fit 81), "
-        "<https://www.linkedin.com/in/ali-kaya|Ali Kaya> (Bolt, fit 64), "
-        "<https://www.linkedin.com/in/sam-lee|Sam Lee> (Initech, not scored)\n"
-        "• Maya: <https://www.linkedin.com/in/dana-fox|Dana Fox> (Globex, fit 81), "
-        "<https://www.linkedin.com/in/omar-reed|Omar Reed> (Hooli, fit 81)\n"
-        f"• Jane, Ali, Dana, Omar: {sends}\n"
-        f"• Sam: {writes}\n"
+        "Jake\n"
+        "• <https://www.linkedin.com/in/jane-doe|Jane Doe> (Acme, fit 81, automated message sent)\n"
+        "• <https://www.linkedin.com/in/ali-kaya|Ali Kaya> (Bolt, fit 64, automated message sent)\n"
+        "• <https://www.linkedin.com/in/sam-lee|Sam Lee> (Initech, not scored, no automated "
+        "message, Jake writes)\n"
+        "Maya\n"
+        "• <https://www.linkedin.com/in/dana-fox|Dana Fox> (Globex, fit 81, automated message "
+        "sent)\n"
+        "• <https://www.linkedin.com/in/omar-reed|Omar Reed> (Hooli, fit 81, automated message "
+        "sent)\n"
         "*On the site*\n"
         "• <https://www.linkedin.com/in/dana-reyes|Dana Reyes>, Head of Analytics "
         "(Northwind Health) · fit 78 · read /pricing\n"
@@ -266,7 +267,7 @@ def test_the_post_says_who_replied_accepted_and_visited_with_their_fit_and_page(
     )
     assert table_of(body) == [
         list(campaign_run.TABLE),
-        ["Ops <leads>", "120", "40", "33% (40 of 120)", "12 of 40"],
+        ["Jake <J>", "120", "40", "33% (40 of 120)", "12 of 40"],
         ["Total", "1,120", "340", "30% (340 of 1,120)", "82 of 340"],
     ]
     # Under its heading, and before the remarks about the sending.
@@ -292,33 +293,13 @@ def table_of(body):
 def test_an_empty_day_has_no_post_and_a_quiet_one_no_counts():
     assert notifications_daily.message(**day()) is None
     # How the campaigns stand is not something that happened.
-    standing = day(campaigns=[["Ops", "9", "2", "too early", "–"]], sending=["A slow week."])
+    standing = day(standing=[["Jake", "9", "2", "too early", "–"]], sending=["A slow week."])
     assert notifications_daily.message(**standing) is None
     by_hand = notifications_daily.message(**day(counts={"messaged_by_hand": 1}))
     assert by_hand["text"] == "Mon Dec 21: 1 messaged by hand"
     only_blog = day(blog=[{"title": "A post", "url": None}])
     body = notifications_daily.message(**only_blog)
     assert text_of(body) == "*Mon Dec 21*\n*Live on the blog*\n• A post"
-
-
-def test_what_follows_says_who_in_full_where_a_first_name_is_shared():
-    def follows(*people):
-        accepted = [fact(name, "Acme", sender, line) for name, sender, line in people]
-        lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
-        return [line for line in lines if line.endswith((" sends", " writes"))]
-
-    # Chris is also a sender, and there are two Janes.
-    assert follows(
-        ("Chris Park, CPA", "Jake", "Tin sends"),
-        ("Jane Doe", "Chris", "Tin sends"),
-        ("Jane Roe", "Chris", "Chris writes"),
-        ("Ali Kaya", "Chris", "Tin sends"),
-        ("Omar Reed", "Chris", "Tin sends"),
-    ) == ["• Chris Park, Jane Doe, Ali, Omar: Tin sends", "• Jane Roe: Chris writes"]
-    assert follows(("Jane Doe", "Jake", "Tin sends"), ("Ali Kaya", "Jake", "Tin sends")) == [
-        "• All 2: Tin sends"
-    ]
-    assert follows(("Jane Doe", "Jake", "Tin sends")) == ["• Jane: Tin sends"]
 
 
 def test_visitors_with_a_fit_of_50_are_named_best_first_and_the_rest_are_counted():
@@ -372,11 +353,11 @@ def test_a_company_worth_chasing_is_named_with_who_to_contact_and_the_rest_are_c
     assert lines[1:] == ["*On the site*", "• 1 company visited (not worth chasing)"]
 
 
-def test_a_sender_with_more_accepts_than_fit_links_the_rest():
-    accepted = [fact(f"Person {n}", "Acme " * 8, "Jake", "") for n in range(60)]
-    body = notifications_daily.message(**day(accepted=accepted))
-    line = text_of(body).split("\n")[2]
-    assert re.search(rf", and <{re.escape(LEADS)}\|\d+ more in Tin>$", line)
+def test_a_sender_with_many_accepts_links_the_rest():
+    accepted = [fact(f"Person {n}", "Acme", "Jake", "") for n in range(15)]
+    lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
+    assert lines[2] == "Jake" and len(lines) == 3 + 12 + 1
+    assert lines[-1] == f"• and <{LEADS}|3 more in Tin>"
 
 
 @pytest.mark.parametrize("why", ["LinkedIn limited the account", "LinkedIn limited the account."])
@@ -446,27 +427,41 @@ async def accept_on_friday(f, slack, *, index=1, name="Jane Doe"):
     return person, request
 
 
-def test_people_getting_one_message_share_a_line_with_its_words():
-    sends = "✉️ Tin sends this message Wed Dec 23:"
+def test_each_scheduled_message_is_quoted_once_and_says_writing_by_hand_stops_it():
+    step = "automated message scheduled for Wed Dec 23"
 
-    def gets(name: str, saved: str) -> dict:
+    def gets(name: str, saved: str, sender: str = "Jake", **more) -> dict:
         words = saved.replace("{first_name}", name.split()[0])
-        return fact(name, "Acme", "Jake", sends) | {"words": words, "saved": saved}
+        return fact(name, "Acme", sender, step) | {"words": words, "saved": saved} | more
+
+    def after_the_people(accepted: list[dict]) -> list[str]:
+        lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
+        assert f"(Acme, fit 81, {step})" in lines[3]
+        return lines[[line[:9] for line in lines].index("Scheduled") :]
 
     named, same = "Hi {first_name}, coffee?\nJake", "Thanks for connecting."
-    accepted = [
-        gets("Jane Doe", named),
-        gets("Ali Kaya", named),
-        gets("Dana Fox", same),
-        gets("Omar Reed", same),
-    ]
-    lines = text_of(notifications_daily.message(**day(accepted=accepted))).split("\n")
-    assert lines[3:] == [
-        f"• Jane, Ali: {sends}",
+    # One message for everyone: each person's line already says they get it.
+    assert after_the_people([gets("Jane Doe", named), gets("Ali Kaya", named)]) == [
+        "Scheduled message:",
         "> Hi [first name], coffee?",
         "> Jake",
-        f"• Dana, Omar: {sends}",
+        notifications_daily.BY_HAND,
+    ]
+    # Two: each says whose it is, in full for a first name someone else or a sender has.
+    assert after_the_people(
+        [
+            gets("Jane Doe", named),
+            gets("Chris Park, CPA", named),
+            gets("Jane Roe", same, "Chris", adapted=True),
+            gets("Omar Reed", same, "Chris", adapted=True),
+        ]
+    ) == [
+        "Scheduled message to Jane Doe, Chris Park:",
+        "> Hi [first name], coffee?",
+        "> Jake",
+        "Scheduled message to Jane Roe, Omar, adapted to each person:",
         "> Thanks for connecting.",
+        notifications_daily.BY_HAND,
     ]
 
 
@@ -523,18 +518,18 @@ async def test_one_post_lists_the_window_once_and_the_accept_gets_none_of_its_ow
     assert post["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
     (body,) = slack.bodies
     lines = text_of(body).split("\n")
-    assert lines[:3] == [
+    # Tin's message waits for Monday, the weekday after this post, and the line says so.
+    assert lines[:7] == [
         "*Fri Dec 18: 1 request sent, 1 accepted*",
         "*Accepted*",
-        "• Jake: <https://www.linkedin.com/in/person-1|Jane Doe> (Acme, fit 87)",
-    ]
-    # Tin's message waits for Monday, the weekday after this post, and the line says so in the
-    # accepted post's own words.
-    assert lines[3:5] == [
-        "• Jane: ✉️ Tin sends this message Mon Dec 21, adapted to them:",
+        "Jake",
+        "• <https://www.linkedin.com/in/person-1|Jane Doe> (Acme, fit 87, automated message "
+        "scheduled for Mon Dec 21)",
+        "Scheduled message, adapted to each person:",
         "> Thanks Jane.",
+        notifications_daily.BY_HAND,
     ]
-    assert lines[5:7] == [
+    assert lines[7:9] == [
         "*Live on the blog*",
         "• <https://acme.test/blog/hiring|Hiring in 2027>",
     ]
@@ -629,7 +624,7 @@ async def test_the_first_post_names_every_accept_and_turning_it_off_repeats_none
         await notifications_daily.post_daily(run, settings(), now=SATURDAY, profiles=Profiles())
         == 1
     )
-    assert "|Jane Doe> (Acme, fit 87)" in text_of(slack.bodies[-1])
+    assert "|Jane Doe> (Acme, fit 87, " in text_of(slack.bodies[-1])
     assert slack.posts[-1]["text"] == "Fri Dec 18: 1 request sent, 1 accepted"
 
     # A second accept the daily post lists; then the daily post is turned off within the day.
@@ -864,11 +859,10 @@ async def test_the_campaigns_summary_is_in_the_daily_post_and_no_longer_posted_b
         " · to Jake · Hiring leads: “Tell me more” · Handed over. Wants a call. · "
         "<https://www.linkedin.com/messaging/thread/2-ray/|Thread>"
     )
-    assert [row[0] for row in table_of(slack.bodies[0])] == [
-        "So far",
-        "Hiring leads",
-        "Outside a campaign",
-        "Total",
+    # A row per teammate, with what went outside a campaign too.
+    assert [row[:3] for row in table_of(slack.bodies[0])] == [
+        ["So far", "Sent", "Accepted"],
+        ["Jake", "2", "2"],
     ]
     heading = f"*<https://app.tin.test/campaigns?project={f.project.id}|Campaigns>*"
     assert said[said.index(heading) + 1 :] == [
@@ -949,41 +943,26 @@ class Names:
 
 
 @pytest.mark.asyncio
-async def test_the_table_says_whose_a_campaign_is_and_leaves_out_an_unused_one(collection_db):
-    f = await fixture(collection_db)
-
-    def named(name, sender=USER):
-        return {"id": uuid4(), "name": name, "sender": sender, "status": "active"}
-
-    listed = [
-        named("Ops"),
-        named("Ops", "user_2"),
-        named("maya: talent leaders", "user_2"),
-        named("Nobody asked yet"),
-    ]
-    reached = [
-        {
+async def test_the_table_has_a_row_per_teammate_and_a_total():
+    def contact(sender, campaign_id=None):
+        return {
             "how": "request",
             "person": uuid4(),
-            "sender": c["sender"],
-            "campaign_id": c["id"],
+            "sender": sender,
+            "campaign_id": campaign_id,
             "sent_at": MONDAY - timedelta(days=1),
             "accepted_at": None,
             "replied_at": None,
         }
-        for c in listed[:3]
-    ]
 
-    async def names(reached):
-        rows = await notifications_daily._campaigns(
-            f.db, settings(), listed, reached, MONDAY, Names()
-        )
-        return [row[0] for row in rows]
+    async def rows(reached):
+        found = await notifications_daily._standing(settings(), reached, MONDAY, Names())
+        return [row[:2] for row in found]
 
-    assert await names(reached) == ["Ops (Jake)", "Ops (Maya)", "maya: talent leaders", "Total"]
-    # One sender: nobody needs telling apart, whoever else has a campaign that sent nothing.
-    assert await names(reached[:1]) == ["Ops"]
-    assert await names([]) == []
+    jake, maya = contact(USER, uuid4()), [contact("user_2", uuid4()), contact("user_2")]
+    assert await rows([jake, *maya]) == [["Maya", "2"], ["Jake", "1"], ["Total", "3"]]
+    assert await rows([jake]) == [["Jake", "1"]]
+    assert await rows([]) == []
 
 
 @pytest.mark.asyncio

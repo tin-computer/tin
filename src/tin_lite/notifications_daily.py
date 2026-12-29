@@ -3,8 +3,8 @@
 Every day at 9:00 in the project's time zone (daily_clock), one message says what happened since
 9:00 the day before: how many connection requests went out, who wrote back, who accepted and
 what follows for them, who else visited the site and what they read, which blog posts went
-live, how each LinkedIn campaign stands so far and what to know about the sending. A day on
-which nothing happened posts nothing.
+live, how each teammate's LinkedIn outreach stands so far and what to know about the sending. A
+day on which nothing happened posts nothing.
 
 It is off until an operator turns it on (`tin-lite notifications-channel <project> <channel>
 --daily-post on`). While it is on, four posts stop for that project, because this one carries
@@ -59,8 +59,6 @@ REPLY = 160
 # A company's page on LinkedIn, or its site: the only links a company gets, since RB2B names them.
 COMPANY_PAGE = re.compile(r"https://www\.linkedin\.com/company/([^\s<>|/?#]{1,200})/?")
 SITE = re.compile(r"(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24}")
-# A campaign's name in the table, which wraps.
-CAMPAIGN = 200
 # A reply Tin first read now but written longer ago than this is history: a first read of an
 # inbox lists nothing.
 FRESH = timedelta(days=7)
@@ -88,11 +86,8 @@ def _person(person: dict) -> str:
 
 
 def _who(group: list[dict], accepted: list[dict]) -> str:
-    """Who a what-follows line is about: 'All 8', or their first names, in full for a first name
-    another of them or a sender has too."""
-
-    if len(group) == len(accepted) > 1:
-        return f"All {len(accepted)}"
+    """Who a message goes to by first name, in full for a first name another of them or a sender
+    has too."""
 
     def name(post: dict) -> str:
         # Without the letters after it, which would read as someone else in a list.
@@ -109,32 +104,39 @@ def _who(group: list[dict], accepted: list[dict]) -> str:
     return ", ".join(rb2b_slack._escape(one) for one in said)
 
 
-def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
-    """A bullet per sender with the people who accepted them, then a bullet per thing that
-    follows, in the accepted post's own words (linkedin_accepts.facts)."""
+# Said once under the people Tin is about to write to. Tin checks before it sends
+# (campaigns.next_step's `by_hand`, and the thread itself as the message goes).
+BY_HAND = (
+    "You can write to any of them yourself. If you do, Tin won't send them the automated message."
+)
 
-    senders: dict[str, list[tuple[str, str]]] = {}
+
+def _accepted_lines(accepted: list[dict], leads_url: str) -> list[str]:
+    """Under each sender, a bullet per person who accepted them: their company, their fit and
+    what comes next (linkedin_accepts.facts). Then the messages still to go, each once."""
+
+    senders: dict[str, list[str]] = {}
     for post in accepted:
         person = post["person"]
-        about = [rb2b_slack._escape(person.get("company") or ""), _fit(post.get("score"))]
-        name = f"{rb2b_slack._name(person)} ({', '.join(bit for bit in about if bit)})"
-        senders.setdefault(post.get("sender") or "A teammate", []).append((name, name))
-    lines = [
-        rb2b_slack._group_line(
-            f"• {rb2b_slack._escape(sender)}", names, rb2b_slack.TEXT - 400, more_url=leads_url
-        )
-        for sender, names in senders.items()
-    ]
-    follows: dict[tuple[str, str], list[dict]] = {}
+        about = [person.get("company"), _fit(post.get("score")), post.get("step")]
+        about = ", ".join(rb2b_slack._escape(bit) for bit in about if bit)
+        line = f"{rb2b_slack._name(person)} ({about})"
+        senders.setdefault(post.get("sender") or "A teammate", []).append(line)
+    lines = []
+    for sender, people in senders.items():
+        lines += [rb2b_slack._escape(sender), *_listed(people, leads_url)]
+    scheduled: dict[tuple[str, bool], list[dict]] = {}
     for post in accepted:
-        if post.get("next"):
-            follows.setdefault((post["next"], post.get("saved") or ""), []).append(post)
-    for (line, saved), group in follows.items():
-        said = f"• {_who(group, accepted)}: {rb2b_slack._escape(line)}"
-        if words := _words(group, saved):
-            said += f"\n{linkedin_accepts.quoted(words)}"
-        lines.append(said)
-    return lines
+        if post.get("words"):
+            goes = (post.get("saved") or "", bool(post.get("adapted")))
+            scheduled.setdefault(goes, []).append(post)
+    for (saved, adapted), group in scheduled.items():
+        whom = f" to {_who(group, accepted)}" if len(scheduled) > 1 else ""
+        each = ", adapted to each person" if adapted else ""
+        lines.append(
+            f"Scheduled message{whom}{each}:\n{linkedin_accepts.quoted(_words(group, saved))}"
+        )
+    return [*lines, BY_HAND] if scheduled else lines
 
 
 def _words(group: list[dict], saved: str) -> str:
@@ -250,8 +252,8 @@ def _blocks(lines: list[str]) -> list[dict]:
 
 
 def _table(rows: list[list[str]]) -> dict:
-    """The campaigns as a Slack table, which keeps its columns on a phone, where monospace text
-    this wide wraps."""
+    """How each teammate's outreach stands, as a Slack table: it keeps its columns on a phone,
+    where monospace text this wide wraps."""
 
     def bold(text: str) -> dict:
         element = {"type": "text", "text": text, "style": {"bold": True}}
@@ -278,7 +280,7 @@ def message(
     visitors: list[dict],
     companies: list[dict],
     blog: list[dict],
-    campaigns: list[list[str]],
+    standing: list[list[str]],
     sending: list[str],
     open_url: str,
     campaigns_url: str,
@@ -288,9 +290,9 @@ def message(
     became, url}; `accepted` are linkedin_accepts.facts; `visitors` are {person, did} and
     `companies` RB2B company visits (rb2b_visits.company) with `contacts`, the People records
     of who Tin found there; `blog` are {title, url};
-    `campaigns` are campaign_run.table_rows and `sending` its remarks. Those last two say how
-    things stand, so on their own they are no reason to post. `open_url` is the Leads page and
-    `campaigns_url` the Campaigns page."""
+    `standing` is a row per teammate (_standing) and `sending` the campaigns run's remarks.
+    Those last two say how things stand, so on their own they are no reason to post.
+    `open_url` is the Leads page and `campaigns_url` the Campaigns page."""
 
     did = _counts(counts, len(accepted), len(replied))
     if not (did or visitors or companies or blog):
@@ -325,9 +327,9 @@ def message(
     if blog:
         lines += ["*Live on the blog*", *_listed([_blog_line(item) for item in blog])]
     blocks = _blocks(lines)
-    if campaigns:
+    if standing:
         heading = rb2b_slack._section(f"*{_link(campaigns_url, 'Campaigns')}*")
-        blocks += [heading, _table(campaigns)]
+        blocks += [heading, _table(standing)]
     if sending:
         remarks = [f"• {rb2b_slack._escape(rb2b_slack._cut(line, 400))}" for line in sending]
         blocks += _blocks(["*Sending*", *remarks])
@@ -415,29 +417,27 @@ async def _replied(
     return replied
 
 
-async def _campaigns(conn, settings, listed, reached, now, profiles) -> list[list[str]]:
-    """Each campaign that reached anyone so far, in the campaigns run's own table over every
-    sender's requests. With more than one sender, a campaign says whose it is, unless its name
-    already does."""
+async def _standing(settings, reached, now, profiles) -> list[list[str]]:
+    """How each teammate's outreach stands so far, whichever campaign it was in or none, and the
+    total: who sent the most first. The Campaigns page has each campaign's own numbers."""
 
-    used = {contact["campaign_id"] for contact in reached}
-    listed = [campaign for campaign in listed if campaign["id"] in used]
-    senders = {contact["sender"] for contact in reached}
-    if len(senders) > 1:
-        names = await _names(settings, profiles, senders)
-        listed = [c | {"name": _whose(c["name"], names.get(c["sender"]))} for c in listed]
-    if not reached:
-        return []
-    rows = campaign_run.table_rows(listed, reached, now)
-    return [[rb2b_slack._cut(cell, CAMPAIGN) for cell in row] for row in rows]
-
-
-def _whose(campaign: str, sender: str | None) -> str:
-    """'Heads of talent (Maya)', and 'Maya: talent leaders' as it is."""
-
-    if not sender or re.search(rf"\b{re.escape(sender)}\b", campaign, re.IGNORECASE):
-        return campaign
-    return f"{campaign} ({sender})"
+    by_sender: dict[str, list[dict]] = {}
+    for contact in reached:
+        by_sender.setdefault(contact["sender"], []).append(contact)
+    names = await _names(settings, profiles, set(by_sender))
+    rows = [
+        (names.get(sender) or "A teammate", found)
+        for sender, found in sorted(by_sender.items(), key=lambda item: -len(item[1]))
+    ]
+    if len(rows) > 1:
+        rows.append(("Total", reached))
+    return [
+        [
+            rb2b_slack._cut(name, 80),
+            *campaign_run.standing_cells(outreach_numbers.standing(found, now)),
+        ]
+        for name, found in rows
+    ]
 
 
 async def _sending(conn, settings, project_id: UUID, day: str, zone, profiles) -> list[str]:
@@ -604,9 +604,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
     async with db.pool.acquire() as conn:
         reached = await outreach_numbers.contacts(conn, project_id)
         written = await outreach_numbers.messages(conn, project_id, start, end)
-        # Oldest first, as the campaigns run lists them.
-        listed = (await campaigns.listed(conn, project_id))[::-1]
-        titles = {c["id"]: c["name"] for c in listed}
+        titles = {c["id"]: c["name"] for c in await campaigns.listed(conn, project_id)}
         body = message(
             label=daily_clock.label(start),
             counts=outreach_numbers.period(reached, written, start, end),
@@ -628,7 +626,7 @@ async def _post(runtime, settings, project, now: datetime, profiles) -> str | No
                     end,
                 )
             ],
-            campaigns=await _campaigns(conn, settings, listed, reached, now, profiles),
+            standing=await _standing(settings, reached, now, profiles),
             sending=await _sending(conn, settings, project_id, day, zone, profiles),
             open_url=f"{dashboard_url(settings)}/leads?project={project_id}",
             campaigns_url=f"{dashboard_url(settings)}/campaigns?project={project_id}",

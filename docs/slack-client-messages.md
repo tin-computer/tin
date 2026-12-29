@@ -20,11 +20,14 @@ Mon Dec 21: 27 requests sent (2 outside a campaign), 3 accepted, 1 replied, 4 me
 Replied
 • Ray Moss, COO (Initech) · fit 41 · to Maya · Operations: “Not now, try me in March.” · Closed. Asked to wait until March. · Thread
 Accepted
-• Jake: Jane Doe (Acme, fit 81), Ali Kaya (Bolt, fit 64)
-• Maya: Sam Lee (Hooli, not scored)
-• Jane, Ali: ✉️ Tin sends this message Wed Dec 23:
-> Thanks for connecting, [first name]. How do you plan your hiring?
-• Sam: ✍️ No message in this campaign: Maya writes to them
+Jake
+• Jane Doe (Acme, fit 81, automated message scheduled for Wed Dec 23)
+• Ali Kaya (Bolt, fit 64, automated message sent)
+Maya
+• Sam Lee (Hooli, not scored, no automated message, Maya writes)
+Scheduled message:
+> Thanks for connecting, Jane. How do you plan your hiring?
+You can write to any of them yourself. If you do, Tin won't send them the automated message.
 On the site
 • Dana Reyes, Head of Analytics (Northwind Health) · fit 78 · read /pricing
 • Someone at Umbrella · company fit 4 of 4 · read /demo
@@ -34,10 +37,10 @@ On the site
 Live on the blog
 • Hiring in 2027, by the numbers
 Campaigns
-  So far              Sent  Accepted  Acceptance rate   Replied
-  Hiring leads         120        40  33% (40 of 120)  12 of 40
-  Operations            60        15   25% (15 of 60)   4 of 15
-  Total                180        55  31% (55 of 180)  16 of 55
+  So far   Sent  Accepted  Acceptance rate   Replied
+  Jake      120        40  33% (40 of 120)  12 of 40
+  Maya       60        15   25% (15 of 60)   4 of 15
+  Total     180        55  31% (55 of 180)  16 of 55
 Sending
 • Fewer requests this week: LinkedIn limited the account.
 [Open in Tin]
@@ -45,10 +48,11 @@ Sending
 
 - **Replied:** everyone who wrote back for the first time, whatever their fit, with what became of
   it. Only a run's note is said; a teammate's own note stays in Tin.
-- **Accepted:** grouped by sender, then what follows for them, in the accepted post's own words
-  (`linkedin_accepts.facts`), with the message Tin will send. One person's is filled in; for
-  several, `[first name]` marks what each gets their own of. Those lines go by first name, or the
-  full name where two people or a sender share one.
+- **Accepted:** under each sender, a line per person with their company, fit and what comes next
+  (`linkedin_accepts.facts`). Then each message Tin is still to send: one person's is filled in;
+  for several, `[first name]` marks what each gets their own of. With more than one message, each
+  says whom it goes to. The note about writing by hand is there whenever a message is scheduled:
+  someone the sender writes to first gets none from Tin, which looks again as the message goes.
 - **On the site:** who the evening digest would list, with the page that says most: a buying page
   when they read one. Best fit first, then companies: a visit RB2B matched only to a company
   names it when Tin found it [worth chasing](rb2b-webhook.md#a-company-only-visit), linked to its
@@ -57,10 +61,9 @@ Sending
   are named; the rest, unscored ones too, are counted with a link to Leads.
 - **Live on the blog:** each merged post, linked to its live page (the address the merge recorded,
   else no link).
-- **Campaigns and Sending:** what the campaigns run's own summary said. The table is
-  `campaign_run.table_rows` over every sender's requests, as a Slack table so it doesn't wrap on a
-  phone, and its heading links to the Campaigns page. A campaign that has reached nobody yet isn't
-  listed; with more than one sender, a campaign says whose it is unless its name already does.
+- **Campaigns and Sending:** the table has a row per teammate, over everything their LinkedIn sent,
+  in a campaign or not, and a total. It is a Slack table so it doesn't wrap on a phone, and its
+  heading links to the Campaigns page, which has each campaign's own numbers.
   Sending is read from the summary each run kept; a slow week is said once, then again only when
   its words change. Neither is a reason to post on its own, since they say how things stand, not
   what happened.
