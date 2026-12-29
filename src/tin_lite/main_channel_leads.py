@@ -3,9 +3,11 @@
 Two messages, each off until an operator turns it on (main_channel.py):
 
 - `new_lead`: someone became a lead, as people_intent defines one everywhere in Tin: a fit of 70
-  or more and an intent of 20 or more. One post per person, ever. Someone who was a lead already
-  and then writes back gets one more post, for that reply. A reply from someone who isn't a lead
-  posts nothing here: the daily post lists it.
+  or more and an intent of 20 or more. One post per person, ever, and its first line says what
+  they did. Someone who was a lead already and then writes back gets one more post, for that
+  reply; a reply reads the same either way. A reply from someone who isn't a lead posts nothing
+  here: the daily post lists it. People who are leads only for what others at their company did
+  share one post, which names the company and whom to contact there.
 - `asked`: someone booked a call or asked a question on the site (`asked_kind` says which
   PostHog events count), whatever their fit. One post per event. Tests and spam are dropped
   (`dropped`).
@@ -58,6 +60,8 @@ VERDICT = timedelta(hours=1)
 POSTS_PER_PASS = 20
 QUOTE = 600
 LINE = 240
+# People a company's post names; the rest are counted.
+NAMED = 10
 
 
 # The words.
@@ -89,12 +93,19 @@ def why_they_fit(person: dict | None) -> str:
     return _line(" · ".join(str(fact) for fact in facts if fact))
 
 
+def _role(title: str) -> str:
+    """The first part of a headline that lists several ("CFO | Finance for retail | Speaker"),
+    so what the person did isn't buried behind it."""
+
+    return next((part for part in re.split(r"\s*[|•·]\s*", title.strip()) if part), "")
+
+
 def _who(person: dict | None, company: str = "") -> str:
     """'Dana Reyes, Head of Analytics at Northwind Health', or 'Someone at Northwind Health'."""
 
     name = rb2b_slack._field(person, "name") if person else None
     company = (rb2b_slack._field(person, "company") if person else None) or company
-    title = rb2b_slack._title(person) if person and name else ""
+    title = _role(rb2b_slack._title(person)) if person and name else ""
     said = name or "Someone"
     if title:
         said += f", {rb2b_slack._cut(title, 100)}"
@@ -103,18 +114,45 @@ def _who(person: dict | None, company: str = "") -> str:
     return _line(said)
 
 
-def did_words(person: dict, whose: str) -> tuple[str, str]:
-    """What the person did, and what others at their company did, in the words the Leads page
-    shows for their intent (people_intent.total). `whose` is "your", or whose request it was."""
+# Their own signs, most telling first, once a reply has been looked for.
+SIGNS = ("website", "response", "linkedin")
+_WHEN = re.compile(r",? (?:last )?on ([A-Z][a-z]{2} \d{1,2})\b")
 
-    why = ((person["fields"].get(people_intent.FIELD) or {}).get("detail") or {}).get("why") or {}
-    did = "; ".join(why[key] for key in ("response", "website", "linkedin") if why.get(key))
-    if whose != "your":
-        did = did.replace("accepted your request", f"accepted {whose} request")
-        did = did.replace(
-            "connected with you", f"connected with {whose.removesuffix(chr(39) + 's')}"
+
+def _why(person: dict) -> dict[str, str]:
+    """What counted towards their intent, by part, as the Leads page says it."""
+
+    detail = (person["fields"].get(people_intent.FIELD) or {}).get("detail") or {}
+    return {part: said for part, said in (detail.get("why") or {}).items() if said}
+
+
+def own_signs(person: dict, whose: str) -> list[str]:
+    """What the person did themselves, most telling first: a reply, a visit to the site, an
+    accepted request, then a reaction or a profile view. `whose` is "your", or whose request
+    it was."""
+
+    why = _why(person)
+    if "website" in why:
+        why["website"] = re.sub(r"^visited", "visited your site", why["website"])
+    order = SIGNS
+    if why.get("response", "").startswith("replied"):
+        order = ("response", "website", "linkedin")
+    elif "response" in why and whose != "your":
+        why["response"] = (
+            why["response"]
+            .replace("accepted your request", f"accepted {whose} request")
+            .replace("connected with you", f"connected with {whose.removesuffix(chr(39) + 's')}")
         )
-    return _line(did), _line(why.get("company") or "")
+    return [why[part] for part in order if part in why]
+
+
+def _just(said: str, now: datetime) -> str:
+    """A sign as the first line says it: without its day when that is today."""
+
+    found = _WHEN.search(said)
+    if found is None or found[1] != f"{now:%b} {now.day}":
+        return said
+    return said[: found.start()] + said[found.end() :]
 
 
 def _body(
@@ -141,30 +179,87 @@ def _fit_line(person: dict | None) -> list[str]:
     return [f"*Why they fit:* {why}"] if why else []
 
 
+def _also_at(company: str, said: str) -> list[str]:
+    return [f"*Also happening at {_line(company, 80)}:* {_line(said)}"] if said else []
+
+
 def lead_message(
-    person: dict, *, tag: str | None, whose: str = "your", reply: str = "", url: str
+    person: dict,
+    *,
+    tag: str | None,
+    whose: str = "your",
+    to: str = "you",
+    reply: str = "",
+    url: str,
+    now: datetime | None = None,
 ) -> dict:
-    """The new lead post: who and how well they fit, why, what they and others at their company
-    did, and their reply. A lead often takes two signs, and the second can be their company's: the
-    post says it counted, so nobody looks for something else the person did."""
+    """The post about one lead. Its first line says who did what: their reply, for a new lead and
+    for one who writes back later alike, else the most telling thing that made them a lead. Then
+    why they fit, what else they did, what happened at their company, and the reply."""
 
-    did, company = did_words(person, whose)
+    signs = own_signs(person, whose)
+    fit = linkedin_accepts.fit_words(rb2b_slack._fit(person))
+    if reply:
+        did = f"replied to {to} on LinkedIn"
+        signs = [said for said in signs if not said.startswith("replied")]
+    else:
+        did = _just(signs.pop(0), now or datetime.now(UTC)) if signs else ""
+        fit = f"New lead, {fit[:1].lower()}{fit[1:]}"
     lines = _fit_line(person)
-    if did:
-        lines.append(f"*What they did:* {did}")
-    if company:
-        where = _line(rb2b_slack._field(person, "company") or "their company", 80)
-        lines.append(f"*{'Also counted, at' if did else 'At'} {where}:* {company}")
-    fit = linkedin_accepts.fit_words(rb2b_slack._fit(person))
-    return _body(f"{_who(person)} · {fit}", lines, tag=tag, quote=reply, person=person, url=url)
+    if signs:
+        lines.append(f"*Also:* {_line('; '.join(signs))}")
+    company = rb2b_slack._field(person, "company") or "their company"
+    lines += _also_at(company, _why(person).get("company", ""))
+    first = " ".join(bit for bit in (_who(person), _line(did)) if bit)
+    return _body(f"{first} · {fit}", lines, tag=tag, quote=reply, person=person, url=url)
 
 
-def reply_message(person: dict, *, tag: str | None, to: str, reply: str, url: str) -> dict:
-    """The post for a lead who wrote back after they were one."""
+def _fits(people: list[dict]) -> str:
+    """'2 strong fits', '1 good fit', '1 strong and 2 good fits'."""
 
-    fit = linkedin_accepts.fit_words(rb2b_slack._fit(person))
-    first = f"{_who(person)} replied to {to} on LinkedIn · {fit}"
-    return _body(first, [], tag=tag, quote=reply, person=person, url=url)
+    strong = sum(people_icp.band(rb2b_slack._fit(person)) == "strong" for person in people)
+    counts = [(strong, "strong"), (len(people) - strong, "good")]
+    said = " and ".join(f"{count} {band}" for count, band in counts if count)
+    return f"{said} fit{'s' if len(people) > 1 else ''}"
+
+
+def company_message(
+    people: list[dict], *, tag: str | None, url: str, now: datetime | None = None
+) -> dict:
+    """The post for leads at one company who did nothing themselves: what others there did, and
+    who to contact."""
+
+    people = sorted(people, key=lambda person: -(rb2b_slack._fit(person) or 0))
+    best = people[0]
+    company = rb2b_slack._field(best, "company") or "their company"
+    # people_intent.company_part puts colleagues' visits and replies before any news.
+    said, _, rest = _why(best)["company"].partition("; ")
+    first = company
+    if found := re.match(r"(.+?) (visited|replied)\b(.*)", said):
+        who = "Someone" if found[1] in ("someone there", "a colleague") else found[1]
+        verb = "visited your site" if found[2] == "visited" else "replied"
+        first = f"{who} at {company} {verb}{_just(found[3], now or datetime.now(UTC))}"
+    else:
+        rest = _why(best)["company"]
+    named = []
+    for person in people[:NAMED]:
+        name = _line(rb2b_slack._field(person, "name") or "Someone", 80)
+        if link := rb2b_slack._profile(person):
+            name = f"<{link}|{name}>"
+        role = _role(rb2b_slack._title(person)) if len(people) == 1 else ""
+        named.append(name + (f", {_line(role, 100)}" if role else ""))
+        named[-1] += f" ({rb2b_slack._fit(person)})"
+    if len(people) > NAMED:
+        named.append(f"{len(people) - NAMED} more in Tin")
+    lines = [", ".join(named), *(_fit_line(best) if len(people) == 1 else [])]
+    return _body(
+        f"{_line(first)} · {_fits(people)} to contact there",
+        [*lines, *_also_at(company, rest)],
+        tag=tag,
+        quote="",
+        person=best if len(people) == 1 else None,
+        url=url,
+    )
 
 
 # What the messages read.
@@ -268,8 +363,8 @@ def _own(email: str | None, company: str | None, site: str, not_leads: list[str]
 
 async def _leads(conn, project_id: UUID) -> dict[UUID, dict[str, Any]]:
     """Everyone who is a lead now, whom the founder already answered too, with what was posted
-    about them: {posted: their lead post, quoted: with their reply in it, replied: their reply
-    post}. Someone closed or a customer isn't one."""
+    about them: {posted: their lead post, or the company's that named them, quoted: with their
+    reply in it, replied: their reply post}. Someone closed or a customer isn't one."""
 
     rows = await conn.fetch(
         """WITH lead AS (
@@ -279,13 +374,19 @@ async def _leads(conn, project_id: UUID) -> dict[UUID, dict[str, Any]]:
                JOIN record_values i ON i.record_id = r.id AND i.field = $4
                 AND i.value_number >= $5
                WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.lead_status <> 'closed'),
-           said AS (
-               SELECT COALESCE(m.merged_into, m.id) AS person, s.post_key, s.alert
+           about AS (
+               SELECT split_part(s.post_key, ':', 2) AS person, s.post_key, s.alert
                FROM rb2b_slack_posts s
-               JOIN records m ON m.project_id = $1
-                AND s.post_key IN ('lead:' || m.id::text, 'reply:' || m.id::text)
                WHERE s.project_id = $1 AND s.status <> 'failed'
-                 AND (s.post_key LIKE 'lead:%' OR s.post_key LIKE 'reply:%'))
+                 AND (s.post_key LIKE 'lead:%' OR s.post_key LIKE 'reply:%')
+               UNION ALL
+               SELECT named.person, s.post_key, s.alert
+               FROM rb2b_slack_posts s
+               CROSS JOIN LATERAL jsonb_array_elements_text(s.alert->'people') named(person)
+               WHERE s.project_id = $1 AND s.status <> 'failed' AND s.post_key LIKE 'lead:%'),
+           said AS (
+               SELECT COALESCE(m.merged_into, m.id) AS person, a.post_key, a.alert
+               FROM about a JOIN records m ON m.project_id = $1 AND m.id::text = a.person)
            SELECT l.id,
                COALESCE(bool_or(s.post_key LIKE 'lead:%'), false) AS posted,
                COALESCE(bool_or(s.alert->>'quoted' = 'true'), false) AS quoted,
@@ -396,12 +497,12 @@ async def _post_leads(runtime, settings, project_id: UUID, now: datetime, profil
         linkedin_accepts._profiles(settings) if profiles is linkedin_accepts._CLERK else profiles,
         {first[person]["member"] for person in news if person in first},
     )
-    posted = 0
+    # What to post, oldest news first. Leads who did nothing themselves share their company's.
+    posts: list[dict[str, Any]] = []
+    companies: dict[tuple[str, str | None], dict[str, Any]] = {}
     for person_id, (kind, _at) in sorted(news.items(), key=lambda item: (item[1][1], item[0])):
         if person_id in left_out:
             continue
-        if posted >= POSTS_PER_PASS:
-            break
         reply = first.get(person_id)
         if reply is not None and reply["at"] <= since:
             reply = None
@@ -411,6 +512,14 @@ async def _post_leads(runtime, settings, project_id: UUID, now: datetime, profil
                 continue
             sender = reply["member"] if reply else await _sender(conn, project_id, person_id)
             tag, is_sender = await _tag(conn, project_id, sender, where.tag)
+        person = found[0]
+        item = {"kind": kind, "people": [person], "tag": tag, "reply": reply, "company": False}
+        if reply is None and "company" in (why := _why(person)) and len(why) == 1:
+            item["company"] = True
+            at = people_intent.company_key(rb2b_slack._field(person, "company"))
+            if at and (known := companies.setdefault((at, tag), item)) is not item:
+                known["people"].append(person)
+                continue
         if sender and sender not in names:
             names |= await linkedin_accepts._names(
                 linkedin_accepts._profiles(settings)
@@ -419,34 +528,41 @@ async def _post_leads(runtime, settings, project_id: UUID, now: datetime, profil
                 {sender},
             )
         name = _line(names.get(sender) or "a teammate", 60)
-        url = _url(settings, project_id, found[0])
-        if kind == "lead":
+        item["whose"] = "your" if is_sender else f"{name}'s"
+        item["to"] = "you" if is_sender else name
+        posts.append(item)
+    posted = 0
+    for item in posts:
+        if posted >= POSTS_PER_PASS:
+            break
+        people, kind, reply = item["people"], item["kind"], item["reply"]
+        url = _url(settings, project_id, people[0] if len(people) == 1 else None)
+        if item["company"]:
+            body = company_message(people, tag=item["tag"], url=url, now=now)
+        else:
             body = lead_message(
-                found[0],
-                tag=tag,
-                whose="your" if is_sender else f"{name}'s",
+                people[0],
+                tag=item["tag"],
+                whose=item["whose"],
+                to=item["to"],
                 reply=reply["body"] if reply else "",
                 url=url,
+                now=now,
             )
-        else:
-            body = reply_message(
-                found[0],
-                tag=tag,
-                to="you" if is_sender else name,
-                reply=reply["body"],
-                url=url,
-            )
+        alert: dict[str, Any] = {"kind": kind, "quoted": reply is not None}
+        if len(people) > 1:
+            alert["people"] = [str(person["id"]) for person in people]
         outcome = await main_channel.post(
             runtime,
             settings,
             project_id=project_id,
             kind=main_channel.NEW_LEAD,
-            key=f"{kind}:{person_id}",
+            key=f"{kind}:{people[0]['id']}",
             body=body,
-            alert={"kind": kind, "quoted": reply is not None},
+            alert=alert,
         )
         if kind == "lead" and outcome != "failed":
-            settled.add(person_id)
+            settled.update(UUID(str(person["id"])) for person in people)
         posted += outcome == "sent"
     return posted
 

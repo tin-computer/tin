@@ -171,7 +171,7 @@ async def test_no_lead_posts_until_the_message_is_on(collection_db):
     assert slack.posts == []
 
 
-async def test_a_new_lead_is_posted_once_in_the_words_of_the_leads_page(collection_db):
+async def test_a_new_lead_is_posted_once_and_says_what_they_did(collection_db):
     f = await fixture(collection_db)
     slack = Slack(f.db)
     await on(f, main_channel.NEW_LEAD)
@@ -184,10 +184,10 @@ async def test_a_new_lead_is_posted_once_in_the_words_of_the_leads_page(collecti
     (body,) = slack.bodies
     assert slack.posts[0]["channel"] == MAIN
     assert text_of(body) == (
-        f"<@{FOUNDER}> *Dana Reyes, Head of Analytics at Northwind Health · Strong fit (87)*\n"
+        f"<@{FOUNDER}> *Dana Reyes, Head of Analytics at Northwind Health visited your site, "
+        "read /pricing · New lead, strong fit (87)*\n"
         "*Why they fit:* Runs analytics at a hospital group.\n"
-        f"*What they did:* accepted a teammate's request on {day(timedelta(hours=1))}; "
-        f"visited on {day()}, read /pricing"
+        f"*Also:* accepted a teammate's request on {day(timedelta(hours=1))}"
     )
     assert buttons(body) == [
         ("Open LinkedIn", LINK),
@@ -263,7 +263,7 @@ async def test_each_teammate_is_tagged_for_who_came_through_their_linkedin(colle
     assert await came_through(f, both) == JAKE
 
 
-async def test_a_lead_made_by_a_colleague_s_visits_says_whose_they_were(collection_db):
+async def test_a_lead_who_did_nothing_is_posted_as_their_company_s_visit(collection_db):
     f = await fixture(collection_db)
     slack = Slack(f.db)
     await on(f, main_channel.NEW_LEAD)
@@ -272,25 +272,120 @@ async def test_a_lead_made_by_a_colleague_s_visits_says_whose_they_were(collecti
     await read_pricing(f, colleague)
     await scored(f, person)
     assert await post(f, slack) == 1
+    assert text_of(slack.bodies[0]) == (
+        f"<@{FOUNDER}> *Ann Lee at Northwind Health visited your site, read /pricing · "
+        "1 strong fit to contact there*\n"
+        f"<{LINK}|Dana Reyes>, Head of Analytics (87)\n"
+        "*Why they fit:* Runs analytics at a hospital group."
+    )
+    assert buttons(slack.bodies[0])[1][1].endswith(f"&person={person}")
+
+
+async def test_leads_from_one_company_s_visit_share_one_post(collection_db):
+    f = await fixture(collection_db)
+    slack = Slack(f.db)
+    await on(f, main_channel.NEW_LEAD)
+    await sender_known(f)
+    kim = await dana(f, fit=75, index=2, name="Kim Park")
+    person = await dana(f)
+    await read_pricing(f, await dana(f, fit=30, index=3, name="Ann Lee"))
+    await scored(f, person, kim)
+    assert await post(f, slack) == 1
     said = text_of(slack.bodies[0])
-    assert "What they did" not in said
-    assert f"*At Northwind Health:* Ann Lee visited on {day()}, read /pricing" in said
+    assert "1 strong and 1 good fit" in said.splitlines()[0]
+    assert said.splitlines()[1:] == [
+        f"<{LINK}|Dana Reyes> (87), <https://www.linkedin.com/in/person-2|Kim Park> (75)"
+    ]
+    assert [name for name, _ in buttons(slack.bodies[0])] == ["Open in Tin"]
+    # Both were posted, and either's reply is still news.
+    assert await post(f, slack) == 0
+    await wrote(f, kim, 2, "Happy to talk.")
+    assert await post(f, slack) == 1
+    assert "Kim Park, Head of Analytics at Northwind Health replied to you" in text_of(
+        slack.bodies[1]
+    )
 
 
-async def test_a_sign_from_the_company_says_it_counted_beside_the_person_s_own(collection_db):
+async def test_what_the_company_did_is_told_apart_from_what_the_person_did(collection_db):
     f = await fixture(collection_db)
     slack = Slack(f.db)
     await on(f, main_channel.NEW_LEAD)
     person = await dana(f)
     # An accept is 19 at most: the colleague's visit is what makes the lead.
-    await did(f, person, "accepted", ago=timedelta(hours=1), member=USER)
-    colleague = await dana(f, fit=30, index=2, name="Ann Lee")
-    await read_pricing(f, colleague)
+    await did(f, person, "accepted", member=USER)
+    await read_pricing(f, await dana(f, fit=30, index=2, name="Ann Lee"))
     await scored(f, person)
     assert await post(f, slack) == 1
-    said = text_of(slack.bodies[0])
-    assert "*What they did:* accepted a teammate's request" in said
-    assert "*Also counted, at Northwind Health:* Ann Lee visited on" in said
+    first, _, last = text_of(slack.bodies[0]).splitlines()
+    assert first.endswith("accepted a teammate's request · New lead, strong fit (87)*")
+    assert last == (
+        f"*Also happening at Northwind Health:* Ann Lee visited on {day()}, read /pricing"
+    )
+
+
+def scored_person(name, fit, **why):
+    fields = {
+        "name": {"text": name},
+        "company": {"text": "Acme"},
+        "fit_score": {"number": fit},
+        "intent_score": {"detail": {"why": {"response": "", "company": "", **why}}},
+    }
+    return {"id": uuid4(), "fields": fields, "profile_url": ""}
+
+
+@pytest.mark.parametrize(
+    ("why", "first", "also"),
+    [
+        ({"linkedin": "reacted to a post on Dec 21"}, "reacted to a post", None),
+        # Not today's: the day stays.
+        ({"linkedin": "viewed a profile on Dec 2"}, "viewed a profile on Dec 2", None),
+        (
+            {
+                "response": "accepted your request on Dec 21",
+                "linkedin": "viewed a profile on Dec 20",
+            },
+            "accepted your request",
+            "viewed a profile on Dec 20",
+        ),
+        (
+            {
+                "website": "visited 3 times, last on Dec 21, read /pricing",
+                "response": "connected with you on Dec 19",
+            },
+            "visited your site 3 times, read /pricing",
+            "connected with you on Dec 19",
+        ),
+        (
+            {"website": "visited on Dec 21", "response": "replied with interest on Dec 21"},
+            "replied with interest",
+            "visited your site on Dec 21",
+        ),
+    ],
+)
+def test_the_first_line_says_the_most_telling_thing(why, first, also):
+    body = leads.lead_message(
+        scored_person("Lee Moss", 90, **why), tag=None, url="https://x", now=NOW
+    )
+    lines = text_of(body).splitlines()
+    assert lines[0] == f"*Lee Moss at Acme {first} · New lead, strong fit (90)*"
+    assert lines[1:] == ([f"*Also:* {also}"] if also else [])
+
+
+def test_a_company_s_visit_and_its_news():
+    news = "someone there visited on Dec 21; Hiring a CFO (Dec 19); Opened an office"
+    people = [scored_person(name, 96, company=news) for name in ("Ada Park", "Lee Moss")]
+    body = leads.company_message(people, tag=None, url="https://x", now=NOW)
+    assert text_of(body) == (
+        "*Someone at Acme visited your site · 2 strong fits to contact there*\n"
+        "Ada Park (96), Lee Moss (96)\n"
+        "*Also happening at Acme:* Hiring a CFO (Dec 19); Opened an office"
+    )
+
+
+def test_a_headline_is_cut_to_the_role():
+    person = scored_person("Lee Moss", 75)
+    person["fields"]["headline"] = {"text": "CFO | Finance for PE-backed brands | Cash, S&OP"}
+    assert leads._who(person) == "Lee Moss, CFO at Acme"
 
 
 async def test_a_reply_that_makes_a_lead_is_quoted_in_the_lead_post(collection_db):
@@ -307,9 +402,9 @@ async def test_a_reply_that_makes_a_lead_is_quoted_in_the_lead_post(collection_d
         )
     assert await post(f, slack) == 1
     assert text_of(slack.bodies[0]) == (
-        f"<@{JAKE}> *Dana Reyes, Head of Analytics at Northwind Health · Strong fit (87)*\n"
+        f"<@{JAKE}> *Dana Reyes, Head of Analytics at Northwind Health replied to you on "
+        "LinkedIn · Strong fit (87)*\n"
         "*Why they fit:* Runs analytics at a hospital group.\n"
-        f"*What they did:* replied on {day(timedelta(minutes=30))}\n"
         "> Yes, send me more.\n"
         "> Does it work with &lt;!channel&gt;?"
     )
@@ -332,6 +427,8 @@ async def test_a_lead_who_writes_back_later_gets_one_post_for_it(collection_db):
     assert text_of(slack.bodies[1]) == (
         f"<@{JAKE}> *Dana Reyes, Head of Analytics at Northwind Health replied to you on "
         "LinkedIn · Strong fit (87)*\n"
+        "*Why they fit:* Runs analytics at a hospital group.\n"
+        f"*Also:* visited your site on {day(timedelta(hours=5))}, read /pricing\n"
         "> Happy to talk."
     )
     await wrote(f, person, 1, "Tuesday?", ago=timedelta(minutes=2))

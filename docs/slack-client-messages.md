@@ -118,25 +118,41 @@ what happened before it was turned on.
 | Message | Switch | When |
 |---|---|---|
 | New lead | `new_lead` | Someone became a lead. One post per person, ever |
-| A lead wrote back | `new_lead` | Someone who was already a lead replied. One post per person |
+| A company's visit | `new_lead` | People became leads only for what others at their company did. One post for all of them |
+| A lead's reply | `new_lead` | A reply made someone a lead, or someone who was one already replied. It reads the same either way |
 | Booked call or question | `asked` | One of the project's conversion events, whatever the person's fit |
 
+The first line always says what happened:
+
 ```
-@Jake Dana Reyes, Head of Analytics at Northwind Health · Good fit (78)
+@Jake Dana Reyes, Head of Analytics at Northwind Health accepted your request · New lead, good fit (78)
 Why they fit: Runs analytics at a hospital group.
-What they did: accepted your request on Dec 18
-Also counted, at Northwind Health: Ann Lee visited on Dec 21, read /pricing
+Also: viewed a profile on Dec 18
+Also happening at Northwind Health: Hiring a Director of Data (Dec 14)
 [Open LinkedIn] [Open in Tin]
+
+@Jake Ray Moss, COO at Initech replied to you on LinkedIn · Strong fit (85)
+> Tell me more.
+[Open LinkedIn] [Open in Tin]
+
+@Jake Someone at Hooli visited your site · 2 strong fits to contact there
+Kim Park (96), Lee Chan (91)
+Also happening at Hooli: Opened an office in Austin (Dec 9)
+[Open in Tin]
 ```
 
+- When someone did several things, the first line has the most telling: a reply, a visit to the
+  site, an accepted request, then a reaction or a profile view. "Also" has the rest. A day is left
+  out of the first line when it is today.
+- "Also happening at" is what their company added to their intent: a colleague's visit or reply,
+  or news such as a job opening. It can be the second sign that made them a lead.
 - It tags the teammate whose LinkedIn the person came through: whose request or campaign reached
   them last, else whose profile they viewed, else whose connection they are. Set each
   teammate's Slack user once, for every project: `tin-lite slack-user <clerk user> U0AAAAAAAAA`.
   Someone who came through nobody's LinkedIn, or through a teammate with no Slack user, tags
   `--tag`.
 - A reply from someone who isn't a lead posts nothing here and tags nobody. The daily post lists it.
-- What they did is the same evidence the Leads page shows for their intent. "Also counted" is
-  what their company added to it: a colleague's visit or reply, or news such as a job opening.
+- All of it is the same evidence the Leads page shows for their intent.
 - Customers, existing users, closed people, the client's own domain and the weekly update's
   `not_leads` are left out.
 - Posts go out within about five minutes of Tin recording the sign. A reply is only recorded once
