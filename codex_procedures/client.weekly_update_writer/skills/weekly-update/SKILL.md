@@ -81,6 +81,11 @@ by Tin before you started. A file the README says was left out isn't there:
   team's work; what the client said shows what they care about. Messages after Sunday are
   context only. Use the same counts the team gave the client; never contradict them. Never
   mentioned, never quoted.
+- `links.json`: all a line may link to. `pages`: each `url` with `what` it is (a blog or
+  LinkedIn post of the week, a page of the client's site, a finished task's result, something
+  sent in the client's Slack). `people`: everyone who did something this week, by `person` id,
+  `company`, `role` and what they `did`; more people than the leads. Find a page with
+  `jq -r '.pages[] | select(.url | test("pricing")) | .url + "  " + .what'`.
 
 ## The client's files
 
@@ -139,6 +144,9 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
     {
       "text": "Northwind Freight's head of support found you through ChatGPT and booked a demo on Thursday.",
       "bold": "booked a demo",
+      "links": [
+        {"words": "Northwind Freight's head of support", "to": "0b9f6d2e-5c1a-4e8b-9d7f-3a2c1b0e9f84"}
+      ],
       "source": "people.json lead 1; site.json came_from"
     }
   ],
@@ -149,7 +157,10 @@ End your document with one JSON block, fenced as ```json, holding exactly this:
     }
   ],
   "work_done": [
-    {"text": "Rebuilt the pricing page around the three plans buyers compare. Each plan now shows its limits side by side."}
+    {
+      "text": "Rebuilt the pricing page around the three plans buyers compare. Each plan now shows its limits side by side.",
+      "links": [{"words": "pricing page", "to": "https://clawmessenger.com/pricing"}]
+    }
   ],
   "leads": [
     {
@@ -173,6 +184,10 @@ The example's client and numbers are made up; use none of them.
 - `lowlights`: zero, one, or two only with six or more highlights. No `bold`; a `source`.
 - `work_done`: five to ten, hand work and experiments first, none repeating a highlight. No
   `bold`.
+- `links`, in any of the three lists, at most two a line: `words` copied word for word from
+  `text`, a few words that name the thing; `to` a page's `url` or a person's `person` id copied
+  from `links.json`. The words may sit inside the bold words or apart from them, never partly
+  in them. Leave `links` out when there is nothing to link to.
 - `leads`: one entry per `top_leads` lead, all of them, by its `person_id`: `who` (role, a
   few words), `did` (what they did this week) and `company` only to give a web address its
   own name.
@@ -181,5 +196,5 @@ The example's client and numbers are made up; use none of them.
 - `notes_for_reviewer`: anything the team should know about this update; never posted, and often
   read only after it is out.
 
-Write `**bold**` nowhere: Tin bolds the `bold` words itself. No links, no emoji, no Slack
-markup. Tin turns the JSON into the message it posts (`update.md`).
+Write `**bold**` and `[words](address)` nowhere: Tin bolds the `bold` words and links the
+`links` words itself. No address in `text`, no emoji, no Slack markup. Tin turns the JSON into the message it posts (`update.md`).

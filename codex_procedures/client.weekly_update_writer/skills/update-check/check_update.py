@@ -2,7 +2,7 @@
 """Check the weekly update's JSON block and report what to fix. Never edits.
 
     python3 check_update.py --document update.md --client "Claw Messenger" --week 2026-12-01 \
-        --people pack/people.json
+        --people pack/people.json --links pack/links.json
 
 Reads the last ```json block of the document. Two levels: fix (a rule the update breaks, or a
 hard entry of the slop list) and check (worth a look; fine when the sense is literal).
@@ -26,6 +26,8 @@ from slop import slop  # noqa: E402  (beside this file)
 COUNTS = {"highlights": (5, 8), "lowlights": (0, 2), "work_done": (5, 10)}
 WORDS = {"highlights": 40, "lowlights": 45, "work_done": 30}
 BOLD_WORDS = 8
+LINKS_PER_LINE = 2
+LINK_WORDS = 8
 # One point per sentence: a longer one reads as a run-on on a phone.
 SENTENCE_WORDS = 25
 SENTENCE = re.compile(r"(?<=[.?])\s+(?=[A-Z0-9\"'])")
@@ -100,7 +102,72 @@ def expected_header(client: str, week: str) -> str:
     return f"{client}, week of {day:%b} {day.day}"
 
 
-def check_item(where: str, item: object, field: str) -> list[dict]:
+def page_key(url: str) -> str:
+    """The same page with or without www. and a slash at the end."""
+    return re.sub(r"^https://(?:www\.)?", "", url.strip()).rstrip("/")
+
+
+def linkable(document: object) -> set[str]:
+    """links.json's page addresses and person ids, as `to` may name them."""
+    found: set[str] = set()
+    if isinstance(document, dict):
+        for page in document.get("pages") or []:
+            found.add(page_key(str(page.get("url") or "")))
+        for person in document.get("people") or []:
+            found.add(str(person.get("person") or ""))
+    return found - {""}
+
+
+def check_links(where: str, item: dict, known: set[str] | None) -> list[dict]:
+    """`links`: words of the line, each to something in links.json."""
+    given = item.get("links")
+    if given is None:
+        return []
+    if not isinstance(given, list):
+        return [problem("fix", where, "links is not a list", 'a list of {"words", "to"}')]
+    text, bold = item["text"], item.get("bold")
+    out: list[dict] = []
+    if len(given) > LINKS_PER_LINE:
+        out.append(problem("fix", where, f"{len(given)} links", f"at most {LINKS_PER_LINE}"))
+    strong = None
+    if isinstance(bold, str) and bold and bold in text:
+        strong = (text.index(bold), text.index(bold) + len(bold))
+    spans: list[tuple[int, int]] = []
+    for link in given:
+        said = link.get("words") if isinstance(link, dict) else None
+        to = link.get("to") if isinstance(link, dict) else None
+        if not isinstance(said, str) or not said.strip() or not isinstance(to, str):
+            out.append(problem("fix", where, "a link without `words` or `to`", "both, as text"))
+            continue
+        if known is not None and to.strip() not in known and page_key(to) not in known:
+            out.append(
+                problem("fix", where, "a link to nothing in links.json", "copy one or drop it", to)
+            )
+        match = re.search(rf"(?<!\w){re.escape(said.strip())}(?!\w)", text)
+        if match is None:
+            out.append(
+                problem("fix", where, "link words not in the text", "copy them word for word", said)
+            )
+            continue
+        start, end = match.span()
+        if any(start < b and a < end for a, b in spans):
+            out.append(problem("fix", where, "two links on the same words", "keep one", said))
+        spans.append((start, end))
+        if strong and start < strong[1] and strong[0] < end:
+            if not (strong[0] <= start and end <= strong[1]):
+                out.append(
+                    problem("fix", where, "a link partly in the bold", "inside it or apart", said)
+                )
+        if words(said) > LINK_WORDS:
+            out.append(
+                problem(
+                    "check", where, f"a link on {words(said)} words", "the words that name it", said
+                )
+            )
+    return out
+
+
+def check_item(where: str, item: object, field: str, known: set[str] | None = None) -> list[dict]:
     out: list[dict] = []
     if not isinstance(item, dict) or not isinstance(item.get("text"), str):
         return [problem("fix", where, "not an object with text")]
@@ -109,6 +176,7 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
         return [problem("fix", where, "empty text")]
     if words(text) > WORDS[field]:
         out.append(problem("fix", where, f"{words(text)} words", f"at most {WORDS[field]}", text))
+    out += check_links(where, item, known)
     bold = item.get("bold")
     if field != "highlights":
         if bold:
@@ -178,7 +246,7 @@ def check_item(where: str, item: object, field: str) -> list[dict]:
     for rx, what, fix in (
         (QUEUED, "'queued'", "finished outcomes only: leave it out"),
         (DASH, "a dash", "a comma, a full stop or 'to'"),
-        (MARKUP, "Markdown, a link or markup", "plain text; Tin bolds the bold words"),
+        (MARKUP, "Markdown, an address or markup", "plain text; links go in `links`"),
         (CALLS, "mentions a call or meeting", "say the fact without where it came up"),
         (INTERNALS, "Tin's workings", "say what changed for the client"),
         (EXCLAIM, "an exclamation mark", "a full stop"),
@@ -291,7 +359,13 @@ def check_leads(given: object, top: list[dict] | None) -> list[dict]:
     return out
 
 
-def check(document: str, client: str, week: str, top: list[dict] | None = None) -> list[dict]:
+def check(
+    document: str,
+    client: str,
+    week: str,
+    top: list[dict] | None = None,
+    known: set[str] | None = None,
+) -> list[dict]:
     blocks = JSON_BLOCK.findall(document)
     if not blocks:
         return [problem("fix", "document", "no ```json block", "end with the update's JSON")]
@@ -319,11 +393,18 @@ def check(document: str, client: str, week: str, top: list[dict] | None = None) 
         elif not low <= len(items) <= high:
             out.append(problem("fix", field, f"{len(items)} items", f"{low} to {high}"))
         for n, item in enumerate(items, 1):
-            out += check_item(f"{field} {n}", item, field)
+            out += check_item(f"{field} {n}", item, field, known)
     lows, highs = update.get("lowlights"), update.get("highlights")
     if isinstance(lows, list) and isinstance(highs, list) and len(lows) == 2 and len(highs) < 6:
         out.append(
             problem("fix", "lowlights", "two lowlights", "one, unless there are six highlights")
+        )
+    lines = [i for f in COUNTS for i in update.get(f) or [] if isinstance(i, dict)]
+    if known and lines and not any(line.get("links") for line in lines):
+        out.append(
+            problem(
+                "check", "links", "no line links to anything", "links.json has what you may use"
+            )
         )
     out += check_leads(update.get("leads"), top)
     extra = set(update) - {"header", *COUNTS, "leads", "notes_for_reviewer"}
@@ -338,6 +419,7 @@ def main() -> int:
     parser.add_argument("--client", required=True)
     parser.add_argument("--week", required=True, help="the week's Monday, YYYY-MM-DD")
     parser.add_argument("--people", help="the week's pack/people.json, for top_leads")
+    parser.add_argument("--links", help="the week's pack/links.json, for links")
     args = parser.parse_args()
     top = None
     if args.people:
@@ -346,8 +428,14 @@ def main() -> int:
             top = (people.get("top_leads") or []) if isinstance(people, dict) else []
         except (OSError, ValueError):
             print(f"Couldn't read {args.people}; leads checked for shape only.")
+    known = None
+    if args.links:
+        try:
+            known = linkable(json.loads(pathlib.Path(args.links).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            print(f"Couldn't read {args.links}; links checked for shape only.")
     document = pathlib.Path(args.document).read_text(encoding="utf-8")
-    found = check(document, args.client, args.week, top)
+    found = check(document, args.client, args.week, top, known)
     if not found:
         print("Clean.")
     for title, level in (("Fix", "fix"), ("Check (fine when the sense is literal)", "check")):

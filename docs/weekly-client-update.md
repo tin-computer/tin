@@ -26,6 +26,12 @@ input):
 
 The update names a lead's company, never the person; names appear only in the table.
 
+A line links to what it is about, at most two links a line: a page or post to its address, work
+with a public result to that result, and a company named for what someone there did to that
+person in Leads. The writer picks from the pack's [`links.json`](#what-a-line-may-link-to) and
+can't add an address of its own. Numbers aren't linked, nor companies in the leads table, where
+the name beside them is.
+
 It replaces the weekly `product.visitor_journeys` reports and ZeroTB's weekly
 `organic.traffic_snapshot`. The content rules come from Emre's 9 December handoff.
 
@@ -38,7 +44,7 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 | Prepare | Pins the week (the last full Monday to Sunday in the project's time zone, or the week holding the `week_of` input), the client's name (from `work_clients`, else the project's), the config, the Slack channels and the [working files'](#where-the-files-live) folder. A week that hasn't ended is refused before any spend. |
 | Gather | Code reads every source into the pack (below) and commits it to `pack/` in the working files' folder in one commit. A source that isn't connected or fails is a line in the pack's README; it never stops the week. |
 | Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). It gets the pack as a read-only folder in its sandbox, and its document is committed to the working files' folder. |
-| Check | Reads the writer's document (`writer-<child run>.md` with the working files) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. The leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
+| Check | Reads the writer's document (`writer-<child run>.md` with the working files) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, keeps a line's link only when `links.json` holds its address (any other is dropped with a line in notes.md, and the words stay), replaces em and en dashes, and cuts runaway lists. The leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
 | Publish | Commits `notes.md` and `update.json` to the working files' folder, then `update.md` and `chart.json` to the project's `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a commit of its own. |
 | Post or wait | With `posting: automatic` the update goes straight to the posting steps below; no Decision is made. It still waits in Decisions when Tin couldn't read the writer's update, or when it posts in the Tin team's Slack and someone outside the team started it, saved the workflow, or changed its channel or `posting`. The ops channel hears of each one that waits or fails (`weekly_held`, [ops alerts](ops-alerts.md)). With `after_approval`, the default, every update waits. |
 | Review | Waits in Decisions ("Approve & post"), showing update.md and chart.png as they are in Files now, as approval will post them (a changed chart.json is noted, since approval draws it again). Once decided, the view keeps the run's own copy. The card's line counts what the update holds (highlights, lowlights, work done, leads) and says where approving posts it; how to change the files follows in the explanation MCP reads. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
@@ -80,7 +86,7 @@ if any of them is committed to a client's project or shown on its runs.
 
 | File | What it is |
 |---|---|
-| `update.md` | The message, in plain Markdown: `# ` the header line, `## ` a section, `- ` a bullet, `**…**` bold. `## Work done` and `## Leads` (a Markdown table, each name a link to People) go in the thread, each as its own reply; every other section in the top message. Posted as it is at approval. |
+| `update.md` | The message, in plain Markdown: `# ` the header line, `## ` a section, `- ` a bullet, `**…**` bold, `[words](https://…)` a link. `## Work done` and `## Leads` (a Markdown table, each name a link to People) go in the thread, each as its own reply; every other section in the top message. Posted as it is at approval. |
 | `chart.png` | The image posted under the header. Replace it with an upload (`prepare_file_upload`) or delete it to post none. |
 | `chart.json` | The chart's tiles: title, value, line and 13 bars each, at most two. Change it and Tin draws `chart.png` again at approval; an empty `panels` list posts no image. |
 
@@ -105,6 +111,7 @@ So a teammate's coding agent edits a week that waits for approval like this: `re
 | `work.json` | Work, the log, runs | items changed this week or in progress, each marked `finished_this_week` or not, stream steps marked, the log's lines, and the project's runs with their outputs |
 | `meetings.md` | The team project's files | the client's calls in the week, whole with their transcripts (at most six, 40k characters each, 120k in all), and the summary of the last call before it, from every file in the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself) whose name starts with its date, whoever filed it; any line about Tin's fees left out |
 | `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json`. Only a channel shared with another workspace (Slack Connect) is read, since the writer writes for the client: a team-only channel is named in the README and left out. In calls and Slack alike, lines about fees are dropped and anything shaped like a credential is masked |
+| `links.json` | all of the above, LinkedIn posts, blog runs | the only pages and people a line may link to |
 
 Definitions:
 
@@ -135,6 +142,27 @@ Definitions:
   clicks and impressions in AI Overviews and AI Mode. Google keeps it from 2026-05-18 and
   gives no position.
 
+### What a line may link to
+
+`weekly_update_links.py` holds the rules, and `PackReader.links` gathers the addresses, surest
+first:
+
+- the week's LinkedIn posts, and blog posts Tin wrote whose pull request was merged, by Tin or by
+  somebody in this week's commits;
+- result links of tasks finished this week;
+- pages of the client's site: those Google was asked to index, showed in search or AI answers,
+  and those people visited. Never one with a query, or with an id or a key in its path;
+- links sent in the client's shared Slack channels during the week, and links in the log;
+- people who did something this week, by id, company and role, without names. More than the
+  leads: someone who only accepted a request is there too.
+
+The board and the log are the team's, so their links count only on the client's site or on a
+public site the module lists (`PUBLIC`: G2, Trustpilot, LinkedIn posts and the like). To let the
+update link to another review site or directory, add it there. A link the
+team sent in Slack may be any page, except tools that need a sign-in and addresses that hold a
+key or a query; one from anybody else, a bot included, counts only on the client's site. An editor
+may add any `https` link to update.md; it posts as written.
+
 The writer can read more through `call_service`: Search Console (14 calls), PostHog (12) and
 Tin Analytics (6), each optional, so a client with only some connected still runs.
 
@@ -155,7 +183,7 @@ Tin Analytics (6), each optional, so a client with only some connected still run
   format.
 - `skills/ste-writing`: the same plain-writing skill as `content.blog_post`.
 - `skills/update-check`: `check_update.py` checks the header, counts and the lowlight ratio,
-  lengths, bold only in highlights, bold or percentages on a change below its floor,
+  lengths, links against `links.json`, bold only in highlights, bold or percentages on a change below its floor,
   any number in bold in a line with a change below its floor, "queued" and unfinished words
   ("drafted" and "planned" only outside work done), a line that says something waits on the
   client, "by hand" and "manually", dashes, markup, mentions of calls and Tin's internals, ranks
@@ -193,6 +221,7 @@ On the client's project, as a team member:
 
    Set `posting` to `automatic` once a week or two of approved updates went out unchanged. A
    workflow saved before version 1.2.0 doesn't have the input: save a new one and archive it.
+   The same goes for links in the update, which need 1.4.0.
 4. Optionally commit `reports/weekly-update/config.json`:
 
    ```json
