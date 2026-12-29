@@ -499,13 +499,15 @@ WEEKLY_DUE = timedelta(hours=3)
 
 async def briefs_unposted(db, settings, *, now: datetime | None = None) -> list[Problem]:
     """Daily briefs that didn't reach the client's channel two hours after their slot though the
-    run didn't fail. A post Slack refused is slack_refused's."""
+    run didn't fail. A run told not to post (`post_brief` off) has nothing to miss. A post Slack
+    refused is slack_refused's."""
 
     now = _now(now)
     rows = await db.pool.fetch(
         """SELECT * FROM (
                SELECT DISTINCT ON (r.project_id) r.id, c.name AS client, r.finished_at,
                       r.result_summary, r.status,
+                      r.input->>'post_brief' IS DISTINCT FROM 'false' AS posts,
                       coalesce(r.scheduled_for, f.scheduled_for, r.created_at) AS slot,
                       EXISTS (SELECT 1 FROM intel_slack_posts s
                               WHERE s.post_key = 'brief:' || r.id AND s.created_at <= $1) AS posted
@@ -516,7 +518,7 @@ async def briefs_unposted(db, settings, *, now: datetime | None = None) -> list[
                LEFT JOIN workflow_runs f ON f.id = r.retry_of_run_id
                WHERE r.created_at BETWEEN $1::timestamptz - interval '3 days' AND $1
                ORDER BY r.project_id, r.created_at DESC) latest
-           WHERE status IN ('running', 'pending', 'succeeded') AND NOT posted""",
+           WHERE status IN ('running', 'pending', 'succeeded') AND posts AND NOT posted""",
         now,
         BRIEF,
     )
