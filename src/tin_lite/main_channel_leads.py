@@ -97,7 +97,7 @@ def _role(title: str) -> str:
     """The first part of a headline that lists several ("CFO | Finance for retail | Speaker"),
     so what the person did isn't buried behind it."""
 
-    return next((part for part in re.split(r"\s*[|•·]\s*", title.strip()) if part), "")
+    return next((part for part in re.split(r"\s*[|•·]\s*|\s[-–—]\s", title.strip()) if part), "")
 
 
 def _who(person: dict | None, company: str = "") -> str:
@@ -108,7 +108,7 @@ def _who(person: dict | None, company: str = "") -> str:
     title = _role(rb2b_slack._title(person)) if person and name else ""
     said = name or "Someone"
     if title:
-        said += f", {rb2b_slack._cut(title, 100)}"
+        said += f", {rb2b_slack._cut(title, 70)}"
     if company and company.lower() not in title.lower():
         said += f" at {company}"
     return _line(said)

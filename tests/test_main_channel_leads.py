@@ -382,10 +382,17 @@ def test_a_company_s_visit_and_its_news():
     )
 
 
-def test_a_headline_is_cut_to_the_role():
+@pytest.mark.parametrize(
+    ("headline", "role"),
+    [
+        ("CFO | Finance for PE-backed brands | Cash, S&OP", "CFO"),
+        ("Co-Founder - Building vertical AI for clinics", "Co-Founder"),
+    ],
+)
+def test_a_headline_is_cut_to_the_role(headline, role):
     person = scored_person("Lee Moss", 75)
-    person["fields"]["headline"] = {"text": "CFO | Finance for PE-backed brands | Cash, S&OP"}
-    assert leads._who(person) == "Lee Moss, CFO at Acme"
+    person["fields"]["headline"] = {"text": headline}
+    assert leads._who(person) == f"Lee Moss, {role} at Acme"
 
 
 async def test_a_reply_that_makes_a_lead_is_quoted_in_the_lead_post(collection_db):
