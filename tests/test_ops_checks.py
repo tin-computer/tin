@@ -607,3 +607,49 @@ async def test_a_source_that_goes_quiet_for_everyone_is_one_issue(db):
     assert found.key == "source_quiet:reddit" and set(found.clients) == {"Cruvo", "Harla"}
     assert found.level == "post"
     assert "last items Dec 5. FetchError: HTTP 500" in found.detail
+
+
+async def test_feeds_that_load_with_nothing_new_get_a_week(db):
+    """Trade press stops over a holiday, and one refused feed among many doesn't explain it."""
+    project_id = await client(db, "Cruvo")
+    first = date(2026, 11, 20)
+
+    async def fetched(day, items, *, refused=1):
+        run_id = await run(db, project_id, "intel.daily")
+        status = [
+            {"method": "rss", "status": "failed", "items_seen": 0, "error": "FetchError: HTTP 403"}
+            if n < refused
+            else {"method": "rss", "status": "ok", "items_seen": 20, "items_in_window": items}
+            for n in range(4)
+        ]
+        at = datetime(day.year, day.month, day.day, 9, tzinfo=UTC)
+        await db.pool.execute(
+            """INSERT INTO intel_fetches (run_id, scope, project_id, day, window_start, window_end,
+                   config_sha256, source_status, status, created_at)
+               VALUES ($1, 'client', $2, $3, $4, $4, $5, $6::jsonb, 'judged', $4)""",
+            run_id,
+            project_id,
+            day,
+            at,
+            "a" * 64,
+            json.dumps(status),
+        )
+
+    async def quiet(day):
+        at = datetime(day.year, day.month, day.day, 10, tzinfo=UTC)
+        return await ops_checks.sources_quiet(db, SETTINGS, now=at)
+
+    for n in range(5):
+        await fetched(first + timedelta(days=n), 10)
+    last = first + timedelta(days=4)
+    # Half the feeds refused is a fault on the first day.
+    await fetched(last + timedelta(days=1), 0, refused=2)
+    [found] = await quiet(last + timedelta(days=1))
+    assert "HTTP 403" in found.detail
+    for n in range(2, 8):
+        await fetched(last + timedelta(days=n), 0)
+        assert await quiet(last + timedelta(days=n)) == []
+    await fetched(last + timedelta(days=8), 0)
+    [found] = await quiet(last + timedelta(days=8))
+    assert found.key == "source_quiet:rss" and found.level == "digest"
+    assert "last items Nov 24. Most feeds load but have nothing new" in found.detail

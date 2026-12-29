@@ -900,12 +900,15 @@ SOURCES = {
 }
 USUAL_LEAST = 10
 USUAL_DAYS = 3
+# Trade press stops over a holiday: feeds that load with nothing new are quiet, not broken, this
+# long. Past it, something may be frozen.
+FEEDS_LULL = timedelta(days=7)
 
 
 async def sources_quiet(db, settings, *, now: datetime | None = None) -> list[Problem]:
     """Kinds of source that gave a client's latest brief nothing though they usually give ten
     items or more. What is usual comes from the days that had any, so a source that stays broken
-    doesn't become the new normal."""
+    doesn't become the new normal. News feeds that load and have nothing new get a week."""
 
     now = _now(now)
     rows = await db.pool.fetch(
@@ -929,25 +932,35 @@ async def sources_quiet(db, settings, *, now: datetime | None = None) -> list[Pr
         for fetch in fetches:
             totals: Counter[str] = Counter()
             errors: dict[str, Counter[str]] = defaultdict(Counter)
+            feeds = loaded = 0
             for source in _document(fetch["source_status"]) or []:
                 if isinstance(source, dict) and source.get("method") in SOURCES:
                     method = source["method"]
                     totals[method] += int(source.get("items_in_window") or 0)
+                    if method == "rss":
+                        feeds += 1
+                        loaded += not source.get("error") and bool(source.get("items_seen"))
                     if source.get("error"):
                         errors[method][" ".join(str(source["error"]).split())[:120]] += 1
                     elif source.get("status") == "skipped":
                         errors[method]["Tin skipped it"] += 1
-            days.append((fetch["day"], totals, errors))
-        _, latest, errors = days[0]
+            days.append((fetch["day"], totals, errors, loaded * 2 > feeds))
+        today, latest, errors, feeds_load = days[0]
         for method in latest:
             if latest[method]:
                 continue
-            usual = [totals[method] for _, totals, _ in days[1:] if totals[method]][:7]
+            usual = [totals[method] for _, totals, *_ in days[1:] if totals[method]][:7]
             if len(usual) < USUAL_DAYS or median(usual) < USUAL_LEAST:
                 continue
-            last = next(day for day, totals, _ in days if totals[method])
-            why = errors[method].most_common(1)
-            quiet[method].append((client, last, why[0][0] if why else "it answers with nothing"))
+            last = next(day for day, totals, *_ in days if totals[method])
+            if method == "rss" and feeds_load:
+                if today - last <= FEEDS_LULL:
+                    continue
+                reason = "Most feeds load but have nothing new"
+            else:
+                why = errors[method].most_common(1)
+                reason = why[0][0] if why else "it answers with nothing"
+            quiet[method].append((client, last, reason))
             opens[method] = True
     problems = []
     for method, items in quiet.items():
