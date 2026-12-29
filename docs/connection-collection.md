@@ -291,6 +291,8 @@ Before wider rollout, verify full pagination, matching cloud and DOM page bounda
 correct identity, preserved normal-browser login through cleanup and later source checks,
 and recovery after worker/sandbox interruption. Missing page numbers, ambiguous continuation
 controls, hidden results and unsupported markup stop collection rather than imply completion.
+The one exception is a first page of one to nine people with no page control at all, shown or
+hidden: results that fit on one page come without them, and that page is the whole search.
 Rebuild this dedicated image and set `TIN_LITE_LINKEDIN_TEMPLATE` to its new template ID.
 Existing jobs retain their pinned image; create a new run to use the new adapter.
 
@@ -304,6 +306,18 @@ Execution policies are pinned for the run:
   cloud failure occurs, continue in Chrome if the saved permission allows browser backup.
   Accepted pages, filters and cumulative limits are preserved. Cleanup must be confirmed
   first. The extension resumes automatically when awake with the correct account.
+
+A page Tin can't read (`unsupported_search_contract`) fails the run, except where Chrome can take
+over a friend's search. The run's `error_detail`, the page's receipt and the manifest's coverage
+name the check it failed, such as `no_page_number` or `no_next_control` (`SEARCH_DETAILS`).
+
+A search in a place needs LinkedIn's ID for it. Tin sends the one an earlier search found by the
+same name. A new place is looked up signed out from the sandbox, whose shared address LinkedIn
+sometimes turns away for a few seconds: the lookup is asked three times, then the run fails at
+once with `place_unavailable`. That refusal says nothing about the member's account.
+
+A run paused by LinkedIn (`rate_limited`, `challenge` and so on) that runs out of time keeps that
+reason and its line says it.
 
 Challenges, rate limits, account changes and access denials pause rather than trigger a
 handoff. Uncertain cleanup also pauses. No cloud retry silently creates another paid attempt.
@@ -341,7 +355,8 @@ The same image sends connection requests (#450), in `linkedin_invitations.py`:
 - `linkedin_invite`: one request to one person, after `/me` and a fresh top-card read show
   neither a connection nor an invitation; the one POST, to a fixed path, without a note;
 - `linkedin_relationships`: up to 20 people's relationship (connected, invited or neither), for
-  who accepted.
+  who accepted. It only reads, so one whose answer was lost (a restart, a dropped database
+  connection) is read again once, under its own receipt.
 See [Connection requests](linkedin-requests.md).
 
 The same image reads who viewed the member's profile, in `linkedin_viewers.py`; see

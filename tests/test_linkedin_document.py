@@ -501,3 +501,75 @@ async def test_a_place_is_looked_up_without_the_session():
             await place(client, session, "Nowhere")
     assert len(seen) == 2
     assert all("cookie" not in r.headers and "csrf-token" not in r.headers for r in seen)
+
+
+def one_page(*indexes, pager=""):
+    return document("<ul>" + "".join(card(i) for i in indexes) + "</ul>" + pager)
+
+
+def test_results_that_fit_on_one_page_have_no_page_controls():
+    found = search_results(Document(one_page(1, 2, 3)), 1)
+    assert [p["name"] for p in found["people"]] == ["Person 1", "Person 2", "Person 3"]
+    assert found["next_page"] is False
+
+
+@pytest.mark.parametrize(
+    ("html", "page", "detail"),
+    [
+        # A full page without controls is a page Tin doesn't know, as is any later page.
+        (one_page(*range(1, 11)), 1, "no_page_number"),
+        (one_page(1, 2), 2, "no_page_number"),
+        # Any control, even a hidden one, says there may be more.
+        (one_page(1, 2, pager="<button>Next</button>"), 1, "no_page_number"),
+        (one_page(1, 2, pager="<div hidden><button>2</button></div>"), 1, "no_page_number"),
+        (one_page(1, 2, pager='<button aria-label="Page 2">2</button>'), 1, "no_page_number"),
+        (results(2), 1, "other_page_number"),
+        (one_page(1, pager='<button aria-current="page">1</button>'), 1, "no_next_control"),
+        (document("<h2>Loading</h2>"), 1, "no_page_number"),
+    ],
+)
+def test_a_page_tin_cannot_read_names_the_check_it_failed(html, page, detail):
+    with pytest.raises(CollectionError, match="unsupported_search_contract") as raised:
+        search_results(Document(html), page)
+    assert raised.value.detail == detail
+
+
+async def test_a_refused_place_lookup_is_asked_again_and_never_blames_the_account():
+    from tin_lite.linkedin_document import PLACE_PAUSES, place
+
+    session = validate_session(session_envelope())
+    answers, pauses = [429, 200], []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    def respond(request):
+        return httpx.Response(answers.pop(0), json=[{"id": "100170895", "type": "GEO"}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert await place(client, session, "Istanbul", sleep=sleep) == "100170895"
+        assert pauses == [PLACE_PAUSES[0]]
+        answers[:] = [429] * (len(PLACE_PAUSES) + 1)
+        with pytest.raises(CollectionError, match="place_unavailable"):
+            await place(client, session, "Istanbul", sleep=sleep)
+    assert not answers
+
+
+async def test_a_place_the_switchboard_knows_is_not_looked_up():
+    def respond(request):
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json={"miniProfile": {"publicIdentifier": "owner"}})
+        assert request.url.path == "/search/results/people/"
+        assert request.url.params["geoUrn"] == '["100170895"]'
+        return httpx.Response(200, text=one_page(1, 2))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        found = await read_page(
+            validate_session(session_envelope()),
+            {"actor": SOURCE["actor"], "location": "Istanbul", "geo": "100170895"},
+            "founder",
+            1,
+            client=client,
+            document=True,
+        )
+    assert len(found["people"]) == 2 and found["next_page"] is False
