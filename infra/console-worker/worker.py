@@ -28,6 +28,7 @@ DISPLAY (Chrome runs headed: both consoles' sign-ins refuse automated browsers).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -119,10 +120,25 @@ WHO = {
 
 class Console:
     def __init__(self, page: Page, source: str):
-        self.page = page
         self.source = source
+        self._use(page)
+
+    def _use(self, page: Page) -> None:
+        self.page = page
+        self.crashed = False
+        page.on("crash", self._on_crash)
+
+    def _on_crash(self, _page: Page) -> None:
+        self.crashed = True
 
     async def open(self) -> None:
+        if self.crashed:
+            # A crashed tab fails every later load ("Page crashed"): carry on in a new one.
+            log.warning("%s: the tab crashed; opening a new one", self.source)
+            dead = self.page
+            self._use(await dead.context.new_page())
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(dead.close(), 10)
         home = BING_HOME if self.source == "bing" else CHATGPT_HOME
         await self.page.goto(home, wait_until="domcontentloaded")
         await self.page.wait_for_timeout(3000)
@@ -726,7 +742,7 @@ async def run(consoles: dict[str, Console], tin: Tin) -> None:
             try:
                 # Signed out: look again every two minutes, not on every poll.
                 every = IDLE_CHECK_SECONDS if accounts[source] else SIGNED_OUT_CHECK_SECONDS
-                if time.monotonic() - checked[source] > every:
+                if console.crashed or time.monotonic() - checked[source] > every:
                     await console.open()
                     accounts[source] = await console.who()
                     checked[source] = time.monotonic()
