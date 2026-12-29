@@ -11,7 +11,7 @@ Run it on your finished document, fix what it reports, and run it once more. Don
 ```
 python3 /home/user/.agents/skills/update-check/check_update.py \
   --document <your output file> --client "<client_name>" --week <week_start> \
-  --people /home/user/project/reports/weekly-update/<week_start>/pack/people.json
+  --people /home/user/repos/_tin/weekly-update/people.json
 ```
 
 It reads the last ```json block in the document, and people.json's `top_leads` to check

@@ -3,14 +3,16 @@
 Temporal history holds the run ID, the week's Monday and the writer's identifiers. Each step is
 safe to repeat:
 
-- prepare pins the week, the config and the client's name once (`weekly:<run>:prepare`);
-- gather reads every source (weekly_update_pack) and commits the pack once
-  (`weekly:<run>:pack`), keeping the chart's numbers on that receipt;
+- prepare pins the week, the config, the client's name and the working files' folder once
+  (`weekly:<run>:prepare`);
+- gather reads every source (weekly_update_pack) and commits the pack to the working files'
+  folder once (`weekly:<run>:pack`), keeping the chart's numbers on that receipt;
 - the writer starts once per attempt, and once more after a temporary provider failure
   (intel_judge's rules);
 - collect reads the writer's document and checks it (weekly_update.read_update) once;
-- publish commits update.md, chart.json, notes.md and update.json once (`weekly:<run>:publish`),
-  then chart.png in its own commit (`weekly:<run>:chart_file`), and asks for review, or posts
+- publish commits notes.md and update.json to the working files' folder
+  (`weekly:<run>:notes`), then update.md and chart.json (`weekly:<run>:publish`) and chart.png
+  (`weekly:<run>:chart_file`) to the client's project, each once, and asks for review, or posts
   without one when the saved workflow says so (`weekly:<run>:posting` keeps which);
 - an unanswered review closes after REVIEW_DAYS (`expire`), nothing posted;
 - at approval, Tin reads update.md, chart.json and chart.png as they are in Files then, draws
@@ -18,6 +20,9 @@ safe to repeat:
   (`weekly:<run>:approved`);
 - each Slack post is recorded before Slack is called (intel_slack.send), the thread reply
   under the top message's own `ts`.
+
+The working files (the pack, the writer's document, notes.md, update.json) live in the team
+project (weekly_update_files); the client's project gets update.md and the chart, nothing else.
 
 Failing well: a source missing is a line in the pack; the writer failing fails the run with its
 own reason; an update the writer left unreadable still goes to review with the header only and
@@ -41,6 +46,7 @@ from temporalio.exceptions import ApplicationError
 
 from tin_lite import intel_judge, intel_slack
 from tin_lite import weekly_update as wu
+from tin_lite import weekly_update_files as working
 from tin_lite.code_storage import ProjectStateChangedError
 from tin_lite.failures import failure_projection, split_failure_input
 from tin_lite.intel_steps import beating, heartbeat
@@ -134,8 +140,16 @@ class WeeklyUpdateActivities:
         return result
 
     async def _commit(self, run, project, *, name: str, documents: dict[str, str], paths, limits):
-        """One commit of the run's documents under `weekly:<run>:<name>`, once; the documents
-        are kept on the receipt first, so a retry publishes exactly what it meant to."""
+        """One commit of the run's documents to `project` under `weekly:<run>:<name>`, once; the
+        documents are kept on the receipt first, so a retry publishes exactly what it meant to.
+        Only the update itself is ever committed to a client's project while there is a team
+        project: anything else there is refused."""
+        team = getattr(self.settings, "work_team_project_id", None)
+        if team is not None and project.id != team and not set(paths) <= set(wu.UPDATE_NAMES):
+            raise ApplicationError(
+                "The weekly update's working files belong in the team project.",
+                non_retryable=True,
+            )
         key = f"weekly:{run.id}:{name}"
         async with self.db.effect_lock(key, KEY) as (conn, receipt):
             if receipt and receipt.status == "completed":
@@ -169,7 +183,11 @@ class WeeklyUpdateActivities:
                     # A second run for the same week replaces its files; history keeps both.
                     replaceable=frozenset(paths.values()),
                 )
-            result = {"canonical_commit_sha": revision, "paths": paths}
+            result = {
+                "canonical_commit_sha": revision,
+                "paths": paths,
+                "project_id": str(project.id),
+            }
             await self.db.complete_effect(conn, execution_key=key, result=result)
         return result
 
@@ -177,7 +195,7 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_prepare")
     async def prepare(self, run_id: str) -> dict:
-        """Pin the week, the config and the client's name."""
+        """Pin the week, the config, the client's name and the working files' folder."""
         run = await self._active(run_id)
         await self.db.mark_run_running(run.id)
         await self._progress(run, "prepare", 1, "Pinning the week")
@@ -221,6 +239,7 @@ class WeeklyUpdateActivities:
                 "config": config,
                 "config_note": note,
                 "client_name": (client or project.name)[:100],
+                "files": await working.choose(self.db, self.settings, project.id, start),
                 "destinations": [
                     {"channel_id": d.get("channel_id"), "channel_name": d.get("channel_name")}
                     for d in run.summary_destinations or ()
@@ -238,7 +257,7 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_gather")
     async def gather(self, run_id: str) -> dict:
-        """Read every source and commit the pack beside the week's update, once."""
+        """Read every source and commit the pack to the working files' folder, once."""
         run = await self._active(run_id)
         await self._progress(run, "gather", 2, "Reading the week")
         pinned = await self._receipt(run, "prepare")
@@ -247,9 +266,12 @@ class WeeklyUpdateActivities:
             return {"sources": len((kept.result or {}).get("status") or {})}
         project = await self.db.get_project(run.project_id)
         start = date.fromisoformat(pinned["week_start"])
+        folder = await working.working_folder(self.db, self.settings, run.id)
+        home = await working.project_of(self.db, folder)
         published = await self.db.get_effect(f"weekly:{run.id}:pack")
         if published and published.status == "completed":
             result = published.result or {}
+            home = await self._pack_project(run, result)
         else:
             reader = PackReader(
                 database=self.db,
@@ -266,16 +288,16 @@ class WeeklyUpdateActivities:
                 files["README.md"] += f"\nConfig: {pinned['config_note']}\n"
             result = await self._commit(
                 run,
-                project,
+                home,
                 name="pack",
                 documents=files,
-                paths={name: wu.pack_path(start, name) for name in files},
-                limits={name: 500_000 for name in files},
+                paths={name: f"{folder['folder']}/{wu.PACK}/{name}" for name in files},
+                limits={name: working.PACK_FILE_BYTES for name in files},
             )
         # The chart's numbers come from the pack as committed, so a retry draws the same chart.
         metrics = json.loads(
             await self.storage.read_canonical_artifact(
-                repo_id=project.state_repo_id,
+                repo_id=home.state_repo_id,
                 commit_sha=result["canonical_commit_sha"],
                 path=result["paths"]["metrics.json"],
             )
@@ -291,6 +313,11 @@ class WeeklyUpdateActivities:
 
         facts = await self._once(f"weekly:{run.id}:pack_facts", keep)
         return {"sources": len(facts["status"])}
+
+    async def _pack_project(self, run, packed: dict):
+        """The project the pack was committed to: the run's own for one committed before the
+        working files had their own folder."""
+        return await self.db.get_project(UUID(str(packed.get("project_id") or run.project_id)))
 
     async def _start_writer(self, run, *, attempt: int, record: dict | None = None) -> dict:
         saved = await self._saved_child(run.id, attempt)
@@ -419,7 +446,7 @@ class WeeklyUpdateActivities:
                 non_retryable=True,
             )
         pinned = await self._receipt(run, "prepare")
-        facts = await self._receipt(run, "pack_facts")
+        packed = await self._receipt(run, "pack")
         project = await self.db.get_project(run.project_id)
         start = date.fromisoformat(pinned["week_start"])
         from tin_lite.product_urls import dashboard_url
@@ -432,9 +459,9 @@ class WeeklyUpdateActivities:
             top: list = []
             found: dict = {}
             raw = await self.storage.read_canonical_artifact_if_exists(
-                repo_id=project.state_repo_id,
-                commit_sha=facts["revision"],
-                path=wu.pack_path(start, "people.json"),
+                repo_id=(await self._pack_project(run, packed)).state_repo_id,
+                commit_sha=packed["canonical_commit_sha"],
+                path=packed["paths"]["people.json"],
             )
             if raw:
                 try:
@@ -443,15 +470,9 @@ class WeeklyUpdateActivities:
                     read = None
                 found = read if isinstance(read, dict) else {}
                 top = found.get("top_leads") or []
-            document = ""
-            if child.artifact_path and child.canonical_commit_sha:
-                document = (
-                    await self.storage.read_canonical_artifact(
-                        repo_id=project.state_repo_id,
-                        commit_sha=child.canonical_commit_sha,
-                        path=child.artifact_path,
-                    )
-                ).decode("utf-8", "replace")
+            document = (
+                await working.writer_document(self.db, self.storage, child, project)
+            ).decode("utf-8", "replace")
             try:
                 update, notes = wu.read_update(
                     document,
@@ -525,7 +546,8 @@ class WeeklyUpdateActivities:
 
     @activity.defn(name="weekly_update_publish")
     async def publish(self, run_id: str) -> dict:
-        """update.md, chart.json, notes.md and update.json in one commit, then chart.png."""
+        """notes.md and update.json with the working files, then update.md and chart.json, then
+        chart.png, in the client's project."""
         run = await self._active(run_id)
         await self._progress(run, "publish", 5, "Saving the update for review")
         pinned = await self._receipt(run, "prepare")
@@ -545,9 +567,8 @@ class WeeklyUpdateActivities:
             "unusable": checked.get("unusable"),
             "sources": facts.get("status") or {},
         }
-        documents = {
-            "update.md": wu.message(update),
-            "chart.json": wu.chart_document(panels, start),
+        folder = await working.working_folder(self.db, self.settings, run.id)
+        notes = {
             "notes.md": wu.notes_document(
                 update,
                 notes=checked.get("notes") or [],
@@ -556,6 +577,18 @@ class WeeklyUpdateActivities:
                 document=checked.get("document"),
             ),
             "update.json": json.dumps(record, ensure_ascii=False, indent=1, default=str) + "\n",
+        }
+        await self._commit(
+            run,
+            await working.project_of(self.db, folder),
+            name="notes",
+            documents=notes,
+            paths={name: f"{folder['folder']}/{name}" for name in wu.NOTE_NAMES},
+            limits=wu.LIMITS,
+        )
+        documents = {
+            "update.md": wu.message(update),
+            "chart.json": wu.chart_document(panels, start),
         }
         paths = wu.update_paths(start)
         published = await self._commit(
@@ -681,9 +714,9 @@ class WeeklyUpdateActivities:
             summary=f"{files['header']} is ready to review. Nothing is posted until you approve.",
             explanation=(
                 f"{line} {files['header']}: the message is update.md and the image chart.png, in "
-                f"{folder}/ with the writer's notes in notes.md. Change them in Files, by hand "
-                "or with your coding agent, then approve: Tin posts them as they are then, and "
-                "draws chart.png again if chart.json changed. Unanswered for "
+                f"{folder}/. Change them in Files, by hand or with your coding agent, then "
+                "approve: Tin posts them as they are then, and draws chart.png again if "
+                "chart.json changed. Unanswered for "
                 f"{wu.REVIEW_DAYS} days, nothing is posted.{unreadable}"
             ),
         )

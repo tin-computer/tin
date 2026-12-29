@@ -243,8 +243,8 @@ the client's own facts in your own sentences; never copy these examples' wording
 
 `$weekly-update` says where each of these is and how to read it:
 
-- The week's data, which Tin read before you started, beside this week's update in the
-  project's files: 13 weeks of every weekly number with its comparisons, this week's search
+- The week's data, which Tin read before you started, in its own folder outside the project's
+  files: 13 weeks of every weekly number with its comparisons, this week's search
   queries and pages against the week before, the site report, leads, PostHog events, pages
   Google was asked to index, the site repository's commits, the Work board, the log, Tin's runs,
   the client's calls in the week (whole, with transcripts) and their Slack channels with the

@@ -74,10 +74,12 @@ def test_thirteen_weeks_end_with_the_reported_one():
 
 def test_header_and_paths():
     assert wu.header("Cruvo", MONDAY) == "Cruvo, week of Dec 7"
-    assert (
-        wu.pack_path(MONDAY, "metrics.json") == "reports/weekly-update/2026-12-07/pack/metrics.json"
-    )
-    assert wu.update_paths(MONDAY)["update.md"] == "reports/weekly-update/2026-12-07/update.md"
+    # The client's project gets the message and the chart; the rest is the team's.
+    assert wu.update_paths(MONDAY) == {
+        "update.md": "reports/weekly-update/2026-12-07/update.md",
+        "chart.json": "reports/weekly-update/2026-12-07/chart.json",
+    }
+    assert wu.team_folder("claw", MONDAY) == "client-work/claw/weekly-update/2026-12-07"
 
 
 def test_config_keeps_valid_choices_and_names_what_it_ignored():

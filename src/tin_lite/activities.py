@@ -3262,6 +3262,14 @@ class TinActivities:
             if checkpoint_path is None:
                 raise RuntimeError("procedure result has no checkpoint path")
             recovered_revision = None
+            from tin_lite import weekly_update_files
+
+            # A weekly update's writer works for the team: its document, narration and closing
+            # words never show on its run, which the client's members can open.
+            team_folder = await weekly_update_files.team_folder_for(
+                self._db, self._settings, run, workflow_definition.key
+            )
+            for_team = {"for_team": True} if team_folder else {}
             from tin_lite import content_repository_delivery
             from tin_lite.codex_api import (
                 attempt_failure,
@@ -3355,6 +3363,7 @@ class TinActivities:
                     ephemeral_branch=run.ephemeral_branch,
                     sandbox_id=None,
                     result={
+                        **for_team,
                         **({"dropped_assets": dropped_assets} if dropped_assets else {}),
                         "checkpoint_path": checkpoint_path,
                         "summary": summary,
@@ -3393,6 +3402,8 @@ class TinActivities:
                 from tin_lite import interrupted_procedure
 
                 async def retain_interrupted(content=None):
+                    if team_folder:
+                        return
                     await interrupted_procedure.retain(
                         db=self._db,
                         conn=conn,
@@ -3823,6 +3834,18 @@ class TinActivities:
                         ),
                     }
                 procedure_inputs: dict[str, object] = dict(run.input or {})
+                run_files = ""
+                if workflow_definition.key == weekly_update_files.WRITER_KEY:
+                    # The week's data, read by the parent: a read-only folder in this sandbox.
+                    reference_archives.append(
+                        (
+                            weekly_update_files.PACK_REFERENCE,
+                            await weekly_update_files.pack_archive(self._db, self._storage, run),
+                        )
+                    )
+                    run_files = weekly_update_files.pack_instruction(
+                        str(procedure_inputs["week_start"])
+                    )
                 from tin_lite import content_draft
                 from tin_lite.brand_capture import active_brand_files
                 from tin_lite.procedures import procedure_state_dir
@@ -3869,16 +3892,19 @@ class TinActivities:
                                 payment_card=payment_card,
                                 run_id=run.id,
                                 brand_files=brand_files,
+                                run_files=run_files,
                             ),
                             output_path=checkpoint_path,
                             output_max_bytes=procedure.output_max_bytes,
                             interrupted_output_sink=(
                                 retain_interrupted
-                                if interrupted_procedure.eligible(procedure)
+                                if interrupted_procedure.eligible(procedure) and not team_folder
                                 else None
                             ),
                             # Card runs keep no agent narration, as they keep no rollouts.
-                            progress_sink=None if payment_card else self._progress_sink(run_id),
+                            progress_sink=None
+                            if payment_card or team_folder
+                            else self._progress_sink(run_id),
                             project_revision=procedure_project_revision(
                                 run, procedure, content_source
                             ),
@@ -3985,6 +4011,7 @@ class TinActivities:
                     ephemeral_branch=run.ephemeral_branch,
                     sandbox_id=sandbox_id,
                     result={
+                        **for_team,
                         **({"dropped_assets": dropped_assets} if dropped_assets else {}),
                         "checkpoint_path": checkpoint_path,
                         "result_kind": procedure.result_kind,
@@ -4007,8 +4034,10 @@ class TinActivities:
                             if procedure.result_kind == PROJECT_ARTIFACT_RESULT
                             else {}
                         ),
-                        "summary": result.summary,
-                        "message": result.message,
+                        "summary": weekly_update_files.WRITER_SUMMARY
+                        if team_folder
+                        else result.summary,
+                        "message": "" if team_folder else result.message,
                         "sandbox_killed": True,
                     },
                 )
@@ -4374,6 +4403,12 @@ class TinActivities:
             if existing is not None and existing.status == "completed":
                 if existing.result is None:
                     raise RuntimeError("completed publication has no recorded result")
+                if existing.result.get("team_output"):
+                    await self._db.complete_team_output(
+                        conn, run_id=run_id, execution_key=execution_key, result=existing.result
+                    )
+                    await self._db.release_lease(run_id)
+                    return None
                 run = await self._require_run(run_id)
                 project = await self._require_project(run.project_id)
                 await self._db.complete_procedure_publication(
@@ -4863,6 +4898,22 @@ class TinActivities:
             != (await self._procedure_assets(run, project, procedure, revision, content))[0]
         ):
             raise ValueError("Saved assets differ from the document they belong to.")
+        from tin_lite import weekly_update_files
+
+        team_folder = await weekly_update_files.team_folder_for(
+            self._db, self._settings, run, workflow_definition.key
+        )
+        if team_folder:
+            await self._publish_for_team(
+                conn=conn,
+                run=run,
+                folder=team_folder,
+                workflow_key=workflow_definition.key,
+                result_kind=procedure.result_kind,
+                content=content,
+                execution_key=execution_key,
+            )
+            return
         from tin_lite import content_draft
         from tin_lite.content_editorial_judgment import (
             NO_DRAFT,
@@ -5030,6 +5081,39 @@ class TinActivities:
                 revision=sha,
             )
 
+    async def _publish_for_team(
+        self, *, conn, run, folder, workflow_key, result_kind, content, execution_key
+    ) -> None:
+        """Commit a weekly update's written document to the working files in the team project;
+        nothing is committed to the run's own project."""
+        from tin_lite import weekly_update_files
+
+        team = await weekly_update_files.project_of(self._db, folder)
+        path = weekly_update_files.writer_path(folder, run.id)
+        async with self._db.project_state_lock(conn, team.id):
+            await self._validate_procedure_publication_lease(run)
+            # Safe to repeat: the same document at the same path is not written twice.
+            sha, changed = await self._storage.publish_state_document(
+                repo_id=team.state_repo_id,
+                branch=team.canonical_branch,
+                path=path,
+                content=content,
+                workflow_key=workflow_key,
+                execution_key=execution_key,
+                run_id=str(run.id),
+            )
+        await self._db.complete_team_output(
+            conn,
+            run_id=run.id,
+            execution_key=execution_key,
+            result={
+                "team_output": {"project_id": str(team.id), "path": path, "revision": sha},
+                "result_kind": result_kind,
+                "changed": changed,
+            },
+        )
+        await self._db.release_lease(run.id)
+
     @activity.defn(name="request_codex_procedure_review")
     async def request_codex_procedure_review(self, run_id_text: str) -> bool:
         run_id = UUID(run_id_text)
@@ -5043,6 +5127,8 @@ class TinActivities:
             # Only the new, validated no-copy publication takes this branch. The pinned
             # review requirement and all historical article approvals stay unchanged.
             return False
+        if canonical.result.get("team_output"):
+            return False  # The weekly update that started this writer is what gets reviewed.
         workflow_definition = await self._db.get_workflow(run.workflow_id)
         if workflow_definition is None:
             raise RuntimeError("procedure workflow definition is unavailable")
@@ -5162,6 +5248,20 @@ class TinActivities:
                 canonical = await self._db.get_effect(f"{run_id}:procedure_canonical_commit")
                 if canonical is None or canonical.status != "completed" or canonical.result is None:
                     raise RuntimeError("procedure canonical commit step has not completed")
+                if canonical.result.get("team_output"):
+                    from tin_lite.weekly_update_files import WRITER_SUMMARY
+
+                    await self._db.complete_procedure_projection(
+                        conn,
+                        run_id=run_id,
+                        execution_key=execution_key,
+                        canonical_commit_sha=None,
+                        artifact_ref=None,
+                        artifact_path=None,
+                        details={},
+                        summary=WRITER_SUMMARY,
+                    )
+                    return
                 sha = str(canonical.result["canonical_commit_sha"])
                 path = str(canonical.result["artifact_path"])
                 run = await self._require_run(run_id)

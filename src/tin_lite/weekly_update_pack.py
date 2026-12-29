@@ -1,9 +1,11 @@
 """The week's data for the weekly update's writer: read by code before the agent starts.
 
 Each source is read on its own and says how it went (`ok`, `not connected`, or what failed);
-one missing source never stops the others. The pack is a few JSON files and one Markdown file
-committed beside the week's update (weekly_update.pack_path), so the writer reads it from its
-checkout and the team can see what the update was written from.
+one missing source never stops the others. The pack is a few JSON and Markdown files kept with
+the update's working files in the team project (weekly_update_files), where the team can see what
+the update was written from; the writer gets a copy in its sandbox. Without a team project the
+pack stays in the run's own project, so calls, the board and Slack are never read and their files
+are left out (weekly_update.TEAM_SOURCES).
 
 - metrics.json: 13 weeks of each weekly number, oldest first, None for a week with no data;
 - search.json: this week's Google queries and pages against the week before, overall and in
@@ -89,8 +91,9 @@ MAX_CHANNELS = 6
 SLACK_PAGES = 15
 SLACK_MESSAGE_CHARS = 1500
 SLACK_CHARS = 150_000
+NO_TEAM = "left out: no team project is set"
 # Anything shaped like a credential: Slack tokens, key prefixes, and long strings of letters
-# and digits (a pasted API key or reporter token). The pack is in the client's own files.
+# and digits (a pasted API key or reporter token). The writer reads the pack.
 SECRETISH = re.compile(
     r"\bxox[a-z]-[A-Za-z0-9-]{8,}"
     r"|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}\b"
@@ -234,8 +237,8 @@ def _failed(exc: BaseException) -> str:
 
 
 def _clean(text: str) -> str:
-    """Text from a call or Slack, as it may sit in the client's files: lines about Tin's fees
-    left out, and anything shaped like a credential masked."""
+    """Text from a call or Slack, as the writer may read it: lines about Tin's fees left out,
+    and anything shaped like a credential masked."""
     from tin_lite.redaction import REDACTED, redact_token_shapes, scrub_secrets
 
     kept = "\n".join(line for line in (text or "").splitlines() if not FEES.search(line))
@@ -262,6 +265,7 @@ class PackReader:
     def __init__(self, *, database, storage, integrations, settings, run, project, start: date):
         self.db, self.storage, self.integrations = database, storage, integrations
         self.settings, self.run, self.project = settings, run, project
+        self.has_team = getattr(settings, "work_team_project_id", None) is not None
         self.start = start
         self.end = start + timedelta(days=6)
         self.weeks = wu.weeks(start)
@@ -291,7 +295,7 @@ class PackReader:
             ("search", self.search),
             ("people", lambda: self.people(config.get("not_leads") or [])),
             ("conversions", lambda: self.conversions(config["conversion_events"])),
-            ("work", self.work),
+            *((("work", self.work),) if self.has_team else ()),
         ):
             try:
                 files[name] = await reader()
@@ -300,19 +304,21 @@ class PackReader:
                 logger.warning("weekly update source %s failed: %s", name, type(exc).__name__)
                 self.status[name] = _failed(exc)
                 files[name] = None
-        try:
-            meetings = await self.meetings()
-            self.status.setdefault("meetings", "ok")
-        except Exception as exc:  # noqa: BLE001
-            self.status["meetings"] = _failed(exc)
-            meetings = ""
-        try:
-            slack = await self.slack()
-            self.status.setdefault("slack", "ok")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("weekly update source slack failed: %s", type(exc).__name__)
-            self.status["slack"] = _failed(exc)
-            slack = ""
+        meetings = slack = ""
+        if self.has_team:
+            try:
+                meetings = await self.meetings()
+                self.status.setdefault("meetings", "ok")
+            except Exception as exc:  # noqa: BLE001
+                self.status["meetings"] = _failed(exc)
+            try:
+                slack = await self.slack()
+                self.status.setdefault("slack", "ok")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("weekly update source slack failed: %s", type(exc).__name__)
+                self.status["slack"] = _failed(exc)
+        else:
+            self.status.update(dict.fromkeys(("work", "meetings", "slack"), NO_TEAM))
         try:
             files["shipped"] = await self.shipped()
             self.status.setdefault("shipped", "ok")
@@ -361,10 +367,14 @@ class PackReader:
             "slack.md": slack or "No messages in the client's channels this week.\n",
         }
         for name in ("site", "search", "people", "conversions", "shipped", "work"):
+            found = files.get(name)
             out[f"{name}.json"] = _dump(
-                files[name] if files[name] is not None else {"status": self.status[name]}
+                found if found is not None else {"status": self.status[name]}
             )
         out["README.md"] = self.readme()
+        if not self.has_team:
+            for name in wu.TEAM_SOURCES:
+                del out[name]
         return out
 
     def readme(self) -> str:
@@ -410,14 +420,10 @@ class PackReader:
         return body.decode("utf-8", "replace") if body else None
 
     async def _folder(self) -> str | None:
-        """The client's folder under the team project's meetings/: its Work board slug, or
-        `tin` for the team's own project."""
-        team = getattr(self.settings, "work_team_project_id", None)
-        if team is not None and self.project.id == team:
-            return "tin"
-        return await self.db.pool.fetchval(
-            "SELECT slug FROM work_clients WHERE project_id = $1", self.project.id
-        )
+        """The client's folder under the team project's meetings/."""
+        from tin_lite.weekly_update_files import client_slug
+
+        return await client_slug(self.db, self.settings, self.project.id)
 
     async def not_leads(self, persons: set[UUID], listed: list[str]) -> dict[UUID, str]:
         """Who is never a lead, with why: customers, people who already use the product,
@@ -1370,8 +1376,8 @@ class PackReader:
             messages: list[dict] = []
             cursor = ""
             try:
-                # The pack sits in the client's own files: only a channel the client's
-                # workspace shares, where they already see every message, is read.
+                # The writer turns the pack into words for the client: only a channel the
+                # client's workspace shares, where they already see every message, is read.
                 if not await self.integrations.slack.shared_externally(
                     team_project.id, channel_id=channel
                 ):

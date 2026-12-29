@@ -64,6 +64,7 @@ class HistoryRepo:
     """A changing remote, including successful writes whose response is lost."""
 
     id = "projects/publication-test"
+    salt = ""  # tells two repos' commits apart in a test that has both
 
     def __init__(self):
         self.head = "a" * 40
@@ -76,7 +77,7 @@ class HistoryRepo:
     def edit(self, changes: dict, message="Other edit", parent=None):
         parent = parent or self.head
         sha = hashlib.sha1(
-            f"commit-{len(self.commits)}".encode(), usedforsecurity=False
+            f"{self.salt}commit-{len(self.commits)}".encode(), usedforsecurity=False
         ).hexdigest()
         tree = dict(self.trees[parent])
         for path, value in changes.items():

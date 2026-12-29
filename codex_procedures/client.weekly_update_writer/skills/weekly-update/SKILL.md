@@ -11,7 +11,8 @@ run input (a Monday, `YYYY-MM-DD`).
 
 ## The week's data
 
-In `reports/weekly-update/<week_start>/pack/`, read by Tin before you started:
+In `/home/user/repos/_tin/weekly-update/`, a read-only folder outside the project's files, read
+by Tin before you started. A file the README says was left out isn't there:
 
 - `README.md`: each source and whether it was read. A source marked "not connected" or
   "failed" is simply missing this week; never guess its numbers and never mention the gap in

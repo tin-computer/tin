@@ -10,9 +10,10 @@ replaces the weekly visitor journeys and traffic reports the team used to send.
 Code reads the week first (weekly_update_pack): Search Console, overall and in Google's AI
 features; Tin Analytics; PostHog's key events; People's leads; the Work board, the log and
 Tin's runs; the client's calls in the week, whole, and its Slack channels with the team. It
-writes that pack beside the week's update in the project's files. A writer agent
-(`client.weekly_update_writer`, Antigravity on Gemini 4 Neon) reads the pack and the project's
-files, reads more through the run's Search Console, PostHog and Tin Analytics connections when
+keeps that pack, the writer's document and Tin's notes in the team project, and gives the pack to
+a writer agent (`client.weekly_update_writer`, Antigravity on Gemini 4 Neon) as a folder in its
+sandbox (weekly_update_files). The writer reads the pack and the project's files, reads more
+through the run's Search Console, PostHog and Tin Analytics connections when
 it needs to, and writes the update. Code checks what it wrote, draws the chart from the pack's
 own numbers and saves the message (update.md), the chart's numbers (chart.json) and the chart
 (chart.png) in Files. The run then waits in Decisions. A teammate may change any of the three
@@ -43,22 +44,30 @@ KEY = "client.weekly_update"
 WRITER_KEY = "client.weekly_update_writer"
 WORKFLOW_ID = UUID("5b33d4c9-c33d-4be8-88ba-cfec2c229855")
 WRITER_WORKFLOW_ID = UUID("c4432565-e8ef-4ec4-b95c-8bc790601d4a")
-VERSION_LABEL = "1.2.0"
-WRITER_VERSION_LABEL = "1.1.1"
+VERSION_LABEL = "1.3.0"
+WRITER_VERSION_LABEL = "1.2.0"
 DEFAULT_SCHEDULE = {"cadence": "weekly", "weekdays": ["monday"], "local_time": "08:00"}
 POLICY = {"version": "weekly-update-v1"}
 
 WEEKS = 13
 FOLDER = "reports/weekly-update/{week}"
+# The working files' folder in the team project (weekly_update_files).
+TEAM_FOLDER = "client-work/{slug}/weekly-update/{week}"
 PACK = "pack"
+# The pack's files made from what only the team has: the client's calls, the team's Slack and
+# the Work board with its log. Without a team project the pack leaves them out.
+TEAM_SOURCES = ("meetings.md", "slack.md", "work.json")
 CONFIG_PATH = "reports/weekly-update/config.json"
-# The writer's own document: the update as Markdown with its JSON in one fenced block.
+# The writer's own document: the update as Markdown with its JSON in one fenced block. This is
+# its path in the writer's sandbox; Tin commits it to the working files' folder.
 WRITER_OUTPUT_TEMPLATE = "reports/weekly-update/{run_id}.md"
 WRITER_MAX_BYTES = 120_000
 # update.md is the message Tin posts once approved; chart.json the chart's numbers, which Tin
-# draws again at approval when someone changed them; notes.md the writer's and Tin's notes and
-# the week's sources; update.json the writer's update as Tin checked it.
-UPDATE_NAMES = ("update.md", "chart.json", "notes.md", "update.json")
+# draws again at approval when someone changed them. Both sit in the client's project.
+UPDATE_NAMES = ("update.md", "chart.json")
+# Working files: notes.md, the writer's and Tin's notes and the week's sources; update.json, the
+# writer's update as Tin checked it.
+NOTE_NAMES = ("notes.md", "update.json")
 LIMITS = {"update.md": 20_000, "chart.json": 20_000, "notes.md": 80_000, "update.json": 60_000}
 CHART_NAME = "chart.png"
 CHART_MAX_BYTES = 5_000_000
@@ -197,7 +206,7 @@ PRESENTATION = WorkflowDiagram(
     nodes=(
         DiagramNode("week", "store", "Every Monday", "the Monday to Sunday that just ended"),
         DiagramNode("read", "step", "Read the week", "analytics, Leads, Work board, calls, Slack"),
-        DiagramNode("pack", "store", "The week's data", "13 weeks of numbers, in Files"),
+        DiagramNode("pack", "store", "The week's data", "13 weeks of numbers"),
         DiagramNode("writer", "step", "The writer finds the wins", "and reads more when needed"),
         DiagramNode("files", "step", "Tin checks and saves it", "message, chart and notes"),
         DiagramNode("review", "gate", "Approve in Decisions", "after any edits in Files"),
@@ -259,8 +268,8 @@ def folder(start: date) -> str:
     return FOLDER.format(week=start.isoformat())
 
 
-def pack_path(start: date, name: str) -> str:
-    return f"{folder(start)}/{PACK}/{name}"
+def team_folder(slug: str, start: date) -> str:
+    return TEAM_FOLDER.format(slug=slug, week=start.isoformat())
 
 
 def update_paths(start: date) -> dict[str, str]:
@@ -835,8 +844,9 @@ def notes_document(
     out = [
         f"# Notes on {update['header']}",
         "",
-        "Never posted. update.md is the message and chart.png the image. When the update waits "
-        "for approval, change either in this folder first: Tin posts them as they are then. "
+        "Never posted. update.md is the message and chart.png the image, in the client's project. "
+        "When the update waits for approval, change either there first: Tin posts them as they "
+        "are then. "
         "Changing chart.json "
         "makes Tin draw chart.png again from it at approval.",
         "",

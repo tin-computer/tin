@@ -1,7 +1,8 @@
 """client.weekly_update's steps against Postgres and an in-memory code.storage history.
 
 Synthetic client and data; every provider is a fake. The writer child is stood in for by a
-succeeded run whose document is in the project's files.
+succeeded run whose document is in the team project's files, as its publication leaves it
+(test_weekly_update_files runs that part).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from disposable_db import migrated_database
 from intel_fixtures import run
 from temporalio.exceptions import ApplicationError
 from test_linkedin_engagers import Storage
+from test_procedure_publication import HistoryRepo
 
 from tin_lite import people_records
 from tin_lite import weekly_update as wu
@@ -29,20 +31,43 @@ COMPANY = b"# Claw Messenger\n\n## 7. Hard rules\n\nNever name a customer.\n"
 
 
 class WeeklyStorage(Storage):
-    """Project commits on the history repo, with the head check code.storage makes; `race`
-    lands another commit first, once."""
+    """Project commits on each project's own history repo (`repo` is the client's), with the
+    head check code.storage makes; `race` lands another commit first in the client's, once."""
 
     race = False
+
+    def __init__(self):
+        super().__init__()
+        self.others = {}
+
+    def at(self, repo_id):
+        if repo_id == self.repo.id:
+            return self.repo
+        if repo_id not in self.others:
+            self.others[repo_id] = HistoryRepo()
+            self.others[repo_id].id = self.others[repo_id].salt = repo_id
+        return self.others[repo_id]
+
+    async def get_repo(self, repo_id):
+        return self.at(repo_id)
+
+    async def read_canonical_artifact(self, *, repo_id, commit_sha, path):
+        return self.at(repo_id).trees[commit_sha][path][1]
+
+    async def read_canonical_artifact_if_exists(self, *, repo_id, commit_sha, path):
+        tree = self.at(repo_id).trees.get(commit_sha, {})
+        return tree[path][1] if path in tree else None
 
     async def commit_project_changes(
         self, *, repo_id, branch, expected_head_sha, request_id, message, changes
     ):
-        if self.race:
+        repo = self.at(repo_id)
+        if self.race and repo is self.repo:
             self.race = False
-            self.repo.edit({"other.md": b"someone else"})
-        if self.repo.head != expected_head_sha:
+            repo.edit({"other.md": b"someone else"})
+        if repo.head != expected_head_sha:
             raise ProjectStateChangedError("changed")
-        sha = self.repo.edit(
+        sha = repo.edit(
             {c.path: (c.content if c.operation == "upsert" else None) for c in changes},
             message,
         )
@@ -174,18 +199,23 @@ async def gsc(
     return {"rows": [{"keys": [key], "clicks": 5, "impressions": 50, "position": position}]}
 
 
-async def setup(db, *, destinations=True, inputs=None, team=None):
+async def setup(db, *, destinations=True, inputs=None, team=True):
+    """`team`: True makes a team project, a project's ID uses that one, None sets none."""
     storage = WeeklyStorage()
+    if team is True:
+        made = await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")
+        team = made.id
     storage.repo.id = f"projects/{uuid4().hex}"
     project = await db.create_project(name="Claw", state_repo_id=storage.repo.id)
     await db.pool.execute(
         "UPDATE projects SET timezone = 'Europe/Istanbul' WHERE id = $1", project.id
     )
     storage.repo.edit({"company.md": COMPANY}, message="client files")
+    slug = f"claw-{uuid4().hex[:8]}"
     await db.pool.execute(
         "INSERT INTO work_clients (project_id, slug, name) VALUES ($1, $2, 'Claw Messenger')",
         project.id,
-        f"claw-{uuid4().hex[:8]}",
+        slug,
     )
     run_id = await run(db, project.id, wu.KEY, status="pending", inputs=inputs or {})
     await db.pool.execute(
@@ -224,8 +254,20 @@ async def setup(db, *, destinations=True, inputs=None, team=None):
             github_recent_commits=commits,
         ),
     )
+    home = storage.repo
+    if team is not None:
+        home = storage.at((await db.get_project(team)).state_repo_id)
     return SimpleNamespace(
-        acts=acts, storage=storage, project=project, run_id=run_id, slack=slack, traffic=traffic
+        acts=acts,
+        storage=storage,
+        project=project,
+        run_id=run_id,
+        slack=slack,
+        traffic=traffic,
+        slug=slug,
+        team=team,
+        home=home,  # the repo that keeps the working files
+        folder=wu.team_folder(slug, MONDAY) if team is not None else wu.folder(MONDAY),
     )
 
 
@@ -404,10 +446,23 @@ def update_document(leads=None) -> str:
 
 
 async def writer_succeeded(db, env, document: str | None):
-    """Stand in for the writer: a succeeded child run whose document is in Files."""
+    """Stand in for the writer: a succeeded child run whose document is with the working files."""
     child = await run(db, env.project.id, wu.WRITER_KEY + "_judge", status="succeeded")
     path = f"reports/weekly-update/{child}.md"
-    if document is not None:
+    if document is not None and env.team is not None:
+        path = f"{env.folder}/writer-{child}.md"
+        sha = env.home.edit({path: document.encode()}, message="writer")
+        key = f"{child}:procedure_canonical_commit"
+        async with db.effect_lock(key, "test") as (conn, _saved):
+            await db.start_effect(conn, execution_key=key, operation="test")
+            await db.complete_effect(
+                conn,
+                execution_key=key,
+                result={
+                    "team_output": {"project_id": str(env.team), "path": path, "revision": sha}
+                },
+            )
+    elif document is not None:
         sha = env.storage.repo.edit({path: document.encode()}, message="writer")
         await db.pool.execute(
             "UPDATE workflow_runs SET artifact_path = $2, canonical_commit_sha = $3 WHERE id = $1",
@@ -428,6 +483,14 @@ async def writer_succeeded(db, env, document: str | None):
 
 def files_at(storage, sha):
     return storage.repo.trees[sha]
+
+
+async def pack_of(db, env, run_id=None):
+    """The committed pack, file name to bytes, read from where the run keeps it."""
+    kept = (await db.get_effect(f"weekly:{run_id or env.run_id}:pack")).result
+    tree = env.home.trees[kept["canonical_commit_sha"]]
+    assert kept["paths"] == {name: f"{env.folder}/pack/{name}" for name in kept["paths"]}
+    return {name: tree[path][1] for name, path in kept["paths"].items()}
 
 
 async def write_and_publish(db, env, document):
@@ -460,9 +523,8 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert pinned["destinations"] == [{"channel_id": "C0GROWTH", "channel_name": "g"}]
 
     await acts.gather(str(env.run_id))
-    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
-    tree = files_at(env.storage, pack["canonical_commit_sha"])
-    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    pack = await pack_of(db, env)
+    metrics = json.loads(pack["metrics.json"])
     assert len(metrics["series"]["visits"]) == 13
     # Weeks that ended before Tin Analytics was connected (Nov 1) have no data, not zeros.
     assert metrics["series"]["visits"][:7] == [None] * 7 and metrics["series"]["visits"][-1]
@@ -486,10 +548,10 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert metrics["series"]["ai_feature_impressions"][-1] == 700
     assert metrics["series"]["posthog_visitors"][-1] == 300
     assert metrics["sources"]["site"] == "ok"
-    search = json.loads(tree[wu.pack_path(MONDAY, "search.json")][1])
+    search = json.loads(pack["search.json"])
     assert search["new_top_10_queries"][0]["key"] == "pricing"
     assert search["ai_feature_queries_this_week"].startswith("not connected")
-    people_pack = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    people_pack = json.loads(pack["people.json"])
     shown = json.dumps(people_pack["leads"])
     assert "Head of Support at Lorry" in shown and "Never Shown" not in shown
     assert "Student" not in shown and "Recruiter" not in shown and "Fan" not in shown
@@ -513,19 +575,19 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     }
     assert "Old friend" not in shown
     assert top_leads[2]["headline"] == "VP Sales" and top_leads[2]["name"] == "Never Shown"
-    shipped = json.loads(tree[wu.pack_path(MONDAY, "shipped.json")][1])
+    shipped = json.loads(pack["shipped.json"])
     assert shipped["indexing_requested"][0]["url"] == "https://claw.example/pricing"
     assert shipped["site_commits"]["commits"][0]["on"] == "2026-12-09"
-    work_pack = json.loads(tree[wu.pack_path(MONDAY, "work.json")][1])
+    work_pack = json.loads(pack["work.json"])
     assert [item["number"] for item in work_pack["work_items"]] == [1]
     # A report about the week is never work done.
     assert [r["key"] for r in work_pack["runs"]] == ["content.blog_post"]
     assert work_pack["work_items"][0]["finished_this_week"] is True
     assert work_pack["log"][0]["text"] == "Sent 20 outreach emails"
-    site = json.loads(tree[wu.pack_path(MONDAY, "site.json")][1])
+    site = json.loads(pack["site.json"])
     assert "requests" not in site
-    readme = tree[wu.pack_path(MONDAY, "README.md")][1].decode()
-    assert "- meetings: no meetings folder for this client" in readme
+    readme = pack["README.md"].decode()
+    assert "- meetings: no calls filed for this client" in readme
 
     # A retry reads nothing again.
     asked = len(env.traffic.days)
@@ -554,7 +616,8 @@ async def test_the_week_is_read_written_reviewed_and_posted(db):
     assert [p["metric"] for p in chart["panels"]] == ["google_clicks", "leads"]
     # The image says the same as the writer was told: these two weeks can't be compared.
     assert chart["panels"][1]["line"] == "some sources not measured last week"
-    assert "## Sources this week" in tree[f"{folder}/notes.md"][1].decode()
+    notes = env.home.trees[env.home.head][f"{env.folder}/notes.md"][1].decode()
+    assert "## Sources this week" in notes
     people_link = f"https://app.example/leads?project={env.project.id}&person={connection}"
     row = (
         f"| [Never Shown]({people_link}) | — | Head of sales | Connected with Kaan | 87 · Strong |"
@@ -628,10 +691,9 @@ async def test_a_project_started_after_the_week_still_counts_the_leads_it_names(
         )
     await env.acts.prepare(str(env.run_id))
     await env.acts.gather(str(env.run_id))
-    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
-    tree = files_at(env.storage, pack["canonical_commit_sha"])
-    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
-    named = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    pack = await pack_of(db, env)
+    metrics = json.loads(pack["metrics.json"])
+    named = json.loads(pack["people.json"])
     assert metrics["series"]["leads"] == [None] * 12 + [4]
     assert named["leads_this_week"] == len(named["top_leads"]) == 4
     parts = metrics["lead_parts"]
@@ -670,7 +732,8 @@ async def test_an_unreadable_update_waits_with_the_header_and_is_never_posted_em
     assert (
         tree[files["paths"]["update.md"]][1].decode().startswith("# Claw Messenger, week of Dec 7")
     )
-    assert b"could not be read" in tree[files["paths"]["notes.md"]][1]
+    kept = env.home.trees[env.home.head]
+    assert b"could not be read" in kept[f"{env.folder}/notes.md"][1]
     explanation = await db.pool.fetchval(
         "SELECT explanation FROM run_decisions WHERE run_id = $1 AND status = 'pending'",
         env.run_id,
@@ -781,7 +844,7 @@ async def test_a_team_channel_posts_through_the_tin_teams_slack(db):
     assert client.slack.posts == []
 
     # Without a team project there is nowhere to post it.
-    alone = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"})
+    alone = await setup(db, destinations=False, inputs={"team_channel": "C0TEAM"}, team=None)
     await write_and_publish(db, alone, update_document())
     await approved_by(db, alone, "user_team")
     assert await alone.acts.post(str(alone.run_id)) == {"outcome": "no_destination"}
@@ -951,11 +1014,8 @@ def ts(at: datetime) -> str:
 
 
 async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_team(db):
-    team_project = await db.create_project(name="Tin", state_repo_id=f"projects/{uuid4().hex}")
-    env = await setup(db, team=team_project.id)
-    slug = await db.pool.fetchval(
-        "SELECT slug FROM work_clients WHERE project_id = $1", env.project.id
-    )
+    env = await setup(db)
+    slug = env.slug
     async with db.pool.acquire() as conn:
         await people_records.ensure_fields(conn, env.project.id)
         await person(conn, env.project.id, fit=87, headline="Head of Support at Lorry")
@@ -971,8 +1031,11 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
         "Our fee is 5,000 a month.\n\n## Transcript\n\nMax: I love the explainer.\n"
     )
     env.storage.repo.edit(
+        {wu.CONFIG_PATH: json.dumps({"not_leads": ["Partner Co", "@other.example"]}).encode()},
+        message="client files",
+    )
+    env.home.edit(
         {
-            wu.CONFIG_PATH: json.dumps({"not_leads": ["Partner Co", "@other.example"]}).encode(),
             "meetings/routing.json": json.dumps(
                 {"team": ["tin.example"], "clients": {slug: ["claw.example"]}}
             ).encode(),
@@ -1018,12 +1081,11 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
 
     await env.acts.prepare(str(env.run_id))
     await env.acts.gather(str(env.run_id))
-    pack = (await db.get_effect(f"weekly:{env.run_id}:pack")).result
-    tree = files_at(env.storage, pack["canonical_commit_sha"])
+    pack = await pack_of(db, env)
 
-    metrics = json.loads(tree[wu.pack_path(MONDAY, "metrics.json")][1])
+    metrics = json.loads(pack["metrics.json"])
     assert metrics["series"]["leads"][-1] == 1
-    people_pack = json.loads(tree[wu.pack_path(MONDAY, "people.json")][1])
+    people_pack = json.loads(pack["people.json"])
     assert people_pack["not_counted_this_week"] == {
         "a customer": 1,
         "already uses the product": 1,
@@ -1032,13 +1094,13 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
         "on config.json's not_leads": 1,
     }
 
-    meetings = tree[wu.pack_path(MONDAY, "meetings.md")][1].decode()
+    meetings = pack["meetings.md"].decode()
     assert "## Calls in the week" in meetings and "I love the explainer" in meetings
     assert "5,000" not in meetings
     assert "Agreed on three pages" in meetings and "Not carried" not in meetings
     assert "Too old" not in meetings and "Another client" not in meetings
 
-    slack = tree[wu.pack_path(MONDAY, "slack.md")][1].decode()
+    slack = pack["slack.md"].decode()
     lines = slack.splitlines()
     alert = next(n for n, line in enumerate(lines) if "a bot: Alert" in line)
     sent = next(n for n, line in enumerate(lines) if "Sent the 86 sources to @someone" in line)
@@ -1046,12 +1108,12 @@ async def test_the_pack_reads_the_weeks_calls_and_slack_and_never_counts_the_tea
     assert "  - reply · client: Thanks @Ege" in slack
     assert "(after the week) · client: Monday news" in slack
     assert "Invoice" not in slack and "xoxb-1234" not in slack and "[redacted]" in slack
-    # A channel only the team is in is never read: the pack sits in the client's files.
+    # A channel only the team is in is never read: the writer writes for the client.
     assert "C0OURS" not in {r[1] for r in env.slack.read}
     # Read through the team's Slack, from the week's Monday in the client's time zone.
-    assert {r[0] for r in env.slack.read} == {team_project.id}
+    assert {r[0] for r in env.slack.read} == {env.team}
     assert env.slack.read[0][2] == datetime(2026, 12, 6, 21, tzinfo=UTC).timestamp()
-    readme = tree[wu.pack_path(MONDAY, "README.md")][1].decode()
+    readme = pack["README.md"].decode()
     assert "- meetings: ok: 1 in the week" in readme
     assert "- slack: ok: 1 of 3 channels; C0GONE: not connected" in readme
     assert "C0OURS: not shared with the client, left out" in readme
@@ -1071,9 +1133,10 @@ async def test_a_second_run_over_the_same_unchanged_week_publishes_nothing_new(d
         CREATED,
     )
     env.traffic.days.clear()
-    writes = env.storage.repo.writes
+    writes = env.home.writes
+    assert writes
     await env.acts.prepare(str(again))
     await env.acts.gather(str(again))
     second = (await db.get_effect(f"weekly:{again}:pack")).result
-    assert env.storage.repo.writes == writes
+    assert env.home.writes == writes
     assert second["canonical_commit_sha"] == first["canonical_commit_sha"]
