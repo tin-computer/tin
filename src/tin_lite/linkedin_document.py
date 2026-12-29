@@ -420,7 +420,8 @@ def search_results(document, page):
         if n.tag in {"h1", "h2", "h3", "p"} and not n.excluded
     )
     if empty:
-        if page != 1 or people or any(link_profile(n) for n in content.nodes()):
+        # On a later page it is LinkedIn's word that the page before was the last.
+        if people or any(link_profile(n) for n in content.nodes()):
             raise CollectionError("unsupported_search_contract", "empty_with_people")
         return {"people": [], "next_page": False}
     controls = [
@@ -437,10 +438,10 @@ def search_results(document, page):
     def number(node):
         return re.findall(r"\d+", node.attrs.get("aria-label") or node.text)
 
-    if page == 1 and 0 < len(people) < 10 and not current and not pager(content):
-        # Results that fit on one page come without page controls: this is all of them. A full
-        # page without controls is a page Tin doesn't know.
-        return {"people": list(people.values()), "next_page": False}
+    if people and not current and not pager(content):
+        # Results that fit on one page, a full one too, come without page controls. Tin asks for
+        # the next page all the same: LinkedIn's "No results found" there ends the search.
+        return {"people": list(people.values()), "next_page": True}
     if len(current) != 1:
         raise CollectionError("unsupported_search_contract", "no_page_number")
     if number(current[0]) != [str(page)]:

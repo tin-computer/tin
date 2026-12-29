@@ -260,8 +260,8 @@ def test_hidden_next_needs_a_complete_numbered_final_pager():
 def test_explicit_empty_first_page_and_missing_results_are_distinct():
     html = document("<h2>No results found</h2>")
     assert search_results(Document(html), 1) == {"people": [], "next_page": False}
-    with pytest.raises(CollectionError, match="unsupported_search_contract"):
-        search_results(Document(html), 2)
+    # On a later page it says the page before was the last.
+    assert search_results(Document(html), 2) == {"people": [], "next_page": False}
     with pytest.raises(CollectionError, match="unsupported_search_contract"):
         search_results(Document(document("<h2>Loading</h2>")), 1)
 
@@ -507,18 +507,16 @@ def one_page(*indexes, pager=""):
     return document("<ul>" + "".join(card(i) for i in indexes) + "</ul>" + pager)
 
 
-def test_results_that_fit_on_one_page_have_no_page_controls():
-    found = search_results(Document(one_page(1, 2, 3)), 1)
-    assert [p["name"] for p in found["people"]] == ["Person 1", "Person 2", "Person 3"]
-    assert found["next_page"] is False
+@pytest.mark.parametrize("count", [3, 10])
+def test_results_that_fit_on_one_page_have_no_page_controls(count):
+    # Missing controls never mean the end by themselves: the next page says so.
+    found = search_results(Document(one_page(*range(1, count + 1))), 1)
+    assert len(found["people"]) == count and found["next_page"] is True
 
 
 @pytest.mark.parametrize(
     ("html", "page", "detail"),
     [
-        # A full page without controls is a page Tin doesn't know, as is any later page.
-        (one_page(*range(1, 11)), 1, "no_page_number"),
-        (one_page(1, 2), 2, "no_page_number"),
         # Any control, even a hidden one, says there may be more.
         (one_page(1, 2, pager="<button>Next</button>"), 1, "no_page_number"),
         (one_page(1, 2, pager="<div hidden><button>2</button></div>"), 1, "no_page_number"),
@@ -572,4 +570,4 @@ async def test_a_place_the_switchboard_knows_is_not_looked_up():
             client=client,
             document=True,
         )
-    assert len(found["people"]) == 2 and found["next_page"] is False
+    assert len(found["people"]) == 2 and found["next_page"] is True
