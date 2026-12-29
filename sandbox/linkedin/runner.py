@@ -23,6 +23,9 @@ SECONDS = {
     "search": 90,
     "linkedin_posts": 300,
     "linkedin_reactions": 300,
+    # A company page's own posts, and who commented on one post.
+    "linkedin_company_posts": 300,
+    "linkedin_comments": 300,
     "linkedin_relationships": 300,
     "linkedin_invite": 120,
     # Up to a dozen old requests withdrawn, each between two reads of the person's top card.
@@ -52,8 +55,8 @@ async def engagement(packet):
         read_connections,
         read_positions,
     )
-    from tin_lite.linkedin_engagement import read_posts, read_reactions
-    from tin_lite.linkedin_feed import read_details, read_feed
+    from tin_lite.linkedin_engagement import read_company_posts, read_posts, read_reactions
+    from tin_lite.linkedin_feed import read_comments, read_details, read_feed
     from tin_lite.linkedin_inbox import (
         CONVERSATIONS_PAGES_PER_READ,
         read_conversations,
@@ -164,6 +167,25 @@ async def engagement(packet):
                 now=datetime.now(UTC),
                 window_days=packet["window_days"],
                 limit=packet["limit"],
+            )
+        if packet["kind"] == "linkedin_company_posts":
+            return await read_company_posts(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                company=packet["company"],
+                now=datetime.now(UTC),
+                window_days=packet["window_days"],
+                limit=packet["limit"],
+            )
+        if packet["kind"] == "linkedin_comments":
+            return await read_comments(
+                packet["session"],
+                packet["actor"],
+                client=client,
+                activity_urn=packet["activity_urn"],
+                thread_urn=packet["thread_urn"],
+                start=packet["start"],
             )
         if packet["kind"] != "linkedin_reactions":
             raise ValueError

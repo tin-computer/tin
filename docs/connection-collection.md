@@ -65,9 +65,9 @@ and member; every other integration stays one per project):
   Profile viewers' views, relationships, profile views count and any connection requests are
   the owner's too. Such a run only counts views and lists the viewers, with no lookups, requests
   or acceptance read, as `connection_requests: false` does on the owner's own run; requests
-  from a member's LinkedIn are theirs to start. Engagers and requests still read only their
-  starter's own LinkedIn: they write People and requests under the starter, which would have
-  to move first. Every new workflow that reads with a member's saved session takes `account` too
+  from a member's LinkedIn are theirs to start. Engagers follow the same rule: the posts,
+  relationships and reactions are the owner's, and nothing is posted or checked for them.
+  Requests still go only from their starter's own LinkedIn. Every new workflow that reads with a member's saved session takes `account` too
   (`ACCOUNT_EXECUTORS`); a test fails when one in `SESSION_EXECUTORS` doesn't.
 - Integrations, the LinkedIn card and MCP show each member their own connection, the saved
   choice fills their own new workflows, and disconnecting removes only their own.

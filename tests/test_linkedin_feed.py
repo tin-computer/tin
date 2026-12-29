@@ -276,6 +276,56 @@ def comments(thread: str, n: int, total: int | None = None) -> dict:
     }
 
 
+async def test_reads_who_commented_once_each_and_never_the_member_or_their_words():
+    thread = "ugcPost:7531336088905240576"
+    activity = "urn:li:activity:7531336088905240999"
+    asked = []
+
+    def page(start, rows, total):
+        return {
+            "data": {
+                "paging": {"count": 10, "start": start, "total": total},
+                "*elements": [r[0]["entityUrn"] for r in rows],
+            },
+            "included": [x for r in rows for x in r],
+        }
+
+    brand = comment(9, thread)
+    brand[0]["commenterForDashConversion"].update(
+        commenterProfileId=None, actorUnion={"companyUrn": "urn:li:fsd_company:4242"}
+    )
+    first = [comment(i, thread) for i in range(1, 9)] + [brand, comment(10, thread, member=OWNER)]
+    again = comment(11, thread, member=person(11))
+    pages = {"0": page(0, first, 40), "10": page(10, [again], 40), "20": page(20, [], 40)}
+
+    def respond(request):
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json=me())
+        assert request.url.path == "/voyager/api/feed/comments"
+        asked.append(request.url.params)
+        return httpx.Response(200, json=pages[request.url.params["start"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        ready = {"client": client, "activity_urn": activity, "sleep": no_wait}
+        session = validate_session(session_envelope())
+        result = await reader.read_comments(session, ACTOR, thread_urn=f"urn:li:{thread}", **ready)
+        # Eight people: not the company, not the member, and the one who came back once.
+        assert [p["member"] for p in result["people"]] == [person(10 + i) for i in range(1, 9)]
+        assert result["people"][0]["commented_at"] == NOW.isoformat()
+        assert "Nice one" not in json.dumps(result)
+        # LinkedIn's total counts replies; an empty page ends the read.
+        assert result["next_start"] is None and not result["capped"]
+        assert [p["start"] for p in asked] == ["0", "10", "20"]
+        assert {p["updateId"] for p in asked} == {thread}
+        reader.CommentersResult.model_validate(result)
+        part = await reader.read_comments(
+            session, ACTOR, thread_urn="urn:li:share:7531336088905240576", pages=1, **ready
+        )
+        # A post made as a share keeps its comments on its activity.
+        assert part["next_start"] == 10
+        assert asked[-1]["updateId"] == activity.removeprefix("urn:li:")
+
+
 def test_a_posts_comments_keep_who_said_what():
     found, total = reader.comments_page(comments("activity:7531336088905240576", 2, 20))
     assert total == 20 and len(found) == 2

@@ -195,11 +195,11 @@ placing leads in it.
 ### Campaigns that take a rule
 
 A campaign can carry a rule that says which leads its sender's daily run puts in it by itself
-(`campaigns.checked_rule`, migration 130):
+(`campaigns.checked_rule`, migrations 130 and 140):
 
 | Part | Means | Default |
 |---|---|---|
-| `sources` | `profile_view`: viewed the sender's LinkedIn profile. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Either or both | none; required |
+| `sources` | `profile_view`: viewed the sender's LinkedIn profile. `post_reaction`: reacted to or commented on one of the sender's LinkedIn posts, or one of the company page's whoever's LinkedIn read it, as [the engagers read](linkedin-engagers.md) found. `site_visit`: visited the site themselves (a colleague's company visit doesn't count). Any of them | none; required |
 | `fit_min` | The lowest ICP fit | the fit Tin calls good (`people_icp.FIT_SHOWN`), read each run, so a rule that names none follows the scale fit is on |
 | `daily` | How many people a run takes, 1 to 25 | 5 |
 

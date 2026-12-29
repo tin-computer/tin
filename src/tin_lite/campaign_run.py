@@ -533,18 +533,30 @@ def rule_first(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # Why the run put someone in a campaign with a rule, as their pane reads it.
-RULE_REASON = "Viewed your profile or visited the site, and fits"
+RULE_REASONS = {
+    "profile_view": "viewed your profile",
+    "post_reaction": "engaged with a post",
+    "site_visit": "visited the site",
+}
+
+
+def rule_reason(campaign: dict[str, Any]) -> str:
+    """What the campaign's rule takes people for: any one of its sources, and their fit."""
+
+    *others, last = [RULE_REASONS[source] for source in campaign["rule_sources"]]
+    did = f"{', '.join(others)} or {last}" if others else last
+    return f"{did[0].upper()}{did[1:]}, and fits"
 
 
 async def rule_people(
     conn, project_id: UUID, sender: str, campaign: dict[str, Any], limit: int
 ) -> list[UUID]:
     """The next people a campaign with a rule takes: open leads on LinkedIn at or over its
-    fit who viewed the sender's profile or visited the site themselves (as its sources say),
-    best fit first then whoever did so last. As for a tag's people, they are in no campaign,
-    were never in this one, weren't taken out of one by a member, aren't customers, and the
-    sender can ask them now."""
-
+    fit who viewed the sender's profile, reacted to or commented on a post of the sender's or
+    of the company page, or visited the site themselves (as its sources say), best fit first
+    then whoever did so last. As for a tag's people, they are in no campaign, were never in
+    this one, weren't taken out of one by a member, aren't customers, and the sender can ask
+    them now."""
     from tin_lite import people_icp
 
     rule = campaigns.rule_of(campaign)
@@ -554,10 +566,17 @@ async def rule_people(
         """SELECT r.id FROM records r
            JOIN record_values fit ON fit.record_id = r.id AND fit.field = $8
            JOIN LATERAL (
-               SELECT max(e.occurred_at) AS at FROM record_events e
+               -- LinkedIn doesn't date a reaction, so it counts from when Tin read it. Whose
+               -- post it was is whose LinkedIn the run read (connection_collection.account_of).
+               SELECT max(COALESCE(e.occurred_at, e.recorded_at)) AS at FROM record_events e
                WHERE e.project_id = $1 AND e.record_id = r.id
                  AND (('profile_view' = ANY($3::text[]) AND e.kind = 'viewed'
                        AND starts_with(e.event_key, $4))
+                   OR ('post_reaction' = ANY($3::text[]) AND e.kind IN ('reacted', 'commented')
+                       AND (e.detail->>'company_page' = 'true' OR EXISTS (
+                           SELECT 1 FROM workflow_runs w WHERE w.id = e.run_id
+                           AND COALESCE(NULLIF(w.input->>'account', ''),
+                                        w.started_by_clerk_user_id) = $9)))
                    OR ('site_visit' = ANY($3::text[]) AND e.kind = 'visited'
                        AND e.detail->>'source' IS DISTINCT FROM $5))) seen ON seen.at IS NOT NULL
            WHERE r.project_id = $1 AND r.merged_into IS NULL AND r.type = 'person'
@@ -579,6 +598,7 @@ async def rule_people(
         campaign["id"],
         max(limit * 4, 40),
         people_icp.FIT,
+        sender,
     )
     people = [row["id"] for row in rows]
     if not people:

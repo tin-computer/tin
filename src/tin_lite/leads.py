@@ -404,6 +404,7 @@ async def _details(conn, project_id: UUID, leads: list[dict[str, Any]]) -> None:
                 "member": detail.get("member") or row["key_member"],
                 "run_id": row["run_id"],
                 "page": pages[-1]["path"] if pages else "",
+                "company_page": detail.get("company_page") is True,
             }
     runs = await records._run_writers(
         conn,
@@ -430,12 +431,14 @@ def engaged_text(last: dict[str, Any] | None, visits: int, who: str | None) -> s
         return ""
     whose = f"{who}’s" if who and who != "you" else "your" if who else "a"
     kind = last["kind"]
+    # A post of the company page is nobody's own.
+    post = "a company page post" if last.get("company_page") else f"{whose} post"
     if kind == "visited":
         count = f"{visits} visit{'' if visits == 1 else 's'}"
         return f"{count} · last: {last['page']}" if last.get("page") else count
     return {
-        "reacted": f"Reacted to {whose} post",
-        "commented": f"Commented on {whose} post",
+        "reacted": f"Reacted to {post}",
+        "commented": f"Commented on {post}",
         "viewed": f"Viewed {whose} profile",
         "accepted": f"Accepted {whose} connection request",
         "new_connection": f"Became {whose} new connection",

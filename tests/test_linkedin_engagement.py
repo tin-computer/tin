@@ -128,16 +128,18 @@ def test_own_posts_leave_out_plain_reposts():
             update(NOW - timedelta(days=4), 3, author=OTHER),
             update(NOW - timedelta(days=5), 4, thread="share"),
             update(pinned, 5),
+            update(NOW - timedelta(days=6), 6, thread="activity"),
         ]
     )
     posts, cursor, seen = engagement.own_posts(page, OWNER)
-    assert cursor == "next-page" and seen == 5
+    assert cursor == "next-page" and seen == 6
     # A repost with the owner's words is theirs; a plain repost names its original author.
     assert [p["thread_urn"].split(":")[2] for p in posts] == [
         "ugcPost",
         "ugcPost",
         "share",
         "ugcPost",
+        "activity",
     ]
     first = posts[0]
     assert first["excerpt"] == "A post about A with spacing"
@@ -356,6 +358,92 @@ async def test_linkedin_refusals_stop_the_read(status, location, code):
         with pytest.raises(CollectionError, match=code):
             await engagement.read_posts(
                 validate_session(session_envelope()), ACTOR, client=client, now=NOW, sleep=no_wait
+            )
+
+
+HARLA = "146920590"
+
+
+def company_update(when, n=0, *, company=HARLA, **more):
+    """A company page's post, as a real page answered on 29 December 2026: its actor names a
+    miniCompany where a member's names a profile, and its thread is its activity."""
+
+    ref, rows = update(when, n, **{"thread": "activity", **more})
+    rows[0]["actor"] = {
+        "urn": f"urn:li:company:{company}",
+        "name": {
+            "text": "Acme",
+            "attributes": [{"*miniCompany": f"urn:li:fs_miniCompany:{company}"}],
+        },
+    }
+    return ref, rows
+
+
+def company_answer(*ids):
+    return {
+        "data": {"*elements": [f"urn:li:fs_normalized_company:{i}" for i in ids]},
+        "included": [],
+    }
+
+
+async def test_reads_a_company_pages_own_posts_whatever_their_order():
+    asked = []
+    pages = {
+        # By relevance: an old post first, a recent one after it, and someone else's.
+        "0": feed([company_update(NOW - timedelta(days=d), d) for d in (300, 5)], cursor="t1"),
+        "10": feed(
+            [
+                company_update(NOW - timedelta(days=2), 2),
+                company_update(NOW - timedelta(days=1), 1, company="999"),
+                update(NOW - timedelta(days=1), 3),
+            ],
+            cursor=None,
+        ),
+    }
+
+    def respond(request):
+        asked.append(request)
+        assert request.method == "GET" and request.url.host == "www.linkedin.com"
+        params = request.url.params
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json=me())
+        if request.url.path == "/voyager/api/organization/companies":
+            assert params["universalName"] == "acme-tech"
+            return httpx.Response(200, json=company_answer(HARLA))
+        assert request.url.path == "/voyager/api/organization/updatesV2"
+        assert params["companyIdOrUniversalName"] == HARLA
+        assert request.headers["referer"].endswith("/posts/")
+        return httpx.Response(200, json=pages[params["start"]])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        ready = {"client": client, "now": NOW, "sleep": no_wait}
+        session = validate_session(session_envelope())
+        result = await engagement.read_company_posts(session, ACTOR, company="acme-tech", **ready)
+        assert asked[-1].url.params["paginationToken"] == "t1"
+        # A page addressed by its number needs no lookup.
+        asked.clear()
+        assert result == await engagement.read_company_posts(session, ACTOR, company=HARLA, **ready)
+        assert len(asked) == 3
+    days = [(NOW - datetime.fromisoformat(p["published_at"])).days for p in result["posts"]]
+    assert days == [2, 5] and result["complete"]
+    assert all(p["thread_urn"] == p["activity_urn"] for p in result["posts"])
+    engagement.PostsResult.model_validate(result)
+
+
+async def test_a_page_linkedin_doesnt_know_says_so():
+    def respond(request):
+        body = me() if request.url.path == "/voyager/api/me" else company_answer()
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(CollectionError, match="page_not_found"):
+            await engagement.read_company_posts(
+                validate_session(session_envelope()),
+                ACTOR,
+                client=client,
+                company="nobody",
+                now=NOW,
+                sleep=no_wait,
             )
 
 

@@ -1,9 +1,10 @@
 """Who engaged with a founder's own LinkedIn posts, kept as People records (#435).
 
 `social.linkedin_engagers` reads the founder's own posts from the last 90 days with their saved
-LinkedIn session, then each post's reactions. Every person who reacted becomes a People record
-(matched on their LinkedIn profile ID) with their name, headline and whether they're already a
-connection, and a `reacted` event per post. `people_icp` rates each person against the
+LinkedIn session, and the company page's own posts when the run or the project names a page,
+then who reacted to and commented on each. Everyone who did becomes a People record (matched on
+their LinkedIn profile ID) with their name, headline and whether they're already a connection,
+and a `reacted` or `commented` event per post. `people_icp` rates each person against the
 project's ICP file. The list is rendered to project Files as a CSV and a short summary; the
 Leads view reads the same records.
 
@@ -15,13 +16,17 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from tin_lite import people_rating, record_degrees
 from tin_lite import people_records as records
+from tin_lite.connection_collection import ACCOUNT_FIELD, account_of
 from tin_lite.domain import LINKEDIN_ENGAGERS_WORKFLOW_NAME
+from tin_lite.linkedin_engagement import COMPANY_SLUG
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName
 from tin_lite.people_icp import FIT_SHOWN, fit_text
 from tin_lite.people_records import Value
@@ -29,6 +34,7 @@ from tin_lite.people_records import Value
 KEY = LINKEDIN_ENGAGERS_WORKFLOW_NAME
 WORKFLOW_ID = UUID("5d0c2f6e-8b41-4a37-9c1e-2e7f4b9a6d83")
 WINDOW_DAYS = 90
+MIN_WINDOW_DAYS = 7
 MAX_POSTS = 60
 CSV_PATH = "people/linkedin-engagers.csv"
 SUMMARY_PATH = "people/linkedin-engagers.md"
@@ -44,26 +50,102 @@ LEGACY_ROUTE = ModelRoute(
     capabilities=frozenset({ModelCapability.TEXT, ModelCapability.JSON_SCHEMA}),
 )
 
+COMPANY_PAGE = r"^https://([a-z]{2,3}\.)?linkedin\.com/company/[^/?#\s]{1,120}([/?#]\S*)?$"
+
 INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
         "project_id": {"type": "string", "format": "uuid"},
+        "account": ACCOUNT_FIELD,
+        "company_page": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": COMPANY_PAGE,
+            "title": "Company page",
+            "description": (
+                "The company's LinkedIn page, such as https://www.linkedin.com/company/acme, to "
+                "read who engaged with its posts too. Left out, the page in the project's "
+                "official profiles, if any."
+            ),
+            "x-tin-ui": {"advanced": True},
+        },
+        "days": {
+            "type": "integer",
+            "minimum": MIN_WINDOW_DAYS,
+            "maximum": WINDOW_DAYS,
+            "default": WINDOW_DAYS,
+            "title": "Days of posts to read",
+            "description": (
+                "Posts from this many days back, 7 to 90. A daily run needs only the last 14: "
+                "few people react to a post after that."
+            ),
+            "x-tin-ui": {"advanced": True},
+        },
         "rating": people_rating.RATING,
     },
     "required": ["project_id"],
 }
 
 
+def window_of(run) -> int:
+    """How many days of posts the run reads. Runs from before `days` have none."""
+
+    days = (getattr(run, "input", None) or {}).get("days")
+    if isinstance(days, bool) or not isinstance(days, int):
+        return WINDOW_DAYS
+    return min(max(days, MIN_WINDOW_DAYS), WINDOW_DAYS)
+
+
+def page_slug(url: Any) -> str | None:
+    """The name of a company page in its LinkedIn address, or None for any other address."""
+
+    if not isinstance(url, str) or not re.match(COMPANY_PAGE, url):
+        return None
+    slug = urlsplit(url).path.split("/")[2]
+    return slug if COMPANY_SLUG.fullmatch(slug) else None
+
+
+def company_page(run, official: list[str]) -> str | None:
+    """The company page the run reads besides the member's posts: its `company_page` input,
+    else the one among the project's official profiles."""
+
+    named = (getattr(run, "input", None) or {}).get("company_page")
+    return next(filter(None, map(page_slug, [named] if named else official)), None)
+
+
+def own(run) -> bool:
+    """Whether a run reads its starter's own LinkedIn. Only such a run posts the project's
+    LinkedIn alerts and reads who accepted the member's requests, as for profile viewers."""
+
+    return account_of(run) == run.started_by_clerk_user_id
+
+
 def reacted_key(thread_urn: str, member: str) -> str:
     return f"linkedin:reacted:{thread_urn}:{member}"
 
 
-async def record_reactions(
-    conn, *, project_id: UUID, run_id: UUID, member: str, post: dict, people: list[dict]
+def commented_key(thread_urn: str, member: str) -> str:
+    return f"linkedin:commented:{thread_urn}:{member}"
+
+
+async def record_reactions(conn, **page) -> dict[str, int]:
+    """Write one page of a post's reactions as records, values and `reacted` events."""
+
+    return await _record(conn, kind="reacted", key=reacted_key, **page)
+
+
+async def record_comments(conn, **page) -> dict[str, int]:
+    """Write one page of a post's commenters: a `commented` event each, at their comment."""
+
+    return await _record(conn, kind="commented", key=commented_key, **page)
+
+
+async def _record(
+    conn, *, kind, key, project_id: UUID, run_id: UUID, member: str, post: dict, people: list[dict]
 ) -> dict[str, int]:
-    """Write one page of a post's reactions as records, values and events. Whether each person
-    is a connection is the run's starter's own relationship: it's their LinkedIn Tin reads."""
+    """The people of one page as records, values and events. Whether each person is a
+    connection is `member`'s own relationship: it's their LinkedIn Tin reads."""
 
     counts = {"people": 0, "events": 0, "forgotten": 0}
     for person in people:
@@ -106,13 +188,20 @@ async def record_reactions(
             conn,
             project_id,
             record_id,
-            kind="reacted",
-            event_key=reacted_key(post["thread_urn"], person["member"]),
+            kind=kind,
+            event_key=key(post["thread_urn"], person["member"]),
+            occurred_at=(
+                datetime.fromisoformat(person["commented_at"])
+                if person.get("commented_at")
+                else None
+            ),
             detail={
                 "post": post["activity_urn"],
                 "thread": post["thread_urn"],
                 "posted_at": post["published_at"],
-                "reaction": person.get("reaction"),
+                **({"reaction": person.get("reaction")} if kind == "reacted" else {}),
+                # A post of the company page, not of a member: anyone on the team may ask them.
+                **({"company_page": True} if post.get("company_page") else {}),
             },
             run_id=run_id,
         )
@@ -129,7 +218,7 @@ COLUMNS = (
     "ICP",
     "Fit",
     "Why",
-    "Reacted to posts from",
+    "Engaged with posts from",
 )
 
 
@@ -208,7 +297,8 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
         "# People who engaged with your LinkedIn posts",
         "",
         f"Updated {now.astimezone(UTC):%-d %b %Y, %H:%M} UTC. "
-        f"Tin read your posts from the last {WINDOW_DAYS} days and who reacted to them. "
+        f"Tin read your posts from the last {notes.get('days', WINDOW_DAYS)} days "
+        "and who reacted to or commented on them. "
         f"The full list is in `{CSV_PATH}`, best fit first.",
         "",
         *([f"**{notes['notice']}**", ""] if notes.get("notice") else []),
@@ -235,12 +325,7 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
                 f"{field(person, 'icp')}, {fit_text(field(person, 'fit_score', 'number'))}. "
                 f"{field(person, 'fit_score', 'reason')}"
             )
-    lines += [
-        "",
-        "Comments aren't read yet. Tin reads reactions; comments need the next Tin for Chrome.",
-        "",
-    ]
-    return "\n".join(lines)
+    return "\n".join([*lines, ""])
 
 
 def accepted_text(count: int) -> str:
@@ -255,14 +340,26 @@ def accepted_text(count: int) -> str:
 
 def sentence(notes: dict) -> str:
     posts, people = notes.get("posts", 0), notes.get("reactions", 0)
+    days = notes.get("days", WINDOW_DAYS)
     text = (
-        f"{posts} post{'s' if posts != 1 else ''} from the last {WINDOW_DAYS} days, "
+        f"{posts} post{'s' if posts != 1 else ''} from the last {days} days, "
         f"{people} reaction{'s' if people != 1 else ''} read"
     )
+    # A run from before comments were read has no count of them.
+    if comments := notes.get("comments"):
+        text += f", {comments} commenter{'s' if comments != 1 else ''}"
+    if notes.get("page_posts"):
+        text += f", {notes['page_posts']} of the posts the company page's"
     if notes.get("new_people"):
         text += f", {notes['new_people']} new to Tin"
     if notes.get("unread"):
         text += f"; {notes['unread']} post{'s' if notes['unread'] != 1 else ''} couldn't be read"
+    if notes.get("page_unread"):
+        text += (
+            "; LinkedIn has no company page at that address"
+            if notes["page_unread"] == "page_not_found"
+            else "; the company page couldn't be read"
+        )
     if notes.get("capped"):
-        text += "; very large posts were read to their first 1,000 reactions"
+        text += "; very large posts were read in part"
     return text + "." + accepted_text(notes.get("accepted", 0))

@@ -31,6 +31,7 @@ ENGAGEMENT_ERRORS = frozenset(
         "unsupported_identity",
         "unsupported_search_contract",
         "viewers_format_changed",
+        "page_not_found",
         "cloud_failed",
     }
 )

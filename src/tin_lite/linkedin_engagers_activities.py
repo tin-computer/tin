@@ -39,7 +39,9 @@ from tin_lite.integrations import (
 )
 from tin_lite.linkedin_cloud import ENGAGEMENT_OPERATION
 from tin_lite.linkedin_engagement import PostsResult, ReactionsResult
+from tin_lite.linkedin_feed import CommentersResult
 from tin_lite.linkedin_invitations import RelationshipsResult
+from tin_lite.official_profiles import project_official_profiles
 from tin_lite.organic_audit_publication import publish_artifacts
 from tin_lite.workflow_inputs import WorkflowInputError
 
@@ -279,8 +281,7 @@ class LinkedInEngagersActivities:
             logger.exception("A LinkedIn read's alerts could not be posted.")
 
     async def _session(self, run) -> tuple[dict, dict]:
-        # The starter's own session, or the member's its `account` input names (the connections
-        # export, profile viewers); engagers take no account, so theirs is always the starter's.
+        # The starter's own session, or the member's its `account` input names.
         member = account_of(run)
         if member != run.started_by_clerk_user_id and not await self.db.has_project_access(
             project_id=run.project_id, clerk_user_id=member
@@ -367,7 +368,7 @@ class LinkedInEngagersActivities:
             key,
             {
                 "kind": "linkedin_posts",
-                "window_days": engagers.WINDOW_DAYS,
+                "window_days": engagers.window_of(run),
                 "limit": engagers.MAX_POSTS,
             },
             PostsResult,
@@ -381,6 +382,7 @@ class LinkedInEngagersActivities:
                 "activity_urn": post.activity_urn,
                 "thread_urn": post.thread_urn,
                 "published_at": post.published_at,
+                "comments": post.comments,
             }
             for post in parsed.posts
         ]
@@ -394,28 +396,80 @@ class LinkedInEngagersActivities:
             "reactions",
             1,
             4,
-            f"Reading who reacted to {count} post{'s' if count != 1 else ''}"
+            f"Reading who engaged with {count} post{'s' if count != 1 else ''}"
             if count
-            else "No posts from the last 90 days",
+            else f"No posts from the last {engagers.window_of(run)} days",
         )
         return posts
 
     @activity.defn(name="linkedin_engagers_reactions")
     async def reactions(self, control: dict) -> dict:
-        run = await self._active(control["run_id"])
-        post = {name: control[name] for name in ("activity_urn", "thread_urn", "published_at")}
-        start = int(control["start"])
-        key = f"{run.id}:engagers:reactions:{post['thread_urn']}:{start}"
+        return await self._people(control, "reactions", ReactionsResult, engagers.record_reactions)
+
+    @activity.defn(name="linkedin_engagers_comments")
+    async def comments(self, control: dict) -> dict:
+        return await self._people(control, "comments", CommentersResult, engagers.record_comments)
+
+    @activity.defn(name="linkedin_engagers_company_posts")
+    async def company_posts(self, run_id: str) -> dict:
+        """The company page's own posts, when the run or the project names a page. A page that
+        can't be read never stops the member's own posts from being read."""
+
+        run = await self._active(run_id)
+        setting = await project_official_profiles(self.db.pool, project_id=run.project_id)
+        page = engagers.company_page(run, setting["profiles"])
+        if page is None:
+            return {"outcome": "nothing", "reason": None, "posts": []}
+        key = f"{run.id}:engagers:company_posts"
         parsed, reason = await self._read(
             run,
             key,
             {
-                "kind": "linkedin_reactions",
+                "kind": "linkedin_company_posts",
+                "company": page,
+                "window_days": engagers.window_of(run),
+                "limit": engagers.MAX_POSTS,
+            },
+            PostsResult,
+        )
+        if reason == "done":
+            return {"outcome": "read", "reason": None, "posts": parsed["posts"]}
+        if reason:
+            outcome = "stopped" if reason in STOPS else "unread"
+            return {"outcome": outcome, "reason": reason, "posts": []}
+        posts = [
+            {
+                "activity_urn": post.activity_urn,
+                "thread_urn": post.thread_urn,
+                "published_at": post.published_at,
+                "comments": post.comments,
+                "company_page": True,
+            }
+            for post in parsed.posts
+        ]
+        async with self.db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, _receipt):
+            await self.db.complete_effect(
+                conn, execution_key=key, result={"posts": posts, "complete": parsed.complete}
+            )
+        return {"outcome": "read", "reason": None, "posts": posts}
+
+    async def _people(self, control: dict, what: str, model, record) -> dict:
+        """One read of who reacted to a post or commented on it (`what`), written as people."""
+
+        run = await self._active(control["run_id"])
+        post = {name: control[name] for name in ("activity_urn", "thread_urn", "published_at")}
+        start = int(control["start"])
+        key = f"{run.id}:engagers:{what}:{post['thread_urn']}:{start}"
+        parsed, reason = await self._read(
+            run,
+            key,
+            {
+                "kind": f"linkedin_{what}",
                 "activity_urn": post["activity_urn"],
                 "thread_urn": post["thread_urn"],
                 "start": start,
             },
-            ReactionsResult,
+            model,
         )
         if reason == "done":
             return parsed
@@ -430,12 +484,12 @@ class LinkedInEngagersActivities:
             }
         async with self.db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, _receipt):
             async with conn.transaction():
-                counts = await engagers.record_reactions(
+                counts = await record(
                     conn,
                     project_id=run.project_id,
                     run_id=run.id,
-                    member=run.started_by_clerk_user_id,
-                    post=post,
+                    member=account_of(run),
+                    post={**post, "company_page": control.get("company_page") is True},
                     people=[person.model_dump() for person in parsed.people],
                 )
                 result = {
@@ -515,6 +569,7 @@ class LinkedInEngagersActivities:
         notes = dict(control["notes"])
         icp = (await self.db.get_effect(f"{run.id}:engagers:icp")).result or {}
         notes["icp"] = icp.get("path")
+        notes["days"] = engagers.window_of(run)
         if notes.get("stopped"):
             notes["notice"] = SAYS.get(notes["stopped"], SAYS["access_denied"])
         notes["new_people"] = await self.db.pool.fetchval(
@@ -522,7 +577,8 @@ class LinkedInEngagersActivities:
             run.project_id,
             run.id,
         )
-        await self._alert(run)
+        if engagers.own(run):
+            await self._alert(run)
         await self._progress(run.id, "publish", 3, 4, "Writing the list")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:engagers:files"
@@ -538,9 +594,7 @@ class LinkedInEngagersActivities:
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=KEY)
                         documents = engagers.render(
-                            await engagers.engagers(
-                                conn, run.project_id, run.started_by_clerk_user_id
-                            ),
+                            await engagers.engagers(conn, run.project_id, account_of(run)),
                             notes=notes,
                             now=datetime.now(UTC),
                         )
@@ -616,6 +670,9 @@ class LinkedInEngagersActivities:
 
     @activity.defn(name="linkedin_engagers_accepted")
     async def accepted(self, run_id: str) -> dict:
+        # A run on a teammate's account leaves reading acceptances to the member's own runs.
+        if not engagers.own(await self._active(run_id)):
+            return {"outcome": "nothing", "accepted": 0}
         return await self._accepted(run_id)
 
     @activity.defn(name="linkedin_engagers_failure")

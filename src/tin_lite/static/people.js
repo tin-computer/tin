@@ -915,7 +915,7 @@ window.TinPeople = (() => {
 
   function eventText(event) {
     const who = whoOf(event);
-    const whose = who ? `${possessive(who)} post` : "a post";
+    const whose = event.company_page ? "a company page post" : who ? `${possessive(who)} post` : "a post";
     if (event.kind === "reacted") {
       const reaction = REACTIONS[event.reaction];
       return `Reacted to ${whose}${reaction ? ` with ${reaction}` : ""}`;

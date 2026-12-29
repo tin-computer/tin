@@ -183,7 +183,7 @@ class CampaignsActivities(LinkedInInboxActivities):
                         people,
                         by_kind="run",
                         by=str(run.id),
-                        reason=cr.RULE_REASON,
+                        reason=cr.rule_reason(campaign),
                     )
                 except campaigns.CampaignError:
                     continue
