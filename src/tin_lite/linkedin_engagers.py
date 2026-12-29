@@ -21,6 +21,7 @@ from uuid import UUID
 
 from tin_lite import people_rating, record_degrees
 from tin_lite import people_records as records
+from tin_lite.connection_collection import ACCOUNT_FIELD, account_of
 from tin_lite.domain import LINKEDIN_ENGAGERS_WORKFLOW_NAME
 from tin_lite.model_providers import ModelCapability, ModelRoute, ProviderName
 from tin_lite.people_icp import FIT_SHOWN, fit_text
@@ -29,6 +30,7 @@ from tin_lite.people_records import Value
 KEY = LINKEDIN_ENGAGERS_WORKFLOW_NAME
 WORKFLOW_ID = UUID("5d0c2f6e-8b41-4a37-9c1e-2e7f4b9a6d83")
 WINDOW_DAYS = 90
+MIN_WINDOW_DAYS = 7
 MAX_POSTS = 60
 CSV_PATH = "people/linkedin-engagers.csv"
 SUMMARY_PATH = "people/linkedin-engagers.md"
@@ -49,10 +51,39 @@ INPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "project_id": {"type": "string", "format": "uuid"},
+        "account": ACCOUNT_FIELD,
+        "days": {
+            "type": "integer",
+            "minimum": MIN_WINDOW_DAYS,
+            "maximum": WINDOW_DAYS,
+            "default": WINDOW_DAYS,
+            "title": "Days of posts to read",
+            "description": (
+                "Posts from this many days back, 7 to 90. A daily run needs only the last 14: "
+                "few people react to a post after that."
+            ),
+            "x-tin-ui": {"advanced": True},
+        },
         "rating": people_rating.RATING,
     },
     "required": ["project_id"],
 }
+
+
+def window_of(run) -> int:
+    """How many days of posts the run reads. Runs from before `days` have none."""
+
+    days = (getattr(run, "input", None) or {}).get("days")
+    if isinstance(days, bool) or not isinstance(days, int):
+        return WINDOW_DAYS
+    return min(max(days, MIN_WINDOW_DAYS), WINDOW_DAYS)
+
+
+def own(run) -> bool:
+    """Whether a run reads its starter's own LinkedIn. Only such a run posts the project's
+    LinkedIn alerts and reads who accepted the member's requests, as for profile viewers."""
+
+    return account_of(run) == run.started_by_clerk_user_id
 
 
 def reacted_key(thread_urn: str, member: str) -> str:
@@ -63,7 +94,7 @@ async def record_reactions(
     conn, *, project_id: UUID, run_id: UUID, member: str, post: dict, people: list[dict]
 ) -> dict[str, int]:
     """Write one page of a post's reactions as records, values and events. Whether each person
-    is a connection is the run's starter's own relationship: it's their LinkedIn Tin reads."""
+    is a connection is `member`'s own relationship: it's their LinkedIn Tin reads."""
 
     counts = {"people": 0, "events": 0, "forgotten": 0}
     for person in people:
@@ -208,7 +239,8 @@ def summary_markdown(people: list[dict], notes: dict, *, now: datetime) -> str:
         "# People who engaged with your LinkedIn posts",
         "",
         f"Updated {now.astimezone(UTC):%-d %b %Y, %H:%M} UTC. "
-        f"Tin read your posts from the last {WINDOW_DAYS} days and who reacted to them. "
+        f"Tin read your posts from the last {notes.get('days', WINDOW_DAYS)} days "
+        "and who reacted to them. "
         f"The full list is in `{CSV_PATH}`, best fit first.",
         "",
         *([f"**{notes['notice']}**", ""] if notes.get("notice") else []),
@@ -255,8 +287,9 @@ def accepted_text(count: int) -> str:
 
 def sentence(notes: dict) -> str:
     posts, people = notes.get("posts", 0), notes.get("reactions", 0)
+    days = notes.get("days", WINDOW_DAYS)
     text = (
-        f"{posts} post{'s' if posts != 1 else ''} from the last {WINDOW_DAYS} days, "
+        f"{posts} post{'s' if posts != 1 else ''} from the last {days} days, "
         f"{people} reaction{'s' if people != 1 else ''} read"
     )
     if notes.get("new_people"):

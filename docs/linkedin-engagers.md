@@ -1,7 +1,7 @@
 # People who engaged with your LinkedIn posts
 
-`social.linkedin_engagers` (#435) reads the founder's own LinkedIn posts from the last 90 days
-and everyone who reacted to them. It keeps each person as a [People record](people-records.md),
+`social.linkedin_engagers` (#435) reads the founder's own LinkedIn posts from the last 90 days,
+or fewer, and everyone who reacted to them. It keeps each person as a [People record](people-records.md),
 scores them against the project's ICP file, and lists them in project Files. It asks nobody to
 connect: to send the people who fit a
 [connection request](linkedin-requests.md#a-read-asks-nobody), put them in a
@@ -12,8 +12,10 @@ connect: to send the people who fit a
 - **Projects:** every project, as for [connection collection](connection-collection.md).
 - **Runtime:** it needs the LinkedIn cloud runtime, with a template that includes the
   engagement reads, and the native model service (`TIN_LITE_LUNA_API_KEY`).
-- **Member:** each member runs it with their own LinkedIn connection. Their saved session reads
-  their own posts. That member needs cloud reading turned on and a live session from Tin for
+- **Schedule:** on demand or daily. A daily run should read fewer days of posts (`days`, 7 to
+  90, 90 when left out); 14 is enough, since few people react to a post after that.
+- **Member:** each member runs it with their own LinkedIn connection, or with a teammate's by
+  the `account` input. The posts and the relationships are then that teammate's. That member needs cloud reading turned on and a live session from Tin for
   Chrome, as collection does. Each member saves their own copy, once, and only they can change
   it ([personal workflows](connection-collection.md#connect-once-then-run-from-tin)).
 
@@ -29,13 +31,13 @@ connect: to send the people who fit a
      scores, or moving the ICP to another file, marks old scores stale and a run rescores them.
      Editing the ICP file never does; later ratings read the new words.
 2. **Posts.** One sandbox read (`linkedin_posts`) finds the member's own posts from the last
-   90 days, up to 60. A failure here ends the run with its reason, such as an expired
+   90 days (or the run's `days`), up to 60. A failure here ends the run with its reason, such as an expired
    session or LinkedIn asking to verify the account.
 3. **Reactions.** For each post, sandbox reads (`linkedin_reactions`) of up to 100 people
    at a time.
    - Each person is upserted by their LinkedIn profile ID, with:
      - name and headline;
-     - the starter's own relationship with them, from their degree (1st is connected, 2nd or
+     - the read account's own relationship with them, from their degree (1st is connected, 2nd or
        3rd is not), kept per member in `record_relationships`. A degree can't show an
        invitation, so it leaves a pending request as it is;
      - a `reacted` event keyed on the post's thread and the person.
@@ -65,7 +67,8 @@ connect: to send the people who fit a
      the step rates nobody and the run still finishes.
 5. **Who accepted.** About once a day, one read of where the member stands with up to 20
    people whose [connection requests](linkedin-requests.md#who-accepted) wait for an answer.
-   The summary says how many accepted. It doesn't run after LinkedIn objected.
+   The summary says how many accepted. It doesn't run after LinkedIn objected, or on a
+   teammate's account: that and the Slack post below are left to the member's own runs.
 6. **Publish.** When the member is the project's alert sender, the strong and good fits who
    engaged in the last week are posted in its Slack channel. Then it rewrites `people/linkedin-engagers.csv` (everyone who engaged, best fit
    first) and `people/linkedin-engagers.md` (counts and the best fits not yet connected).

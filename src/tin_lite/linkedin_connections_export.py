@@ -62,7 +62,10 @@ LIMITS = {"linkedin-connections.csv": 8_000_000, "linkedin-connections.md": 64_0
 # 1.2.0: `account` reads another project member's connected LinkedIn instead of the starter's.
 INPUT_SCHEMA: dict[str, Any] = {
     **engagers.INPUT_SCHEMA,
-    "properties": {**engagers.INPUT_SCHEMA["properties"], "account": ACCOUNT_FIELD},
+    "properties": {
+        **{key: engagers.INPUT_SCHEMA["properties"][key] for key in ("project_id", "rating")},
+        "account": ACCOUNT_FIELD,
+    },
 }
 NO_POSITION = "LinkedIn showed no current position"
 

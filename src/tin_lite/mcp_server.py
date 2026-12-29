@@ -2147,8 +2147,9 @@ def create_mcp_app(
         sends it (from list_campaigns' senders). `steps` is its sequence, as update_sequence
         takes it. Add people with add_to_campaign. Making a campaign sends nothing.
         `rule` makes the sender's daily run fill it by itself: {"sources": ["profile_view",
-        "site_visit"], "fit_min": 70, "daily": 5} takes the open leads who viewed the sender's
-        LinkedIn profile or visited the site themselves and whose ICP fit is `fit_min` or
+        "post_reaction", "site_visit"], "fit_min": 70, "daily": 5} takes the open leads who viewed
+        the sender's LinkedIn profile, reacted to the sender's post or visited the site
+        themselves and whose ICP fit is `fit_min` or
         more (5 to 100, default 70), best fit first, `daily` of them a run (1 to 25, default 5). For
         requests with no message, give it one connection_request step with an empty body."""
         parsed, viewer, service = await leads_service(project_id, "create_campaign")

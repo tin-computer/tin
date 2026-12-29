@@ -147,8 +147,12 @@ def first_name(name: str | None) -> str:
 
 
 # A campaign's rule: which open leads its sender's daily run puts in it by itself.
-RULE_SOURCES = ("profile_view", "site_visit")
-RULE_SOURCE_WORDS = {"profile_view": "profile viewers", "site_visit": "site visitors"}
+RULE_SOURCES = ("profile_view", "post_reaction", "site_visit")
+RULE_SOURCE_WORDS = {
+    "profile_view": "profile viewers",
+    "post_reaction": "people who reacted to a post",
+    "site_visit": "site visitors",
+}
 # 1 to 4 was the scale before: a 3 there would let in nearly everyone on this one.
 RULE_FIT_RANGE = (5, 100)
 RULE_DAILY = 5
@@ -176,7 +180,9 @@ def checked_rule(rule: Any) -> dict[str, Any] | None:
         or not sources
         or any(source not in RULE_SOURCES for source in sources)
     ):
-        raise CampaignError("invalid", "A rule's sources are profile_view, site_visit or both.")
+        raise CampaignError(
+            "invalid", "A rule's sources are any of profile_view, post_reaction and site_visit."
+        )
     fit = None
     if rule.get("fit_min") is not None:
         fit = _number(rule["fit_min"])
@@ -214,7 +220,8 @@ def rule_of(campaign: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def rule_words(rule: dict[str, Any]) -> str:
-    who = " and ".join(RULE_SOURCE_WORDS[source] for source in rule["sources"])
+    *others, last = [RULE_SOURCE_WORDS[source] for source in rule["sources"]]
+    who = f"{', '.join(others)} and {last}" if others else last
     return f"Takes {who} with a fit of {rule['fit_min']:g} or more, {rule['daily']} a day"
 
 

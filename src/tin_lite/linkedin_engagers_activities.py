@@ -279,8 +279,7 @@ class LinkedInEngagersActivities:
             logger.exception("A LinkedIn read's alerts could not be posted.")
 
     async def _session(self, run) -> tuple[dict, dict]:
-        # The starter's own session, or the member's its `account` input names (the connections
-        # export, profile viewers); engagers take no account, so theirs is always the starter's.
+        # The starter's own session, or the member's its `account` input names.
         member = account_of(run)
         if member != run.started_by_clerk_user_id and not await self.db.has_project_access(
             project_id=run.project_id, clerk_user_id=member
@@ -367,7 +366,7 @@ class LinkedInEngagersActivities:
             key,
             {
                 "kind": "linkedin_posts",
-                "window_days": engagers.WINDOW_DAYS,
+                "window_days": engagers.window_of(run),
                 "limit": engagers.MAX_POSTS,
             },
             PostsResult,
@@ -396,7 +395,7 @@ class LinkedInEngagersActivities:
             4,
             f"Reading who reacted to {count} post{'s' if count != 1 else ''}"
             if count
-            else "No posts from the last 90 days",
+            else f"No posts from the last {engagers.window_of(run)} days",
         )
         return posts
 
@@ -434,7 +433,7 @@ class LinkedInEngagersActivities:
                     conn,
                     project_id=run.project_id,
                     run_id=run.id,
-                    member=run.started_by_clerk_user_id,
+                    member=account_of(run),
                     post=post,
                     people=[person.model_dump() for person in parsed.people],
                 )
@@ -515,6 +514,7 @@ class LinkedInEngagersActivities:
         notes = dict(control["notes"])
         icp = (await self.db.get_effect(f"{run.id}:engagers:icp")).result or {}
         notes["icp"] = icp.get("path")
+        notes["days"] = engagers.window_of(run)
         if notes.get("stopped"):
             notes["notice"] = SAYS.get(notes["stopped"], SAYS["access_denied"])
         notes["new_people"] = await self.db.pool.fetchval(
@@ -522,7 +522,8 @@ class LinkedInEngagersActivities:
             run.project_id,
             run.id,
         )
-        await self._alert(run)
+        if engagers.own(run):
+            await self._alert(run)
         await self._progress(run.id, "publish", 3, 4, "Writing the list")
         project = await self.db.get_project(run.project_id)
         key = f"{run.id}:engagers:files"
@@ -538,9 +539,7 @@ class LinkedInEngagersActivities:
                         if receipt is None:
                             await self.db.start_effect(conn, execution_key=key, operation=KEY)
                         documents = engagers.render(
-                            await engagers.engagers(
-                                conn, run.project_id, run.started_by_clerk_user_id
-                            ),
+                            await engagers.engagers(conn, run.project_id, account_of(run)),
                             notes=notes,
                             now=datetime.now(UTC),
                         )
@@ -616,6 +615,9 @@ class LinkedInEngagersActivities:
 
     @activity.defn(name="linkedin_engagers_accepted")
     async def accepted(self, run_id: str) -> dict:
+        # A run on a teammate's account leaves reading acceptances to the member's own runs.
+        if not engagers.own(await self._active(run_id)):
+            return {"outcome": "nothing", "accepted": 0}
         return await self._accepted(run_id)
 
     @activity.defn(name="linkedin_engagers_failure")

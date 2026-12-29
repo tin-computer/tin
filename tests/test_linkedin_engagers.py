@@ -10,6 +10,7 @@ import csv
 import io
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -185,7 +186,7 @@ class Router:
         return result
 
 
-async def engagers_run(f, *, by=None):
+async def engagers_run(f, *, by=None, **inputs):
     """A run of the workflow in the collection fixture's project, started by the member who
     connected LinkedIn unless `by` says otherwise."""
 
@@ -216,7 +217,7 @@ async def engagers_run(f, *, by=None):
         f"{engagers.KEY}:{run_id}",
         str(run_id),
         by or USER,
-        json.dumps({"project_id": str(f.project.id)}),
+        json.dumps({"project_id": str(f.project.id), **inputs}),
     )
     return str(run_id)
 
@@ -440,6 +441,50 @@ async def test_a_member_reads_only_with_their_own_linkedin(collection_db):
     run_id = await engagers_run(f, by=other)
     with pytest.raises(IntegrationAuthorizationError, match="Connect your own LinkedIn"):
         await work(f, Cloud([], {})).prepare(run_id)
+
+
+async def test_a_teammate_reads_the_founders_posts_for_fewer_days(collection_db, monkeypatch):
+    f = await fixture(collection_db)
+    teammate = "user_teammate"
+    await f.db.grant_project_membership(project_id=f.project.id, clerk_user_id=teammate)
+    only = post(1, 3)
+    cloud = Cloud([only], {only["thread_urn"]: [person(1, degree="1st"), person(2)]})
+    w = work(f, cloud)
+    alerted = []
+
+    async def alert(run):
+        alerted.append(run.id)
+
+    monkeypatch.setattr(w, "_alert", alert)
+    run_id = await engagers_run(f, by=teammate, account=USER, days=14)
+    notes = await run_through(w, run_id)
+    assert cloud.calls[0]["window_days"] == 14
+    # The founder's LinkedIn was read, so the relationships are theirs, not the teammate's.
+    founders = await records.relationships(f.db.pool, f.project.id, USER)
+    assert sorted(row["state"] for row in founders.values()) == ["connected", "none"]
+    assert await records.relationships(f.db.pool, f.project.id, teammate) == {}
+    someone = (await records.people(f.db.pool, f.project.id))[0]["id"]
+    async with f.db.pool.acquire() as conn:
+        mine = await records.person(conn, f.project.id, someone, viewer=USER)
+        theirs = await records.person(conn, f.project.id, someone, viewer=teammate)
+    assert mine["events"][0]["yours"] is True and theirs["events"][0]["yours"] is False
+    # Alerts and who accepted are left to the founder's own runs.
+    assert alerted == [] and notes["accepted"] == 0
+    rows, summary = listed(f.storage)
+    assert {row["Connected"] for row in rows} == {"yes", "no"}
+    assert "from the last 14 days" in summary
+
+    await run_through(w, await engagers_run(f))
+    assert len(alerted) == 1
+    assert [c["window_days"] for c in cloud.calls if c["kind"] == "linkedin_posts"] == [14, 90]
+
+
+@pytest.mark.parametrize(
+    ("days", "window"), [(None, 90), (14, 14), (1, 7), (400, 90), (True, 90), ("14", 90)]
+)
+def test_the_days_a_run_reads_stay_in_bounds(days, window):
+    assert engagers.window_of(SimpleNamespace(input={"days": days})) == window
+    assert engagers.window_of(SimpleNamespace(input=None)) == 90
 
 
 async def test_an_interrupted_read_is_never_bought_again(collection_db):
