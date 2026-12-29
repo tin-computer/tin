@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import time
 
@@ -70,6 +71,39 @@ async def test_requests_go_to_the_vetted_address_with_the_name_for_tls():
     assert seen[0].extensions["sni_hostname"] == "news.example"
     assert seen[0].headers["user-agent"] == "test-agent"
     assert "cookie" not in seen[1].headers
+
+
+async def test_two_sites_on_one_address_never_share_a_connection(monkeypatch):
+    """A CDN serves many sites from one address and refuses a request for one site on a
+    connection opened for another."""
+    connections = []
+
+    async def serve(stream, writer):
+        hosts = []
+        connections.append(hosts)
+        while head := await stream.readline():
+            while (line := await stream.readline()).strip():
+                name, _, value = line.decode().partition(":")
+                if name.lower() == "host":
+                    hosts.append(value.strip().partition(":")[0])
+            assert head.startswith(b"GET ")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+        writer.close()
+
+    async def local(self, host, port):
+        return "127.0.0.1"
+
+    monkeypatch.setattr(intel_http.PublicReader, "address", local)
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        async with intel_http.PublicReader(user_agent="test-agent") as r:
+            for host in ("news.example", "other.example"):
+                assert (await r.get(f"http://{host}:{port}/feed")).status == 200
+    finally:
+        server.close()
+    assert connections == [["news.example"], ["other.example"]]
 
 
 async def test_each_redirect_is_vetted_again():

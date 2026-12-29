@@ -161,6 +161,9 @@ class PublicReader:
             follow_redirects=False,
             cookies=_no_cookies(),
             timeout=TIMEOUT_SECONDS,
+            # Requests go to the vetted address, so a kept connection would be reused for any
+            # other site on that address (a CDN's), under the first site's TLS name: 403 or 421.
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
         self._resolver = resolver
         self._addresses: dict[tuple[str, int], str] = {}
