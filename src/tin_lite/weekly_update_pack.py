@@ -540,7 +540,10 @@ class PackReader:
                 "search", "page_this_week_vs_before", "ai_feature_pages_this_week_vs_before"
             )
         ]
-        hosts = [host for url in googled if (host := linking.host_of(url))]
+        # Without Search Console, the site is where the pages Tin asked Google to index are: they
+        # are only ever on a property the team opened to the project.
+        ours = googled or [row["url"] for row in rows("shipped", "indexing_requested")]
+        hosts = [host for url in ours if (host := linking.host_of(url))]
         site = self.site_host or (max(set(hosts), key=hosts.count) if hosts else None)
         # Google's own spelling of the host, with or without www.
         site = next((host for host in hosts if linking.same_site(host, site)), site)
