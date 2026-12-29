@@ -207,7 +207,7 @@ def revise(settings: Any, run: Any, proposal: Any = None) -> dict[str, Any]:
         route["note"] = (
             "Approval posts update.md and chart.png from this folder as they are then. To "
             "change a chart number, edit chart.json and Tin draws chart.png again at approval; "
-            "or replace chart.png with prepare_file_upload. notes.md is never posted."
+            "or replace chart.png with prepare_file_upload."
         )
         return route
     if pending:

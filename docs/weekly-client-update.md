@@ -35,11 +35,11 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 
 | Step | What it does |
 |---|---|
-| Prepare | Pins the week (the last full Monday to Sunday in the project's time zone, or the week holding the `week_of` input), the client's name (from `work_clients`, else the project's), the config and the Slack channels. A week that hasn't ended is refused before any spend. |
-| Gather | Code reads every source into the pack (below) and commits it to `reports/weekly-update/<Monday>/pack/` in one commit. A source that isn't connected or fails is a line in the pack's README; it never stops the week. |
-| Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). |
-| Check | Reads the writer's document (`reports/weekly-update/<child run>.md`) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. The leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
-| Publish | Commits the files below to `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a second commit. |
+| Prepare | Pins the week (the last full Monday to Sunday in the project's time zone, or the week holding the `week_of` input), the client's name (from `work_clients`, else the project's), the config, the Slack channels and the [working files'](#where-the-files-live) folder. A week that hasn't ended is refused before any spend. |
+| Gather | Code reads every source into the pack (below) and commits it to `pack/` in the working files' folder in one commit. A source that isn't connected or fails is a line in the pack's README; it never stops the week. |
+| Write | Starts `client.weekly_update_writer`, Antigravity on Gemini 4 Neon in the isolated sandbox, as a billed child on the parent's registry revision (start key `weekly:<run>:writer`). Another writer starts after a temporary provider failure, up to three in all, by the same rules as the intel judges (`intel_judge.transient_cause`). It gets the pack as a read-only folder in its sandbox, and its document is committed to the working files' folder. |
+| Check | Reads the writer's document (`writer-<child run>.md` with the working files) and the JSON block at its end. Tin sets the header, keeps bold only in highlights, replaces em and en dashes, and cuts runaway lists. The leads table takes people.json's `top_leads` in their order, with the writer's `who` and `did` for each (Tin's own words for one the writer skipped; a lead the writer added is left out). A failed writer fails the run with its own reason. An update Tin can't read still goes to review, with the header only in update.md and the writer's document in notes.md. |
+| Publish | Commits `notes.md` and `update.json` to the working files' folder, then `update.md` and `chart.json` to the project's `reports/weekly-update/<Monday>/`, then `chart.png` (drawn with Pillow and Geist from the pack's numbers) in a commit of its own. |
 | Post or wait | With `posting: automatic` the update goes straight to the posting steps below; no Decision is made. It still waits in Decisions when Tin couldn't read the writer's update, or when it posts in the Tin team's Slack and someone outside the team started it, saved the workflow, or changed its channel or `posting`. The ops channel hears of each one that waits or fails (`weekly_held`, [ops alerts](ops-alerts.md)). With `after_approval`, the default, every update waits. |
 | Review | Waits in Decisions ("Approve & post"), showing update.md and chart.png as they are in Files now, as approval will post them (a changed chart.json is noted, since approval draws it again). Once decided, the view keeps the run's own copy. The card's line counts what the update holds (highlights, lowlights, work done, leads) and says where approving posts it; how to change the files follows in the explanation MCP reads. Unanswered for six days, the Decision closes and nothing is posted, so the next Monday's run can start. Discard ends the run, nothing posted. |
 | Approve | Reads `update.md`, `chart.json` and `chart.png` as they are in Files at approval: what Tin posts. An update that posts on its own posts exactly what Tin saved, never a later edit; one changed while Tin was saving it fails and posts nothing. A changed `chart.json` is drawn again; otherwise `chart.png` is posted as it is, so an uploaded image replaces Tin's. The approved image is served from Tin for Slack (`procedure_screenshots`, 60 days). An update.md with nothing under its header, or a chart Tin can't use, fails the run with what to fix and posts nothing. |
@@ -48,6 +48,34 @@ A native parent with one agent child, like [daily intelligence](daily-intelligen
 Temporal history holds the run ID, the week's Monday and the writer's identifiers. The pack,
 the update and every message stay in Postgres and Files.
 
+## Where the files live
+
+A client's project is read by the client's own team, so it gets only the update. Everything Tin
+and the writer worked from belongs to the team project (`TIN_LITE_WORK_TEAM_PROJECT_ID`):
+
+| Project | Folder | Files |
+|---|---|---|
+| The client's | `reports/weekly-update/<Monday>/` | `update.md`, `chart.json`, `chart.png` |
+| The client's | `reports/weekly-update/` | `config.json`, when there is one |
+| The team's | `client-work/<client slug>/weekly-update/<Monday>/` | `pack/`, `writer-<child run>.md`, `notes.md`, `update.json` |
+
+- The slug is the client's in `work_clients` (`tin` for the team project itself, and
+  `project-<id>` for a project without one). `weekly_update_files.choose` settles the folder when
+  the run pins its week.
+- Code enforces this for every pinned version of the definition: `_commit` refuses to write any
+  file but `update.md` and `chart.json` to a project other than the team's (`chart.png` has a
+  commit of its own).
+- **The writer** still runs in the client's project, on its checkout and connections. The pack
+  reaches its sandbox as the read-only folder `/home/user/repos/_tin/weekly-update/`, unpacked
+  beside the checkout the way a connected repository is. Its document is committed to the team
+  project; its run names no output, keeps no narration and says only that the update is written.
+  A draft from a writer that stopped halfway isn't kept.
+- **Without a team project** the working files stay in the run's project, and what only the team
+  has is never read: no `meetings.md`, `slack.md` or `work.json`.
+
+`tests/test_weekly_update_files.py` plants a phrase in a call, a task, the log and Slack and fails
+if any of them is committed to a client's project or shown on its runs.
+
 ## The files to review
 
 | File | What it is |
@@ -55,8 +83,10 @@ the update and every message stay in Postgres and Files.
 | `update.md` | The message, in plain Markdown: `# ` the header line, `## ` a section, `- ` a bullet, `**…**` bold. `## Work done` and `## Leads` (a Markdown table, each name a link to People) go in the thread, each as its own reply; every other section in the top message. Posted as it is at approval. |
 | `chart.png` | The image posted under the header. Replace it with an upload (`prepare_file_upload`) or delete it to post none. |
 | `chart.json` | The chart's tiles: title, value, line and 13 bars each, at most two. Change it and Tin draws `chart.png` again at approval; an empty `panels` list posts no image. |
-| `notes.md` | Never posted: the writer's notes, where each claim came from, Tin's changes and each source's status. |
-| `update.json` | The writer's update as Tin checked it. |
+
+Two more are with the working files, for the team: `notes.md`, the writer's notes, where each claim
+came from, Tin's changes and each source's status; and `update.json`, the writer's update as Tin
+checked it.
 
 So a teammate's coding agent edits a week that waits for approval like this: `read_project_file` on `update.md`,
 `commit_project_changes` with an `edit`, optionally `chart.json` the same way or a new
@@ -74,7 +104,7 @@ So a teammate's coding agent edits a week that waits for approval like this: `re
 | `shipped.json` | Google indexing, GitHub | pages Google was asked to index this week (`requested` only) and the website repository's default-branch commits, with who made each |
 | `work.json` | Work, the log, runs | items changed this week or in progress, each marked `finished_this_week` or not, stream steps marked, the log's lines, and the project's runs with their outputs |
 | `meetings.md` | The team project's files | the client's calls in the week, whole with their transcripts (at most six, 40k characters each, 120k in all), and the summary of the last call before it, from every file in the team project's `meetings/<client slug>/` (`meetings/tin/` for the team project itself) whose name starts with its date, whoever filed it; any line about Tin's fees left out |
-| `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json`. Only a channel shared with another workspace (Slack Connect) is read, since the pack sits in the client's own files: a team-only channel is named in the README and left out. In calls and Slack alike, lines about fees are dropped and anything shaped like a credential is masked |
+| `slack.md` | The team's Slack | the week's messages in the client's channels with the team, from Monday 00:00 to the run's start, oldest first, with thread replies; each marked `team (name)`, `client` or `a bot`, and those after Sunday marked as context. Read through the team project's Slack connection (it needs the history scopes and Tin's app in each channel); the channels and who is on the team come from the team project's `reports/weekly-update/slack.json`. Only a channel shared with another workspace (Slack Connect) is read, since the writer writes for the client: a team-only channel is named in the README and left out. In calls and Slack alike, lines about fees are dropped and anything shaped like a credential is masked |
 
 Definitions:
 
@@ -121,7 +151,7 @@ Tin Analytics (6), each optional, so a client with only some connected still run
   team delivered; they are never a source of a number, and the update never contradicts a
   count the team gave the client there. Whose work it is: the client's commits and posts are theirs, one system is one
   line. `company.md` section 7 binds every line.
-- `skills/weekly-update`: where the pack and files are, `call_service` examples and the JSON
+- `skills/weekly-update`: where the pack and the project's files are, `call_service` examples and the JSON
   format.
 - `skills/ste-writing`: the same plain-writing skill as `content.blog_post`.
 - `skills/update-check`: `check_update.py` checks the header, counts and the lowlight ratio,
@@ -196,7 +226,8 @@ On the client's project, as a team member:
    snapshot workflow.
 
 To run one week again, start it with `week_of` set to any day of that week. The new run
-replaces that week's files; Files keep the history.
+replaces that week's files; Files keep the history, so a file an older version left in a project
+stays there, and in its history, until someone removes it.
 
 ## Costs
 

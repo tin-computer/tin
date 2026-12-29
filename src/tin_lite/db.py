@@ -7968,7 +7968,8 @@ class Database:
                      AND status IN ('pending', 'running') AND canonical_commit_sha IS NULL""",
                 run_id,
             )
-            if isinstance(result.get("checkpoint"), dict):
+            # A document for the team's files is never offered on the run.
+            if isinstance(result.get("checkpoint"), dict) and not result.get("for_team"):
                 await self.retain_procedure_output(
                     conn,
                     run_id=run_id,
@@ -8039,15 +8040,39 @@ class Database:
                     dedupe_key=f"{execution_key}:canonical_commit_created",
                 )
 
+    async def complete_team_output(
+        self,
+        conn: asyncpg.Connection,
+        *,
+        execution_key: str,
+        run_id: UUID,
+        result: dict[str, Any],
+    ) -> None:
+        """A document committed to the team project (weekly_update_files): the receipt says
+        where it is, and the run, which the client's members can read, names no output."""
+        async with conn.transaction():
+            await self.complete_effect(conn, execution_key=execution_key, result=result)
+            await conn.execute(
+                """UPDATE workflow_runs
+                   SET retained_output = NULL,
+                       progress_mode = 'steps', progress_step = 'finalize',
+                       progress_current = 2, progress_total = 3, progress_percent = NULL,
+                       progress_summary = 'Result saved. Finishing the run.',
+                       progress_updated_at = now(), heartbeat_at = now()
+                   WHERE id = $1 AND executor = 'codex.procedure'
+                     AND status IN ('pending', 'running')""",
+                run_id,
+            )
+
     async def complete_procedure_projection(
         self,
         conn: asyncpg.Connection,
         *,
         execution_key: str,
         run_id: UUID,
-        canonical_commit_sha: str,
-        artifact_path: str,
-        artifact_ref: str,
+        canonical_commit_sha: str | None,
+        artifact_path: str | None,
+        artifact_ref: str | None,
         details: dict[str, Any],
         summary: str,
     ) -> None:
