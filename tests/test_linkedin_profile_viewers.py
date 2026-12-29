@@ -519,6 +519,48 @@ async def test_a_long_read_of_who_accepted_heartbeats_while_it_waits(collection_
     assert beats.count({"waiting": "linkedin_relationships"}) >= 3
 
 
+@pytest.mark.parametrize("sandbox", ["sandbox-1", None])
+async def test_a_read_of_who_accepted_lost_on_the_way_is_read_again_once(collection_db, sandbox):
+    f = await fixture(collection_db)
+    cloud = Cloud([[viewer("Ada", who=member(1)), viewer("Bob", who=member(2))]])
+    w = work(f, cloud)
+    await run_through(w, await viewers_run(f))
+    await two_requests_out(f)
+    cloud.states = {member(1): "connected"}
+    whole, lost = cloud.engagement, []
+
+    async def engagement(conn, *, execution_key, **kwargs):
+        # The answer came back, but the database connection had dropped while it waited.
+        await f.db.save_effect_progress(
+            conn, execution_key=execution_key, result={"sandbox_id": sandbox} if sandbox else {}
+        )
+        lost.append(execution_key)
+        raise RuntimeError("connection has been released back to the pool")
+
+    cloud.engagement = engagement
+    run_id = await viewers_run(f)
+    with pytest.raises(RuntimeError):
+        await w.viewers_accepted(run_id)
+    cloud.engagement = whole
+    assert (await w.viewers_accepted(run_id))["accepted"] == 1
+    assert cloud.cleaned == (["sandbox-1"] if sandbox else [])
+    row = await f.db.pool.fetchrow("SELECT * FROM linkedin_accept_reads WHERE member=$1", USER)
+    assert row["daily_ok_at"] is not None and row["daily_failed_at"] is None
+
+    # Lost twice, it waits for tomorrow's read and says why.
+    await f.db.pool.execute("UPDATE linkedin_request_batches SET checked_at=NULL")
+    cloud.engagement = engagement
+    run_id = await viewers_run(f)
+    lost.clear()
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            await w.viewers_accepted(run_id)
+    assert (await w.viewers_accepted(run_id)) == {"outcome": "unread", "accepted": 0}
+    assert lost == [f"{run_id}:viewers:accepted", f"{run_id}:viewers:accepted:again"]
+    row = await f.db.pool.fetchrow("SELECT * FROM linkedin_accept_reads WHERE member=$1", USER)
+    assert row["daily_reason"] == "interrupted"
+
+
 async def test_a_signed_out_session_stops_the_run_with_what_to_do(collection_db):
     f = await fixture(collection_db)
     cloud = Cloud([[viewer("Ada", slug="ada")]], errors={0: "session_expired"})

@@ -159,11 +159,52 @@ async def saved_session(db, settings, cipher, project_id, member) -> tuple[dict,
     return sealed["session"], sealed["actor"]
 
 
+async def _relationships(db, cloud, run, member, key, targets, session, actor):
+    """One receipted read of where the member stands with `targets`: (states, None), or
+    (None, why). `interrupted` when the read started and its answer never got saved."""
+
+    async with db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, receipt):
+        if receipt is not None:
+            saved = receipt.result or {}
+            if receipt.status == "completed":
+                return saved.get("states"), saved.get("reason")
+            if saved.get("sandbox_id"):
+                await cloud.cleanup(saved["sandbox_id"])
+            await db.complete_effect(
+                conn, execution_key=key, result={"outcome": "error", "reason": "interrupted"}
+            )
+            return None, "interrupted"
+        await db.start_effect(conn, execution_key=key, operation=ENGAGEMENT_OPERATION)
+        try:
+            async with beating("linkedin_relationships"):
+                raw = await cloud.engagement(
+                    conn,
+                    execution_key=key,
+                    run_id=run.id,
+                    session=session,
+                    packet={"kind": "linkedin_relationships", "members": targets, "actor": actor},
+                )
+            result = RelationshipsResult.model_validate(raw)
+        except (CollectionError, ValueError) as error:
+            code = getattr(error, "code", "unsupported_contract")
+            await db.complete_effect(
+                conn, execution_key=key, result={"outcome": "error", "reason": code}
+            )
+            if code in STOPS:
+                async with db.pool.acquire() as other:
+                    await requests.pause(other, member, code)
+            return None, code
+        states = {p.member: p.state for p in result.people}
+        await db.complete_effect(conn, execution_key=key, result={"states": states})
+        return states, None
+
+
 async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
     """Read who accepted the connection requests of the run's member (account_of) on its
     project that still wait for an answer: one receipted read of up to 20, least recently read
     first. A read that can't run counts as done for today; LinkedIn objecting pauses their
-    sending, as a send would."""
+    sending, as a send would. It only reads, so one lost on the way (a restart, a database
+    connection that dropped while it waited) is read again, once, under its own receipt."""
 
     member = account_of(run)
     now = datetime.now(UTC)
@@ -179,45 +220,13 @@ async def read_accepted(db, settings, cipher, cloud, run, *, key: str) -> dict:
             await requests.read_at(conn, run.project_id, member, now)
             await requests.read_went(conn, run.project_id, member, "daily", "session")
         return {"outcome": "unread"}
-    failed = None
-    async with db.effect_lock(key, ENGAGEMENT_OPERATION) as (conn, receipt):
-        states = None
-        if receipt is not None and receipt.status == "completed":
-            states = (receipt.result or {}).get("states")
-            failed = None if states is not None else (receipt.result or {}).get("reason")
-        elif receipt is None:
-            await db.start_effect(conn, execution_key=key, operation=ENGAGEMENT_OPERATION)
-            try:
-                async with beating("linkedin_relationships"):
-                    raw = await cloud.engagement(
-                        conn,
-                        execution_key=key,
-                        run_id=run.id,
-                        session=session,
-                        packet={
-                            "kind": "linkedin_relationships",
-                            "members": [row["target"] for row in waiting],
-                            "actor": actor,
-                        },
-                    )
-                result = RelationshipsResult.model_validate(raw)
-                states = {p.member: p.state for p in result.people}
-                await db.complete_effect(conn, execution_key=key, result={"states": states})
-            except (CollectionError, ValueError) as error:
-                code = getattr(error, "code", "unsupported_contract")
-                failed = code
-                await db.complete_effect(
-                    conn, execution_key=key, result={"outcome": "error", "reason": code}
-                )
-                if code in STOPS:
-                    async with db.pool.acquire() as other:
-                        await requests.pause(other, member, code)
-        elif (receipt.result or {}).get("sandbox_id"):
-            failed = "interrupted"
-            await cloud.cleanup(receipt.result["sandbox_id"])
-            await db.complete_effect(
-                conn, execution_key=key, result={"outcome": "error", "reason": "interrupted"}
-            )
+    states, failed = None, None
+    for attempt in (key, f"{key}:again"):
+        states, failed = await _relationships(
+            db, cloud, run, member, attempt, [row["target"] for row in waiting], session, actor
+        )
+        if failed != "interrupted":
+            break
     async with db.pool.acquire() as conn, conn.transaction():
         if states is None:
             await requests.read_at(conn, run.project_id, member, now)

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from temporalio.exceptions import ApplicationError
 from test_connection_collection import (
     ACTOR,
     FRIEND,
@@ -797,6 +798,129 @@ async def test_a_network_search_never_waits_for_chrome(collection_db):
     )
     # A friend's search would move to Chrome here; the whole network pauses for the member.
     assert state["state"] == "paused" and state["reason"] == "cloud_failed"
+
+
+async def finish(f, run_id, monkeypatch):
+    """The run's last step, with its files kept here instead of in Files."""
+
+    from tin_lite import connection_collection_activities as activities
+
+    saved = {}
+
+    async def publish(**kwargs):
+        saved.update(kwargs["documents"])
+        return "f" * 40
+
+    monkeypatch.setattr(activities, "publish_artifacts", publish)
+    acts = CollectionActivities(
+        database=f.db, storage=None, settings=f.store.settings, cipher=f.cipher
+    )
+    try:
+        await acts.publish(str(run_id))
+    except ApplicationError:
+        await acts.failure({"run_id": str(run_id), "reason": "x", "kind": "internal"})
+    return await f.db.get_run(run_id), json.loads(saved[f"connections/{run_id}/manifest.json"])
+
+
+@pytest.mark.parametrize("mode", ["cloud_only", "cloud_preferred"])
+async def test_a_page_tin_cannot_read_says_so_on_the_run(collection_db, monkeypatch, mode):
+    f = await prepared(collection_db)
+    job = await new_run(f, friends=[], mode=mode, keywords="founder")
+
+    class Unknown:
+        async def page(self, job, session, source):
+            raise CollectionError("unsupported_search_contract", "no_next_control")
+
+    await step(f.store, Unknown(), f.cipher, job["run_id"])
+    run, manifest = await finish(f, job["run_id"], monkeypatch)
+    assert run.status.value == "failed"
+    assert run.error_message.startswith("Tin couldn't read LinkedIn's results page.")
+    detail = await f.db.pool.fetchval(
+        "SELECT error_detail FROM workflow_runs WHERE id=$1", job["run_id"]
+    )
+    assert detail == "LinkedIn collection: unsupported_search_contract (no_next_control)"
+    # The failure step that runs after publishing keeps the reason too.
+    kept = await f.db.pool.fetchval(
+        "SELECT reason FROM connection_collection_jobs WHERE run_id=$1", job["run_id"]
+    )
+    assert kept == manifest["reason"] == "unsupported_search_contract"
+    assert manifest["coverage"]["0"] == {
+        "reason": "unsupported_search_contract",
+        "pages": 0,
+        "people": 0,
+        "detail": "no_next_control",
+    }
+
+
+async def test_a_busy_place_search_ends_the_run_at_once(collection_db, monkeypatch):
+    f = await prepared(collection_db)
+    job = await new_run(f, friends=[], keywords="founder", location="Istanbul")
+
+    class Busy:
+        async def page(self, job, session, source):
+            assert "geo" not in source
+            raise CollectionError("place_unavailable")
+
+    await step(f.store, Busy(), f.cipher, job["run_id"])
+    run, _ = await finish(f, job["run_id"], monkeypatch)
+    assert run.status.value == "failed" and run.error_kind == "transient"
+    assert run.error_message.startswith("LinkedIn's place search was busy")
+
+
+async def test_a_place_found_before_is_sent_with_the_next_search(collection_db):
+    f = await prepared(collection_db)
+    first = await new_run(f, friends=[], keywords="founder", location="Istanbul")
+    await f.db.pool.execute(
+        "UPDATE connection_collection_jobs SET state='completed', sources=$2::jsonb "
+        "WHERE run_id=$1",
+        first["run_id"],
+        json.dumps(
+            {
+                "0": {
+                    "collection_url": "https://www.linkedin.com/search/results/people/"
+                    "?network=%5B%22S%22%5D&keywords=%2212345%22&geoUrn=%5B%22100170895%22%5D"
+                }
+            }
+        ),
+    )
+    await f.db.pool.execute(
+        "DELETE FROM connection_collection_account_leases WHERE run_id=$1", first["run_id"]
+    )
+    job = await new_run(f, friends=[], keywords="CTO", location=" istanbul ")
+    sent = []
+
+    class Cloud:
+        async def page(self, job, session, source):
+            sent.append(source)
+            raise CollectionError("cloud_failed")
+
+    await step(f.store, Cloud(), f.cipher, job["run_id"])
+    assert sent[0]["geo"] == "100170895"
+
+
+async def test_a_limit_that_outlasts_the_run_is_named_in_its_line(collection_db, monkeypatch):
+    f = await prepared(collection_db)
+    job = await new_run(f, friends=[], keywords="founder")
+
+    class Limited:
+        async def page(self, job, session, source):
+            raise CollectionError("rate_limited")
+
+    await step(f.store, Limited(), f.cipher, job["run_id"])
+    await f.db.pool.execute(
+        "UPDATE connection_collection_jobs SET deadline=now() WHERE run_id=$1", job["run_id"]
+    )
+    acts = CollectionActivities(
+        database=f.db, storage=None, settings=f.store.settings, cipher=f.cipher
+    )
+    assert await acts.poll(str(job["run_id"])) is True
+    run, manifest = await finish(f, job["run_id"], monkeypatch)
+    assert manifest["reason"] == "rate_limited"
+    assert run.status.value == "succeeded"
+    assert run.progress_summary == (
+        "Partial collection: 0 people saved. LinkedIn limited searches on this account. "
+        "Start it again later."
+    )
 
 
 OTHER = "https://www.linkedin.com/in/other-friend"
