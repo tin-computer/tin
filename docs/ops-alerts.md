@@ -39,7 +39,7 @@ What clients should have got (`ops_checks.py`):
 | Check | Opens when |
 |---|---|
 | `blog_not_live`, `blog_not_in_sitemap` | A post Tin publishes without a review (`delivery: main`) isn't on the site 3 hours after its slot, or its page answers and the sitemap leaves it out. A post someone merged by hand counts. A site that refuses robots proves nothing. |
-| `brief_unposted` | A daily brief isn't in the client's channel 2 hours after its slot, though the run didn't fail. |
+| `brief_unposted` | A daily brief isn't in the client's channel 2 hours after its slot, though the run didn't fail. Runs with `post_brief` off don't count. |
 | `weekly_unposted` | A [weekly update](weekly-client-update.md) isn't in the client's channel after 3 hours: it waits in Decisions, or finished without posting. One set to post on its own is told of as soon as it waits. |
 | `requests_unsent` | A member's connection requests waited through a whole sending day and none went out, or under half of what the day allows on two days running. |
 | `report_unsent` | A [Growth Channel Report](growth-channel-report.md) wasn't sent within the hour. One Tin skipped because the site didn't load is only in the digest. |

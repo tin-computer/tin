@@ -327,6 +327,17 @@ async def test_a_brief_that_never_reached_slack(db):
     assert await ops_checks.briefs_unposted(db, SETTINGS, now=NOW) == []
 
 
+async def test_a_brief_told_not_to_post_is_not_missing(db):
+    acme = await client(db, "Acme")
+    await db.pool.execute(
+        "INSERT INTO intel_projects (project_id, slack_channel_id) VALUES ($1, 'C1')", acme
+    )
+    await scheduled(db, acme, "intel.daily", NOW - 27 * HOUR, inputs={"post_brief": True})
+    assert len(await ops_checks.briefs_unposted(db, SETTINGS, now=NOW)) == 1
+    await scheduled(db, acme, "intel.daily", NOW - 3 * HOUR, inputs={"post_brief": False})
+    assert await ops_checks.briefs_unposted(db, SETTINGS, now=NOW) == []
+
+
 async def test_a_weekly_update_that_waits(db):
     cruvo = await client(db, "Cruvo")
     key = "client.weekly_update"
