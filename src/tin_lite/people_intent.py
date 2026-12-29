@@ -666,8 +666,9 @@ def _work_out(
         # current list counts, not all of them together. What happened at another company the
         # person runs or works for counts for them, never for the colleagues they are filed with.
         own = [item for one in person["triggers"] for item in _here(key, [one]) or [one]]
-        lists = [own, *news.get(key, ())]
+        lists = [*news.get(key, ())]
         lists += [_here(key, visit["triggers"]) for visit in visits.values()]
+        lists.append(own)
         current = [[item for item in listed if item["at"] >= since] for listed in lists]
         triggers = max(current, key=len, default=[])
         company = company_part(signals, now=now)
