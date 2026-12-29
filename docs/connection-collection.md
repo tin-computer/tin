@@ -291,8 +291,9 @@ Before wider rollout, verify full pagination, matching cloud and DOM page bounda
 correct identity, preserved normal-browser login through cleanup and later source checks,
 and recovery after worker/sandbox interruption. Missing page numbers, ambiguous continuation
 controls, hidden results and unsupported markup stop collection rather than imply completion.
-The one exception is a first page of one to nine people with no page control at all, shown or
-hidden: results that fit on one page come without them, and that page is the whole search.
+Results that fit on one page, a full page of ten too, come with no page control at all (seen
+29 December 2026). Tin then asks for the next page, and LinkedIn's "No results found" there ends
+the search; it never takes the missing controls themselves for the end.
 Rebuild this dedicated image and set `TIN_LITE_LINKEDIN_TEMPLATE` to its new template ID.
 Existing jobs retain their pinned image; create a new run to use the new adapter.
 

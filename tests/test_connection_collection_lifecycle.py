@@ -800,6 +800,40 @@ async def test_a_network_search_never_waits_for_chrome(collection_db):
     assert state["state"] == "paused" and state["reason"] == "cloud_failed"
 
 
+async def test_a_search_that_fits_on_one_page_completes(collection_db):
+    from test_linkedin_document import document as html
+    from test_linkedin_document import one_page
+
+    f = await prepared(collection_db)
+    job = await new_run(f, friends=[], keywords="founder")
+
+    def respond(request):
+        if request.url.path == "/voyager/api/me":
+            return httpx.Response(200, json={"miniProfile": {"publicIdentifier": "owner"}})
+        if request.url.params.get("page", "1") == "1":
+            return httpx.Response(200, text=one_page(*range(1, 11)))
+        return httpx.Response(200, text=html("<p>No results found</p>"))
+
+    class Cloud:
+        async def page(self, job, session, source):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                found = await read_page(
+                    session, source, "founder", job["next_page"], client=client, document=True
+                )
+                return {**found, "observed_at": datetime.now(UTC).isoformat()}
+
+    await step(f.store, Cloud(), f.cipher, job["run_id"])
+    await step(f.store, Cloud(), f.cipher, job["run_id"])
+    final = record(
+        await f.db.pool.fetchrow(
+            "SELECT * FROM connection_collection_jobs WHERE run_id=$1", job["run_id"]
+        )
+    )
+    assert final["state"] == "completed"
+    assert final["coverage"]["0"]["reason"] == "visible_results_exhausted"
+    assert final["coverage"]["0"]["people"] == 10
+
+
 async def finish(f, run_id, monkeypatch):
     """The run's last step, with its files kept here instead of in Files."""
 
