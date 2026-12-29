@@ -556,7 +556,7 @@ async def rule_people(
     of the company page, or visited the site themselves (as its sources say), best fit first
     then whoever did so last. As for a tag's people, they are in no campaign, were never in
     this one, weren't taken out of one by a member, aren't customers, and the sender can ask
-    them now.""" 
+    them now."""
     from tin_lite import people_icp
 
     rule = campaigns.rule_of(campaign)
