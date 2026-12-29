@@ -346,6 +346,20 @@ EX = {
         ["## Your growth plan", "**Your next steps**"],
         ["## Growth plan", "Your plan is ready."],
     ),
+    "empty_heading": (
+        [
+            "## Across twenty-five recent preprints",
+            "## One paper up close",
+            "## Behind the jump on arXiv",
+            "## The bigger picture",
+        ],
+        [
+            "## Six of 25 jars could be traced",
+            "## The jar with no code",
+            "Across twenty-five jars, six had a code.",
+            "## Behind the counter at the honey shop",
+        ],
+    ),
     "title_case_heading": (
         ["## How To Get Started With Your Account", "# Our Proven Growth Process"],
         ["## How to get started", "## Site authority"],
@@ -582,6 +596,10 @@ def test_outputs_that_keep_the_rules_need_no_fix() -> None:
 def test_each_output_is_held_to_its_length_and_shape() -> None:
     short = _outputs(description="Too short.")
     assert "description" in _fixes(short)
+
+    packed = _outputs(intro="We read it. " + "word " * 25 + "end. That is all.")
+    assert "a sentence of 26 words" in _fixes(packed)
+    assert _fixes(_outputs(intro="A short sentence here. " * 40)) == ""
 
     summary = _outputs(slack_summary="One. Two. Three sentences is one too many here.")
     assert "sentence" in _fixes(summary)

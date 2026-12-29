@@ -47,6 +47,8 @@ title, introduction and summary describe only today's subject.
 - The writing-style files. They govern every sentence.
 - `$ste-writing`, for planning and rewriting: plain, controlled English as a loose foundation.
   Where it disagrees with the client's style files or `blog.md`, the client's rules win.
+- `$blog-outline`, for ordering the post, its headings and its introduction before it is written,
+  and for testing them on someone who doesn't know the subject.
 - `$blog-check`, a script that checks the finished text for lengths, shape, calls to action and
   wording that reads as machine-written.
 - The website repository, with every earlier post and header.
@@ -111,8 +113,7 @@ Before you write, read `$ste-writing` and write `/home/tin-work/scratch/plan.md`
   steps of one argument, not findings of their own. When a step would make a good headline by
   itself, it's another post: put it under "Next subjects";
 - the work we did, with counts: pages opened, sources compared, snapshots read, tests run;
-- each section's heading with its opening sentence, and the reader's next question at each
-  transition;
+- the sections in order, each with the one thing it has to get across;
 - the names and terms readers search for: the companies, people, products and the trend's
   own words;
 - the story: who did what, what went differently from what they or you expected, and the one
@@ -123,8 +124,9 @@ Before you write, read `$ste-writing` and write `/home/tin-work/scratch/plan.md`
 Every output of this run comes from this plan. Copy it into your notes under "## Plan".
 
 Then get it down to what you'd tell someone at lunch. Write `/home/tin-work/scratch/story.md`
-in full spoken sentences and no more than 250 words: what happened, the one thing that is odd about it,
-the example that shows it, what you make of it, and what you still don't know. A finding that
+in full spoken sentences and no more than 250 words: whatever your listener has to know first,
+what happened, the one thing that is odd about it, the example that shows it, what you make of it,
+and what you still don't know. A finding that
 isn't in there isn't in the post. If the story needs an "also" or a "then I tried another one",
 it is two stories: keep the one you'd tell first. Often the best one is the small thing you
 noticed late, not the news you started from. Under it, list the facts the post may use, twelve
@@ -135,31 +137,47 @@ When the story says something is broken, wrong or unsafe, find out who would rea
 and when: follow the real inputs, not only one you made up. The post says so next to the claim,
 however much smaller it makes the story. If nobody would, it isn't the story.
 
+## Outline it, paragraph by paragraph
+
+Decide what every paragraph says, and in what order, before anybody writes one. After an hour with
+this subject you no longer notice which words need explaining, so a simple idea comes out
+complicated. The outline is where you catch that. Follow `$blog-outline` and write
+`/home/tin-work/scratch/outline.md`: the post in one sentence for a friend in another field, what
+that friend has to know first, the introduction in full, then each section's heading and one line for
+the point of every paragraph. A stranger reads it, and you fix it until they get the
+story, before the writer starts.
+
 ## Write the post
 
 You have read too much by now to write this simply, so a fresh pair of hands drafts it. Start one
-subagent as the writer and give it `story.md`, the client's style files (the persona's file with
-them, when there is one), and from this prompt the rules for the title and introduction and the
-whole of "How it should sound". Tell it to write the post from the story alone, as plain Markdown
-in `/home/tin-work/scratch/draft.md` with nothing but paragraphs, a few headings and links, and
-to use a fact from the list only where the story needs it. Then read the draft against your
-research. Correct what is wrong and leave out what isn't so; don't add what it left out.
+subagent as the writer and give it `outline.md` and `story.md`, the client's style files (the
+persona's file with them, when there is one), and from this prompt the rules for the title and
+introduction and the whole of "How it should sound". Tell it to write the post from those two files
+alone, as plain Markdown in `/home/tin-work/scratch/draft.md` with nothing but paragraphs, the
+outline's headings and links: the outline's points in the outline's order, and a fact from the list
+only where the story needs it. The introduction is already written: the writer may say it more simply,
+never joins two of its sentences and never adds to it. For the rest, the outline settles what is said and when; the sentences are the
+writer's own, and a paragraph never reads like its line in the outline with words added. Then read
+the draft against the outline and your research. Correct what is wrong and leave out what isn't so;
+don't add what it left out.
+
+**Test the introduction on a stranger** before you build anything, as `$blog-outline` says. It decides
+whether anyone reads the rest, so it has to be clear the first time through: what happened, why it
+matters and what we found, with nothing in it that the reader doesn't need yet.
 
 When the draft holds up as a piece of writing, build the page from it in the repository, with the
-components and structure the newest posts use. Let the subject set the length, never past 5,000 words. Every
-heading names the group or gives the section's main message, with the specific names and
-numbers readers search for. Someone who reads only the headings and the first sentence under
-each should still get the story. Keep the site's
+components and structure the newest posts use. Let the subject set the length, never past 5,000 words. Keep
+the outline's headings, with the names readers search for where they fit, and keep the site's
 heading style: don't add italics or other styling its headings don't already use.
 
 The title and introduction make a reader curious. The title on the page tells the post's main
 story, so a curious outsider understands what happened without knowing the jargon. It says
 what a name is when the story hangs on it and keeps the names and words people search for, at
 any length. When `blog.md` lists titles and headings this client's editor picked, use them as
-examples and write new ones that work the same way. The introduction opens with the main
-message (the context, the news and what it means for the reader), not the topic. After that,
+examples and write new ones that work the same way. The introduction follows `$blog-outline`: grown
+from the two sentences you'd say to a friend, one thing to a sentence, each clear from the ones before it. After that,
 each section and paragraph picks up from what the one before it left the reader wanting to
-know. The introduction may run to about 80 words; its details belong in the body. Round the
+know. The introduction rarely needs more than 100 words; its details belong in the body. Round the
 numbers in both (6k+, 900+); exact figures stay in the body, the tables and the summary.
 
 Write the search result too, whatever `blog.md` or the earlier posts do. Google shows about 60
@@ -246,11 +264,12 @@ as long. It spends them differently:
   asking at that point.
 
 Open with what happened, told as a story a stranger can follow: who did it, and what was odd
-about it. By the end of the introduction the reader also knows why it matters and what we
+about it. Leave out every name and term the story can do without, and explain a word only when the
+story is about it. By the end of the introduction the reader also knows why it matters and what we
 found, in words that need no explaining; the technical detail comes further down. Don't open with the date, with what we audited, or with what the post covers, and don't
 open the way any of the client's last five posts did. Check those five for phrases and moves you
 are about to use again, too; a reader who follows the blog notices the second time. Use a heading where the subject turns,
-about one for every 300 words, in the plain words you'd use to tell someone what comes next.
+about one for every 300 words, in plain words that say what this section holds.
 
 None of this is a licence to pad or to act chatty. Don't add a joke, an aside or a "but" because
 the list above has one. And never invent: no experience, memory, conversation or feeling that
@@ -316,14 +335,18 @@ team decides.
 When the page is built and every other output is written, start one fresh subagent as the
 editor. Give it the post's text, your survey and LinkedIn draft (with the image headline),
 `blog.md`, the writing-style files (the persona's file with them, when there is one),
-`$ste-writing`, this prompt's rules for the title, introduction, headings and paragraphs and the
-whole of "How it should sound", and nothing from your research: reading the post the way a reader
-does is what lets it cut. Tell it to:
+`$ste-writing`, this prompt's rules for the title, introduction, headings and paragraphs, the whole
+of "How it should sound", `$blog-outline`, and nothing from your research:
+reading the post the way a reader does is what lets it cut. Tell it to:
 
-1. Write the outline from the text, to `/home/tin-work/scratch/outline.md`: the reader's
-   question, the main answer, each heading with its opening sentence, and the reader's next
-   question at each transition. Read the headings alone, then with their opening sentences,
-   and fix gaps, repeats and headings that only name a topic.
+1. Read the introduction alone, as someone from another field, and write down in one plain sentence
+   what it says. Mark each word that stops you and each detail that could wait for the body.
+   If your sentence is much simpler than the introduction, the introduction is still too
+   complicated: tell it again in the order a stranger needs. Otherwise leave it alone, since
+   strangers have tested it. Then write one line per paragraph for the whole post, from the text alone, to
+   `/home/tin-work/scratch/outline-final.md`, under the post's headings. Fix every place where a
+   line doesn't follow from the one above, repeats an earlier one or needs something told later,
+   and every heading that would fit another post.
 2. Read the post once as someone who opened it from a link and owes it nothing. Mark every place
    where you would stop, skim or go back to read a sentence twice, and fix those places in the
    page source, by those rules. Cut whole details and whole sentences that don't serve the main
@@ -342,8 +365,9 @@ does is what lets it cut. Tell it to:
 4. Return the outline, the post's word count before and after, the sections it changed most
    and what it changed in the other outputs.
 
-Read what it changed and keep what makes the post better. Then look at the page again at both
-widths, recount the title and description, and run lint and types. Put the outline in your
+Read what it changed and keep what makes the post better. If the introduction changed, test it on one
+more stranger. Then look at the page again at both
+widths, recount the title and description, and run lint and types. Put `outline-final.md` in your
 notes under "## Outline".
 
 ## Check the text

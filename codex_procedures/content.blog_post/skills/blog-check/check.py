@@ -45,6 +45,8 @@ QUESTION_WORDS = 8
 OPTION_WORDS = 4
 SUMMARY_WORDS = 40
 DESCRIPTION_CHARS = (120, 155)
+INTRO_WORDS = 110
+INTRO_SENTENCE_WORDS = 25
 
 CALL = re.compile(
     r"\bbook (?:a |an |your )?(?:free )?(?:\d+[- ]minute )?(?:call|demo|meeting)\b"
@@ -336,6 +338,32 @@ def check_survey(survey: dict) -> list[dict]:
     return out
 
 
+def check_intro(intro: str) -> list[dict]:
+    """A reader meets the subject here, so each sentence carries one thing."""
+    out: list[dict] = []
+    if _words(intro) > INTRO_WORDS:
+        out.append(
+            _problem(
+                "check",
+                "intro",
+                f"{_words(intro)} words",
+                "60 to 100 is usual: leave out what the story can do without",
+            )
+        )
+    for sentence in re.split(r"(?<=[.!?])[\"'\u201d\u2019)]*\s+", intro.strip()):
+        if _words(sentence) > INTRO_SENTENCE_WORDS:
+            out.append(
+                _problem(
+                    "fix",
+                    "intro",
+                    f"a sentence of {_words(sentence)} words",
+                    "one thing to a sentence: leave something out, or make it two",
+                    sentence,
+                )
+            )
+    return out
+
+
 def check_outputs(outputs: dict, *, show_context: bool) -> list[dict]:
     out: list[dict] = []
     description = str(outputs.get("description") or "")
@@ -343,6 +371,7 @@ def check_outputs(outputs: dict, *, show_context: bool) -> list[dict]:
         out.append(_problem("fix", "description", f"{len(description)} characters", "120 to 155"))
     for field in ("title", "intro"):
         out += unrounded(field, str(outputs.get(field) or ""))
+    out += check_intro(str(outputs.get("intro") or ""))
     summary = str(outputs.get("slack_summary") or "")
     if summary:
         if _words(summary) > SUMMARY_WORDS:

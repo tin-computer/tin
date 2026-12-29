@@ -43,13 +43,13 @@ python3 /home/user/.agents/skills/blog-check/check.py \
 ## What it reports
 
 - **Fix**: a rule an output breaks (lengths, three questions with three options, a call to
-  action, a description outside 120 to 155 characters) or a hard entry of the slop list. Fix
+  action, a description outside 120 to 155 characters, an introduction sentence over 25 words) or a hard entry of the slop list. Fix
   each one in the page and the outputs, then update `post.md` and `outputs.json` to match.
 - **Voice**: the post's measures that fall outside the range most well-read technical posts fall
   in (figures, names, everyday words, connecting words, people, headings, lists), and the
   paragraphs that read most like notes. Rewrite those passages. A measure is a symptom: a post
   can pass them all and still be dull, and one slightly outside a range on purpose is fine.
-- **Check**: numbers that could be rounded in the title, introduction, LinkedIn hook, image
+- **Check**: an introduction over 110 words, and numbers that could be rounded in the title, introduction, LinkedIn hook, image
   headline and Slack summary. Round them unless the exact figure is the point (a standard's
   number, a date, a version). `--all` also shows the slop list's softer entries; you don't
   need it.
