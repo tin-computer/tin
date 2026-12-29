@@ -22,6 +22,9 @@ SKILL = (
 
 
 def _load():
+    folder = str(SKILL)  # the script imports voice.py from its own folder
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
     spec = importlib.util.spec_from_file_location("blog_check", SKILL / "check.py")
     module = importlib.util.module_from_spec(spec)
     writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
@@ -33,6 +36,7 @@ def _load():
 
 
 check = _load()
+voice = check.voice
 PATTERNS = {entry["name"]: rx for entry, rx in check.PATTERNS}
 
 # Each pattern's examples: (must match, must not match).
@@ -617,3 +621,37 @@ def test_the_script_always_exits_zero(tmp_path) -> None:
     )
     assert done.returncode == 0
     assert "Fix:" in done.stdout and "not valid JSON" in done.stdout
+
+
+NOTES = (
+    "Audit confirmed 14 services (9 Go, 5 Python), 3 clusters, 212 configs; `sync_cfg` flagged "
+    "17 of 212 (8%). Vendor Acme Cloud shipped Release 4.2 on March 3rd, Beta Corp Release 5.1 "
+    "on March 9th. "
+)
+SPOKEN = (
+    "They moved one service first, the one that sends the invoices, and then they waited a week "
+    "to see what broke. Nothing did, and that is what worried me. If you move the one thing "
+    "everybody depends on and nobody complains, you should ask whether anyone is looking. "
+)
+
+
+def test_voice_tells_notes_from_someone_explaining() -> None:
+    notes = "\n".join(voice.report("# Title\n\n" + "\n\n".join([NOTES] * 8)))
+    spoken = "\n".join(voice.report("# Title\n\n" + "\n\n".join([SPOKEN] * 8)))
+
+    assert "numbers per 100 words" in notes and "connecting words" in notes
+    assert "Reads like notes" in notes
+    assert "numbers per 100 words" not in spoken and "Reads like notes" not in spoken
+
+
+def test_voice_leaves_out_tables_code_quotes_and_sources() -> None:
+    post = (
+        "# Title\n\nWords here.\n\n| 1 | 2 |\n\n```\n3 4\n```\n\n> 5 6\n\n- one item\n\n"
+        "## Turn\n\nMore `x_1` words.\n\n## Sources\n\n1. Seven 7\n"
+    )
+
+    paragraphs, headings, items = voice.split(post)
+
+    assert paragraphs == ["Words here.", "More  CODEX  words."]
+    assert headings == 1 and items == ["one item"]
+    assert voice.report(post) == ["Too short to measure."]

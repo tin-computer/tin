@@ -20,22 +20,36 @@ the inputs and where things are, and chooses its own method:
    reddit.com refuses the sandbox, so the agent reads Reddit through Arctic Shift, as
    [daily intelligence](daily-intelligence.md) does.
 4. It writes a plan (`plan.md`: the reader's question, the finding, the stakes, the work done,
-   each heading with its opening sentence), and every output comes from it. It plans and
+   each heading with its opening sentence), and every output comes from it. Before it looks
+   anything up it writes down what it expects (`expected.md`), and the post may only say "I
+   expected" about something in that file. Then it cuts the plan down to a story of 250 words
+   and at most twelve facts (`story.md`); a finding that isn't there isn't in the post, and one
+   that would make its own headline goes under "Next subjects". A claim that something is broken
+   says who would really run into it. It plans and
    rewrites with the `ste-writing` skill, a loose plain-English foundation; the client's own
    rules win where they differ.
-5. It writes the post in the site's own code, the way the newest posts are built, and draws
-   the header where the client's posts have one. The title as the page renders it, brand
-   suffix included, keeps to 60 characters and the description to 120–155, so Google shows
-   both whole; this holds for every client, whatever `blog.md` says. A post sells nothing: no
-   call booking or product pitch, only the site's email capture or survey.
+5. A fresh subagent drafts the post as plain Markdown from `story.md`, the client's style files
+   and the prompt's "How it should sound" alone, because an agent that has just read everything
+   writes compressed notes. The main agent checks the draft against the research, builds the
+   page in the site's own code, with the newest posts' components but never their wording, and
+   draws the header where the client's posts have one. The title on the page tells the post's main
+   story so an outsider understands what happened, at any length. A separate search title, as
+   the page renders it with any brand suffix, keeps to 60 characters and the description to
+   120–155, so Google shows both whole; this holds for every client, whatever `blog.md` says.
+   A claim, its example and its consequence stay in one paragraph, and the length is the
+   subject's, up to 5,000 words. Titles and headings the client's editor picked come from
+   `blog.md`, never from the prompt. A post sells nothing: no call booking or product pitch,
+   only the site's email capture or survey.
 6. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
    width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
 7. When the subject passes a three-question LinkedIn test (reach, size, a hook a stranger
    gets), it drafts a LinkedIn post and renders its image with the skill's `card.py`, in the
    colours and logo of `blog.md`'s "Social image" section. Nothing posts it.
 8. One fresh subagent edits: it reads the post as a reader would, without the research,
-   rewrites the words in place and reviews the survey and LinkedIn draft. Then the agent runs
-   the `blog-check` script on the final text (see below) and fixes what it reports.
+   marks where it would stop or reread and fixes those places. It cuts whole details, never
+   shortens a sentence by packing it, and leaves alone what reads well. It also reviews
+   the survey and LinkedIn draft. Then the agent runs the `blog-check` script on the final
+   text (see below) and fixes what it reports.
 9. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
    agent's notes on the run (subject and why, plan, outline, tests, the LinkedIn draft, next
    subjects, sources, what it is unsure of, checks it ran).
@@ -55,9 +69,15 @@ and a retry that fails is not retried again.
 `blog.md` sits at the root of the project's files, next to `company.md`, where a client's own
 agent can read and edit it over MCP. It holds what is specific to this client's blog: readers,
 subjects, the shape of a post, calls to action, where posts live in the repository, how to run
-the site locally, header art, and corrections people have made to earlier posts. The workflow
-works without it and then follows the newest posts in the repository. Facts and banned words
-stay in `company.md`; voice stays in the writing-style files.
+the site locally, header art, titles and headings the client's editor picked (the workflow
+writes new ones that work the same way), and corrections people have made to earlier posts. The
+workflow works without it and then follows the newest posts in the repository. Facts and banned
+words stay in `company.md`; voice stays in the writing-style files.
+
+`blog.md` may name a persona, with its file at `.agents/skills/writing-style-<name>/SKILL.md`.
+The agent is then that persona for the whole run: it chooses the subject, tries things and
+writes as "I". The character may be invented. What it says it did, saw or expected may not, and
+a persona that is an AI says so in the byline and never passes for a person.
 
 ## The check script
 
@@ -68,6 +88,13 @@ unrounded numbers in the lines people skim, and the hard entries of a slop list 
 that reads as machine-written (`slop_terms.json`, from Emre's list). The agent runs the script
 and never reads the list. Quotes, code, names mid-sentence, FAQ questions and the sources are
 left alone. The script always exits 0: it reports and the agent fixes; it never fails a run.
+
+It also prints Voice (`voice.py`): how the text sounds, against the middle 80 percent of 886
+technical posts that did well on Hacker News (`voice_ranges.json`): numbers, names and code per
+100 words, everyday and connecting words, words for people and for reasoning, sentence and
+paragraph length, headings, lists. It names the measures outside the range and the paragraphs that read like
+notes. It says where to rewrite, not what to write; passing every measure doesn't make a post
+good.
 
 ## X search
 

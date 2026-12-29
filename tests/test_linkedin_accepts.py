@@ -10,6 +10,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_connection_collection import USER
@@ -129,6 +130,12 @@ async def campaigns_run(f, next_run_at: datetime, *, status="active") -> None:
     )
 
 
+async def founder_zone(f) -> ZoneInfo:
+    """The zone the posts give their dates in, which is not always on UTC's date."""
+
+    return ZoneInfo(await requests.founder_timezone(f.db.pool, f.project.id))
+
+
 def day(at: datetime) -> str:
     return f"{at:%b} {at.day}"
 
@@ -151,8 +158,10 @@ async def test_a_campaign_accept_says_when_the_campaign_s_message_goes_and_follo
     (post,) = slack.posts
     assert post["channel"] == CHANNEL and post["project"] == POSTER
     (body,) = slack.bodies
-    asked = datetime.now(UTC) - timedelta(days=3)
-    goes = (run_at + timedelta(days=2)).date()
+    zone = await founder_zone(f)
+    asked = datetime.now(zone) - timedelta(days=3)
+    # Two calendar days after the accept (five minutes ago), even when the next run is tomorrow's.
+    goes = (datetime.now(zone) - timedelta(minutes=5)).date() + timedelta(days=2)
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-1|Jane Doe> accepted Jake's connection request\n"
         "Head of TA · Acme · Strong fit (87)\n"
@@ -262,7 +271,7 @@ async def test_a_request_from_people_is_posted_too_and_old_or_unplaced_ones_are_
     await accepted(f, old, 5, settled=datetime.now(UTC) - timedelta(days=2))
     assert await linkedin_accepts.post_accepted(run, settings(), profiles=Profiles()) == 1
     (body,) = slack.bodies
-    asked = datetime.now(UTC) - timedelta(days=3)
+    asked = datetime.now(await founder_zone(f)) - timedelta(days=3)
     assert text_of(body) == (
         "🟡 <https://www.linkedin.com/in/person-4|Kim Park> accepted Jake's connection request\n"
         "Not scored yet\n"

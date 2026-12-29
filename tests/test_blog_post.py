@@ -128,12 +128,25 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "## LinkedIn test" in prompt and "Nobody posts the draft automatically" in prompt
     assert "start one fresh subagent as the" in prompt and "$blog-check" in prompt
     assert "The post sells nothing" in prompt
+    # 1.5.0: the title tells the main story at any length beside a 60-character search title,
+    # a claim stays with its example and consequence, and no word target beyond the cap.
+    assert "tells the post's main" in prompt and "search title apart from the heading" in prompt
+    assert "Keep a claim, its example and its consequence in one paragraph" in prompt
+    assert "50 words at most" not in prompt and "about 1,500 words" not in prompt
+    # 1.6.0: a fresh writer works from a short story, the editor never packs sentences, a
+    # persona is openly what it is, and nothing is claimed that didn't happen in the run.
+    assert "## How it should sound" in prompt and "story.md" in prompt
+    assert "expected.md" in prompt and "never invent" in prompt
+    assert "Never shorten a sentence by packing it" in prompt
+    assert "names a persona" in prompt and "never\npasses for a person" in prompt
     for path in (
         "skills/ste-writing/SKILL.md",
         "skills/ste-writing/references/ste-style.md",
         "skills/blog-check/SKILL.md",
         "skills/blog-check/check.py",
         "skills/blog-check/slop_terms.json",
+        "skills/blog-check/voice.py",
+        "skills/blog-check/voice_ranges.json",
         "skills/blog-post/card.py",
     ):
         assert f"procedures/content.blog_post/{path}" in files
