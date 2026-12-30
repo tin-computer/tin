@@ -61,6 +61,7 @@ async def fixture(monkeypatch):
     monkeypatch.setattr("tin_lite.mcp_server.get_access_token", lambda: token)
     db = SimpleNamespace(
         has_project_access=AsyncMock(return_value=True),
+        list_hidden_files=AsyncMock(return_value=[]),
         record_tin_user=AsyncMock(),
         record_mcp_usage=AsyncMock(),
         list_projects_for_user=AsyncMock(return_value=[]),
@@ -537,7 +538,9 @@ async def test_public_file_history_omits_internal_suffix_without_changing_storag
         "state": "modified",
     }
     f.db.get_project = AsyncMock(
-        return_value=SimpleNamespace(state_repo_id="fixture-repo", canonical_branch="main")
+        return_value=SimpleNamespace(
+            id=uuid4(), state_repo_id="fixture-repo", canonical_branch="main"
+        )
     )
     f.runtime.storage = SimpleNamespace(canonical_file_history=AsyncMock(return_value=[row]))
     args = {"project_id": str(f.project), "path": "notes/brief.md"}

@@ -255,6 +255,9 @@ def http_client(storage) -> tuple[httpx.AsyncClient, str]:
     project = Project(uuid4(), "Tin POC", "projects/tin-poc", "main")
 
     class Database:
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return True
 

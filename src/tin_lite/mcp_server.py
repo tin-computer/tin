@@ -69,6 +69,7 @@ from tin_lite.growth_onboarding_control import (
 from tin_lite.growth_onboarding_control import (
     record_onboarding_picks as record_picks,
 )
+from tin_lite.hidden_files import project_reader, shown_run
 from tin_lite.integrations import AGENT_TRAFFIC_PROVIDER, IntegrationError
 from tin_lite.keyword_plan_control import stop_keyword_plan as stop_keyword_plan_service
 from tin_lite.linkedin_posting import visible as linkedin_visible
@@ -1289,7 +1290,15 @@ def create_mcp_app(
         if run is None:
             raise ToolError("not_found: run not found")
         await require_project(run.project_id, token, tool_name=tool_name, missing="run not found")
+        if getattr(run, "task_diff", None):  # it quotes the files the task changed
+            return await shown_run(await reader(run.project_id, token), run)
         return run
+
+    async def reader(project_id: UUID, token: AccessToken) -> Any:
+        """The project's storage as this person may read it (hidden_files.py). Every tool that
+        answers with project files reads through it, after require_project."""
+        assert token.subject is not None
+        return await project_reader(runtime(), settings, project_id, token.subject)
 
     from tin_lite.billing_mcp import register_billing_tools
 
@@ -1315,11 +1324,12 @@ def create_mcp_app(
         from tin_lite.brand_capture import BrandCaptureSources
 
         project = _mcp_uuid(project_id, field="project_id")
-        await require_project(project, await caller(), tool_name="get_brand_guide")
+        token = await caller()
+        await require_project(project, token, tool_name="get_brand_guide")
         result = brand_capture_preparation(project, include_guide=True)
         try:
             result["current"] = await BrandCaptureSources(
-                database=runtime().database, storage=runtime().storage
+                database=runtime().database, storage=await reader(project, token)
             ).inspect(project, {}, require_source=False)
         except ValueError as exc:
             result["limitation"] = str(exc)
@@ -1335,12 +1345,13 @@ def create_mcp_app(
         from tin_lite.brand_capture import resolve_brand
 
         project_id_ = _mcp_uuid(project_id, field="project_id")
-        await require_project(project_id_, await caller(), tool_name="get_brand")
+        token = await caller()
+        await require_project(project_id_, token, tool_name="get_brand")
         project = await runtime().database.get_project(project_id_)
         if revision is None:
             repo = await runtime().storage.get_repo(project.state_repo_id)
             revision = await runtime().storage.head_sha(repo, project.canonical_branch)
-        return await resolve_brand(runtime().storage, project, revision)
+        return await resolve_brand(await reader(project_id_, token), project, revision)
 
     @server.tool()
     async def list_project_authors(project_id: str, members: bool = False) -> dict[str, Any]:
@@ -1999,6 +2010,8 @@ def create_mcp_app(
         to 200 (find a larger import by its tag with list_leads), and under `campaign` what
         add_to_campaign returns."""
         parsed, viewer, service = await leads_service(project_id, "import_leads")
+        if csv is not None:
+            service.storage = await project_reader(runtime(), settings, parsed, viewer)
         added = await people_result(
             service.import_leads(
                 parsed,
@@ -2402,7 +2415,7 @@ def create_mcp_app(
         await require_project(project, token, tool_name="get_content_draft_sources")
         try:
             return await ContentDraftSources(
-                database=runtime().database, storage=runtime().storage
+                database=runtime().database, storage=await reader(project, token)
             ).discover(
                 project_id=project,
                 program_id=_mcp_uuid(program_id, field="program_id") if program_id else None,
@@ -2833,7 +2846,7 @@ def create_mcp_app(
         try:
             found = await website_change_audit.preview(
                 database=runtime().database,
-                storage=runtime().storage,
+                storage=await reader(project, token),
                 integrations=runtime().integrations,
                 project_id=project,
                 source=source,
@@ -3577,7 +3590,7 @@ def create_mcp_app(
         )
         experience = await onboarding_experience(
             database=runtime().database,
-            storage=runtime().storage,
+            storage=await reader(parsed_project_id, token),
             settings=settings,
             project_id=parsed_project_id,
             run=active,
@@ -3895,7 +3908,9 @@ def create_mcp_app(
         project = _mcp_uuid(project_id, field="project_id")
         program = _mcp_uuid(project_workflow_id, field="project_workflow_id")
         await require_project(project, token, tool_name="read_content_plan")
-        programs = ContentPrograms(database=runtime().database, storage=runtime().storage)
+        programs = ContentPrograms(
+            database=runtime().database, storage=await reader(project, token)
+        )
         return {
             **await programs.read(project_id=project, program_id=program),
             **await programs.facts(program),
@@ -3941,7 +3956,9 @@ def create_mcp_app(
             expected_revision=expected_revision,
             plan=plan.model_dump(mode="json"),
         )
-        result = await ContentPrograms(database=runtime().database, storage=runtime().storage).save(
+        result = await ContentPrograms(
+            database=runtime().database, storage=await reader(project, token)
+        ).save(
             project_id=project,
             program_id=program,
             request_id=payload.request_id,
@@ -3998,7 +4015,7 @@ def create_mcp_app(
         program = _mcp_uuid(project_workflow_id, field="project_workflow_id")
         await require_project(project, token, tool_name="resolve_content_plan_revision")
         return await ContentPrograms(
-            database=runtime().database, storage=runtime().storage
+            database=runtime().database, storage=await reader(project, token)
         ).resolve(
             project_id=project,
             program_id=program,
@@ -4541,7 +4558,9 @@ def create_mcp_app(
             raise ToolError(str(exc)) from exc
         return {"id": str(stopped.id), "status": stopped.status.value}
 
-    async def _founder_words_for_run(run: Any, review_summary: str | None) -> dict[str, Any]:
+    async def _founder_words_for_run(
+        run: Any, review_summary: str | None, token: AccessToken
+    ) -> dict[str, Any]:
         """What the founder hears about a run: Tin's view to quote while the onboarding plan
         waits for their pick, the onboarding handshake once it is set up, or one line for
         any other finished run with the offer to talk."""
@@ -4567,8 +4586,9 @@ def create_mcp_app(
         business = getattr(project, "name", None) or "your project"
         if executor == GROWTH_ONBOARDING_KEY and getattr(run, "artifact_path", None):
             try:
+                storage = await reader(run.project_id, token)
                 text = (
-                    await runtime().storage.read_canonical_artifact(
+                    await storage.read_canonical_artifact(
                         repo_id=project.state_repo_id,
                         commit_sha=run.canonical_commit_sha,
                         path=run.artifact_path,
@@ -4691,11 +4711,11 @@ def create_mcp_app(
                 if getattr(run, "run_summary", None)
                 else {}
             ),
-            **await _founder_words_for_run(run, review_summary),
+            **await _founder_words_for_run(run, review_summary, token),
             **(
                 await onboarding_experience(
                     database=runtime().database,
-                    storage=runtime().storage,
+                    storage=await reader(run.project_id, token),
                     settings=settings,
                     project_id=run.project_id,
                     run=run,
@@ -4814,7 +4834,7 @@ def create_mcp_app(
                 f"this run ({label}) saved no output; get_run shows what it produced and why"
             )
         output = await read_project_run_output(
-            storage=runtime().storage,
+            storage=await reader(run.project_id, token),
             run=run,
             repo_id=project.state_repo_id,
             source=source,
@@ -4864,9 +4884,11 @@ def create_mcp_app(
         """
         token = await caller()
         parsed_run_id = _mcp_uuid(run_id, field="run_id")
-        await require_run(parsed_run_id, token, tool_name="compare_run_output")
+        run = await require_run(parsed_run_id, token, tool_name="compare_run_output")
         try:
-            return await runtime().output_resolution.compare(run_id=parsed_run_id)
+            return await runtime().output_resolution.compare(
+                run_id=parsed_run_id, reader=await reader(run.project_id, token)
+            )
         except OutputResolutionError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
         except Exception as exc:
@@ -4916,7 +4938,7 @@ def create_mcp_app(
         """
         token = await caller()
         parsed_run_id = _mcp_uuid(run_id, field="run_id")
-        await require_run(parsed_run_id, token, tool_name="resolve_run_output")
+        run = await require_run(parsed_run_id, token, tool_name="resolve_run_output")
         request = OutputResolutionRequest(
             request_id=_mcp_uuid(request_id, field="request_id"),
             action=action,
@@ -4930,6 +4952,7 @@ def create_mcp_app(
                 request=request,
                 actor_clerk_user_id=token.subject,
                 client_id=token.client_id,
+                reader=await reader(run.project_id, token),
             )
         except OutputResolutionError as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
@@ -5039,7 +5062,7 @@ def create_mcp_app(
             raise ToolError(str(exc)) from exc
         meanwhile: dict[str, Any] = {}
         if workflow.executor == GROWTH_ONBOARDING_KEY:
-            meanwhile = await _while_the_plan_is_written(parsed_project_id)
+            meanwhile = await _while_the_plan_is_written(parsed_project_id, token)
         replayed = existing_run is not None and existing_run.id == run.id
         return {
             "id": str(run.id),
@@ -5083,7 +5106,7 @@ def create_mcp_app(
             ),
         }
 
-    async def _while_the_plan_is_written(project_id: UUID) -> dict[str, Any]:
+    async def _while_the_plan_is_written(project_id: UUID, token: AccessToken) -> dict[str, Any]:
         """What the founder can usefully do during the plan's minutes: hand over context
         documents and comments, and connect the systems the plan will lean on.
 
@@ -5095,7 +5118,7 @@ def create_mcp_app(
         try:
             experience = await onboarding_experience(
                 database=runtime().database,
-                storage=runtime().storage,
+                storage=await reader(project_id, token),
                 settings=settings,
                 project_id=project_id,
             )
@@ -5371,9 +5394,8 @@ def create_mcp_app(
             _mcp_uuid(run_id, field="run_id"), token, tool_name="revise_capture_proposal"
         )
         services = runtime()
-        result = await CaptureRevisions(
-            database=services.database, storage=services.storage
-        ).revise(
+        storage = await reader(run.project_id, token)
+        result = await CaptureRevisions(database=services.database, storage=storage).revise(
             run_id=run.id,
             actor=token.subject,
             review_token=review_token,
@@ -5384,7 +5406,7 @@ def create_mcp_app(
             client=client,
             oauth_client_id=token.client_id,
         )
-        view = await review_view(services.database, services.storage, run.id, token.subject)
+        view = await review_view(services.database, storage, run.id, token.subject)
         url = document_url(settings, run)
         return {
             **result,
@@ -5921,7 +5943,7 @@ def create_mcp_app(
             from tin_lite.content_draft_sources import ContentDraftSources
 
             discovery = await ContentDraftSources(
-                database=runtime().database, storage=runtime().storage
+                database=runtime().database, storage=await reader(parsed_project_id, token)
             ).discover(project_id=parsed_project_id)
             draft_preparation = {
                 "preparation": {
@@ -6792,13 +6814,14 @@ def create_mcp_app(
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
+        storage = await reader(parsed_project_id, token)
         if revision is None:
-            paths, revision = await runtime().storage.list_canonical_files(
+            paths, revision = await storage.list_canonical_files(
                 repo_id=project.state_repo_id, branch=project.canonical_branch
             )
         else:
             _validate_revision(revision)
-            paths = await runtime().storage.list_canonical_files_at(
+            paths = await storage.list_canonical_files_at(
                 repo_id=project.state_repo_id, revision=revision
             )
         return {"project_id": project_id, "revision": revision, "paths": paths}
@@ -6829,19 +6852,20 @@ def create_mcp_app(
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
+        storage = await reader(parsed_project_id, token)
         if revision is None:
-            paths, revision = await runtime().storage.list_canonical_files(
+            paths, revision = await storage.list_canonical_files(
                 repo_id=project.state_repo_id, branch=project.canonical_branch
             )
         else:
-            paths = await runtime().storage.list_canonical_files_at(
+            paths = await storage.list_canonical_files_at(
                 repo_id=project.state_repo_id, revision=revision
             )
         if path not in paths:
             close = difflib.get_close_matches(path, list(paths), n=3)
             hint = f"; did you mean {', '.join(close)}?" if close else "; list_project_files"
             raise LookupError(f"project file not found at this revision{hint}")
-        content = await runtime().storage.read_canonical_artifact(
+        content = await storage.read_canonical_artifact(
             repo_id=project.state_repo_id, commit_sha=revision, path=path
         )
         if len(content) > MAX_PROJECT_FILE_BYTES:
@@ -6888,13 +6912,14 @@ def create_mcp_app(
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
+        storage = await reader(parsed_project_id, token)
         if revision is None:
-            _, revision = await runtime().storage.list_canonical_files(
+            _, revision = await storage.list_canonical_files(
                 repo_id=project.state_repo_id, branch=project.canonical_branch
             )
         else:
             _validate_revision(revision)
-        matches, has_more = await runtime().storage.search_canonical_files(
+        matches, has_more = await storage.search_canonical_files(
             repo_id=project.state_repo_id,
             revision=revision,
             query=query,
@@ -6920,7 +6945,8 @@ def create_mcp_app(
         project = await runtime().database.get_project(parsed_project_id)
         if project is None:
             raise LookupError("project not found")
-        history = await runtime().storage.canonical_file_history(
+        storage = await reader(parsed_project_id, token)
+        history = await storage.canonical_file_history(
             repo_id=project.state_repo_id,
             branch=project.canonical_branch,
             path=path,

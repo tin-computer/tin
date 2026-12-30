@@ -130,6 +130,9 @@ async def test_run_markdown_adapter_keeps_raw_source_and_serves_generic_document
         async def get_project(self, project_id):
             return project if project_id == project.id else None
 
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
 
@@ -210,6 +213,9 @@ async def test_a_weekly_update_review_shows_its_chart_under_the_title(drawn: boo
 
         async def get_project(self, project_id):
             return project if project_id == project.id else None
+
+        async def list_hidden_files(self, project_id):
+            return []
 
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
@@ -301,6 +307,9 @@ async def test_a_weekly_update_waiting_for_review_shows_the_files_approval_will_
 
         async def get_project(self, project_id):
             return project if project_id == project.id else None
+
+        async def list_hidden_files(self, project_id):
+            return []
 
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
@@ -399,6 +408,9 @@ async def test_failed_task_keeps_its_exact_isolated_markdown_readable() -> None:
         async def get_project(self, project_id):
             return project if project_id == project.id else None
 
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
 
@@ -477,6 +489,9 @@ async def test_task_approval_returns_an_explicit_applying_projection() -> None:
     class Database:
         async def get_run(self, run_id):
             return run if run_id == run.id else None
+
+        async def list_hidden_files(self, project_id):
+            return []
 
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == run.project_id and clerk_user_id == "user_test"

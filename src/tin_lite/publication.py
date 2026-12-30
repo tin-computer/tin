@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from tin_lite import page_assets
 from tin_lite.domain import WorkflowRun
+from tin_lite.hidden_files import missing
 
 if TYPE_CHECKING:
     from tin_lite.code_storage import CodeStorage
@@ -298,7 +299,8 @@ async def read_run_output(
     repo_id: str,
     source: Literal["canonical", "retained"] = "canonical",
 ) -> RunOutput:
-    """Read one projected output. HTTP/MCP callers must authorize the run first."""
+    """Read one projected output. HTTP/MCP callers must authorize the run first and pass the
+    storage as the caller may read it (hidden_files.reader_storage)."""
     if source == "retained":
         if run.executor not in RETAINED_OUTPUT_EXECUTORS or retained_output_view(run) is None:
             raise ValueError("generated output is not available")
@@ -313,9 +315,14 @@ async def read_run_output(
         return RunOutput(checkpoint.artifact_path, checkpoint.ephemeral_commit_sha, content)
     if source != "canonical" or run.canonical_commit_sha is None or run.artifact_path is None:
         raise ValueError("canonical output is not available")
-    content = await storage.read_canonical_artifact(
-        repo_id=repo_id,
-        commit_sha=run.canonical_commit_sha,
-        path=run.artifact_path,
-    )
+    try:
+        content = await storage.read_canonical_artifact(
+            repo_id=repo_id,
+            commit_sha=run.canonical_commit_sha,
+            path=run.artifact_path,
+        )
+    except Exception as exc:
+        if missing(exc):
+            raise ValueError("canonical output is not available") from exc
+        raise
     return RunOutput(run.artifact_path, run.canonical_commit_sha, content)

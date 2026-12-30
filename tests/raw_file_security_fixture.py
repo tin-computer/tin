@@ -89,6 +89,9 @@ def fixture(origin: str):
         runs[run.id] = run
 
     class Database:
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_Synthetic"
 

@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from tin_lite.domain import WorkflowStatus
+from tin_lite.hidden_files import reader_storage
 from tin_lite.integrations import parse_integration_requirements
 from tin_lite.procedures import (
     MAX_SANDBOX_TIMEOUT_SECONDS,
@@ -301,6 +302,10 @@ class PrivateWorkflows:
         project = await self.db.get_project(project_id)
         if project is None:
             raise LookupError("project not found")
+        # Every package file below is read for this member.
+        self.storage = await reader_storage(
+            self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+        )
         return project
 
     async def load(self, project, selection):

@@ -157,7 +157,10 @@ async def test_review_preview_reads_the_immutable_proposal(monkeypatch):
     )
     storage = SimpleNamespace(read_procedure_checkpoint=AsyncMock(return_value=b"# Proposal"))
     database = SimpleNamespace(
-        get_project=AsyncMock(return_value=SimpleNamespace(state_repo_id="test"))
+        get_project=AsyncMock(
+            return_value=SimpleNamespace(id=run.project_id, state_repo_id="test")
+        ),
+        list_hidden_files=AsyncMock(return_value=[]),
     )
     request = SimpleNamespace(
         app=SimpleNamespace(
@@ -170,7 +173,8 @@ async def test_review_preview_reads_the_immutable_proposal(monkeypatch):
         )
     )
     monkeypatch.setattr(api, "_project_task_from_postgres", AsyncMock(return_value=run))
-    _, content = await api._read_project_task_review_file(run.id, "report.md", request, object())
+    member = SimpleNamespace(clerk_user_id="user_member")
+    _, content = await api._read_project_task_review_file(run.id, "report.md", request, member)
     assert content == b"# Proposal"
     storage.read_procedure_checkpoint.assert_awaited_once_with(
         repo_id="test", revision="c" * 40, path="report.md"

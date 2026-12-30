@@ -75,6 +75,7 @@ def file_service(storage: CodeStorage):
 
     database = SimpleNamespace(
         project_file_change_lock=lock,
+        list_hidden_files=AsyncMock(return_value=[]),
         get_project_file_change=AsyncMock(return_value=None),
         start_project_file_change=AsyncMock(),
         fail_project_file_change=AsyncMock(),

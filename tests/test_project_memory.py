@@ -307,6 +307,9 @@ async def test_project_memory_endpoint_reads_only_postgres_projection() -> None:
         async def get_project(self, project_id: UUID):
             return project if project_id == project.id else None
 
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id: UUID, clerk_user_id: str) -> bool:
             return project_id == project.id and clerk_user_id == "user_test"
 

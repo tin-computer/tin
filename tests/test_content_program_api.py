@@ -24,7 +24,11 @@ async def test_content_program_http_mcp_membership_and_shared_edit(monkeypatch):
         return clerk_user_id == "member"
 
     db = SimpleNamespace(
-        has_project_access=access, record_mcp_usage=AsyncMock(), record_tin_user=AsyncMock()
+        has_project_access=access,
+        get_project=AsyncMock(return_value=SimpleNamespace(id=project_id)),
+        list_hidden_files=AsyncMock(return_value=[]),
+        record_mcp_usage=AsyncMock(),
+        record_tin_user=AsyncMock(),
     )
     runtime = SimpleNamespace(database=db, storage=SimpleNamespace())
     settings = SimpleNamespace(
@@ -35,6 +39,7 @@ async def test_content_program_http_mcp_membership_and_shared_edit(monkeypatch):
     app = FastAPI()
     app.include_router(router)
     app.state.runtime = runtime
+    app.state.settings = settings
     app.dependency_overrides[require_user] = lambda: AuthContext(
         clerk_user_id=token.subject,
         token_type="session_token",  # noqa: S106

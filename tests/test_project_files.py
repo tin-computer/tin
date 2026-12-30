@@ -20,6 +20,9 @@ async def test_project_files_are_membership_gated_and_pinned_to_canonical_state(
     markdown = b"# Canonical report\n\nShared project state.\n"
 
     class Database:
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id and clerk_user_id == "user_test"
 
@@ -114,6 +117,9 @@ async def test_project_file_search_is_scoped_to_the_requested_paths() -> None:
     searched = []
 
     class Database:
+        async def list_hidden_files(self, project_id):
+            return []
+
         async def has_project_access(self, *, project_id, clerk_user_id):
             return project_id == project.id
 

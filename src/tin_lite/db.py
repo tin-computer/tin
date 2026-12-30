@@ -49,6 +49,7 @@ from tin_lite.domain import (
     Workspace,
     result_line,
 )
+from tin_lite.hidden_files import HiddenFile
 from tin_lite.projects import ProjectCreationConflictError
 from tin_lite.request_timing import watch_queries
 from tin_lite.rollouts import RolloutFile
@@ -314,6 +315,37 @@ class Database:
             project_id,
         )
         return _project(row) if row else None
+
+    async def list_hidden_files(self, project_id: UUID) -> list[HiddenFile]:
+        """The files whose older versions only the Tin team reads (hidden_files.py)."""
+        rows = await self.pool.fetch(
+            "SELECT path_pattern, before FROM project_hidden_files WHERE project_id = $1 "
+            "ORDER BY path_pattern",
+            project_id,
+        )
+        return [HiddenFile(row["path_pattern"], row["before"]) for row in rows]
+
+    async def hide_files(
+        self, project_id: UUID, path_pattern: str, before: datetime | None
+    ) -> None:
+        await self.pool.execute(
+            "INSERT INTO project_hidden_files (project_id, path_pattern, before) "
+            "VALUES ($1, $2, $3) ON CONFLICT (project_id, path_pattern) "
+            "DO UPDATE SET before = EXCLUDED.before",
+            project_id,
+            path_pattern,
+            before,
+        )
+
+    async def unhide_files(self, project_id: UUID, path_pattern: str) -> bool:
+        return bool(
+            await self.pool.fetchval(
+                "DELETE FROM project_hidden_files WHERE project_id = $1 AND path_pattern = $2 "
+                "RETURNING true",
+                project_id,
+                path_pattern,
+            )
+        )
 
     async def list_projects(self) -> list[Project]:
         rows = await self.pool.fetch(
@@ -7109,6 +7141,7 @@ class Database:
             "DELETE FROM website_changes WHERE project_id = $1",
             "DELETE FROM project_protected_paths WHERE project_id = $1",
             "DELETE FROM project_official_profiles WHERE project_id = $1",
+            "DELETE FROM project_hidden_files WHERE project_id = $1",
             "DELETE FROM broker_grants WHERE run_id IN "
             "(SELECT id FROM workflow_runs WHERE project_id = $1)",
             "DELETE FROM run_rollouts WHERE run_id IN "

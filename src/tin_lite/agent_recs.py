@@ -14,6 +14,8 @@ import re
 import time
 from typing import Any
 
+from tin_lite.hidden_files import ReaderStorage
+
 ROOT = "agent-recs"
 MANIFEST = f"{ROOT}/recs.json"
 # A project's listing is read again after this many seconds, so a commit shows on the next
@@ -62,11 +64,15 @@ async def _listing(storage, project) -> tuple[str, tuple[str, ...]]:
     return revision, files
 
 
-async def agent_recs(storage, project) -> dict[str, Any]:
+async def agent_recs(storage, project, *, reader=None) -> dict[str, Any]:
     """The tab's starting point: the revision every file is read at, the JSON files under
     agent-recs/ and the parsed manifest. `recs` is None when the project has none, and
-    `problem` says why when the manifest is there but can't be read."""
+    `problem` says why when the manifest is there but can't be read. `reader` is the storage as
+    one person may read it; the listing is shared by everyone who opens the tab."""
     revision, files = await _listing(storage, project)
+    if isinstance(reader, ReaderStorage):
+        hidden = await reader.hidden(files, revision)
+        files = tuple(path for path in files if path not in hidden)
     if MANIFEST not in files:
         return {"revision": revision, "files": [], "recs": None}
     body = await storage.read_canonical_artifact(

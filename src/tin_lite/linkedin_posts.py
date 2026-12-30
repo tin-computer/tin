@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import Field
 
+from tin_lite.hidden_files import reader_storage
 from tin_lite.integrations import IntegrationError
 from tin_lite.linkedin_posting import may_post_as
 from tin_lite.project_files import safe_project_file_path
@@ -396,12 +397,15 @@ class LinkedInPosts:
         project = await self.project(project_id, actor)
         if not safe_project_file_path(path) or not path.endswith(".json"):
             raise ValueError("Choose a LinkedIn draft JSON file in this project.")
-        paths, revision = await self.storage.list_canonical_files(
+        reader = await reader_storage(
+            self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+        )
+        paths, revision = await reader.list_canonical_files(
             repo_id=project.state_repo_id, branch=project.canonical_branch
         )
         if path not in paths:
             raise LookupError("LinkedIn draft not found")
-        raw = await self.storage.read_bounded_project_file(
+        raw = await reader.read_bounded_project_file(
             repo_id=project.state_repo_id, commit_sha=revision, path=path, max_bytes=MAX_DRAFT_BYTES
         )
         if raw is None:
@@ -476,9 +480,12 @@ class LinkedInPosts:
                 "Choose a connected account."
             )
         project = await self.project(project_id, actor)
+        reader = await reader_storage(
+            self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+        )
         attachments = []
         for item in post["attachments"]:
-            raw = await self.storage.read_project_media(
+            raw = await reader.read_project_media(
                 repo_id=project.state_repo_id, revision=view["revision"], path=item["path"]
             )
             metadata = validate_media(item["path"], raw)
