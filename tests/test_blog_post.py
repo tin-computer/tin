@@ -146,6 +146,7 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "Test the introduction on a stranger" in prompt and "$blog-outline" in prompt
     outlining = files["procedures/content.blog_post/skills/blog-outline/SKILL.md"].decode()
     assert "would fit there as well, it is empty" in outlining
+    assert "Two strangers choose" in outlining and "Simpler must not mean more certain" in outlining
     assert "introduction.md" in outlining and "Leave out before you explain" in outlining
     for path in (
         "skills/ste-writing/SKILL.md",

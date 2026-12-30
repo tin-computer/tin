@@ -37,12 +37,13 @@ the inputs and where things are, and chooses its own method:
 6. A fresh subagent drafts the post as plain Markdown from `outline.md` and `story.md`, the
    client's style files and the prompt's "How it should sound" alone, because an agent that has just read everything
    writes compressed notes. The main agent checks the draft against the research, then
-   tests the introduction: a fresh subagent that sees only it and the title retells it in two
-   sentences and quotes every sentence it had to read twice. Those are dropped, split or said the
-   way the reader said them, and a new reader checks the result, up to four readers. It builds the
+   has strangers choose the introduction: two fresh subagents each write their own from the same
+   facts, two readers who know nothing about the subject rank the three and quote every sentence
+   they had to read twice, the winner is fixed, and a last reader compares it with the version
+   before. It is then checked word by word against the facts. It builds the
    page in the site's own code, with the newest posts' components but never their wording, and
    draws the header where the client's posts have one. The title on the page tells the post's main
-   story so an outsider understands what happened, at any length. A separate search title, as
+   story so an outsider understands what happened, and says one thing. A separate search title, as
    the page renders it with any brand suffix, keeps to 60 characters and the description to
    120–155, so Google shows both whole; this holds for every client, whatever `blog.md` says.
    A claim, its example and its consequence stay in one paragraph, and the length is the

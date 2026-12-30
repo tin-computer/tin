@@ -1,6 +1,6 @@
 ---
 name: blog-outline
-description: Outline a blog post paragraph by paragraph before it is written, so a stranger can follow it. Covers the order of ideas, headings that say something, and testing the introduction on a fresh reader.
+description: Outline a blog post paragraph by paragraph before it is written, so a stranger can follow it. Covers the order of ideas, headings that say something, and an introduction that fresh readers choose and test.
 ---
 
 # Blog outline
@@ -67,13 +67,15 @@ What keeps it clear:
   make it two. Most have 10 to 20 words and none needs more than 25.
 - **Leave out before you explain.** If the story can be told without a name, version, date or term,
   tell it without: say what the thing does ("the part that runs commands on your computer"), not what
-  it is called. Explain a word only when the story is about that word, and then explain it first:
+  it is called. The whole introduction holds at most one name or word the friend hasn't heard, besides
+  a company everyone knows. When there are two, one goes. Explain a word only when the story is about
+  that word, and then explain it first:
 
   > Some honey is sold as "single-origin", which means all of it came from one place. People pay more
   > for it, and they can check with the code on the jar. This year far more jars make the claim, but
   > most of the new ones have no code. For those, you only have the seller's word.
 
-- **One line of the story.** What waits for the body: a second finding, how you checked, where on a
+- **One line of the story.** What waits for the body: a second finding, what half-fixes it, how you checked, where on a
   page something stands, how the authors did it step by step. If the introduction raises something
   only to put it away again, both sentences go: the bug people feared that was already patched, the
   fakes you looked for and didn't find.
@@ -115,35 +117,36 @@ reader knows by then: a file or function name only when people will search for i
 to check" isn't "reviewers must check". The first one doesn't repeat the title. Someone who reads the
 title and the headings alone should get the story.
 
-## The introduction, tested on a stranger
+## The introduction, chosen and tested by strangers
 
-When the draft is right and before the page is built, start a fresh subagent and give it the title
-and the introduction, with no outline, no story and no word about the subject. Tell it that it is a
-curious, educated person who doesn't work in this field, a history teacher say, and reads once at
-normal speed. Tell it the text may be fine as it is, so it reports only what really happened while
-reading. It answers:
+One try at an introduction is a matter of luck, and you know too much to see which try is clear. So
+when the draft is right and before the page is built, get three and let strangers choose.
 
-1. From the title alone: what happened?
-2. Close the text and tell a friend what it said, in two sentences of your own.
-3. Which sentences did you have to read twice? Quote them and say what stopped you, or say "none".
-4. Which sentence didn't follow from the one before it, or told you something you didn't need? Or
-   "none".
-5. Would you read on, and why?
+**Two more tries.** Start two fresh subagents. Give each the outline's one sentence, what the friend
+has to know first, the facts from `story.md`, and this skill's "The introduction". Each grows its own
+title and introduction from its own two sentences, without seeing yours or the other's. Correct in
+each what isn't so. Yours is the third.
 
-It passes when the retelling is right and nothing had to be read twice. Don't ask for a score:
-readers give the same one to everything. When it doesn't pass, compare, yourself:
+**Two strangers choose.** Start two fresh subagents and give each the three titles and introductions,
+in a different order, with nothing about the subject or where they come from. Tell each that it is a
+curious, educated person who doesn't work in this field, a history teacher say, and reads each once at
+normal speed. For each text it answers:
 
-- **The friend's two sentences against yours** from the start. If they got it wrong or vague, the
-  introduction is in the wrong order: grow it again. If theirs are plainer than your text, use
-  their words.
-- **What they left out.** A fact in the introduction that the friend didn't retell probably isn't
-  needed yet. Take it out, unless what they did tell stops making sense without it.
-- **The sentences they read twice, and the ones that didn't follow.** Drop them, split them, or say
-  them the way the friend did, if that's true.
+1. What did it say, in one or two sentences of your own?
+2. Which sentences did you have to read twice? Quote them and say what stopped you, or say "none".
+3. Which sentence didn't follow from the one before it, or told you something you didn't need?
 
-A fixed introduction is usually shorter than the one before; never fix one by adding an explanation
-when leaving something out would do. After a change, ask a new stranger, up to four in all, and never
-tell them it was changed. If two in a row still read something twice, stop repairing: go back to the
-two sentences and grow a new one that tells less. If none passes, use the one with the fewest
-sentences read twice. The title is fixed the same way. Put each version and its answers in
-`/home/tin-work/scratch/introduction.md`.
+Then it ranks the three from clearest to least clear and says why the first one won. Don't ask for a
+score: readers give the same one to everything. Take the one they put first. When they disagree, take
+the one with fewer sentences read twice.
+
+**Fix the winner, once or twice.** Drop the sentences they read twice, split them, or say them the way
+the stranger did, if that's true. Use a better title or sentence from the other two if it fits. A fact
+that neither stranger retold probably isn't needed yet. A fixed introduction is usually shorter than
+the one before; never fix one by adding an explanation when leaving something out would do. Then a
+new stranger reads the one before and the one after, without knowing which is which, and you keep the
+one they find clearer.
+
+**Then check it against `story.md`, word by word.** Simpler must not mean more certain, bigger or
+harsher: "they cover little of the main loop" isn't "they only check minor things". The title takes
+the same check. Put every version with its answers in `/home/tin-work/scratch/introduction.md`.
