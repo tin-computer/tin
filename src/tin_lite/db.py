@@ -3678,6 +3678,13 @@ class Database:
         )
         return _run(row) if row else None
 
+    async def get_runs(self, run_ids: list[UUID]) -> dict[UUID, WorkflowRun]:
+        """Those of these runs that exist, by ID, in one query."""
+        rows = await self.pool.fetch(
+            "SELECT * FROM workflow_runs WHERE id = ANY($1::uuid[])", run_ids
+        )
+        return {row["id"]: _run(row) for row in rows}
+
     async def latest_active_run(self, *, project_id: UUID, executor: str) -> WorkflowRun | None:
         row = await self.pool.fetchrow(
             """
@@ -7270,6 +7277,13 @@ class Database:
             "SELECT * FROM effect_receipts WHERE execution_key = $1", execution_key
         )
         return _effect_receipt(row) if row else None
+
+    async def get_effects(self, execution_keys: list[str]) -> dict[str, EffectReceipt]:
+        """Those of these receipts that exist, by key, in one query."""
+        rows = await self.pool.fetch(
+            "SELECT * FROM effect_receipts WHERE execution_key = ANY($1::text[])", execution_keys
+        )
+        return {row["execution_key"]: _effect_receipt(row) for row in rows}
 
     async def complete_effect(
         self, conn: asyncpg.Connection, *, execution_key: str, result: dict[str, Any]

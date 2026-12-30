@@ -155,7 +155,7 @@ from tin_lite.website_change_api import settings_router as protected_paths_route
 from tin_lite.work_api import router as work_router
 from tin_lite.workflow_inputs import client_input_schema, normalize_workflow_inputs
 from tin_lite.workflow_prerequisites import PrerequisiteError, project_readiness
-from tin_lite.workflow_source_inputs import selected_run_sources
+from tin_lite.workflow_source_inputs import selected_run_sources, selected_sources
 from tin_lite.x_posts import XPosts
 
 
@@ -4695,13 +4695,9 @@ async def list_project_runs(
     database = request.app.state.runtime.database
     deliveries = await ContentDelivery(database=database).statuses(runs)
     pages = await PageUrls(database=database).views(runs, deliveries)
-    selected_sources = {
-        item.id: await selected_run_sources(
-            database=database, settings=request.app.state.settings, run=item
-        )
-        for item in runs
-        if item.executor == "workflow.code"
-    }
+    sources = await selected_sources(
+        database=database, settings=request.app.state.settings, runs=runs
+    )
     from tin_lite.connection_collection import viewed_by
 
     return [
@@ -4709,7 +4705,7 @@ async def list_project_runs(
             update={
                 "content_delivery": deliveries.get(item.id),
                 "page_url": pages.get(item.id),
-                "selected_sources": selected_sources.get(item.id, {}),
+                "selected_sources": sources.get(item.id, {}),
                 **viewed_by(item.executor, item.started_by_clerk_user_id, user.clerk_user_id),
             }
         )
