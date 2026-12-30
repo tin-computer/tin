@@ -41,7 +41,8 @@ a full one and trim it. Grow it from two sentences:
    story.
 2. **Ask what the friend would say next.** Usually it's "what is that?", "why does it matter?" or
    "so what?". Add one short sentence for each question that really comes up, at the place where
-   it comes up. Nothing else goes in.
+   it comes up. "Why does it matter?" always comes up, and its answer stands before the finding: what
+   people rely on the thing for, or what goes wrong without it. Nothing else goes in.
 3. **Stop** when the friend would say "huh, tell me more". That is usually four to seven sentences
    and 60 to 100 words.
 
@@ -67,9 +68,11 @@ What keeps it clear:
   make it two. Most have 10 to 20 words and none needs more than 25.
 - **Leave out before you explain.** If the story can be told without a name, version, date or term,
   tell it without: say what the thing does ("the part that runs commands on your computer"), not what
-  it is called. The whole introduction holds at most one name or word the friend hasn't heard, besides
-  a company everyone knows. When there are two, one goes. Explain a word only when the story is about
-  that word, and then explain it first:
+  it is called. When you have the introduction, list every name and word in
+  it that a history teacher couldn't explain, and take them out one by one: "a bridge sensor
+  that texts the city when the deck moves" needs no word about the protocol it sends them with. At
+  most one stays, the one people will search for, with a few words on what it is. Explain a word only
+  when the story is about that word, and then explain it first:
 
   > Some honey is sold as "single-origin", which means all of it came from one place. People pay more
   > for it, and they can check with the code on the jar. This year far more jars make the claim, but
@@ -134,13 +137,15 @@ normal speed. For each text it answers:
 
 1. What did it say, in one or two sentences of your own?
 2. Which sentences did you have to read twice? Quote them and say what stopped you, or say "none".
-3. Which sentence didn't follow from the one before it, or told you something you didn't need?
+3. Which names or words would you have had to look up?
+4. Which sentence didn't follow from the one before it, or told you something you didn't need?
 
 Then it ranks the three from clearest to least clear and says why the first one won. Don't ask for a
 score: readers give the same one to everything. Take the one they put first. When they disagree, take
-the one with fewer sentences read twice.
+the one with fewer sentences read twice and fewer words to look up.
 
-**Fix the winner, once or twice.** Drop the sentences they read twice, split them, or say them the way
+**Fix the winner, once or twice.** Take out the words they would have had to look up; an explanation
+costs the reader more than the word does. Drop the sentences they read twice, split them, or say them the way
 the stranger did, if that's true. Use a better title or sentence from the other two if it fits. A fact
 that neither stranger retold probably isn't needed yet. A fixed introduction is usually shorter than
 the one before; never fix one by adding an explanation when leaving something out would do. Then a
