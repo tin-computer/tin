@@ -161,10 +161,9 @@ writer's own, and a paragraph never reads like its line in the outline with word
 the draft against the outline and your research. Correct what is wrong and leave out what isn't so;
 don't add what it left out.
 
-**Test the introduction on a stranger** before you build anything, as `$blog-outline` says: two
-fresh writers each try their own, and strangers choose and test. It decides whether anyone reads the
-rest, so it has to be clear the first time through: what happened, why it matters and what we found,
-with nothing in it that the reader doesn't need yet.
+**Test the introduction on a stranger** before you build anything, as `$blog-outline` says. It decides
+whether anyone reads the rest, so it has to be clear the first time through: what happened, why it
+matters and what we found, with nothing in it that the reader doesn't need yet.
 
 When the draft holds up as a piece of writing, build the page from it in the repository, with the
 components and structure the newest posts use. Let the subject set the length, never past 5,000 words. Keep
