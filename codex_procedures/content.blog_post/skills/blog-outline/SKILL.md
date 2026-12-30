@@ -73,21 +73,36 @@ What keeps it clear:
   > for it, and they can check with the code on the jar. This year far more jars make the claim, but
   > most of the new ones have no code. For those, you only have the seller's word.
 
-- **One line of the story.** What waits for the body: a second finding, a problem somebody has
-  already fixed, a worry you looked into and dropped, how you checked, where on a page something
-  stands, how the authors did it step by step.
-- **Let the reader expect something, then tell them what you found.** The finding is only
-  interesting against what they would have assumed.
+- **One line of the story.** What waits for the body: a second finding, how you checked, where on a
+  page something stands, how the authors did it step by step. If the introduction raises something
+  only to put it away again, both sentences go: the bug people feared that was already patched, the
+  fakes you looked for and didn't find.
+- **Don't claim something and walk on.** "Tests back this up" makes the reader ask which tests. Say
+  it in a way that answers, or leave it for the body.
+- **Start with what happened**, not with what something is: "The agency that gives hotels their
+  stars now promises…", not "The Hotel Board is an agency that awards stars." Say what a thing is
+  in passing, in the sentence where it acts.
+- **The setting comes before the reaction.** Say what a thing does before you say that people worry
+  about it, and what was measured before you say that it doubled.
+- **Let the reader expect something, then tell them what you found.** Say what the thing is supposed
+  to do before you say what it did. The clearest openings hold one simple contradiction: a lock that
+  doesn't lock, an original that was changed, a plan nobody can see.
+- **One thing keeps one name**, and "it", "that" and "this" point at the last thing named. If there
+  are two things it could be, say the noun again.
 - **Say how one sentence follows from the last.** "The city moved the bus stop. Rents on Elm Street
   are rising" leaves the reader to guess. "The city moved the bus stop to Elm Street, so flats there
   are easier to rent, and the rents are rising" doesn't. When you catch yourself hinting ("the worry
   is real"), write what you mean.
 - **Talk.** "If they expect to be switched off", not "if they expect termination". A word you wouldn't
   say to that friend doesn't go in.
-- **End on the finding or on what it means for people**, in a short sentence. When you couldn't settle
+- **End on the finding or on what it means for people**, in a short sentence that follows from the
+  one before it. It isn't a new question or a fact the reader hasn't met. When you couldn't settle
   something, say what may be going on in plain words; how sure you are and why is for the body.
 
 The examples show the ear, not a pattern: open the way today's story wants to be opened.
+
+The title tells that same one thing, in words the stranger knows. If it needs an "and" to fit a
+second finding, or a second breath to say, the second half belongs in the post.
 
 ## Headings
 
@@ -95,7 +110,8 @@ Decide them in the outline. A heading tells the reader what the section holds: i
 few words ("Six of 25 jars could be traced") or the thing itself, by a name that fits only this story
 ("The jar with no code"). Put it over another post: if it would fit there as well, it is empty. "One
 jar up close", "Across twenty-five jars", "Behind the numbers" and "The bigger picture" say nothing.
-Three to nine words is usual. A heading claims no more than its section shows: "reviewers are asked
+Three to nine words is usual, in words the
+reader knows by then: a file or function name only when people will search for it. A heading claims no more than its section shows: "reviewers are asked
 to check" isn't "reviewers must check". The first one doesn't repeat the title. Someone who reads the
 title and the headings alone should get the story.
 
@@ -103,24 +119,31 @@ title and the headings alone should get the story.
 
 When the draft is right and before the page is built, start a fresh subagent and give it the title
 and the introduction, with no outline, no story and no word about the subject. Tell it that it is a
-curious person who doesn't work in this field, reading once at normal speed, that you want
-problems and not praise, and that it answers:
+curious, educated person who doesn't work in this field, a history teacher say, and reads once at
+normal speed. Tell it the text may be fine as it is, so it reports only what really happened while
+reading. It answers:
 
 1. From the title alone: what happened?
 2. Close the text and tell a friend what it said, in two sentences of your own.
-3. Why would anybody care?
-4. Which sentence was the hardest work, and how would you have said it out loud?
+3. Which sentences did you have to read twice? Quote them and say what stopped you, or say "none".
+4. Which sentence didn't follow from the one before it, or told you something you didn't need? Or
+   "none".
+5. Would you read on, and why?
 
-There is always a hardest sentence, so the fourth answer is never empty. Then compare, yourself:
+It passes when the retelling is right and nothing had to be read twice. Don't ask for a score:
+readers give the same one to everything. When it doesn't pass, compare, yourself:
 
 - **The friend's two sentences against yours** from the start. If they got it wrong or vague, the
   introduction is in the wrong order: grow it again. If theirs are plainer than your text, use
   their words.
 - **What they left out.** A fact in the introduction that the friend didn't retell probably isn't
   needed yet. Take it out, unless what they did tell stops making sense without it.
-- **The hardest sentence.** Rewrite it the way they said it, if that's true, or split it, or drop it.
+- **The sentences they read twice, and the ones that didn't follow.** Drop them, split them, or say
+  them the way the friend did, if that's true.
 
 A fixed introduction is usually shorter than the one before; never fix one by adding an explanation
-when leaving something out would do. After a change, ask a new stranger, up to three in all. It
-passes when the retelling is right and even the hardest sentence was easy. The title is fixed the same
-way. Put each version and its answers in `/home/tin-work/scratch/introduction.md`.
+when leaving something out would do. After a change, ask a new stranger, up to four in all, and never
+tell them it was changed. If two in a row still read something twice, stop repairing: go back to the
+two sentences and grow a new one that tells less. If none passes, use the one with the fewest
+sentences read twice. The title is fixed the same way. Put each version and its answers in
+`/home/tin-work/scratch/introduction.md`.

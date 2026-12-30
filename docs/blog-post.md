@@ -38,8 +38,8 @@ the inputs and where things are, and chooses its own method:
    client's style files and the prompt's "How it should sound" alone, because an agent that has just read everything
    writes compressed notes. The main agent checks the draft against the research, then
    tests the introduction: a fresh subagent that sees only it and the title retells it in two
-   sentences and names the sentence that was hardest work. What it left out is cut, what it said
-   more plainly replaces the original, and a new reader checks the result, up to three times. It builds the
+   sentences and quotes every sentence it had to read twice. Those are dropped, split or said the
+   way the reader said them, and a new reader checks the result, up to four readers. It builds the
    page in the site's own code, with the newest posts' components but never their wording, and
    draws the header where the client's posts have one. The title on the page tells the post's main
    story so an outsider understands what happened, at any length. A separate search title, as

@@ -172,8 +172,8 @@ heading style: don't add italics or other styling its headings don't already use
 
 The title and introduction make a reader curious. The title on the page tells the post's main
 story, so a curious outsider understands what happened without knowing the jargon. It says
-what a name is when the story hangs on it and keeps the names and words people search for, at
-any length. When `blog.md` lists titles and headings this client's editor picked, use them as
+what a name is when the story hangs on it and keeps the names and words people search for. It
+may be long, but it says one thing. When `blog.md` lists titles and headings this client's editor picked, use them as
 examples and write new ones that work the same way. The introduction follows `$blog-outline`: grown
 from the two sentences you'd say to a friend, one thing to a sentence, each clear from the ones before it. After that,
 each section and paragraph picks up from what the one before it left the reader wanting to
