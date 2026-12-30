@@ -156,7 +156,8 @@ def run_room(policy, usage, credits) -> int | None:
     caps = [] if credits["invoiced"] else [credits["available"]]
     if policy:
         caps += [policy["per_run_nanos"], policy["monthly_nanos"] - usage["exposure"]]
-    return min(caps) if caps else None
+    # Postgres sums bigints into a Decimal, and terms are hashed and stored as JSON.
+    return int(min(caps)) if caps else None
 
 
 def cost_words(terms) -> str:
