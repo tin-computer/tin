@@ -580,6 +580,43 @@ async def _slack_user(member: str, slack_user: str) -> None:
     print(f"{member} is tagged as {slack_user}; they are in {len(projects)} project(s)")
 
 
+async def _hidden_files(args) -> None:
+    """Operator-only: the files whose older versions a project's members can't read, though the
+    Tin team can (hidden_files.py)."""
+    from tin_lite.hidden_files import normalize_pattern, parse_before
+
+    before = None
+    try:
+        if args.action != "list":
+            pattern = normalize_pattern(args.pattern)
+        if args.action == "add" and args.before is not None:
+            before = parse_before(args.before)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    settings = get_settings()
+    database = Database(settings.runtime_dsn)
+    await database.connect()
+    try:
+        if await database.get_project(args.project_id) is None:
+            raise SystemExit(f"project {args.project_id} not found")
+        if args.action == "add":
+            await database.hide_files(args.project_id, pattern, before)
+        elif args.action == "remove" and not await database.unhide_files(args.project_id, pattern):
+            raise SystemExit(f"project {args.project_id} hides nothing at {pattern}")
+        rows = await database.list_hidden_files(args.project_id)
+    finally:
+        await database.close()
+    if not rows:
+        print(f"project {args.project_id} hides no files from its members")
+        return
+    print(f"project {args.project_id} hides these files from its members:")
+    for row in rows:
+        when = f"versions last changed before {row.before.isoformat()}" if row.before else "always"
+        print(f"  {row.path_pattern}  {when}")
+    if settings.work_team_project_id is None:
+        print("TIN_LITE_WORK_TEAM_PROJECT_ID is unset here, so no one counts as the Tin team")
+
+
 async def _circleback(args) -> None:
     """Operator-only: a project's Circleback webhook address, its signing secret, or how its
     meetings are filing (circleback.py)."""
@@ -1354,6 +1391,29 @@ def main() -> None:
     )
     slack_user.add_argument("member", help="the teammate's Clerk user ID")
     slack_user.add_argument("slack_user", help="the Slack user ID, or none to clear")
+    hidden_files = commands.add_parser(
+        "hidden-files",
+        help="hide older versions of a project's files from its members",
+    )
+    hidden_actions = hidden_files.add_subparsers(dest="action", required=True)
+    for action, summary in (
+        ("add", "hide files, or change the date of a pattern already hidden"),
+        ("list", "what the project hides"),
+        ("remove", "show the files of a pattern again"),
+    ):
+        hidden_action = hidden_actions.add_parser(action, help=summary)
+        hidden_action.add_argument("project_id", type=UUID)
+        if action == "list":
+            continue
+        hidden_action.add_argument(
+            "pattern", help="a path, a folder ending in /, or a quoted glob whose * crosses folders"
+        )
+        if action == "add":
+            hidden_action.add_argument(
+                "--before",
+                help="hide only versions last changed before this date (2026-05-01, UTC) or time "
+                "with its offset; without it every version is hidden",
+            )
     rb2b_alerts = commands.add_parser(
         "rb2b-alerts",
         help="who sends a managed client's visitor alert requests, and which pages count",
@@ -1501,6 +1561,8 @@ def main() -> None:
         asyncio.run(_main_channel(args.project_id, args.channel, args.name, args.tag, args.posts))
     elif args.command == "slack-user":
         asyncio.run(_slack_user(args.member, args.slack_user))
+    elif args.command == "hidden-files":
+        asyncio.run(_hidden_files(args))
     elif args.command == "rb2b-alerts":
         asyncio.run(
             _rb2b_alerts(

@@ -232,7 +232,7 @@ async def build_runtime(settings: Settings) -> RuntimeServices:
         settings, routes=model_routes, recorder=ModelUsageRecorder(database)
     )
     integrations = IntegrationService(database=database, settings=settings)
-    project_files = ProjectFileService(database=database, storage=storage)
+    project_files = ProjectFileService(database=database, storage=storage, settings=settings)
     temporal = await Client.connect(
         settings.temporal_endpoint,
         namespace=settings.temporal_namespace,

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tin_lite import website_change
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.failures import public_error_text
+from tin_lite.hidden_files import project_reader
 
 router = APIRouter(prefix="/api/projects/{project_id}/website-changes")
 settings_router = APIRouter(prefix="/api/projects/{project_id}/protected-paths")
@@ -161,7 +162,9 @@ async def preflight_changes(
     try:
         return await website_change_audit.preview(
             database=database,
-            storage=runtime.storage,
+            storage=await project_reader(
+                runtime, request.app.state.settings, project_id, user.clerk_user_id
+            ),
             integrations=getattr(runtime, "integrations", None),
             project_id=project_id,
             source=inputs.pop("source"),

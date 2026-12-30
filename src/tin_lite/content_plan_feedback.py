@@ -19,6 +19,7 @@ from uuid import UUID
 
 from tin_lite.content_plan import KEY, paths
 from tin_lite.content_programs import ContentPrograms, decoded
+from tin_lite.hidden_files import reader_storage
 from tin_lite.organic_audit import digest
 from tin_lite.workflow_review_store import ReviewConflict
 
@@ -121,7 +122,10 @@ class PlanFeedback:
         project = await self.db.get_project(run.project_id)
         content = None
         if run.artifact_path and run.canonical_commit_sha:
-            content = await self.storage.read_canonical_artifact_if_exists(
+            reader = await reader_storage(
+                self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+            )
+            content = await reader.read_canonical_artifact_if_exists(
                 repo_id=project.state_repo_id,
                 commit_sha=run.canonical_commit_sha,
                 path=run.artifact_path,

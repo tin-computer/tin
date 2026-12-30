@@ -57,6 +57,7 @@ def harness(monkeypatch, *, projects=(), runs=(), costs=None, files=None):
     files = files or {}
     db = SimpleNamespace(
         has_project_access=AsyncMock(return_value=True),
+        list_hidden_files=AsyncMock(return_value=[]),
         record_mcp_usage=AsyncMock(),
         record_tin_user=AsyncMock(),
         get_project=AsyncMock(side_effect=lambda pid: by_id.get(pid)),

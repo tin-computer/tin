@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tin_lite.hidden_files import reader_storage
 from tin_lite.project_files import safe_project_file_path
 from tin_lite.project_media import validate_media
 from tin_lite.x_text import weighted_length
@@ -137,12 +138,15 @@ class XPosts:
         project = await self.project(project_id, actor)
         if not safe_project_file_path(path) or not path.endswith(".json"):
             raise ValueError("Choose an X draft JSON file in this project.")
-        paths, revision = await self.storage.list_canonical_files(
+        reader = await reader_storage(
+            self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+        )
+        paths, revision = await reader.list_canonical_files(
             repo_id=project.state_repo_id, branch=project.canonical_branch
         )
         if path not in paths:
             raise LookupError("X draft not found")
-        raw = await self.storage.read_bounded_project_file(
+        raw = await reader.read_bounded_project_file(
             repo_id=project.state_repo_id, commit_sha=revision, path=path, max_bytes=MAX_DRAFT_BYTES
         )
         if raw is None:
@@ -207,10 +211,13 @@ class XPosts:
         if view["draft"]["account_id"] not in {"", connection.external_account_id}:
             raise ValueError("The draft's X account differs from the connected account.")
         project = await self.project(project_id, actor)
+        reader = await reader_storage(
+            self.db, self.storage, self.settings, project=project, clerk_user_id=actor
+        )
         attachments = []
         for item in post["attachments"]:
             await x.connection(project_id, capability="x.media.upload")
-            raw = await self.storage.read_project_media(
+            raw = await reader.read_project_media(
                 repo_id=project.state_repo_id, revision=view["revision"], path=item["path"]
             )
             metadata = validate_media(item["path"], raw)

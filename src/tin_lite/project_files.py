@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tin_lite.code_storage import CodeStorage, ProjectStateChangedError
 from tin_lite.db import Database
 from tin_lite.domain import Project, SideEffectConflictError
+from tin_lite.hidden_files import reader_storage
 
 MAX_PROJECT_FILE_CHANGES = 50
 MAX_PROJECT_FILE_EDITS = 50
@@ -265,9 +266,22 @@ def project_file_request_fingerprint(
 
 
 class ProjectFileService:
-    def __init__(self, *, database: Database, storage: CodeStorage) -> None:
+    def __init__(self, *, database: Database, storage: CodeStorage, settings: Any = None) -> None:
         self._database = database
         self._storage = storage
+        # Only for telling the Tin team apart (hidden_files.py); without it nobody is.
+        self._settings = settings
+
+    async def _reader(self, project: Project, clerk_user_id: str) -> Any:
+        """Project files as this member can read them: a file hidden from them can't be edited,
+        renamed, deleted or brought back by an undo."""
+        return await reader_storage(
+            self._database,
+            self._storage,
+            self._settings,
+            project=project,
+            clerk_user_id=clerk_user_id,
+        )
 
     async def upload(
         self,
@@ -384,12 +398,18 @@ class ProjectFileService:
                 expected_head_sha=expected_revision,
             )
             try:
+                reader = await self._reader(project, actor_clerk_user_id)
                 if any(item.operation == "edit" for item in normalized):
                     revision, changed_paths = await self._commit_edits(
-                        project, expected_revision, request_id, normalized_message, normalized
+                        reader,
+                        project,
+                        expected_revision,
+                        request_id,
+                        normalized_message,
+                        normalized,
                     )
                 else:
-                    revision, changed_paths = await self._storage.commit_project_changes(
+                    revision, changed_paths = await reader.commit_project_changes(
                         repo_id=project.state_repo_id,
                         branch=project.canonical_branch,
                         expected_head_sha=expected_revision,
@@ -418,7 +438,13 @@ class ProjectFileService:
             )
 
     async def _commit_edits(
-        self, project: Project, expected_revision: str, request_id: UUID, message: str, changes
+        self,
+        storage: Any,
+        project: Project,
+        expected_revision: str,
+        request_id: UUID,
+        message: str,
+        changes,
     ) -> tuple[str, tuple[str, ...]]:
         """Edits apply to the current head, not to expected_revision: an edit whose old text
         is still there lands even when someone else committed since, so two agents changing
@@ -426,21 +452,21 @@ class ProjectFileService:
         renames keeps the strict expected_revision check."""
         only_edits = all(item.operation == "edit" for item in changes)
         for attempt in range(EDIT_TRIES):
-            paths, head = await self._storage.list_canonical_files(
+            paths, head = await storage.list_canonical_files(
                 repo_id=project.state_repo_id, branch=project.canonical_branch
             )
             if not only_edits and head != expected_revision:
                 raise ProjectStateChangedError("canonical project state changed before file commit")
             resolved = tuple(
                 [
-                    await self._apply_edits(project, head, set(paths), item)
+                    await self._apply_edits(storage, project, head, set(paths), item)
                     if item.operation == "edit"
                     else item
                     for item in changes
                 ]
             )
             try:
-                return await self._storage.commit_project_changes(
+                return await storage.commit_project_changes(
                     repo_id=project.state_repo_id,
                     branch=project.canonical_branch,
                     expected_head_sha=head,
@@ -454,14 +480,14 @@ class ProjectFileService:
         raise AssertionError("unreachable")
 
     async def _apply_edits(
-        self, project: Project, head: str, paths: set[str], item: ProjectFileMutation
+        self, storage: Any, project: Project, head: str, paths: set[str], item: ProjectFileMutation
     ) -> ProjectFileMutation:
         if item.path not in paths:
             raise ValueError(
                 f"{item.path} doesn't exist at revision {head}; edit changes an existing "
                 "file, upsert creates one"
             )
-        data = await self._storage.read_canonical_artifact(
+        data = await storage.read_canonical_artifact(
             repo_id=project.state_repo_id, commit_sha=head, path=item.path
         )
         try:
@@ -532,7 +558,8 @@ class ProjectFileService:
                 expected_head_sha=expected_revision,
             )
             try:
-                revision, changed_paths = await self._storage.revert_latest_project_commit(
+                reader = await self._reader(project, actor_clerk_user_id)
+                revision, changed_paths = await reader.revert_latest_project_commit(
                     repo_id=project.state_repo_id,
                     branch=project.canonical_branch,
                     commit_sha=commit_sha,

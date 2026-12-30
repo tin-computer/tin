@@ -40,6 +40,37 @@ Browser behavior references: [SVG image restrictions](https://developer.mozilla.
 [data URL origins](https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Schemes/data),
 and [CSP document sandbox](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox).
 
+## Hidden older versions
+
+Deleting or rewording a file leaves its earlier content in the project's history. An operator
+can hide older versions of a project's files from its members:
+
+```
+tin-lite hidden-files add <project-id> notes/plan.md --before 2026-05-01
+tin-lite hidden-files add <project-id> 'drafts/*.md'
+tin-lite hidden-files list <project-id>
+tin-lite hidden-files remove <project-id> notes/plan.md
+```
+
+A pattern is a path, a folder ending in `/`, or a glob whose `*` also crosses folders. With
+`--before`, a version is hidden when the file's last change in it is older than that date, so
+the current reworded file stays readable. Without it, every version is hidden. When storage
+can't say when a file last changed, it is hidden. The rows are in `project_hidden_files`.
+
+Members of the project in `TIN_LITE_WORK_TEAM_PROJECT_ID` (the Tin team, by the Work tools'
+rule) still read every version of the projects they belong to. For everyone else a hidden
+version answers as a file that isn't there: in listings, search, history, reads, previews,
+raw files, run output, comparisons, task diffs and reviews, in the dashboard and MCP. They also
+can't rename it, delete it, or undo a commit when that would bring it back as a new version.
+
+A route or tool that returns project files to a person reads through `reader_storage` in
+`src/tin_lite/hidden_files.py`, never through the runtime's storage. Any `CodeStorage` read
+that module doesn't answer raises for these members, so add new reads there.
+
+What this doesn't cover: text a workflow already copied elsewhere (decision and run summaries,
+task transcripts, other files), and workflow runs, which read project files as Tin. A task's
+sandbox checks out the project's current files, hidden or not.
+
 ## Verification and release
 
 Run `uv run pytest tests/test_raw_file_security.py` and

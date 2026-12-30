@@ -84,9 +84,9 @@ class OutputResolutionService:
             raise LookupError("project not found")
         return run, project, checkpoint
 
-    async def _comparison(self, run, project, checkpoint, *, revision: str):
+    async def _comparison(self, run, project, checkpoint, *, revision: str, reader):
         async with asyncio.timeout(60):
-            saved = await self._storage.read_procedure_checkpoint(
+            saved = await reader.read_procedure_checkpoint(
                 repo_id=project.state_repo_id,
                 revision=checkpoint.ephemeral_commit_sha,
                 path=checkpoint.artifact_path,
@@ -95,7 +95,7 @@ class OutputResolutionService:
             checkpoint.validate_content(saved)
             reason = None
             try:
-                entry = await self._storage.read_output_destination(
+                entry = await reader.read_output_destination(
                     repo_id=project.state_repo_id,
                     revision=revision,
                     path=checkpoint.artifact_path,
@@ -106,12 +106,12 @@ class OutputResolutionService:
             current = entry[1] if entry is not None else b""
             for item in checkpoint.companions:
                 try:
-                    original = await self._storage.read_output_destination(
+                    original = await reader.read_output_destination(
                         repo_id=project.state_repo_id,
                         revision=checkpoint.source_base_sha,
                         path=item.artifact_path,
                     )
-                    companion = await self._storage.read_output_destination(
+                    companion = await reader.read_output_destination(
                         repo_id=project.state_repo_id, revision=revision, path=item.artifact_path
                     )
                     if original != companion:
@@ -166,19 +166,23 @@ class OutputResolutionService:
                 else (["keep_current", "use_saved"] if complete else ["keep_current"]),
             }, saved
 
-    async def compare(self, *, run_id: UUID) -> dict:
+    async def compare(self, *, run_id: UUID, reader=None) -> dict:
+        """`reader` is the storage as the caller may read it (hidden_files.reader_storage)."""
+        reader = reader or self._storage
         run, project, checkpoint = await self._context(run_id)
         repo = await self._storage.get_repo(project.state_repo_id)
         revision = await self._storage.head_sha(repo, project.canonical_branch)
         if not isinstance(revision, str) or len(revision) != 40:
             raise PublicationPendingError("project revision is unavailable")
-        comparison, _ = await self._comparison(run, project, checkpoint, revision=revision)
+        comparison, _ = await self._comparison(
+            run, project, checkpoint, revision=revision, reader=reader
+        )
         comparison["starting"] = await self._starting_snapshot(
-            project, checkpoint, complete=comparison["complete"]
+            project, checkpoint, reader=reader, complete=comparison["complete"]
         )
         return comparison
 
-    async def _starting_snapshot(self, project, checkpoint, *, complete: bool) -> dict:
+    async def _starting_snapshot(self, project, checkpoint, *, reader, complete: bool) -> dict:
         # Optional context, never an input to authorization or whole-file application.
         result = {
             "revision": checkpoint.source_base_sha,
@@ -191,7 +195,7 @@ class OutputResolutionService:
             return result
         try:
             async with asyncio.timeout(10):
-                entry = await self._storage.read_output_destination(
+                entry = await reader.read_output_destination(
                     repo_id=project.state_repo_id,
                     revision=checkpoint.source_base_sha,
                     path=checkpoint.artifact_path,
@@ -262,7 +266,10 @@ class OutputResolutionService:
         request: OutputResolutionRequest,
         actor_clerk_user_id: str,
         client_id: str | None,
+        reader=None,
     ) -> dict:
+        # A saved version hidden from the caller can't be published as a new, readable one.
+        reader = reader or self._storage
         # The adapter must authorize project membership before invoking this service.
         # Attribution is authenticated context, never an action-body field.
         async with self._db.effect_lock(f"{run_id}:output_resolution", "output_resolution") as (
@@ -319,7 +326,7 @@ class OutputResolutionService:
                 # Once a write may have happened, reconcile first. Current file contents
                 # or an expired comparison cannot hide the earlier successful effect.
                 if intent is not None:
-                    content = await self._storage.read_procedure_checkpoint(
+                    content = await reader.read_procedure_checkpoint(
                         repo_id=project.state_repo_id,
                         revision=checkpoint.ephemeral_commit_sha,
                         path=checkpoint.artifact_path,
@@ -356,6 +363,7 @@ class OutputResolutionService:
                         project,
                         checkpoint,
                         revision=request.expected_revision,
+                        reader=reader,
                     )
                     if request.action == "use_saved" and not comparison["complete"]:
                         raise OutputResolutionError(

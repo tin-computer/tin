@@ -67,6 +67,7 @@ from tin_lite.film_api import router as film_router
 from tin_lite.growth_onboarding import KEY as GROWTH_ONBOARDING_KEY
 from tin_lite.growth_onboarding import expectation as workflow_expectation
 from tin_lite.growth_onboarding_control import OnboardingPickError, ensure_onboarding_approvable
+from tin_lite.hidden_files import ReaderStorage, reader_storage, shown_run
 from tin_lite.integrations import (
     ADS_PROVIDER,
     AGENT_TRAFFIC_PROVIDER,
@@ -1347,7 +1348,7 @@ async def _run_document_assets(database, run, path, source):
     return assets, notes, page_assets.folder(path) if assets or notes else None
 
 
-async def _weekly_update_latest(runtime, run, output):
+async def _weekly_update_latest(runtime, storage, run, output):
     """While a weekly update waits for review, its view reads update.md as it is in Files now:
     approval posts that copy, so a reviewer's edits show where they review. Decided runs, and a
     file no longer in Files, keep the run's own copy."""
@@ -1356,17 +1357,17 @@ async def _weekly_update_latest(runtime, run, output):
     if run.status != RunStatus.NEEDS_INPUT:
         return output
     project = await runtime.database.get_project(run.project_id)
-    repo = await runtime.storage.get_repo(project.state_repo_id)
-    head = await runtime.storage.head_sha(repo, project.canonical_branch)
+    repo = await storage.get_repo(project.state_repo_id)
+    head = await storage.head_sha(repo, project.canonical_branch)
     if not head or head == output.revision:
         return output
-    content = await runtime.storage.read_canonical_artifact_if_exists(
+    content = await storage.read_canonical_artifact_if_exists(
         repo_id=project.state_repo_id, commit_sha=head, path=output.path
     )
     return output if content is None else RunOutput(output.path, head, content)
 
 
-async def _weekly_update_chart(runtime, run, path, revision, html):
+async def _weekly_update_chart(runtime, storage, run, path, revision, html):
     """A weekly update's review shows the chart beside update.md under the title, as Slack
     will; update.md itself carries no image. Returns the assets, a note when chart.json changed
     since the image was drawn (approval draws it again), and the html."""
@@ -1376,7 +1377,7 @@ async def _weekly_update_chart(runtime, run, path, revision, html):
     chart = f"{folder}/{weekly_update.CHART_NAME}"
     project = await runtime.database.get_project(run.project_id)
     try:
-        present = await runtime.storage.list_canonical_files_at(
+        present = await storage.list_canonical_files_at(
             repo_id=project.state_repo_id, revision=revision
         )
     except LookupError:
@@ -1384,7 +1385,7 @@ async def _weekly_update_chart(runtime, run, path, revision, html):
     notes = []
     drawn = await runtime.database.get_effect(f"weekly:{run.id}:review_files")
     drawn_json = ((drawn.result or {}) if drawn else {}).get("chart_json_sha256")
-    chart_json = await runtime.storage.read_canonical_artifact_if_exists(
+    chart_json = await storage.read_canonical_artifact_if_exists(
         repo_id=project.state_repo_id, commit_sha=revision, path=f"{folder}/chart.json"
     )
     if drawn_json and chart_json is not None:
@@ -2760,7 +2761,11 @@ async def agent_recs_page(
     project = await _require_project_access(project_id, request, user)
     response.headers["X-Tin-Read-Source"] = "code.storage"
     try:
-        return await agent_recs(request.app.state.runtime.storage, project)
+        return await agent_recs(
+            request.app.state.runtime.storage,
+            project,
+            reader=await _reader_storage(request, project, user),
+        )
     except (LookupError, RuntimeError):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="project files are not available"
@@ -2927,6 +2932,8 @@ async def chat(
         )
         if existing is not None:
             existing_run = await database.get_run(existing.run_id) if existing.run_id else None
+            if existing_run is not None:
+                existing_run = await _shown_run(request, existing_run, user)
             return _chat_view(existing, existing_run)
 
         context = await database.list_chat_context_messages(
@@ -3551,14 +3558,15 @@ async def list_project_files(
     user: AuthContext = AUTHENTICATED_USER,
 ) -> ProjectFilesView:
     project = await _require_project_access(project_id, request, user)
+    storage = await _reader_storage(request, project, user)
     try:
         if revision is None:
-            paths, resolved_revision = await request.app.state.runtime.storage.list_canonical_files(
+            paths, resolved_revision = await storage.list_canonical_files(
                 repo_id=project.state_repo_id,
                 branch=project.canonical_branch,
             )
         else:
-            paths = await request.app.state.runtime.storage.list_canonical_files_at(
+            paths = await storage.list_canonical_files_at(
                 repo_id=project.state_repo_id,
                 revision=revision,
             )
@@ -3569,7 +3577,7 @@ async def list_project_files(
             detail="project files are not available",
         ) from exc
     dates = (
-        await request.app.state.runtime.storage.canonical_file_modified_dates(
+        await storage.canonical_file_modified_dates(
             repo_id=project.state_repo_id, revision=resolved_revision
         )
         if include_modified
@@ -3598,13 +3606,14 @@ async def search_project_files(
     project = await _require_project_access(project_id, request, user)
     if path and any(not safe_project_search_path(item) for item in path):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unsafe path")
+    storage = await _reader_storage(request, project, user)
     if revision is None:
-        _, revision = await request.app.state.runtime.storage.list_canonical_files(
+        _, revision = await storage.list_canonical_files(
             repo_id=project.state_repo_id,
             branch=project.canonical_branch,
         )
     try:
-        matches, has_more = await request.app.state.runtime.storage.search_canonical_files(
+        matches, has_more = await storage.search_canonical_files(
             repo_id=project.state_repo_id,
             revision=revision,
             query=query,
@@ -3644,7 +3653,8 @@ async def get_project_file_history(
     project = await _require_project_access(project_id, request, user)
     if not safe_project_file_path(path):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unsafe path")
-    values = await request.app.state.runtime.storage.canonical_file_history(
+    storage = await _reader_storage(request, project, user)
+    values = await storage.canonical_file_history(
         repo_id=project.state_repo_id,
         branch=project.canonical_branch,
         path=path,
@@ -3791,7 +3801,7 @@ async def get_project_file_document(
             detail="Markdown project file is not UTF-8",
         ) from exc
     assets, folder = await _file_document_assets(
-        request.app.state.runtime.storage, project, path, revision, markdown
+        await _reader_storage(request, project, user), project, path, revision, markdown
     )
     document = render_markdown(markdown, asset_folder=folder)
     source_query = f"path={quote(path, safe='')}&revision={revision}"
@@ -4110,7 +4120,7 @@ async def apply_decision(
             raise HTTPException(status_code=502, detail=public_error_text(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=409, detail=public_error_text(exc)) from exc
-        return RunView.model_validate(discarded)
+        return RunView.model_validate(await _shown_run(request, discarded, user))
     if decision["workflow_name"] == PROJECT_TASK_WORKFLOW_NAME:
         result = await approve_project_task(decision["run_id"], request, user)
     else:
@@ -4443,7 +4453,7 @@ async def start_project_workflow_run(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=public_error_text(exc)
         ) from exc
-    return RunView.model_validate(run).model_copy(
+    return RunView.model_validate(await _shown_run(request, run, user)).model_copy(
         update={
             "selected_sources": await selected_run_sources(
                 database=request.app.state.runtime.database,
@@ -4497,7 +4507,7 @@ async def retry_project_workflow_run(
             or any(getattr(existing, key) != value for key, value in provenance.items())
         ):
             raise HTTPException(status_code=409, detail="Retry request belongs to another start.")
-        return RunView.model_validate(existing)
+        return RunView.model_validate(await _shown_run(request, existing, user))
     if configured.last_run_id is None or configured.last_run_status != RunStatus.FAILED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -4705,7 +4715,7 @@ async def list_project_runs(
     from tin_lite.connection_collection import viewed_by
 
     return [
-        RunView.model_validate(item).model_copy(
+        RunView.model_validate(await _shown_run(request, item, user)).model_copy(
             update={
                 "content_delivery": deliveries.get(item.id),
                 "page_url": pages.get(item.id),
@@ -4914,7 +4924,7 @@ async def _start_workflow_run(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=public_error_text(exc)
         ) from exc
-    return RunView.model_validate(run).model_copy(
+    return RunView.model_validate(await _shown_run(request, run, user)).model_copy(
         update={
             "selected_sources": await selected_run_sources(
                 database=request.app.state.runtime.database,
@@ -5100,10 +5110,12 @@ async def compare_run_output(
     response: Response,
     user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    await _run_from_postgres(run_id, request, user)
+    run = await _run_from_postgres(run_id, request, user)
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await request.app.state.runtime.output_resolution.compare(run_id=run_id)
+        return await request.app.state.runtime.output_resolution.compare(
+            run_id=run_id, reader=await _run_reader_storage(request, run, user)
+        )
     except Exception as exc:
         raise _output_resolution_http_error(exc) from exc
 
@@ -5133,13 +5145,14 @@ async def resolve_run_output(
     request: Request,
     user: AuthContext = AUTHENTICATED_USER,
 ) -> dict:
-    await _run_from_postgres(run_id, request, user)
+    run = await _run_from_postgres(run_id, request, user)
     try:
         return await request.app.state.runtime.output_resolution.resolve(
             run_id=run_id,
             request=payload,
             actor_clerk_user_id=user.clerk_user_id,
             client_id=user.client_id,
+            reader=await _run_reader_storage(request, run, user),
         )
     except Exception as exc:
         raise _output_resolution_http_error(exc) from exc
@@ -5389,7 +5402,7 @@ async def send_project_task_message(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=public_error_text(exc)
         ) from exc
     return ProjectTaskView(
-        run=RunView.model_validate(result.run),
+        run=RunView.model_validate(await _shown_run(request, result.run, user)),
         entries=[TaskEntryView.model_validate(item) for item in result.entries],
     )
 
@@ -5425,7 +5438,7 @@ async def pause_project_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="task pause was not accepted"
         ) from exc
-    return RunView.model_validate(run)
+    return RunView.model_validate(await _shown_run(request, run, user))
 
 
 @router.post("/api/tasks/{run_id}/resume", response_model=RunView)
@@ -5450,7 +5463,7 @@ async def resume_project_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=public_error_text(exc)
         ) from exc
-    return RunView.model_validate(run)
+    return RunView.model_validate(await _shown_run(request, run, user))
 
 
 @router.post("/api/tasks/{run_id}/stop", response_model=RunView)
@@ -5476,7 +5489,7 @@ async def stop_project_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=public_error_text(exc)
         ) from exc
-    return RunView.model_validate(run)
+    return RunView.model_validate(await _shown_run(request, run, user))
 
 
 @router.post(
@@ -5505,7 +5518,7 @@ async def approve_project_task(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=public_error_text(exc)
         ) from exc
-    return RunView.model_validate(run)
+    return RunView.model_validate(await _shown_run(request, run, user))
 
 
 def _workflow_reviews(request):
@@ -5544,7 +5557,9 @@ async def revise_capture_proposal(
 
     runtime = request.app.state.runtime
     try:
-        result = await CaptureRevisions(database=runtime.database, storage=runtime.storage).revise(
+        run = await _run_from_postgres(run_id, request, user)
+        storage = await _run_reader_storage(request, run, user)
+        result = await CaptureRevisions(database=runtime.database, storage=storage).revise(
             run_id=run_id,
             actor=user.clerk_user_id,
             review_token=payload.review_token,
@@ -5554,7 +5569,7 @@ async def revise_capture_proposal(
             source="api",
             client=payload.client,
         )
-        view = await review_view(runtime.database, runtime.storage, run_id, user.clerk_user_id)
+        view = await review_view(runtime.database, storage, run_id, user.clerk_user_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=public_error_text(exc)) from exc
     except RevisionInvalid as exc:
@@ -5632,7 +5647,8 @@ async def read_previous_review_copy(
 
             feedback = XFeedback(service.runtime, service.settings)
             run = await feedback.source(run_id, user.clerk_user_id)
-            snapshot, _, _ = await feedback.snapshot(run)
+            reader = await feedback.reader(run.project_id, user.clerk_user_id)
+            snapshot, _, _ = await feedback.snapshot(run, reader=reader)
             document = await get_project_file_document(
                 run.project_id, request, response, snapshot["path"], snapshot["revision"], user
             )
@@ -5801,7 +5817,7 @@ async def get_project_brand(
         repo = await runtime.storage.get_repo(project.state_repo_id)
         revision = await runtime.storage.head_sha(repo, project.canonical_branch)
     try:
-        return await resolve_brand(runtime.storage, project, revision)
+        return await resolve_brand(await _reader_storage(request, project, user), project, revision)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=public_error_text(exc)) from exc
 
@@ -5815,6 +5831,14 @@ async def get_project_memory(
 ) -> ProjectMemoryView:
     project = await _require_project_access(project_id, request, user)
     response.headers["X-Tin-Read-Source"] = "postgres"
+    if project.memory_index is not None and project.memory_index_path:
+        storage = await _reader_storage(request, project, user)
+        if isinstance(storage, ReaderStorage) and await storage.hides(
+            project.memory_index_path, project.memory_commit_sha
+        ):
+            return ProjectMemoryView(
+                project_id=project.id, ready=False, commit_sha=None, path=None, content=None
+            )
     return ProjectMemoryView(
         project_id=project.id,
         ready=project.memory_index is not None,
@@ -5862,7 +5886,8 @@ async def get_artifact_document(
     run, output = await _read_run_artifact(run_id, request, user, source=source)
     weekly = run.executor == "client.weekly_update" and source == "canonical"
     if weekly:
-        output = await _weekly_update_latest(request.app.state.runtime, run, output)
+        storage = await _run_reader_storage(request, run, user)
+        output = await _weekly_update_latest(request.app.state.runtime, storage, run, output)
     if PurePosixPath(output.path).suffix.casefold() not in {".md", ".markdown"}:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -5885,7 +5910,7 @@ async def get_artifact_document(
     html = document.html
     if weekly:
         chart, chart_notes, html = await _weekly_update_chart(
-            request.app.state.runtime, run, output.path, output.revision, html
+            request.app.state.runtime, storage, run, output.path, output.revision, html
         )
         assets = [*assets, *chart]
         asset_notes = [*asset_notes, *chart_notes]
@@ -5968,6 +5993,33 @@ async def _require_project_access(
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
     return project
+
+
+async def _reader_storage(request: Request, project: Project, user: AuthContext) -> Any:
+    """The project's storage as this person may read it (hidden_files.py). Everything that
+    returns project files to them reads through it."""
+    runtime = request.app.state.runtime
+    return await reader_storage(
+        runtime.database,
+        getattr(runtime, "storage", None),
+        getattr(request.app.state, "settings", None),
+        project=project,
+        clerk_user_id=user.clerk_user_id,
+    )
+
+
+async def _run_reader_storage(request: Request, run: WorkflowRun, user: AuthContext) -> Any:
+    project = await request.app.state.runtime.database.get_project(run.project_id)
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    return await _reader_storage(request, project, user)
+
+
+async def _shown_run(request: Request, run: WorkflowRun, user: AuthContext) -> WorkflowRun:
+    """The run as this person may see it: a task's diff quotes the files it changed."""
+    if not getattr(run, "task_diff", None):
+        return run
+    return await shown_run(await _run_reader_storage(request, run, user), run)
 
 
 async def _choose_content_delivery(
@@ -6095,7 +6147,7 @@ async def _run_from_postgres(
         # A missing run and another project's run read the same.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
     await _require_project_access(run.project_id, request, user)
-    return run
+    return await _shown_run(request, run, user)
 
 
 async def _project_task_from_postgres(
@@ -6121,7 +6173,7 @@ async def _read_project_file(
     if not safe_project_file_path(path):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unsafe path")
     try:
-        storage = request.app.state.runtime.storage
+        storage = await _reader_storage(request, project, user)
         if hasattr(storage, "list_canonical_files_at"):
             canonical_paths = await storage.list_canonical_files_at(
                 repo_id=project.state_repo_id,
@@ -6196,20 +6248,21 @@ async def _read_project_task_review_file(
     project = await request.app.state.runtime.database.get_project(run.project_id)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    storage = await _reader_storage(request, project, user)
     if run.status == RunStatus.SUCCEEDED and run.canonical_commit_sha is not None:
-        content = await request.app.state.runtime.storage.read_canonical_artifact(
+        content = await storage.read_canonical_artifact(
             repo_id=project.state_repo_id,
             commit_sha=run.canonical_commit_sha,
             path=path,
         )
     elif run.task_diff.get("source_revision") is not None:
-        content = await request.app.state.runtime.storage.read_procedure_checkpoint(
+        content = await storage.read_procedure_checkpoint(
             repo_id=project.state_repo_id,
             revision=run.task_diff["source_revision"],
             path=path,
         )
     else:
-        content = await request.app.state.runtime.storage.read_ephemeral_artifact(
+        content = await storage.read_ephemeral_artifact(
             repo_id=project.state_repo_id,
             branch=run.ephemeral_branch,
             path=path,
@@ -6230,7 +6283,7 @@ async def _read_run_artifact(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
     try:
         output = await read_run_output(
-            storage=request.app.state.runtime.storage,
+            storage=await _reader_storage(request, project, user),
             run=run,
             repo_id=project.state_repo_id,
             source=source,

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.content_programs import ContentPrograms
 from tin_lite.failures import public_error_text
+from tin_lite.hidden_files import project_reader
 from tin_lite.workflow_prerequisites import PrerequisiteError
 
 router = APIRouter(prefix="/api/projects/{project_id}/content-programs")
@@ -44,13 +45,17 @@ async def service(request, project_id, user):
         project_id=project_id, clerk_user_id=user.clerk_user_id
     ):
         raise HTTPException(status_code=404, detail="project not found")
-    return ContentPrograms(database=runtime.database, storage=runtime.storage)
+    storage = await project_reader(
+        runtime, request.app.state.settings, project_id, user.clerk_user_id
+    )
+    return ContentPrograms(database=runtime.database, storage=storage)
 
 
 async def request_revision_run(*, runtime, settings, project_id, program_id, request, actor):
     from tin_lite.run_service import start_workflow_run
 
-    programs = ContentPrograms(database=runtime.database, storage=runtime.storage)
+    storage = await project_reader(runtime, settings, project_id, actor)
+    programs = ContentPrograms(database=runtime.database, storage=storage)
     configured = await programs.configured(project_id, program_id)
     revision = await programs.begin_revision(
         project_id=project_id,

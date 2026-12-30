@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from tin_lite.auth import AuthContext, require_user
 from tin_lite.content_draft_sources import ContentDraftSources
+from tin_lite.hidden_files import project_reader
 
 router = APIRouter(prefix="/api/projects/{project_id}/content-drafts")
 USER = Depends(require_user)
@@ -24,9 +25,12 @@ async def sources(
     ):
         raise HTTPException(status_code=404, detail="project not found")
     try:
-        return await ContentDraftSources(
-            database=runtime.database, storage=runtime.storage
-        ).discover(project_id=project_id, program_id=program_id)
+        storage = await project_reader(
+            runtime, request.app.state.settings, project_id, user.clerk_user_id
+        )
+        return await ContentDraftSources(database=runtime.database, storage=storage).discover(
+            project_id=project_id, program_id=program_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Content program not found.") from exc
     except (ValueError, KeyError) as exc:

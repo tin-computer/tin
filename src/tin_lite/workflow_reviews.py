@@ -5,6 +5,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from tin_lite import content_draft, content_editorial_judgment, page_assets
 from tin_lite.domain import RunStatus
+from tin_lite.hidden_files import project_reader
 from tin_lite.project_files import safe_project_file_path
 from tin_lite.workflow_review_store import ReviewConflict, accept_approval, digest, unpack
 
@@ -22,6 +23,10 @@ class WorkflowReviews:
     def __init__(self, *, runtime, settings):
         self.runtime, self.settings = runtime, settings
         self.db, self.storage = runtime.database, runtime.storage
+
+    async def reader(self, project_id, actor):
+        """The project's files as this reviewer may read them."""
+        return await project_reader(self.runtime, self.settings, project_id, actor)
 
     async def source(self, run_id, actor):
         run = await self.db.get_run(run_id)
@@ -85,13 +90,13 @@ class WorkflowReviews:
         run = await self.db.get_run(run_id)
         if run and await self.db.has_project_access(project_id=run.project_id, clerk_user_id=actor):
             if run.executor == STYLE_KEY and run.review_required:
-                return await StyleProposalReview(database=self.db, storage=self.storage).view(
+                reader = await self.reader(run.project_id, actor)
+                return await StyleProposalReview(database=self.db, storage=reader).view(
                     run_id, actor
                 )
             if await document_spec(self.db, self.storage, run):
-                return await ReviewedDocuments(database=self.db, storage=self.storage).view(
-                    run_id, actor
-                )
+                reader = await self.reader(run.project_id, actor)
+                return await ReviewedDocuments(database=self.db, storage=reader).view(run_id, actor)
         run, definition = await self.source(run_id, actor)
         root = run.review_root_run_id or run.id
         versions = await self.db.pool.fetch(
@@ -228,12 +233,13 @@ class WorkflowReviews:
         if (definition.definition.get("human_review") or {}).get("revision_adapter") != CAPABILITY:
             raise ReviewConflict("The revision-capable workflow definition is not installed yet.")
         project = await self.db.get_project(run.project_id)
+        reader = await self.reader(run.project_id, actor)
         refs = []
         if paths:
             repo = await self.storage.get_repo(project.state_repo_id)
             revision = await self.storage.head_sha(repo, project.canonical_branch)
             for path in paths:
-                raw = await self.storage.read_canonical_artifact(
+                raw = await reader.read_canonical_artifact(
                     repo_id=project.state_repo_id, commit_sha=revision, path=path
                 )
                 if len(raw) > 20_000 or sum(f["bytes"] for f in refs) + len(raw) > 60_000:
@@ -299,7 +305,7 @@ class WorkflowReviews:
                 raise ReviewConflict("The original article selection is unavailable.")
             command["draft_selection"] = selection
         # Validate every pinned source and the combined packet before purchasing compute.
-        await revision_context(self.db, self.storage, command, artifact_run)
+        await revision_context(self.db, reader, command, artifact_run)
         from tin_lite.run_service import start_workflow_run
 
         successor = await start_workflow_run(
@@ -331,10 +337,11 @@ class WorkflowReviews:
         )
         previous = await self.db.get_run(command["artifact_run_id"])
         project = await self.db.get_project(run.project_id)
+        reader = await self.reader(run.project_id, actor)
         result = {}
         total = 0
         for name, version in (("previous", previous), ("revised", run)):
-            raw = await self.storage.read_canonical_artifact(
+            raw = await reader.read_canonical_artifact(
                 repo_id=project.state_repo_id,
                 commit_sha=version.canonical_commit_sha,
                 path=version.artifact_path,
@@ -398,11 +405,13 @@ class WorkflowReviews:
         run = await self.db.get_run(run_id)
         if run and await self.db.has_project_access(project_id=run.project_id, clerk_user_id=actor):
             if run.executor == STYLE_KEY:
-                return await StyleProposalReview(database=self.db, storage=self.storage).approve(
+                reader = await self.reader(run.project_id, actor)
+                return await StyleProposalReview(database=self.db, storage=reader).approve(
                     run_id=run_id, actor=actor, token=token
                 )
             if await document_spec(self.db, self.storage, run):
-                return await ReviewedDocuments(database=self.db, storage=self.storage).approve(
+                reader = await self.reader(run.project_id, actor)
+                return await ReviewedDocuments(database=self.db, storage=reader).approve(
                     run_id=run_id,
                     actor=actor,
                     token=token,

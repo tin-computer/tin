@@ -1340,6 +1340,21 @@ class CodeStorage:
                 return values[0]["sha"], changed_paths
             raise
 
+    async def versions_an_undo_restores(
+        self, *, repo_id: str, branch: str, commit_sha: str
+    ) -> tuple[str | None, tuple[str, ...]]:
+        """The revision that undoing the latest commit goes back to, and the files it brings back
+        from there; no revision when `commit_sha` isn't the latest or has no parent."""
+        repo = await self.get_repo(repo_id)
+        recent = await repo.list_commits(branch=branch, limit=2, ttl=300)
+        commits = recent.get("commits", [])
+        if len(commits) < 2 or commits[0].get("sha") != commit_sha:
+            return None, ()
+        parent = commits[1]["sha"]
+        changed = _undo_changed_paths(await repo.get_commit_diff(sha=commit_sha, ttl=300))
+        present = set(await self.list_canonical_files_at(repo_id=repo_id, revision=parent))
+        return parent, tuple(path for path in changed if path in present)
+
     async def publish_workflow_definition(
         self,
         *,

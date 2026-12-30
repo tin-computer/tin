@@ -44,6 +44,9 @@ class FakeDatabase:
         self.project_id = project_id
         self.repo = f"repo-{uuid4()}"  # the listing cache is per repository
 
+    async def list_hidden_files(self, project_id):
+        return []
+
     async def has_project_access(self, *, project_id: UUID, clerk_user_id: str) -> bool:
         return clerk_user_id == USER and project_id == self.project_id
 

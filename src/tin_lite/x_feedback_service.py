@@ -5,6 +5,7 @@ import json
 from uuid import UUID
 
 from tin_lite import x_feedback, x_style
+from tin_lite.hidden_files import project_reader
 from tin_lite.project_files import credential_findings, safe_project_file_path
 from tin_lite.workflow_review_store import ReviewConflict
 from tin_lite.x_posts import MAX_DRAFT_BYTES, digest, validate_draft
@@ -21,6 +22,10 @@ class XFeedback:
     def __init__(self, runtime, settings):
         self.runtime, self.settings = runtime, settings
         self.db, self.storage = runtime.database, runtime.storage
+
+    async def reader(self, project_id, actor):
+        """The project's files as this member may read them."""
+        return await project_reader(self.runtime, self.settings, project_id, actor)
 
     async def source(self, run_id, actor, conn=None):
         run = await self.db.get_run(UUID(str(run_id)), conn=conn)
@@ -44,13 +49,15 @@ class XFeedback:
             raise ReviewConflict("There is no saved X draft to revise yet.")
         return run
 
-    async def snapshot(self, run, post_id="", conn=None):
+    async def snapshot(self, run, post_id="", conn=None, *, reader=None):
+        """`reader` is the member's; the worker, acting for Tin, reads the storage itself."""
+        reader = reader or self.storage
         project = await self.db.get_project(run.project_id, conn=conn)
-        head = await self.storage.head_sha(
-            await self.storage.get_repo(project.state_repo_id), project.canonical_branch
+        head = await reader.head_sha(
+            await reader.get_repo(project.state_repo_id), project.canonical_branch
         )
         kind = "guide" if run.executor == x_style.KEY else "post"
-        raw = await self.storage.read_bounded_project_file(
+        raw = await reader.read_bounded_project_file(
             repo_id=project.state_repo_id,
             commit_sha=head,
             path=run.artifact_path,
@@ -76,7 +83,7 @@ class XFeedback:
             if post is None:
                 raise ValueError("This draft does not contain that post.")
             account = draft["account_id"] or "unbound"
-            guide_raw = await self.storage.read_bounded_project_file(
+            guide_raw = await reader.read_bounded_project_file(
                 repo_id=project.state_repo_id,
                 commit_sha=head,
                 path=x_style.GUIDE_PATH,
@@ -102,9 +109,10 @@ class XFeedback:
         token = digest({k: v for k, v in snapshot.items() if k != "revision"})
         return snapshot, token, {"guide": guide, "post": post, "raw": raw}
 
-    async def view(self, run_id, actor, post_id="", conn=None):
+    async def view(self, run_id, actor, post_id="", conn=None, *, reader=None):
         run = await self.source(run_id, actor, conn)
-        snapshot, token, _ = await self.snapshot(run, post_id, conn)
+        reader = reader or await self.reader(run.project_id, actor)
+        snapshot, token, _ = await self.snapshot(run, post_id, conn, reader=reader)
         pending = await (conn or self.db.pool).fetchval(
             "SELECT id FROM workflow_runs WHERE project_id=$1 AND executor=$2 "
             "AND input->>'source_run_id'=$3 AND status IN ('pending','running','needs_input') "
@@ -196,15 +204,16 @@ class XFeedback:
             ):
                 raise ReviewConflict("This request ID belongs to different feedback.")
             return existing
-        view = await self.view(run.id, actor, post_id)
+        reader = await self.reader(run.project_id, actor)
+        view = await self.view(run.id, actor, post_id, reader=reader)
         if not view["can_request_changes"] or token != view["review_token"]:
             raise ReviewConflict(
                 "The draft changed or is already being revised. Read it again first."
             )
-        snapshot, current_token, packet = await self.snapshot(run, post_id)
+        snapshot, current_token, packet = await self.snapshot(run, post_id, reader=reader)
         if token != current_token:
             raise ReviewConflict("The draft changed. Read it again first.")
-        references = await self.references(run, snapshot, packet, feedback, paths)
+        references = await self.references(run, snapshot, packet, feedback, paths, reader)
         pinned = [{k: r[k] for k in ("path", "revision", "bytes", "sha256")} for r in references]
         workflow = await self.db.get_workflow(x_feedback.WORKFLOW_ID)
         if workflow is None:
@@ -233,7 +242,7 @@ class XFeedback:
             _x_feedback=True,
         )
 
-    async def references(self, run, snapshot, packet, feedback, paths):
+    async def references(self, run, snapshot, packet, feedback, paths, reader):
         """Pin the project files a guide revision learns from: text, credential-free, bounded.
 
         Posts keep to their own supporting facts, so only a writing guide accepts them.
@@ -249,7 +258,7 @@ class XFeedback:
         references = []
         for path in paths:
             try:
-                raw = await self.storage.read_bounded_project_file(
+                raw = await reader.read_bounded_project_file(
                     repo_id=project.state_repo_id,
                     commit_sha=snapshot["revision"],
                     path=path,
@@ -309,17 +318,18 @@ class XFeedback:
         # accepted approval still succeeds while the guide is being saved.
         if run.review_decision == "approved":
             return run
+        reader = await self.reader(run.project_id, actor)
         async with self.db.pool.acquire() as conn, conn.transaction():
             await conn.execute("SELECT id FROM projects WHERE id=$1 FOR UPDATE", run.project_id)
             run = await self.db.get_run(run.id, conn=conn)
             if run.review_decision == "approved":
                 return run
-            view = await self.view(run.id, actor, conn=conn)
+            view = await self.view(run.id, actor, conn=conn, reader=reader)
             if not token or token != view["review_token"] or not view["can_approve"]:
                 raise ReviewConflict(
                     "Read the current guide and finish any pending revision before approving."
                 )
-            snapshot, current_token, _ = await self.snapshot(run, conn=conn)
+            snapshot, current_token, _ = await self.snapshot(run, conn=conn, reader=reader)
             if token != current_token:
                 raise ReviewConflict("The guide changed. Read it again before approving.")
             key = f"{run.id}:x_style_approval"
