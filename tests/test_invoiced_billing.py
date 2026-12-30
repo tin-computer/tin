@@ -1,5 +1,6 @@
 """Invoiced workspaces: managed clients billed outside Stripe, using disposable Postgres only."""
 
+from decimal import Decimal
 from uuid import uuid4
 
 import asyncpg
@@ -42,6 +43,8 @@ def test_invoiced_room_is_capped_by_limits_alone():
     policy = {"per_run_nanos": 10, "monthly_nanos": 100}
     assert run_room(policy, {"exposure": 95}, credits) == 5
     assert run_room(policy, {"exposure": 0}, {**credits, "invoiced": False}) < 0
+    # A summed exposure arrives as a Decimal, and the ceiling it caps is hashed as JSON.
+    assert type(run_room(policy, {"exposure": Decimal(95)}, credits)) is int
 
 
 async def test_invoiced_wallet_runs_without_credits_and_records_its_usage(billed):

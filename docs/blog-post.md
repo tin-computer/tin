@@ -20,7 +20,7 @@ the inputs and where things are, and chooses its own method:
    reddit.com refuses the sandbox, so the agent reads Reddit through Arctic Shift, as
    [daily intelligence](daily-intelligence.md) does.
 4. It writes a plan (`plan.md`: the reader's question, the finding, the stakes, the work done,
-   each heading with its opening sentence), and every output comes from it. Before it looks
+   the sections in order), and every output comes from it. Before it looks
    anything up it writes down what it expects (`expected.md`), and the post may only say "I
    expected" about something in that file. Then it cuts the plan down to a story of 250 words
    and at most twelve facts (`story.md`); a finding that isn't there isn't in the post, and one
@@ -28,29 +28,41 @@ the inputs and where things are, and chooses its own method:
    says who would really run into it. It plans and
    rewrites with the `ste-writing` skill, a loose plain-English foundation; the client's own
    rules win where they differ.
-5. A fresh subagent drafts the post as plain Markdown from `story.md`, the client's style files
-   and the prompt's "How it should sound" alone, because an agent that has just read everything
-   writes compressed notes. The main agent checks the draft against the research, builds the
+5. It outlines the post before anyone writes it (`outline.md`): the post in one sentence for a
+   friend in another field, what that friend has to know first, the introduction,
+   grown from two spoken sentences by answering what the friend would ask next, and each section's heading with one line for every paragraph's point. A fresh
+   subagent that sees only the outline says back what the post tells the reader and lists what
+   it couldn't follow, and the outline is fixed until that comes out right. A heading gives the
+   section's point or names the thing itself; one that would fit another post is empty.
+6. A fresh subagent drafts the post as plain Markdown from `outline.md` and `story.md`, the
+   client's style files and the prompt's "How it should sound" alone, because an agent that has just read everything
+   writes compressed notes. The main agent checks the draft against the research, then
+   tests the introduction: a fresh subagent that sees only it and the title retells it in two
+   sentences, names the hardest sentence and what it didn't need, and scores how clear it was. What
+   it left out is cut, what it said more plainly replaces the original, and a new reader checks the
+   result, up to five; after two low scores the introduction is grown again from its two sentences.
+   The one used is checked word by word against the facts. It builds the
    page in the site's own code, with the newest posts' components but never their wording, and
    draws the header where the client's posts have one. The title on the page tells the post's main
-   story so an outsider understands what happened, at any length. A separate search title, as
+   story so an outsider understands what happened, and says one thing. A separate search title, as
    the page renders it with any brand suffix, keeps to 60 characters and the description to
    120–155, so Google shows both whole; this holds for every client, whatever `blog.md` says.
    A claim, its example and its consequence stay in one paragraph, and the length is the
    subject's, up to 5,000 words. Titles and headings the client's editor picked come from
    `blog.md`, never from the prompt. A post sells nothing: no call booking or product pitch,
    only the site's email capture or survey.
-6. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
+7. It runs the site locally, opens the post in the sandbox's browser at 390 px and desktop
    width, looks at screenshots, fixes what it sees, and runs the repository's own checks.
-7. When the subject passes a three-question LinkedIn test (reach, size, a hook a stranger
+8. When the subject passes a three-question LinkedIn test (reach, size, a hook a stranger
    gets), it drafts a LinkedIn post and renders its image with the skill's `card.py`, in the
    colours and logo of `blog.md`'s "Social image" section. Nothing posts it.
-8. One fresh subagent edits: it reads the post as a reader would, without the research,
-   marks where it would stop or reread and fixes those places. It cuts whole details, never
+9. One fresh subagent edits: it reads the post as a reader would, without the research, says
+   in one plain sentence what the introduction tells it and simplifies an introduction that is
+   harder than that sentence, checks that each paragraph follows from the one before, marks where it would stop or reread and fixes those places. It cuts whole details, never
    shortens a sentence by packing it, and leaves alone what reads well. It also reviews
    the survey and LinkedIn draft. Then the agent runs the `blog-check` script on the final
    text (see below) and fixes what it reports.
-9. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
+10. Tin opens the pull request and writes the receipt to `reports/blog/<run_id>.md`, with the
    agent's notes on the run (subject and why, plan, outline, tests, the LinkedIn draft, next
    subjects, sources, what it is unsure of, checks it ran).
 

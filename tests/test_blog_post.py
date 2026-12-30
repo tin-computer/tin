@@ -139,9 +139,19 @@ def test_the_prompt_gives_the_job_and_leaves_the_method() -> None:
     assert "expected.md" in prompt and "never invent" in prompt
     assert "Never shorten a sentence by packing it" in prompt
     assert "names a persona" in prompt and "never\npasses for a person" in prompt
+    # 1.7.0: every paragraph is outlined and read by a stranger before the writer starts.
+    outline = prompt.index("## Outline it, paragraph by paragraph")
+    assert prompt.index("## Plan first") < outline < prompt.index("## Write the post")
+    assert "give it `outline.md` and `story.md`" in prompt
+    assert "Test the introduction on a stranger" in prompt and "$blog-outline" in prompt
+    outlining = files["procedures/content.blog_post/skills/blog-outline/SKILL.md"].decode()
+    assert "would fit there as well, it is empty" in outlining
+    assert "tested on a stranger" in outlining and "Simpler must not mean more certain" in outlining
+    assert "introduction.md" in outlining and "Leave out before you explain" in outlining
     for path in (
         "skills/ste-writing/SKILL.md",
         "skills/ste-writing/references/ste-style.md",
+        "skills/blog-outline/SKILL.md",
         "skills/blog-check/SKILL.md",
         "skills/blog-check/check.py",
         "skills/blog-check/slop_terms.json",
